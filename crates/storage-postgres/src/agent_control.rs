@@ -236,7 +236,7 @@ async fn validate_agent_key_authorize_in_connection(
     controller: &arkret_wire::AccountId,
     payload: &AgentKeyAuthorizePayload,
     claim: Option<&arkret_wire::agent_runtime_key_claim::AgentRuntimeKeyClaim>,
-    committed_at: chrono::DateTime<chrono::Utc>,
+    committed_at: arkret_canonical::Timestamp,
     force_same_key_renewal: bool,
 ) -> Result<arkret_signatures::agent::ValidatedAgentRuntimePublicKey, PgTransactionError> {
     let event_realm_id = event

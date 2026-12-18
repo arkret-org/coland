@@ -91,7 +91,7 @@ async fn account_detail_unavailable_realm_does_not_block_an_independent_window()
         &state,
         Some(&session),
         filter.as_ref(),
-        Utc::now().timestamp_millis(),
+        arkret_canonical::Timestamp::now().as_millisecond(),
         false,
     )
     .await
@@ -176,7 +176,7 @@ async fn inconsistent_continuation_head_returns_503_without_issuing_or_resetting
         &state,
         Some(&session),
         filter.as_ref(),
-        Utc::now().timestamp_millis(),
+        arkret_canonical::Timestamp::now().as_millisecond(),
         false,
     )
     .await
@@ -230,7 +230,7 @@ async fn inconsistent_continuation_head_returns_503_without_issuing_or_resetting
         &state,
         Some(&session),
         filter.as_ref(),
-        Utc::now().timestamp_millis(),
+        arkret_canonical::Timestamp::now().as_millisecond(),
         false,
     )
     .await
@@ -296,7 +296,7 @@ async fn accepted_leave_preserves_the_ordinary_unavailable_continuation() {
         &state,
         Some(&session),
         filter.as_ref(),
-        Utc::now().timestamp_millis(),
+        arkret_canonical::Timestamp::now().as_millisecond(),
         false,
     )
     .await
@@ -336,7 +336,7 @@ async fn accepted_leave_preserves_the_ordinary_unavailable_continuation() {
             &state,
             Some(&session),
             filter.as_ref(),
-            Utc::now().timestamp_millis(),
+            arkret_canonical::Timestamp::now().as_millisecond(),
             false,
         )
         .await
@@ -357,7 +357,7 @@ async fn obsolete_private_cursor_context_returns_resync_frame() {
         global_baseline: Some(json!({
             "snapshot_cursor": cursor,
             "snapshot_watermark": 0,
-            "snapshot_expires_at_ms": (Utc::now() + chrono::Duration::hours(1)).timestamp_millis(),
+            "snapshot_expires_at_ms": (arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_millisecond(),
             "offsets": {},
             "completed": [],
             "positions": {}
@@ -411,7 +411,7 @@ async fn global_storage_failure_returns_503_without_reset_or_new_delivery_materi
             display_name: None,
             biography: None,
             avatar_blob_ref: None,
-            created_at: Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         })
         .await
         .unwrap();
@@ -429,7 +429,7 @@ async fn global_storage_failure_returns_503_without_reset_or_new_delivery_materi
         &state,
         Some(&session),
         None,
-        Utc::now().timestamp_millis(),
+        arkret_canonical::Timestamp::now().as_millisecond(),
         false,
     )
     .await
@@ -473,7 +473,7 @@ async fn global_storage_failure_returns_503_without_reset_or_new_delivery_materi
         &state,
         Some(&session),
         None,
-        Utc::now().timestamp_millis(),
+        arkret_canonical::Timestamp::now().as_millisecond(),
         false,
     )
     .await
@@ -577,10 +577,11 @@ fn roster_actor(principal: &str) -> arkret_wire::ActorId {
     ))
 }
 
-fn cursor_token_with_handle(handle: &str, now: chrono::DateTime<chrono::Utc>) -> String {
+fn cursor_token_with_handle(handle: &str, now: arkret_canonical::Timestamp) -> String {
     let issued_at = arkret_canonical::normalize_timestamp_canonical(now);
     let expires_at =
-        chrono::DateTime::from_timestamp_millis(issued_at.timestamp_millis() + 60 * 60 * 1000)
+        arkret_canonical::Timestamp::from_millisecond(issued_at.as_millisecond() + 60 * 60 * 1000)
+            .ok()
             .unwrap();
     let cursor = arkret_wire::cursor::Cursor {
         v: "1".to_owned(),
@@ -603,8 +604,8 @@ fn cursor_token_with_handle(handle: &str, now: chrono::DateTime<chrono::Utc>) ->
 /// not by a coland-local validator.
 #[test]
 fn sync_cursor_decode_rejects_low_entropy_or_padded_handles() {
-    let now = chrono::Utc::now();
-    let now_ms = now.timestamp_millis();
+    let now = arkret_canonical::Timestamp::now();
+    let now_ms = now.as_millisecond();
 
     // Positive control: a 22-char base64url handle decodes cleanly.
     assert!(
@@ -639,7 +640,7 @@ fn signal_envelope(
     realm_id: &str,
     sender_actor: &str,
     sender_device: &str,
-    sent_at: DateTime<Utc>,
+    sent_at: Timestamp,
     ttl_seconds: i64,
 ) -> arkret_wire::SignalEnvelope {
     let realm = arkret_identifiers::RealmId::new(realm_id.to_owned()).unwrap();
@@ -652,7 +653,7 @@ fn signal_envelope(
         authority_commit_id: arkret_wire::StreamCommitId::from_digest([0xa; 32]),
         signal_class: arkret_wire::SignalClass::Session,
         sent_at,
-        expires_at: sent_at + chrono::Duration::seconds(ttl_seconds),
+        expires_at: sent_at + jiff::SignedDuration::from_secs(ttl_seconds),
         encrypted_payload: arkret_wire::SignalEncryptedPayload {
             scheme: arkret_wire::SIGNAL_AEAD_SCHEME.to_owned(),
             key_ref: arkret_wire::SignalKeyRef {
@@ -704,7 +705,8 @@ fn signal_record(
 /// "all expired means offline" projection in the first place.
 #[test]
 fn session_class_signal_ttl_is_capped_at_the_rail_ceiling() {
-    let sent_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let sent_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     signal_envelope(
         ROSTER_REALM,
         ROSTER_ACTOR,
@@ -736,7 +738,8 @@ fn session_class_signal_ttl_is_capped_at_the_rail_ceiling() {
 #[tokio::test]
 async fn signals_from_two_devices_of_one_principal_stay_independent() {
     let state = test_state();
-    let sent_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let sent_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     for (device, position) in [
         ("ak:device:01904100-0000-7000-8000-a11ce0000001", 1),
         ("ak:device:01904100-0000-7000-8000-a11ce0000002", 2),
@@ -789,13 +792,16 @@ async fn signal_delivery_is_once_per_subscriber_device_watermark() {
             display_name: None,
             biography: None,
             avatar_blob_ref: None,
-            created_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+            created_at: arkret_canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::now(),
+            ),
         })
         .await
         .unwrap();
     let subscriber = arkret_wire::ActorId::account(account.clone()).to_string();
     let subscriber_device = "ak:device:01904100-0000-7000-8000-b0b0b0000001";
-    let sent_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let sent_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     state
         .deliveries()
         .append_signal(signal_record(
@@ -891,7 +897,9 @@ async fn cursor_session_for_account(
                 display_name: None,
                 biography: None,
                 avatar_blob_ref: None,
-                created_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+                created_at: arkret_canonical::normalize_timestamp_canonical(
+                    arkret_canonical::Timestamp::now(),
+                ),
             })
             .await
             .unwrap();
@@ -914,9 +922,12 @@ pub(crate) fn roster_session(state: &AppState, actor: &str) -> SessionIdentitySt
         audience: state.service_id().clone(),
         session_public_key: None,
         session_grant: None,
-        expires_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
-            + chrono::Duration::hours(1),
-        created_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        expires_at: arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now(),
+        ) + jiff::SignedDuration::from_hours(1),
+        created_at: arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now(),
+        ),
         revoked_at: None,
     }
 }
@@ -947,7 +958,7 @@ fn insert_projected_membership(state: &AppState, actor: &str, membership: &str) 
         state,
         actor,
         membership,
-        arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
     );
 }
 
@@ -955,7 +966,7 @@ pub(crate) fn insert_projected_membership_at(
     state: &AppState,
     actor: &str,
     membership: &str,
-    updated_at: DateTime<Utc>,
+    updated_at: Timestamp,
 ) {
     state.test_projection().lock().members.insert(
         (ROSTER_REALM.to_owned(), roster_actor(actor).to_string()),
@@ -980,12 +991,12 @@ async fn projection_visibility_uses_received_at_for_joined_history_cutoff() {
     let state = AppState::new(config, coland_storage_postgres::Db { pool: None });
     state.realm_directory().upsert(roster_realm(false, true));
     let session = roster_session(&state, ROSTER_CALLER);
-    let created_at = DateTime::parse_from_rfc3339("2026-06-24T10:00:00.000Z")
-        .unwrap()
-        .with_timezone(&Utc);
-    let pre_join_received_at = created_at + chrono::Duration::milliseconds(100);
-    let joined_at = created_at + chrono::Duration::milliseconds(200);
-    let post_join_received_at = created_at + chrono::Duration::milliseconds(300);
+    let created_at = "2026-06-24T10:00:00.000Z"
+        .parse::<arkret_canonical::Timestamp>()
+        .unwrap();
+    let pre_join_received_at = created_at + jiff::SignedDuration::from_millis(100);
+    let joined_at = created_at + jiff::SignedDuration::from_millis(200);
+    let post_join_received_at = created_at + jiff::SignedDuration::from_millis(300);
 
     state
         .realms()
@@ -1107,7 +1118,7 @@ fn realm_fixture_event(
     scope_ref: arkret_wire::ScopeRef,
     author: &coland_test_support::device_authorization_history::DeviceHistoryFixture,
     payload: serde_json::Value,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> arkret_wire::Event {
     let event = arkret_wire::test_support::raw_event_for_actor_at(
         kind.as_str(),
@@ -1192,7 +1203,11 @@ impl CommittedRealm {
         };
         use base64::Engine as _;
 
-        let at = DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap();
+        let at = arkret_canonical::Timestamp::from_millisecond(
+            arkret_canonical::Timestamp::now().as_millisecond(),
+        )
+        .ok()
+        .unwrap();
         let genesis = realm_fixture_event(
             arkret_wire::EventKind::RealmCreate,
             arkret_wire::ScopeRef::RealmGenesis,
@@ -1406,7 +1421,7 @@ async fn admit_sync_revoke_terminal(
         json!({
             "device_id": target,
             "revoked_by": authorizer,
-            "revoked_at": at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "revoked_at": at.utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
             "reason": "security_rotation"
         }),
     );
@@ -1470,7 +1485,7 @@ async fn admit_sync_revoke_terminal(
         TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap(),
         account.clone(),
         authorizer.clone(),
-        at + chrono::TimeDelta::hours(1),
+        at + jiff::SignedDuration::from_hours(1),
         PreparedEventUnit::new(
             arkret_canonical::DigestSuite::Sha256,
             arkret_wire::EventAdmissionSubmission::new(revoke.clone()),
@@ -1549,7 +1564,7 @@ async fn admit_sync_revoke_terminal(
         .await
         .unwrap()
         .unwrap();
-    let decided_at = at + chrono::TimeDelta::seconds(1);
+    let decided_at = at + jiff::SignedDuration::from_secs(1);
     accepted
         .rotation_mut()
         .unwrap()
@@ -1645,7 +1660,7 @@ async fn sync_snapshot_emits_device_list_baseline_changes_and_left_principals() 
         &state,
         Some(&session),
         filter_value.as_ref(),
-        chrono::Utc::now().timestamp_millis(),
+        arkret_canonical::Timestamp::now().as_millisecond(),
     )
     .await
     .expect("initial cursor parses");
@@ -1667,7 +1682,7 @@ async fn sync_snapshot_emits_device_list_baseline_changes_and_left_principals() 
         &state,
         Some(&session),
         filter_value.as_ref(),
-        chrono::Utc::now().timestamp_millis(),
+        arkret_canonical::Timestamp::now().as_millisecond(),
     )
     .await
     .expect("authorize cursor parses");
@@ -1691,7 +1706,7 @@ async fn sync_snapshot_emits_device_list_baseline_changes_and_left_principals() 
         &state,
         Some(&session),
         filter_value.as_ref(),
-        chrono::Utc::now().timestamp_millis(),
+        arkret_canonical::Timestamp::now().as_millisecond(),
     )
     .await
     .expect("revoke cursor parses");
@@ -1768,11 +1783,11 @@ fn insert_cursor_field(cursor: &mut Value, key: &str, value: Value) {
 #[tokio::test]
 async fn inline_cursor_body_is_rejected_by_core_stateful_cursor_parser() {
     let state = test_state();
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     let token = encode_sync_cursor_value(json!({
         "v": "1",
         "purpose": "stream",
-        "t": arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
+        "t": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),
         "x": now_ms + 60_000,
         "issuer_kid": "did:webvh:z2dmjYwAPJzv5CZsnAzt8auVZRn1GfuxhpK2t3Q3K3rj4B1x:coland.local:webvh:service#station-signing",
         "positions": {
@@ -1792,14 +1807,14 @@ async fn inline_cursor_body_is_rejected_by_core_stateful_cursor_parser() {
 #[tokio::test]
 async fn inline_filter_digest_pseudo_fields_are_rejected_by_cursor_parsers() {
     let state = test_state();
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     let handle = "a".repeat(22);
 
     for field in ["filter_digest", "_filter_digest"] {
         let mut stream_cursor = json!({
             "v": "1",
             "purpose": "stream",
-            "t": arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
+            "t": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),
             "x": now_ms + 60_000,
             "h": handle.clone(),
         });
@@ -1813,7 +1828,7 @@ async fn inline_filter_digest_pseudo_fields_are_rejected_by_cursor_parsers() {
         let mut events_cursor = json!({
             "v": "1",
             "purpose": STREAM_CURSOR_PURPOSE,
-            "t": arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
+            "t": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),
             "x": now_ms + 60_000,
             "h": handle.clone(),
         });
@@ -1830,7 +1845,7 @@ async fn inline_filter_digest_pseudo_fields_are_rejected_by_cursor_parsers() {
 #[tokio::test]
 async fn events_query_cursor_rejects_bare_event_id_cursor() {
     let state = test_state();
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     let error = parse_and_validate_events_query_cursor(
         "ak:event:AWLjsk0JkbLdfBfaY2GoxT61q1Ttw6HFu7sU-XGFywHc",
         &state,
@@ -1869,7 +1884,7 @@ async fn events_query_cursor_uses_stream_purpose_and_binds_filter_digest() {
     })));
     let event_id = "ak:event:AWLjsk0JkbLdfBfaY2GoxT61q1Ttw6HFu7sU-XGFywHc";
     let token = sync_token_for_events_query(&state, Some(&session), &filter_a, event_id).await;
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     let token_value = decode_sync_cursor_value(&token).expect("events query cursor decodes");
     assert_eq!(
         token_value.get("purpose").and_then(Value::as_str),
@@ -1970,7 +1985,7 @@ async fn renewed_issuance_uses_fresh_handle_and_keeps_old_token_valid() {
     let state = test_state();
     let session = active_cursor_owner(&state).await;
     let positions = BTreeMap::from([("ak:realm:dedup-test".to_owned(), 7i64)]);
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
 
     let first = sync_token_for_client_sync(
         &state,
@@ -2046,7 +2061,7 @@ async fn account_cursor_roundtrips_station_cas_replay_position() {
         &state,
         Some(&session),
         None,
-        chrono::Utc::now().timestamp_millis(),
+        arkret_canonical::Timestamp::now().as_millisecond(),
     )
     .await
     .expect("account cursor parses");
@@ -2080,7 +2095,7 @@ async fn account_cursor_is_bound_to_its_account_and_filter() {
     )
     .await
     .expect("account cursor mints");
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     parse_and_validate_sync_cursor(&token, &state, Some(&alice), Some(&filter_a), now_ms)
         .await
         .expect("the minting Account and filter resume");
@@ -2098,7 +2113,7 @@ async fn presenting_a_newer_cursor_preserves_older_retry_authority() {
     let state = test_state();
     let session = active_cursor_owner(&state).await;
     let positions = BTreeMap::from([("ak:realm:prune-test".to_owned(), 1i64)]);
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
 
     let old_token = sync_token_for_client_sync(
         &state,
@@ -2142,7 +2157,7 @@ async fn revoked_cursor_returns_revoked_error() {
         5,
     )
     .await;
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     parse_and_validate_sync_cursor(&token, &state, Some(&session), None, now_ms)
         .await
         .expect("freshly issued cursor validates");
@@ -2164,9 +2179,12 @@ async fn revoked_cursor_returns_revoked_error() {
             session_id: None,
             scope: "this_cursor".to_owned(),
             reason_code: "compromised".to_owned(),
-            revoked_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
-            expires_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
-                + chrono::Duration::seconds(CURSOR_MAX_TTL_SECONDS),
+            revoked_at: arkret_canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::now(),
+            ),
+            expires_at: arkret_canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::now(),
+            ) + jiff::SignedDuration::from_secs(CURSOR_MAX_TTL_SECONDS),
         })
         .await
         .unwrap();
@@ -2222,18 +2240,18 @@ async fn cursor_issuance_and_revocation_security_boundaries() {
         original.expires_at_ms
     );
     let mut tampered = decoded.clone();
-    tampered.expires_at += chrono::Duration::seconds(1);
+    tampered.expires_at += jiff::SignedDuration::from_secs(1);
     let error = parse_and_validate_sync_cursor(
         &tampered.encode().unwrap(),
         &state,
         Some(&first),
         None,
-        Utc::now().timestamp_millis(),
+        arkret_canonical::Timestamp::now().as_millisecond(),
     )
     .await
     .unwrap_err();
     assert!(matches!(error, SyncCursorError::Integrity(_)), "{error:?}");
-    let at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let revocation = coland_services::sync::CursorRevocationState {
         cursor_digest: sha256_hex(decoded.h.as_bytes()),
         account_id: arkret_wire::AccountId::new(
@@ -2245,7 +2263,7 @@ async fn cursor_issuance_and_revocation_security_boundaries() {
         scope: "same_session".into(),
         reason_code: "compromised".into(),
         revoked_at: at,
-        expires_at: at + chrono::Duration::days(7),
+        expires_at: at + jiff::SignedDuration::from_hours((7) * 24),
     };
     state
         .sync()
@@ -2253,8 +2271,8 @@ async fn cursor_issuance_and_revocation_security_boundaries() {
         .await
         .unwrap();
     let mut repeated = revocation.clone();
-    repeated.revoked_at += chrono::Duration::seconds(1);
-    repeated.expires_at += chrono::Duration::seconds(1);
+    repeated.revoked_at += jiff::SignedDuration::from_secs(1);
+    repeated.expires_at += jiff::SignedDuration::from_secs(1);
     state
         .sync()
         .record_cursor_revocation(&repeated)
@@ -2270,7 +2288,7 @@ async fn cursor_issuance_and_revocation_security_boundaries() {
             &state,
             Some(&first),
             None,
-            Utc::now().timestamp_millis()
+            arkret_canonical::Timestamp::now().as_millisecond()
         )
         .await,
         Err(SyncCursorError::Revoked)
@@ -2280,7 +2298,7 @@ async fn cursor_issuance_and_revocation_security_boundaries() {
         &state,
         Some(&second),
         None,
-        Utc::now().timestamp_millis(),
+        arkret_canonical::Timestamp::now().as_millisecond(),
     )
     .await
     .unwrap();
@@ -2291,7 +2309,7 @@ async fn cursor_issuance_and_revocation_security_boundaries() {
             &state,
             Some(&foreign),
             None,
-            Utc::now().timestamp_millis()
+            arkret_canonical::Timestamp::now().as_millisecond()
         )
         .await,
         Err(SyncCursorError::Integrity(_))
@@ -2322,7 +2340,7 @@ async fn barrier_cursor_requires_readable_exact_committed_history() {
     };
     let realm = CommittedRealm::bootstrap(&state, store.as_ref(), &genesis.history).await;
     let target = realm.head.event.event_id.to_string();
-    let barrier = arkret_wire::cursor::Cursor::new_at(Utc::now(), 60_000)
+    let barrier = arkret_wire::cursor::Cursor::new_at(arkret_canonical::Timestamp::now(), 60_000)
         .unwrap()
         .with_barrier();
     let record = CursorState {
@@ -2337,31 +2355,41 @@ async fn barrier_cursor_requires_readable_exact_committed_history() {
         purpose: "barrier".into(),
         positions: None,
         target: Some(json!({"event_id":target})),
-        issued_at_ms: barrier.issued_at.timestamp_millis(),
-        expires_at_ms: barrier.expires_at.timestamp_millis(),
+        issued_at_ms: barrier.issued_at.as_millisecond(),
+        expires_at_ms: barrier.expires_at.as_millisecond(),
     };
     state.sync().upsert_cursor(&record).await.unwrap();
     let token = barrier.encode().unwrap();
     assert_eq!(
-        parse_and_validate_barrier_cursor(&token, &state, &session, Utc::now().timestamp_millis())
-            .await
-            .unwrap(),
+        parse_and_validate_barrier_cursor(
+            &token,
+            &state,
+            &session,
+            arkret_canonical::Timestamp::now().as_millisecond()
+        )
+        .await
+        .unwrap(),
         target
     );
     let mut other = session.clone();
     other.actor = "ak:did_core:web:foreign.example".into();
     assert!(matches!(
-        parse_and_validate_barrier_cursor(&token, &state, &other, Utc::now().timestamp_millis())
-            .await,
+        parse_and_validate_barrier_cursor(
+            &token,
+            &state,
+            &other,
+            arkret_canonical::Timestamp::now().as_millisecond()
+        )
+        .await,
         Err(SyncCursorError::Integrity(_))
     ));
-    let missing = arkret_wire::cursor::Cursor::new_at(Utc::now(), 60_000)
+    let missing = arkret_wire::cursor::Cursor::new_at(arkret_canonical::Timestamp::now(), 60_000)
         .unwrap()
         .with_barrier();
     let mut missing_record = record;
     missing_record.handle = missing.h.clone();
-    missing_record.issued_at_ms = missing.issued_at.timestamp_millis();
-    missing_record.expires_at_ms = missing.expires_at.timestamp_millis();
+    missing_record.issued_at_ms = missing.issued_at.as_millisecond();
+    missing_record.expires_at_ms = missing.expires_at.as_millisecond();
     missing_record.target = Some(
         json!({"event_id":arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, arkret_canonical::sha256_bytes(b"missing-barrier-event"))}),
     );
@@ -2371,7 +2399,7 @@ async fn barrier_cursor_requires_readable_exact_committed_history() {
             &missing.encode().unwrap(),
             &state,
             &session,
-            Utc::now().timestamp_millis()
+            arkret_canonical::Timestamp::now().as_millisecond()
         )
         .await,
         Err(SyncCursorError::Integrity(_))
@@ -2413,7 +2441,7 @@ async fn barrier_revoked_during_projection_timeout_refuses_without_issuing() {
     };
     let realm = CommittedRealm::bootstrap(&state, store.as_ref(), &genesis.history).await;
     let target = realm.head.event.event_id.to_string();
-    let barrier = arkret_wire::cursor::Cursor::new_at(Utc::now(), 60_000)
+    let barrier = arkret_wire::cursor::Cursor::new_at(arkret_canonical::Timestamp::now(), 60_000)
         .unwrap()
         .with_barrier();
     state
@@ -2431,8 +2459,8 @@ async fn barrier_revoked_during_projection_timeout_refuses_without_issuing() {
             purpose: "barrier".into(),
             positions: None,
             target: Some(json!({"event_id": target})),
-            issued_at_ms: barrier.issued_at.timestamp_millis(),
-            expires_at_ms: barrier.expires_at.timestamp_millis(),
+            issued_at_ms: barrier.issued_at.as_millisecond(),
+            expires_at_ms: barrier.expires_at.as_millisecond(),
         })
         .await
         .unwrap();
@@ -2448,9 +2476,14 @@ async fn barrier_revoked_during_projection_timeout_refuses_without_issuing() {
             .unwrap()
             .is_none()
     );
-    parse_and_validate_barrier_cursor(&token, &state, &session, Utc::now().timestamp_millis())
-        .await
-        .unwrap();
+    parse_and_validate_barrier_cursor(
+        &token,
+        &state,
+        &session,
+        arkret_canonical::Timestamp::now().as_millisecond(),
+    )
+    .await
+    .unwrap();
     let before = diesel::sql_query(EFFECTS)
         .get_result::<JsonRow>(&mut conn)
         .await
@@ -2474,7 +2507,8 @@ async fn barrier_revoked_during_projection_timeout_refuses_without_issuing() {
         )),
         async {
             tokio::time::sleep(Duration::from_millis(200)).await;
-            let at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+            let at =
+                arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
             state
                 .sync()
                 .record_cursor_revocation(&coland_services::sync::CursorRevocationState {
@@ -2524,7 +2558,7 @@ async fn expired_revocation_entry_is_pruned_and_does_not_block() {
         0,
     )
     .await;
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     state
         .sync()
         .record_cursor_revocation(&coland_services::sync::CursorRevocationState {
@@ -2542,10 +2576,12 @@ async fn expired_revocation_entry_is_pruned_and_does_not_block() {
             session_id: None,
             scope: "this_cursor".to_owned(),
             reason_code: "stale".to_owned(),
-            revoked_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
-                - chrono::Duration::seconds(2 * CURSOR_MAX_TTL_SECONDS),
-            expires_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
-                - chrono::Duration::seconds(CURSOR_MAX_TTL_SECONDS),
+            revoked_at: arkret_canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::now(),
+            ) - jiff::SignedDuration::from_secs(2 * CURSOR_MAX_TTL_SECONDS),
+            expires_at: arkret_canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::now(),
+            ) - jiff::SignedDuration::from_secs(CURSOR_MAX_TTL_SECONDS),
         })
         .await
         .unwrap();
@@ -2557,7 +2593,7 @@ async fn expired_revocation_entry_is_pruned_and_does_not_block() {
         state
             .sync()
             .active_cursor_revocations(arkret_canonical::normalize_timestamp_canonical(
-                chrono::Utc::now()
+                arkret_canonical::Timestamp::now()
             ))
             .await
             .unwrap()
@@ -2629,7 +2665,7 @@ async fn first_detail_continuation_starts_an_account_baseline_after_retention_ad
         &state,
         Some(&session),
         filter.as_ref(),
-        Utc::now().timestamp_millis(),
+        arkret_canonical::Timestamp::now().as_millisecond(),
     )
     .await
     .unwrap();
@@ -2649,7 +2685,7 @@ async fn first_detail_continuation_starts_an_account_baseline_after_retention_ad
         &state,
         Some(&session),
         filter.as_ref(),
-        Utc::now().timestamp_millis(),
+        arkret_canonical::Timestamp::now().as_millisecond(),
     )
     .await
     .unwrap();
@@ -2661,7 +2697,7 @@ async fn first_detail_continuation_starts_an_account_baseline_after_retention_ad
 async fn account_and_device_queue_cursors_reject_cross_operation_resume() {
     let state = test_state();
     let session = active_cursor_owner(&state).await;
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = arkret_canonical::Timestamp::now().as_millisecond();
     let account = sync_token_for_client_sync(
         &state,
         Some(&session),
@@ -2714,7 +2750,7 @@ async fn realm_list_snapshot_identity_is_stable_and_never_renews_its_deadline() 
         visible_revision: None,
         watermark,
         global_watermark,
-        expires_at_ms: chrono::Utc::now().timestamp_millis() + 3_600_000,
+        expires_at_ms: arkret_canonical::Timestamp::now().as_millisecond() + 3_600_000,
         after: None,
         snapshot_cursor: None,
     };
@@ -2738,7 +2774,7 @@ async fn realm_list_snapshot_identity_is_stable_and_never_renews_its_deadline() 
         .await
         .unwrap();
     assert_eq!(parsed.expires_at_ms, position.expires_at_ms);
-    position.expires_at_ms = chrono::Utc::now().timestamp_millis() - 1;
+    position.expires_at_ms = arkret_canonical::Timestamp::now().as_millisecond() - 1;
     assert!(matches!(
         realm_list_token(&state, &session, &position, &[]).await,
         Err(SyncCursorError::Expired)

@@ -24,7 +24,8 @@ async fn controller_group() -> Box<ControllerGroup> {
     let pool = &owner.pool;
     let controller = &owner.controller.history.account;
     let at = arkret_canonical::normalize_timestamp_canonical(
-        chrono::Utc::now().max(owner.head.commit.committed_at + chrono::TimeDelta::milliseconds(1)),
+        arkret_canonical::Timestamp::now()
+            .max(owner.head.commit.committed_at + jiff::SignedDuration::from_millis(1)),
     );
     // The founder publishes the source Strand. Its reader remains an ordinary
     // joined account and independently controls the private Sidecar.
@@ -50,7 +51,7 @@ async fn controller_group() -> Box<ControllerGroup> {
         controller,
     ))
     .await;
-    let at = create.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1);
+    let at = create.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1);
     let initial_attach = Box::pin(ordinary_realm::ensure_private(pool, &create, &strand_id)).await;
     let realm = &ordinary_realm::source_realm(&create);
     let sidecar = RealmId::from_event_id(&create.authority_commit.event.event_id);
@@ -253,7 +254,8 @@ async fn controller_rejoin_case() {
         .event;
     head.commit = previous;
     let at = arkret_canonical::normalize_timestamp_canonical(
-        chrono::Utc::now().max(head.commit.committed_at + chrono::TimeDelta::milliseconds(1)),
+        arkret_canonical::Timestamp::now()
+            .max(head.commit.committed_at + jiff::SignedDuration::from_millis(1)),
     );
     let leave = ordinary_realm::next_request_for_actor(
         &head,
@@ -311,7 +313,7 @@ async fn controller_rejoin_case() {
         .commit
         .committed_at
         .max(controller_head.committed_at)
-        + chrono::TimeDelta::milliseconds(1);
+        + jiff::SignedDuration::from_millis(1);
     let rejoin = ordinary_realm::next_request_for_actor(
         &leave.authority_commit,
         EventKind::MemberState,
@@ -428,7 +430,7 @@ async fn assert_project_and_home_reads(
             material,
             arkret_wire::DidUrl::new(format!("{}#station-signing", station.did)).unwrap(),
             &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
     };

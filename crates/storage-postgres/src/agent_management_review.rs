@@ -1,11 +1,11 @@
 //! Station-private management review. Approved is intent, never acceptance.
+use arkret_canonical::Timestamp;
 use arkret_models_kernel::governance::operation_wire::{
     AgentPolicyOperation, AgentPolicyTarget, ManagementReviewRequirement, Policy,
 };
 use arkret_wire::{
     AccountId, ActorId, Event, EventKind, ManagementOperation, PolicyEffect, ScopeRef,
 };
-use chrono::{DateTime, Utc};
 use coland_storage::management_review::*;
 use coland_storage::{ApprovalHistoricalMethod, PersistenceError, PersistenceResult};
 use diesel::sql_types::{Jsonb, Text, Timestamptz};
@@ -51,9 +51,9 @@ struct ReviewRowData {
     #[diesel(sql_type=Jsonb)]
     approval_basis: Value,
     #[diesel(sql_type=Timestamptz)]
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
     #[diesel(sql_type=Timestamptz)]
-    expires_at: DateTime<Utc>,
+    expires_at: Timestamp,
 }
 /// One decode of immutable private intent per SQL read. Current qualification
 /// remains independently rechecked; this typed material is never an allow cache.
@@ -241,7 +241,7 @@ fn requirements(
     controller: &AccountId,
     agent: &AccountId,
     operation: ManagementOperation,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<Vec<ManagementReviewRequirement>> {
     let event_realm_id = event
         .require_realm_id()
@@ -352,7 +352,7 @@ fn requirements(
 async fn producer_pin(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<Value> {
     let producer = event
         .verify_producer_proof_self_consistency(
@@ -388,7 +388,7 @@ async fn producer_pin(
 async fn pins(
     conn: &mut AsyncPgConnection,
     request: &ManagementReviewRequestBody,
-    at: DateTime<Utc>,
+    at: Timestamp,
     current: &coland_storage::ManagementReviewCurrent,
 ) -> PersistenceResult<(Value, Vec<ManagementReviewRequirement>)> {
     if applet::creation(request) {
@@ -525,7 +525,7 @@ async fn visible(
     conn: &mut AsyncPgConnection,
     row: &ReviewRow,
     caller: &ActorId,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<bool> {
     let request = row.request();
     if request.requester_actor_id == *caller {
@@ -770,7 +770,7 @@ async fn current_administrator(
     conn: &mut AsyncPgConnection,
     request: &ManagementReviewRequestBody,
     actor: &ActorId,
-    at: DateTime<Utc>,
+    at: Timestamp,
     current: &coland_storage::ManagementReviewCurrent,
 ) -> PersistenceResult<Option<Value>> {
     let account = actor.as_account_id().ok_or_else(hidden)?;
@@ -804,7 +804,7 @@ async fn current_administrator(
 async fn approvals_still_qualified(
     conn: &mut AsyncPgConnection,
     row: &ReviewRow,
-    at: DateTime<Utc>,
+    at: Timestamp,
     current: &coland_storage::ManagementReviewCurrent,
 ) -> PersistenceResult<bool> {
     let request = row.request();
@@ -842,7 +842,7 @@ async fn approvals_still_qualified(
 async fn refresh(
     conn: &mut AsyncPgConnection,
     row: &mut ReviewRow,
-    at: DateTime<Utc>,
+    at: Timestamp,
     current: &coland_storage::ManagementReviewCurrent,
 ) -> PersistenceResult<()> {
     if !matches!(row.status.as_str(), "pending" | "approved") {
@@ -920,7 +920,7 @@ pub(crate) async fn request_in_connection(
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
     applet::lock(conn, request, &current.station_id).await?;
     crate::applet_configuration::bind_review(conn, request, current).await?;
-    let at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let digest = request
         .canonical_intent_digest()
         .map_err(invalid)?
@@ -965,7 +965,8 @@ pub(crate) async fn request_in_connection(
     if request.management_operation == ManagementOperation::CreateBot {
         applet::require_fresh_creation_preview(conn, request, at).await?;
     }
-    let expires_at = at + chrono::Duration::milliseconds(i64::try_from(lifetime).map_err(invalid)?);
+    let expires_at =
+        at + jiff::SignedDuration::from_millis(i64::try_from(lifetime).map_err(invalid)?);
     let target_digest = request
         .target
         .canonical_target_digest()
@@ -1002,7 +1003,7 @@ pub(crate) async fn status_in_connection(
     }
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
     let mut row = read(conn, id, true).await?.ok_or_else(hidden)?;
-    let at = Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     if !visible(conn, &row, caller, at).await? {
         return Err(hidden());
     }
@@ -1031,7 +1032,7 @@ async fn qualify(
     conn: &mut AsyncPgConnection,
     row: &ReviewRow,
     methods: &[ApprovalHistoricalMethod],
-    at: DateTime<Utc>,
+    at: Timestamp,
     current: &coland_storage::ManagementReviewCurrent,
 ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
     let request = row.request();
@@ -1185,7 +1186,7 @@ pub(crate) async fn decide_in_connection(
     let mut row = read(conn, &decision.request_id, true)
         .await?
         .ok_or_else(hidden)?;
-    let at = Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     if !visible(conn, &row, caller, at).await? {
         return Err(hidden());
     }
@@ -1270,7 +1271,9 @@ fn material_accounts(
         .cloned()
         .into_iter()
         .collect::<std::collections::BTreeSet<_>>();
-    if !matches!(row.status.as_str(), "pending" | "approved") || Utc::now() >= row.expires_at {
+    if !matches!(row.status.as_str(), "pending" | "approved")
+        || arkret_canonical::Timestamp::now() >= row.expires_at
+    {
         return Ok(accounts.into_iter().collect());
     }
     let request = row.request();
@@ -1345,7 +1348,7 @@ pub(crate) async fn material_in_connection(
     let realm = realm(&request)?;
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
     let row = read(conn, id, true).await?.ok_or_else(hidden)?;
-    if !visible(conn, &row, caller, Utc::now()).await? {
+    if !visible(conn, &row, caller, arkret_canonical::Timestamp::now()).await? {
         return Err(hidden());
     }
     Ok(coland_storage::ManagementReviewMaterial {
@@ -1357,7 +1360,7 @@ pub(crate) async fn material_in_connection(
 
 fn reviewed_producer_fact(
     producer: &Value,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
 ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact> {
     let mut fact = producer.clone();
     fact.as_object_mut().ok_or_else(hidden)?.insert(
@@ -1397,11 +1400,14 @@ pub(crate) async fn event_material_in_connection(
             event, &fact, event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.digest_suite_code().digest_suite(),
         ).map_err(invalid)?;
     } else {
-        let authority =
-            crate::realm_actor_device_authority::for_event_in_connection(conn, event, Utc::now())
-                .await
-                .map_err(crate::PgTransactionError::into_persistence)?
-                .ok_or_else(hidden)?;
+        let authority = crate::realm_actor_device_authority::for_event_in_connection(
+            conn,
+            event,
+            arkret_canonical::Timestamp::now(),
+        )
+        .await
+        .map_err(crate::PgTransactionError::into_persistence)?
+        .ok_or_else(hidden)?;
         if request.requester_actor_id != ActorId::service(authority.source_service_id) {
             return Err(hidden());
         }
@@ -1419,7 +1425,7 @@ pub(crate) async fn require_approved_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
     prepared: Option<&coland_storage::EventApprovalCommit>,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
     let prepared = prepared.ok_or_else(|| {
         refused(
@@ -1713,7 +1719,7 @@ pub(crate) async fn prepare_admission_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
     prepared: Option<&coland_storage::EventApprovalCommit>,
-    at: DateTime<Utc>,
+    at: Timestamp,
     producer: Option<&coland_storage::SelfProducerCommitGuard>,
 ) -> PersistenceResult<Option<ReviewAdmission>> {
     let event_realm_id = event
@@ -1888,7 +1894,7 @@ mod tests {
             "2026-10-29T20:00:00.000Z",
             "1969-12-31T23:59:59.999500Z",
         ] {
-            let at: DateTime<Utc> = timestamp.parse().unwrap();
+            let at: Timestamp = timestamp.parse().unwrap();
             let mut expected = original.clone();
             expected.accepted_at = arkret_canonical::normalize_timestamp_canonical(at);
             assert_eq!(

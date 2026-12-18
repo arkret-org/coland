@@ -42,7 +42,7 @@ pub async fn add(
                 recipient.station_id.clone(),
             ),
             &recipient.authorization_ref.event_id,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap(),
@@ -210,9 +210,9 @@ pub async fn add_for_identity(
         .bind::<Text, _>(&key.claim_request_id)
         .bind::<Text, _>(&key.request_digest)
         .bind::<Jsonb, _>(&outcome)
-        .bind::<BigInt, _>(receipt.expires_at.timestamp_millis())
-        .bind::<BigInt, _>(receipt.expires_at.timestamp())
-        .bind::<BigInt, _>(at.timestamp())
+        .bind::<BigInt, _>(receipt.expires_at.as_millisecond())
+        .bind::<BigInt, _>(receipt.expires_at.as_second())
+        .bind::<BigInt, _>(at.as_second())
         .execute(&mut *conn)
         .await
         .unwrap();

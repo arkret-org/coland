@@ -107,10 +107,10 @@ pub mod error_code {
 }
 
 /// Compute the unix-second `now` the dispatcher and the enqueue path
-/// agree on. Wraps `chrono::Utc::now()` so unit tests can swap the
+/// agree on. Wraps `arkret_canonical::Timestamp::now()` so unit tests can swap the
 /// clock without leaking `chrono` through the trait surfaces.
 fn now_unix_secs() -> i64 {
-    chrono::Utc::now().timestamp()
+    arkret_canonical::Timestamp::now().as_second()
 }
 
 /// G3.S0 — synchronous outbox enqueue.
@@ -940,8 +940,8 @@ fn peer_requested_retry_at(
                     .saturating_add(i64::from(nanos != 0)),
             );
         }
-        if let Ok(date) = chrono::DateTime::parse_from_rfc2822(value) {
-            return Some(date.timestamp().max(now));
+        if let Ok(date) = jiff::fmt::rfc2822::parse(value) {
+            return Some(date.timestamp().as_second().max(now));
         }
     }
     let problem: arkret_wire::problem_details::Problem = serde_json::from_str(body).ok()?;
@@ -1816,7 +1816,7 @@ impl FederationDispatcher {
             return Ok(());
         }
         let record = request.record();
-        let acknowledged_at = chrono::DateTime::from_timestamp(acknowledged_at, 0)
+        let acknowledged_at = arkret_canonical::Timestamp::from_parts(acknowledged_at, 0)
             .ok_or_else(|| "account-status ack timestamp is out of range".to_owned())?;
         if let Some(transition) = self
             .state
@@ -2436,7 +2436,7 @@ async fn realm_fanout_still_owed(
         },
         _ => return Err("Realm fanout body has no source-committed events".to_owned()),
     };
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     for item in items {
         if !state
             .authority_commits()
@@ -2662,7 +2662,7 @@ mod tests {
             0,
             arkret_identifiers::Hlc::new("019041000000-0000-aabbccdd").unwrap(),
             serde_json::json!({"name": "queued"}),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap();
         // This classifier does not admit a producer; use a valid non-Agent

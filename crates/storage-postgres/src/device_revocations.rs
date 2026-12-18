@@ -40,7 +40,7 @@ struct TargetRow {
     #[diesel(sql_type = Jsonb)]
     committed_ref: serde_json::Value,
     #[diesel(sql_type = Timestamptz)]
-    committed_at: chrono::DateTime<chrono::Utc>,
+    committed_at: arkret_canonical::Timestamp,
 }
 
 #[derive(QueryableByName)]
@@ -52,9 +52,9 @@ struct LinearizationRow {
     #[diesel(sql_type = BigInt)]
     linearization_seq: i64,
     #[diesel(sql_type = Timestamptz)]
-    linearized_at: chrono::DateTime<chrono::Utc>,
+    linearized_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
 }
 
 #[derive(QueryableByName)]
@@ -64,11 +64,11 @@ struct CleanupRow {
     #[diesel(sql_type = Jsonb)]
     selector: serde_json::Value,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    material_cleanup_completed_at: Option<chrono::DateTime<chrono::Utc>>,
+    material_cleanup_completed_at: Option<arkret_canonical::Timestamp>,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    mls_obligation_completed_at: Option<chrono::DateTime<chrono::Utc>>,
+    mls_obligation_completed_at: Option<arkret_canonical::Timestamp>,
 }
 
 fn decode<T: serde::de::DeserializeOwned>(
@@ -92,7 +92,7 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
     async fn applet_managed_event_producer(
         &self,
         event: &arkret_wire::Event,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Option<coland_storage::AppletManagedDeviceAuthority>> {
         crate::realm_actor_device_authority::for_event(&self.pool, event, now).await
     }
@@ -101,7 +101,7 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
         &self,
         expected: &coland_storage::AppletManagedDeviceAuthority,
         metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
-        signature_expires_at: chrono::DateTime<chrono::Utc>,
+        signature_expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::AppletManagedDeviceAuthority> {
         crate::realm_actor_device_authority::recheck_current(
             &self.pool,
@@ -116,7 +116,7 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
         &self,
         account: &arkret_wire::ActorId,
         device_id: &arkret_wire::DeviceId,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Option<coland_storage::AppletManagedDeviceAuthority>> {
         crate::realm_actor_device_authority::current(&self.pool, account, device_id, now).await
     }
@@ -125,7 +125,7 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
         &self,
         actor: &arkret_wire::ActorId,
         device_id: &arkret_wire::DeviceId,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Option<coland_storage::AppletManagedDeviceAuthority>> {
         crate::realm_actor_device_authority::backup_put_credential(
             &self.pool, actor, device_id, now,
@@ -137,7 +137,7 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
         &self,
         expected: &coland_storage::AppletManagedDeviceAuthority,
         metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
-        signature_expires_at: chrono::DateTime<chrono::Utc>,
+        signature_expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::AppletManagedDeviceAuthority> {
         crate::realm_actor_device_authority::recheck_backup_put(
             &self.pool,
@@ -159,7 +159,7 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
         &self,
         account: &arkret_wire::AccountId,
         device_id: &arkret_wire::DeviceId,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<arkret_wire::AccountDeviceRevocationAdmissionDecision> {
         let cut = crate::pcr_device_status_reader::confirmed_pcr_device_status_cut(
             &self.pool, account, device_id, now,
@@ -339,7 +339,7 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
             .get_result::<SequenceRow>(&mut *conn)
             .await?
             .linearization_seq;
-            let expires_at = request.requested_at + chrono::TimeDelta::seconds(30);
+            let expires_at = request.requested_at + jiff::SignedDuration::from_secs(30);
             let status_json = serde_json::to_value(&status).map_err(PersistenceError::database)?;
             sql_query(
                 "INSERT INTO device_revocation_gate_receipts \
@@ -365,7 +365,7 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
                 linearization_seq: u64::try_from(sequence).map_err(|_| {
                     PersistenceError::Internal("negative gate sequence".to_owned())
                 })?,
-                linearized_at: expires_at - chrono::TimeDelta::seconds(30),
+                linearized_at: expires_at - jiff::SignedDuration::from_secs(30),
                 expires_at,
             })
         })
@@ -416,7 +416,7 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
     async fn complete_material_cleanup(
         &self,
         event_id: &arkret_wire::EventId,
-        completed_at: chrono::DateTime<chrono::Utc>,
+        completed_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         complete(
             &self.pool,
@@ -430,7 +430,7 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
     async fn complete_mls_obligation(
         &self,
         event_id: &arkret_wire::EventId,
-        completed_at: chrono::DateTime<chrono::Utc>,
+        completed_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         complete(
             &self.pool,
@@ -451,7 +451,7 @@ struct SequenceRow {
 async fn complete(
     pool: &PgPool,
     event_id: &arkret_wire::EventId,
-    completed_at: chrono::DateTime<chrono::Utc>,
+    completed_at: arkret_canonical::Timestamp,
     column: &str,
 ) -> PersistenceResult<bool> {
     debug_assert!(matches!(

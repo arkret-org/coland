@@ -88,7 +88,7 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
         &genesis.commit,
         &key_event,
         &station_did,
-        (key_at - genesis.commit.committed_at).num_seconds() + 1,
+        (key_at - genesis.commit.committed_at).as_secs() + 1,
     );
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     historical_control_source::admit_control(
@@ -170,7 +170,7 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
     if matches!(checks, PendingHandshakeChecks::OwnerHistory) {
         return;
     }
-    let renewed_at = key_commit.committed_at + chrono::TimeDelta::seconds(2);
+    let renewed_at = key_commit.committed_at + jiff::SignedDuration::from_secs(2);
     let mut renewed_authorization = sidecar_agent::runtime_key_authorization(
         &agent_did,
         controller,

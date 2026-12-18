@@ -2,7 +2,7 @@
 //!
 //! Pure, fail-closed freshness helpers shared by the memory and Pg backends.
 
-use super::{Utc, WebvhDocumentRecord};
+use super::WebvhDocumentRecord;
 
 /// Baseline DID document freshness TTL for high-risk verification paths
 /// (15 minutes).
@@ -48,10 +48,10 @@ impl WebvhFreshness {
 /// returns `None`.
 pub fn verify_did_document_freshness(
     record: &WebvhDocumentRecord,
-    now: chrono::DateTime<Utc>,
-    max_age: chrono::Duration,
+    now: arkret_canonical::Timestamp,
+    max_age: jiff::SignedDuration,
 ) -> WebvhFreshness {
-    let age = now.signed_duration_since(record.fetched_at);
+    let age = now.duration_since(record.fetched_at);
     if age > max_age {
         WebvhFreshness::Stale
     } else {
@@ -67,8 +67,9 @@ pub fn verify_did_document_freshness(
 /// by callers are overwritten because they cannot know the actual ingestion
 /// instant. Memory and Pg backends share this helper to avoid drift.
 #[doc(hidden)]
-pub fn webvh_freshness_on_put() -> (chrono::DateTime<Utc>, chrono::DateTime<Utc>) {
-    let fetched_at = Utc::now();
-    let expires_at = fetched_at + chrono::Duration::seconds(WEBVH_DOCUMENT_HIGH_RISK_TTL_SECS);
+pub fn webvh_freshness_on_put() -> (arkret_canonical::Timestamp, arkret_canonical::Timestamp) {
+    let fetched_at = arkret_canonical::Timestamp::now();
+    let expires_at =
+        fetched_at + jiff::SignedDuration::from_secs(WEBVH_DOCUMENT_HIGH_RISK_TTL_SECS);
     (fetched_at, expires_at)
 }

@@ -90,7 +90,7 @@ async fn assert_alias(app: &salvo::Service, did: &str, head: &str, entries: &[Va
 
 fn history_document(did: &str, entries: &[Value]) -> WebvhDocumentRecord {
     use arkret_models_identity::*;
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let first = &entries[0];
     let last = entries.last().unwrap();
     let head = arkret_canonical::canonical_sha256(last).unwrap();
@@ -140,7 +140,7 @@ async fn root_relocation_serves_current_and_historical_aliases_after_reopen_and_
         coland_test_support::app_state_with_persistence(config("a.example"), source.clone()).await;
     let app = service(state);
     let endpoint = "https://a.example".parse().unwrap();
-    let at = chrono::Utc::now() - chrono::Duration::minutes(5);
+    let at = arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_mins(5);
     let inception = prepare_portable_principal_inception(&PrincipalInceptionInput {
         provider_endpoint: &endpoint,
         principal_endpoint: &endpoint,
@@ -173,7 +173,7 @@ async fn root_relocation_serves_current_and_historical_aliases_after_reopen_and_
             current_did: &current,
             target_did: target,
             previous_entries: &entries,
-            version_created_at: at + chrono::Duration::seconds(index as i64 + 1),
+            version_created_at: at + jiff::SignedDuration::from_secs(index as i64 + 1),
             current_update_seed: &[92 + index as u8; 32],
             next_update_public_key_multibase: &public(&[93 + index as u8; 32]),
             state: &document,
@@ -352,7 +352,7 @@ async fn root_relocation_serves_current_and_historical_aliases_after_reopen_and_
         current_did: &c,
         target_did: &inception.did,
         previous_entries: &entries,
-        version_created_at: at + chrono::Duration::seconds(3),
+        version_created_at: at + jiff::SignedDuration::from_secs(3),
         current_update_seed: &[94; 32],
         next_update_public_key_multibase: &public(&[95; 32]),
         state: &returned_state,
@@ -391,7 +391,7 @@ async fn root_relocation_serves_current_and_historical_aliases_after_reopen_and_
         current_did: &inception.did,
         target_did: &same_url_alias,
         previous_entries: &entries,
-        version_created_at: at + chrono::Duration::seconds(4),
+        version_created_at: at + jiff::SignedDuration::from_secs(4),
         current_update_seed: &[95; 32],
         next_update_public_key_multibase: &public(&[96; 32]),
         state: &same_url_state,

@@ -384,7 +384,7 @@ async fn endpoint_scope(
             conn,
             &arkret_wire::CommittedEventFullView { event, commit },
             caller,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         ),
     )
     .await?;

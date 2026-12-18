@@ -2,7 +2,6 @@
 //! Nothing is staged until the transaction admitting both Events.
 use arkret_event_draft::EventPayloadExt;
 use arkret_wire::EventAdmissionSubmission;
-use chrono::Utc;
 use coland_services::identity::SessionIdentityState;
 use coland_services::{ServiceError, ServiceResult};
 use coland_storage::{AgentControlOriginSource, AgentPcrGenesisAdmissionWrite};
@@ -108,7 +107,7 @@ impl AppState {
             .ok_or_else(|| {
                 precondition("Agent PCR genesis requires its controller's authenticated signer")
             })?;
-        let committed_at = Utc::now();
+        let committed_at = arkret_canonical::Timestamp::now();
         let method = arkret_wire::DidUrl::new(
             crate::routing::federation::federation_service_signature_key_id(
                 state.service_did().as_str(),

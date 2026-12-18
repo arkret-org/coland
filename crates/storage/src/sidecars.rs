@@ -20,9 +20,9 @@ pub struct SidecarRecord {
     /// Lifecycle state; canonical SDK enum, persisted as its snake_case wire
     /// name (`active` | `suspended` | `tombstoned`).
     pub state: SidecarLifecycleState,
-    pub state_changed_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub state_changed_at: Option<arkret_canonical::Timestamp>,
+    pub created_at: arkret_canonical::Timestamp,
+    pub updated_at: Option<arkret_canonical::Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,7 +33,7 @@ pub struct SidecarContextRecord {
     pub version: i64,
     pub predecessor_event_ref: Option<String>,
     pub attach_event_ref: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
 }
 
 #[async_trait]

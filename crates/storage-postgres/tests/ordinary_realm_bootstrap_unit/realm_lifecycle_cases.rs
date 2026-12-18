@@ -421,7 +421,8 @@ async fn terminal_child_consumer_case() {
     )));
     let families = message_families(&pool, &realm).await;
     let terminal_counts = lifecycle_write_counts(&pool, &realm).await;
-    let fresh_at = terminal.authority_commit.commit.committed_at + chrono::TimeDelta::seconds(1);
+    let fresh_at =
+        terminal.authority_commit.commit.committed_at + jiff::SignedDuration::from_secs(1);
     for (kind, payload) in [
         (
             arkret_wire::EventKind::RealmProfile,

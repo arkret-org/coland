@@ -141,7 +141,7 @@ async fn streams(
     session: &SessionIdentityState,
     selected: &Selection,
 ) -> Result<Vec<AuthorizedStream>, AppError> {
-    if session.expires_at <= Utc::now() {
+    if session.expires_at <= arkret_canonical::Timestamp::now() {
         return Err(denied());
     }
     let actor =
@@ -584,7 +584,7 @@ async fn response(
                         break;
                     }
                 }
-                _ = tokio::time::sleep(Duration::from_millis((session.expires_at-Utc::now()).num_milliseconds().max(0) as u64)) => {
+                _ = tokio::time::sleep(Duration::from_millis((session.expires_at-arkret_canonical::Timestamp::now()).as_millis().max(0) as u64)) => {
                     yield Ok(super::events_query::ndjson_line(&control(Kind::Unauthorized,None)));
                     break;
                 }
@@ -655,7 +655,7 @@ mod tests {
                 display_name: None,
                 biography: None,
                 avatar_blob_ref: None,
-                created_at: Utc::now(),
+                created_at: arkret_canonical::Timestamp::now(),
             })
             .await
             .unwrap();
@@ -895,7 +895,7 @@ mod tests {
         assert!(
             state
                 .sessions()
-                .revoke_session(&session.token_hash, Utc::now())
+                .revoke_session(&session.token_hash, arkret_canonical::Timestamp::now())
                 .await
                 .unwrap()
                 .is_some()
@@ -915,7 +915,7 @@ mod tests {
     async fn established_stream_ends_at_original_session_expiry() {
         let (state, mut session, realm) = fixture_task().await.unwrap();
         session.expires_at = arkret_canonical::normalize_timestamp_canonical(
-            Utc::now() + chrono::Duration::seconds(2),
+            arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(2),
         );
         state
             .sessions()

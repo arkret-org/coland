@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use arkret_canonical::Timestamp;
 use arkret_identifiers::{BlobRef, Did, DidCoreId, Hash};
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
 use arkret_models_identity::service_identity::{
@@ -10,7 +11,6 @@ use arkret_models_identity::{DeviceSummaryVerificationSource, DeviceSummaryVerif
 use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_wire::{AccountId, DidUrl, OpaqueLocalId, TrustDomainId};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use coland_storage::{AccountPk, AgentRuntimeEnqueueOutcome, EnqueueAgentRuntimeMessage};
 use ed25519_dalek::Signer as _;
 use parking_lot::Mutex;
@@ -89,7 +89,7 @@ impl arkret_wire::PayloadSigner for Ed25519PayloadSigner {
         Ok(arkret_wire::PayloadSignature {
             verification_method: self.verification_method.clone(),
             payload_digest,
-            created_at: Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
             jws,
         })
     }
@@ -109,7 +109,7 @@ pub struct DirectConversationBindingRecord {
     pub participants_unordered: Vec<String>,
     pub realm_id: String,
     pub main_strand_id: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// The immutable original bound Event, retained across all later changes.
     pub binding_event_ref: String,
 }
@@ -146,7 +146,7 @@ pub struct AccountProfileState {
     pub display_name: Option<String>,
     pub biography: Option<String>,
     pub avatar_blob_ref: Option<BlobRef>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 impl AccountProfileState {
@@ -169,7 +169,7 @@ pub struct RegisterAccountCommand {
     pub account_id: AccountId,
     pub localpart: String,
     pub display_name: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -179,7 +179,7 @@ pub struct AccountDataState {
     pub revision: u64,
     pub payload: Value,
     pub tombstone: bool,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -207,7 +207,7 @@ pub trait AccountDataPort: Send + Sync {
         actor_id: &str,
         position: u64,
     ) -> ServiceResult<bool>;
-    async fn prune_changes_before(&self, cutoff: DateTime<Utc>) -> ServiceResult<u64>;
+    async fn prune_changes_before(&self, cutoff: Timestamp) -> ServiceResult<u64>;
     async fn snapshot_for_actor(
         &self,
         actor_id: &str,
@@ -261,7 +261,7 @@ pub trait ContactPort: Send + Sync {
     ) -> ServiceResult<Option<arkret_models_collaboration::contact_operations::ContactRoundClosure>>;
     async fn save_contact_with_result(
         &self,
-        expected_updated_at: DateTime<Utc>,
+        expected_updated_at: Timestamp,
         contact: ContactRecord,
         result: coland_storage::IdempotencyRecord,
     ) -> ServiceResult<bool>;
@@ -277,7 +277,7 @@ pub trait ContactPort: Send + Sync {
     async fn save_contact(&self, contact: ContactRecord) -> ServiceResult<()>;
     async fn save_contact_if_updated_at(
         &self,
-        expected_updated_at: DateTime<Utc>,
+        expected_updated_at: Timestamp,
         contact: ContactRecord,
     ) -> ServiceResult<bool>;
 }
@@ -379,7 +379,7 @@ impl ContactService {
 
     pub async fn save_contact_with_result(
         &self,
-        expected_updated_at: DateTime<Utc>,
+        expected_updated_at: Timestamp,
         contact: ContactRecord,
         result: coland_storage::IdempotencyRecord,
     ) -> ServiceResult<bool> {
@@ -390,7 +390,7 @@ impl ContactService {
 
     pub async fn save_contact_if_updated_at(
         &self,
-        expected_updated_at: DateTime<Utc>,
+        expected_updated_at: Timestamp,
         contact: ContactRecord,
     ) -> ServiceResult<bool> {
         self.contacts
@@ -477,7 +477,7 @@ impl AccountDataService {
             .await
     }
 
-    pub async fn prune_changes_before(&self, cutoff: DateTime<Utc>) -> ServiceResult<u64> {
+    pub async fn prune_changes_before(&self, cutoff: Timestamp) -> ServiceResult<u64> {
         self.account_data.prune_changes_before(cutoff).await
     }
 
@@ -515,9 +515,9 @@ pub struct DeviceIdentity {
     pub display_name: Option<String>,
     pub verification_state: String,
     pub payload: Value,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub revoked_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub revoked_at: Option<Timestamp>,
 }
 
 /// Fold the durable checkpoint facts and the current PCR generation into the
@@ -697,7 +697,7 @@ pub trait AccountLookupPort: Send + Sync {
     async fn record_handle_release(
         &self,
         localpart: &str,
-        released_at: DateTime<Utc>,
+        released_at: Timestamp,
     ) -> ServiceResult<()>;
     async fn save_account_lifecycle(
         &self,
@@ -744,7 +744,7 @@ pub struct IdentityService {
     account_lifecycles: Arc<Mutex<BTreeMap<AccountId, AccountLifecycleState>>>,
 }
 
-type AccountRegistrationAttempts = Arc<Mutex<BTreeMap<String, (DateTime<Utc>, u32)>>>;
+type AccountRegistrationAttempts = Arc<Mutex<BTreeMap<String, (Timestamp, u32)>>>;
 
 #[derive(Clone, Debug)]
 pub struct ActivateAgentRuntimeCommand {
@@ -768,7 +768,7 @@ pub struct ActivateAgentRuntimeCommand {
     pub signer_resolution_evidence_ref: Option<arkret_wire::SignerEvidenceRef>,
     pub current_signer_evidence:
         Option<arkret_models_identity::authenticated_signer_resolution_evidence::AuthenticatedSignerResolutionEvidence>,
-    pub authorized_at: DateTime<Utc>,
+    pub authorized_at: Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -792,8 +792,8 @@ pub struct StoreAgentRuntimeApprovalCommand {
     pub pairing_request_id: OpaqueLocalId,
     pub approval_request_id: OpaqueLocalId,
     pub approval_notification_id: String,
-    pub approval_requested_at: DateTime<Utc>,
-    pub proof_verified_at: DateTime<Utc>,
+    pub approval_requested_at: Timestamp,
+    pub proof_verified_at: Timestamp,
     pub controller_account_pk: AccountPk,
     pub recipient_id: String,
     pub runtime_key_binding_digest: String,
@@ -835,8 +835,8 @@ pub trait AgentPairingPort: Send + Sync {
     async fn controller_agent_page(
         &self,
         controller: &str,
-        through: chrono::DateTime<chrono::Utc>,
-        after: Option<(chrono::DateTime<chrono::Utc>, &str)>,
+        through: arkret_canonical::Timestamp,
+        after: Option<(arkret_canonical::Timestamp, &str)>,
         limit: u16,
     ) -> ServiceResult<Vec<AgentPairingState>>;
     async fn save_agent(&self, agent: AgentPairingState) -> ServiceResult<()>;
@@ -1522,14 +1522,14 @@ pub trait KeyBackupPort: Send + Sync {
         &self,
         account_id: &AccountId,
         device_id: &arkret_wire::DeviceId,
-        now: DateTime<Utc>,
+        now: Timestamp,
         query: &KeyBackupListQuery,
     ) -> ServiceResult<coland_storage::ConfirmedKeyBackupListPage>;
     async fn confirmed_active_series_for_device(
         &self,
         account_id: &AccountId,
         device_id: &arkret_wire::DeviceId,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<Option<arkret_models_crypto::BackupActiveSeriesState>>;
     async fn commit_active_series_pointer(
         &self,
@@ -1546,14 +1546,14 @@ pub trait KeyBackupPort: Send + Sync {
     async fn issue_unlock_challenge(
         &self,
         challenge: Value,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ServiceResult<Value>;
     async fn reserve_recovery_unlock_attempt(
         &self,
         authority_id: &str,
         holder: &str,
         request_digest: &str,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ServiceResult<bool>;
     async fn unlock_challenge(&self, authority_id: &str) -> ServiceResult<Option<Value>>;
     async fn consume_unlock(
@@ -1592,7 +1592,7 @@ pub trait KeyBackupPort: Send + Sync {
     async fn issue_delete_challenge(
         &self,
         record: coland_storage::KeyBackupDeleteChallengeRecord,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<coland_storage::KeyBackupDeleteChallengeRecord>;
     async fn delete_challenge(
         &self,
@@ -1604,9 +1604,9 @@ pub trait KeyBackupPort: Send + Sync {
         challenge_id: &str,
         backup: Value,
         recovery_session_id: Option<&str>,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<bool>;
-    async fn prune_expired_delete_challenges(&self, now: DateTime<Utc>) -> ServiceResult<usize>;
+    async fn prune_expired_delete_challenges(&self, now: Timestamp) -> ServiceResult<usize>;
 }
 
 #[derive(Clone)]
@@ -1639,9 +1639,9 @@ pub struct SessionIdentityState {
     /// preserves the credential class and closed bootstrap binding through
     /// authorization; local/dev sessions deliberately carry `None`.
     pub session_grant: Option<SessionGrantAuthorizationState>,
-    pub expires_at: DateTime<Utc>,
-    pub created_at: DateTime<Utc>,
-    pub revoked_at: Option<DateTime<Utc>>,
+    pub expires_at: Timestamp,
+    pub created_at: Timestamp,
+    pub revoked_at: Option<Timestamp>,
 }
 
 /// The authenticated endpoint kind. Only a Human session carries a DeviceId.
@@ -1687,18 +1687,18 @@ pub trait SessionIdentityPort: Send + Sync {
     async fn revoke_session(
         &self,
         token_hash: &str,
-        revoked_at: DateTime<Utc>,
+        revoked_at: Timestamp,
     ) -> ServiceResult<Option<SessionIdentityState>>;
     async fn revoke_account_sessions(
         &self,
         account_id: &arkret_wire::AccountId,
-        revoked_at: DateTime<Utc>,
+        revoked_at: Timestamp,
     ) -> ServiceResult<usize>;
     async fn revoke_account_device_sessions(
         &self,
         account_id: &arkret_wire::AccountId,
         device_id: &str,
-        revoked_at: DateTime<Utc>,
+        revoked_at: Timestamp,
     ) -> ServiceResult<usize>;
 }
 
@@ -1723,7 +1723,7 @@ impl SessionService {
     pub async fn revoke_session(
         &self,
         token_hash: &str,
-        revoked_at: DateTime<Utc>,
+        revoked_at: Timestamp,
     ) -> ServiceResult<Option<SessionIdentityState>> {
         self.sessions.revoke_session(token_hash, revoked_at).await
     }
@@ -1731,7 +1731,7 @@ impl SessionService {
     pub async fn revoke_account_sessions(
         &self,
         account_id: &arkret_wire::AccountId,
-        revoked_at: DateTime<Utc>,
+        revoked_at: Timestamp,
     ) -> ServiceResult<usize> {
         self.sessions
             .revoke_account_sessions(account_id, revoked_at)
@@ -1742,7 +1742,7 @@ impl SessionService {
         &self,
         account_id: &arkret_wire::AccountId,
         device_id: &str,
-        revoked_at: DateTime<Utc>,
+        revoked_at: Timestamp,
     ) -> ServiceResult<usize> {
         self.sessions
             .revoke_account_device_sessions(account_id, device_id, revoked_at)
@@ -1773,7 +1773,7 @@ impl KeyBackupService {
         &self,
         account_id: &AccountId,
         device_id: &arkret_wire::DeviceId,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<Option<arkret_models_crypto::BackupActiveSeriesState>> {
         self.backups
             .confirmed_active_series_for_device(account_id, device_id, now)
@@ -1813,7 +1813,7 @@ impl KeyBackupService {
         &self,
         account_id: &AccountId,
         device_id: &arkret_wire::DeviceId,
-        now: DateTime<Utc>,
+        now: Timestamp,
         query: &KeyBackupListQuery,
     ) -> ServiceResult<coland_storage::ConfirmedKeyBackupListPage> {
         self.backups
@@ -1842,7 +1842,7 @@ impl KeyBackupService {
     pub async fn issue_unlock_challenge(
         &self,
         challenge: Value,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ServiceResult<Value> {
         self.backups.issue_unlock_challenge(challenge, now).await
     }
@@ -1851,7 +1851,7 @@ impl KeyBackupService {
         authority_id: &str,
         holder: &str,
         request_digest: &str,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ServiceResult<bool> {
         self.backups
             .reserve_recovery_unlock_attempt(authority_id, holder, request_digest, now)
@@ -1891,7 +1891,7 @@ impl KeyBackupService {
     pub async fn issue_delete_challenge(
         &self,
         record: coland_storage::KeyBackupDeleteChallengeRecord,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<coland_storage::KeyBackupDeleteChallengeRecord> {
         self.backups.issue_delete_challenge(record, now).await
     }
@@ -1911,17 +1911,14 @@ impl KeyBackupService {
         challenge_id: &str,
         backup: Value,
         recovery_session_id: Option<&str>,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<bool> {
         self.backups
             .consume_delete_challenge(gate, challenge_id, backup, recovery_session_id, now)
             .await
     }
 
-    pub async fn prune_expired_delete_challenges(
-        &self,
-        now: DateTime<Utc>,
-    ) -> ServiceResult<usize> {
+    pub async fn prune_expired_delete_challenges(&self, now: Timestamp) -> ServiceResult<usize> {
         self.backups.prune_expired_delete_challenges(now).await
     }
 
@@ -1987,8 +1984,8 @@ impl AgentPairingService {
     pub async fn controller_agent_page(
         &self,
         controller: &str,
-        through: chrono::DateTime<chrono::Utc>,
-        after: Option<(chrono::DateTime<chrono::Utc>, &str)>,
+        through: arkret_canonical::Timestamp,
+        after: Option<(arkret_canonical::Timestamp, &str)>,
         limit: u16,
     ) -> ServiceResult<Vec<AgentPairingState>> {
         self.pairing
@@ -2116,23 +2113,24 @@ impl IdentityService {
         actor_id: &str,
         max_attempt_count: u32,
         window_ms: u64,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Option<u64> {
         if max_attempt_count == 0 || window_ms == 0 {
             return Some(0);
         }
-        let window = chrono::Duration::milliseconds(i64::try_from(window_ms).unwrap_or(i64::MAX));
+        let window =
+            jiff::SignedDuration::from_millis(i64::try_from(window_ms).unwrap_or(i64::MAX));
         let mut attempts = self.account_registration_attempts.lock();
         let entry = attempts.entry(actor_id.to_owned()).or_insert((now, 0));
-        if now.signed_duration_since(entry.0) >= window {
+        if now.duration_since(entry.0) >= window {
             *entry = (now, 0);
         }
         if entry.1 >= max_attempt_count {
             return Some(
                 window
-                    .checked_sub(&now.signed_duration_since(entry.0))
-                    .unwrap_or_else(chrono::Duration::zero)
-                    .num_milliseconds()
+                    .checked_sub(now.duration_since(entry.0))
+                    .unwrap_or(jiff::SignedDuration::ZERO)
+                    .as_millis()
                     .max(0) as u64,
             );
         }
@@ -2216,7 +2214,7 @@ impl IdentityService {
     pub async fn record_handle_release(
         &self,
         localpart: &str,
-        released_at: DateTime<Utc>,
+        released_at: Timestamp,
     ) -> ServiceResult<()> {
         self.accounts
             .record_handle_release(localpart, released_at)
@@ -2343,10 +2341,10 @@ pub enum DidDocumentFreshness {
 
 pub fn evaluate_did_document_freshness(
     record: &DidDocumentState,
-    now: DateTime<Utc>,
-    max_age: chrono::Duration,
+    now: Timestamp,
+    max_age: jiff::SignedDuration,
 ) -> DidDocumentFreshness {
-    if now.signed_duration_since(record.fetched_at) > max_age {
+    if now.duration_since(record.fetched_at) > max_age {
         DidDocumentFreshness::Stale
     } else {
         DidDocumentFreshness::Fresh
@@ -2395,9 +2393,9 @@ pub enum PinnedDidResolutionError {
     #[error("requested did:webvh version was not found: {0}")]
     VersionNotFound(String),
     #[error("verified did:webvh history has no version at or before {0}")]
-    VersionTimeNotFound(DateTime<Utc>),
+    VersionTimeNotFound(Timestamp),
     #[error("did:webvh was deactivated at or before {0}")]
-    DeactivatedAt(DateTime<Utc>),
+    DeactivatedAt(Timestamp),
     #[error("requested did:webvh version digest does not match verified history")]
     DigestMismatch,
 }
@@ -2493,7 +2491,7 @@ pub fn select_pinned_did_webvh_state(
 pub fn select_did_webvh_state_at(
     did: &Did,
     history: &arkret_identity::VerifiedDidWebvhLog,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> Result<PinnedDidDocumentState, PinnedDidResolutionError> {
     if did.method() != "webvh" {
         return Err(PinnedDidResolutionError::UnsupportedMethod);
@@ -2612,7 +2610,7 @@ pub trait DidResolverPort: arkret_identity::DidResolver + Send + Sync {
         did: &Did,
         service_kind: arkret_wire::ServiceKind,
         retained: Option<arkret_models_identity::AuthenticatedServiceResolution>,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> Result<arkret_models_identity::AuthenticatedServiceResolution, PinnedDidResolutionError>
     {
         let service = arkret_wire::project_did_to_core_id(did)
@@ -2664,7 +2662,7 @@ pub trait DidResolverPort: arkret_identity::DidResolver + Send + Sync {
     async fn resolve_external_webvh_state_at(
         &self,
         did: &Did,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> Result<PinnedDidDocumentState, PinnedDidResolutionError>;
     fn cache_document_state(
         &self,
@@ -2757,7 +2755,7 @@ impl DidService {
         &self,
         did: &Did,
         service_kind: arkret_wire::ServiceKind,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> Result<arkret_models_identity::AuthenticatedServiceResolution, PinnedDidResolutionError>
     {
         let invalid = |error: String| PinnedDidResolutionError::HistoryUnverifiable(error);
@@ -2906,7 +2904,7 @@ impl DidService {
     pub async fn resolve_webvh_state_at(
         &self,
         did: &Did,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> Result<PinnedDidDocumentState, PinnedDidResolutionError> {
         if did.method() != "webvh" {
             return Err(PinnedDidResolutionError::UnsupportedMethod);
@@ -3351,7 +3349,7 @@ mod tests {
         async fn resolve_external_webvh_state_at(
             &self,
             _did: &Did,
-            _at: DateTime<Utc>,
+            _at: Timestamp,
         ) -> Result<PinnedDidDocumentState, PinnedDidResolutionError> {
             Err(PinnedDidResolutionError::HistoryUnavailable)
         }
@@ -3552,7 +3550,7 @@ mod tests {
                 display_name: None,
                 biography: None,
                 avatar_blob_ref: None,
-                created_at: Utc::now(),
+                created_at: arkret_canonical::Timestamp::now(),
             }))
         }
 
@@ -3619,7 +3617,7 @@ mod tests {
         async fn record_handle_release(
             &self,
             _localpart: &str,
-            _released_at: DateTime<Utc>,
+            _released_at: Timestamp,
         ) -> ServiceResult<()> {
             Ok(())
         }
@@ -3686,7 +3684,7 @@ mod tests {
     #[async_trait]
     impl DidDocumentPort for StaticDidDocuments {
         async fn document(&self, did: &str) -> ServiceResult<Option<DidDocumentState>> {
-            let now = Utc::now();
+            let now = arkret_canonical::Timestamp::now();
             Ok((did == "did:web:alice.example").then(|| DidDocumentState {
                 did: did.to_owned(),
                 did_document: serde_json::json!({"id": did}),
@@ -3805,10 +3803,10 @@ mod tests {
                 arkret_canonical::ed25519_pubkey_to_did_key_multibase(published_key.as_bytes()),
             )]),
             also_known_as: Vec::new(),
-            updated_at: Some(Utc::now()),
+            updated_at: Some(arkret_canonical::Timestamp::now()),
             raw_properties: BTreeMap::new(),
         };
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let document = DidDocumentState {
             did: did.to_string(),
             did_document: serde_json::to_value(document).unwrap(),

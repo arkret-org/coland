@@ -7,7 +7,7 @@ async fn membership(
     actor: &ActorId,
     membership: &str,
 ) -> coland_storage::AuthorityCommitTransaction {
-    let at = previous.commit.committed_at + chrono::Duration::milliseconds(1);
+    let at = previous.commit.committed_at + jiff::SignedDuration::from_millis(1);
     let request = ordinary_realm::next_human_request_for_actor(
         previous,
         EventKind::MemberState,

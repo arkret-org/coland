@@ -146,7 +146,7 @@ async fn reaction_snapshot_needs_no_old_original_and_contiguous_tail_deletes_wit
     );
 }
 
-fn head_time(fixture: &Value) -> chrono::DateTime<chrono::Utc> {
+fn head_time(fixture: &Value) -> arkret_canonical::Timestamp {
     serde_json::from_value(fixture["original_rows"][0]["commit"]["committed_at"].clone()).unwrap()
 }
 

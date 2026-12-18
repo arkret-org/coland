@@ -2,8 +2,8 @@ use diesel_async::AsyncConnection;
 
 use super::{
     BigInt, JsonPayloadRow, Jsonb, Nullable, OptionalExtension, PersistenceError,
-    PersistenceResult, PgTransactionError, QueryableByName, RunQueryDsl, Text, Timestamptz, Utc,
-    Value, ids, pg_conn, sql_query, sql_types,
+    PersistenceResult, PgTransactionError, QueryableByName, RunQueryDsl, Text, Timestamptz, Value,
+    ids, pg_conn, sql_query, sql_types,
 };
 
 #[derive(QueryableByName)]
@@ -13,7 +13,7 @@ struct AuthorityRow {
     #[diesel(sql_type=Text)]
     kind: String,
     #[diesel(sql_type=Timestamptz)]
-    expires_at: chrono::DateTime<Utc>,
+    expires_at: arkret_canonical::Timestamp,
     #[diesel(sql_type=Text)]
     remaining: String,
     #[diesel(sql_type=BigInt)]
@@ -82,7 +82,7 @@ impl crate::key_backup::PgKeyBackupStore {
     pub(crate) async fn issue_unlock(
         &self,
         challenge: Value,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Value> {
         let mut conn = pg_conn(&self.pool)
             .await
@@ -99,14 +99,14 @@ impl crate::key_backup::PgKeyBackupStore {
         id: &str,
         holder: &str,
         request_digest: &str,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
         conn.transaction::<_,PgTransactionError,_>(async move |conn| {
             lock_recovery_policy_for_session(conn,id,now).await?;
-            let now=chrono::Utc::now();
+            let now=arkret_canonical::Timestamp::now();
             let authority=sql_query("SELECT account_id,kind,expires_at,remaining_bytes::text AS remaining,rate_per_minute FROM key_backup_unlock_authorities WHERE authority_id=$1 AND kind='recovery_session' FOR UPDATE")
                 .bind::<Text,_>(id).get_result::<AuthorityRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(||rejected("recovery_evidence_unbound"))?;
             let session=sql_query("SELECT to_jsonb(s) AS payload FROM recovery_sessions s WHERE id=$1 AND state='verified' AND expires_at>$2 FOR SHARE")
@@ -191,7 +191,7 @@ impl crate::key_backup::PgKeyBackupStore {
             // Current-device authorities carry an explicit device gate. A recovery
             // authority must acquire the same policy lock as every policy publication.
             if !current_device { lock_recovery_policy_for_session(conn,&id,now).await?; }
-            let now=chrono::Utc::now();
+            let now=arkret_canonical::Timestamp::now();
             let authority=sql_query("SELECT account_id,kind,expires_at,remaining_bytes::text AS remaining,rate_per_minute FROM key_backup_unlock_authorities WHERE authority_id=$1 FOR UPDATE")
                 .bind::<Text,_>(&id).get_result::<AuthorityRow>(&mut *conn).await.map_err(PersistenceError::database)?;
             if authority.account_id!=account {return Err(rejected("unlock account mismatch").into());}
@@ -225,13 +225,13 @@ impl crate::key_backup::PgKeyBackupStore {
             if authority.kind == "recovery_session"
                 && let Some(raw) = current.get("expires_at")
             {
-                let valid = raw.as_str().and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-                    .is_some_and(|expires| expires > Utc::now());
+                let valid = raw.as_str().and_then(|value| value.parse::<arkret_canonical::Timestamp>().ok())
+                    .is_some_and(|expires| expires > arkret_canonical::Timestamp::now());
                 if !valid {return Err(rejected("recovery backup expired").into());}
             }
             let (digest,charge)=object_charge(&current)?;
             if digest!=entry.object_digest || charge!=entry.charge {return Err(rejected("backup_frontier_stale").into());}
-            if history_expires.is_some_and(|expires| chrono::Utc::now() >= expires) {
+            if history_expires.is_some_and(|expires| arkret_canonical::Timestamp::now() >= expires) {
                 return Err(rejected("PCR history reader expired before consumption").into());
             }
             if let Some(previous)=entry.request_digest {
@@ -241,9 +241,9 @@ impl crate::key_backup::PgKeyBackupStore {
             if authority.expires_at<=now {return Err(rejected("unlock challenge expired").into());}
             let remaining=authority.remaining.parse::<u64>().map_err(PersistenceError::database)?;
             if remaining < u64::try_from(charge).map_err(PersistenceError::database)? {return Err(rejected("unlock byte budget exhausted").into());}
-            let window=now-chrono::Duration::minutes(1);
+            let window=now-jiff::SignedDuration::from_mins(1);
             if authority.kind=="current_device" && !historical {
-                let day=now-chrono::Duration::hours(24);
+                let day=now-jiff::SignedDuration::from_hours(24);
                 let count=sql_query("SELECT count(*) AS count FROM key_backup_unlock_entries e JOIN key_backup_unlock_authorities a USING(authority_id) WHERE a.account_id=$1 AND a.kind='current_device' AND NOT (a.challenge ? 'content_history') AND e.consumed_at>$2")
                     .bind::<Text,_>(&account).bind::<Timestamptz,_>(day).get_result::<CountRow>(&mut *conn).await.map_err(PersistenceError::database)?.count;
                 if count>=i64::from(daily_limit.min(64)) {return Err(rejected("rate_limited: daily backup unlock quota").into());}
@@ -270,7 +270,7 @@ impl crate::key_backup::PgKeyBackupStore {
 pub(crate) async fn validate_recovery_unlock_policy(
     conn: &mut crate::AsyncPgConnection,
     session: &Value,
-    now: chrono::DateTime<Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> Result<(), PgTransactionError> {
     let principal = arkret_wire::DidCoreId::new(field(session, "principal_id")?.to_owned())
         .map_err(PersistenceError::database)?;
@@ -285,7 +285,7 @@ pub(crate) async fn validate_recovery_unlock_policy(
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
-    let now = now.max(chrono::Utc::now());
+    let now = now.max(arkret_canonical::Timestamp::now());
     let bound = session["policy_payload"].clone();
     let bound_account: arkret_wire::AccountId = serde_json::from_value(
         bound
@@ -342,7 +342,7 @@ pub(crate) async fn validate_recovery_unlock_policy(
 fn ensure_selected_recovery_method_active(
     payload: &Value,
     proof: &arkret_models_crypto::RecoverySessionProof,
-    now: chrono::DateTime<Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> Result<(), PgTransactionError> {
     use arkret_models_crypto::{RecoveryMethod, RecoverySessionProof};
 
@@ -395,7 +395,7 @@ fn ensure_selected_recovery_method_active(
 
 pub(crate) fn ensure_policy_payload_active(
     policy: &Value,
-    now: chrono::DateTime<Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> Result<(), PgTransactionError> {
     let methods = policy
         .get("methods")
@@ -405,17 +405,17 @@ pub(crate) fn ensure_policy_payload_active(
         return Err(rejected("recovery policy is revoked").into());
     }
     if let Some(not_before) = policy.get("not_before").and_then(Value::as_str) {
-        let not_before = chrono::DateTime::parse_from_rfc3339(not_before)
-            .map_err(PersistenceError::database)?
-            .with_timezone(&chrono::Utc);
+        let not_before = not_before
+            .parse::<arkret_canonical::Timestamp>()
+            .map_err(PersistenceError::database)?;
         if now < not_before {
             return Err(rejected("recovery policy is not yet active").into());
         }
     }
     if let Some(expires_at) = policy.get("expires_at").and_then(Value::as_str) {
-        let expires_at = chrono::DateTime::parse_from_rfc3339(expires_at)
-            .map_err(PersistenceError::database)?
-            .with_timezone(&chrono::Utc);
+        let expires_at = expires_at
+            .parse::<arkret_canonical::Timestamp>()
+            .map_err(PersistenceError::database)?;
         if expires_at <= now {
             return Err(rejected("recovery policy expired").into());
         }
@@ -426,7 +426,7 @@ pub(crate) fn ensure_policy_payload_active(
 pub(crate) async fn lock_recovery_policy_for_session(
     conn: &mut crate::AsyncPgConnection,
     id: &str,
-    now: chrono::DateTime<Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> Result<(), PgTransactionError> {
     let session=sql_query("SELECT to_jsonb(s) AS payload FROM recovery_sessions s WHERE id=$1 AND state='verified' AND expires_at>$2")
         .bind::<sql_types::Uuid,_>(ids::typed_uuid_part_expect_internal(id)).bind::<Timestamptz,_>(now)
@@ -521,7 +521,7 @@ pub(crate) async fn recheck_pointer_basis(
             "the secret_storage pointer changed after authorization",
         ));
     }
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     for device in devices {
         let cut = crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
             conn,
@@ -629,7 +629,7 @@ pub(crate) async fn recheck_pointer_basis(
 pub(crate) async fn issue_unlock_in_connection(
     conn: &mut crate::AsyncPgConnection,
     challenge: Value,
-    now: chrono::DateTime<Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> Result<Value, PgTransactionError> {
     let request = issuance_request(&challenge)?;
     let owner: arkret_wire::AccountId = serde_json::from_value(challenge["account_id"].clone())
@@ -647,18 +647,18 @@ pub(crate) async fn issue_unlock_in_connection(
         challenge["request_id"]
     ]))
     .map_err(PersistenceError::database)?;
-    let expires = chrono::DateTime::parse_from_rfc3339(field(&challenge, "expires_at")?)
-        .map_err(PersistenceError::database)?
-        .with_timezone(&Utc);
-    let issued = chrono::DateTime::parse_from_rfc3339(field(&challenge, "issued_at")?)
-        .map_err(PersistenceError::database)?
-        .with_timezone(&Utc);
+    let expires = field(&challenge, "expires_at")?
+        .parse::<arkret_canonical::Timestamp>()
+        .map_err(PersistenceError::database)?;
+    let issued = field(&challenge, "issued_at")?
+        .parse::<arkret_canonical::Timestamp>()
+        .map_err(PersistenceError::database)?;
     sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind::<Text, _>(format!("backup-unlock:{account}"))
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
-    let now = Utc::now().max(now);
+    let now = arkret_canonical::Timestamp::now().max(now);
     if issued > now || expires <= now {
         return Err(rejected(
             "failed_precondition: unlock issuance is outside its validity window",
@@ -688,7 +688,7 @@ pub(crate) async fn issue_unlock_in_connection(
         // The issuance row is locked. Re-read consumption after that lock so a
         // concurrent unlock cannot make an already consumed challenge look live.
         let live = sql_query("SELECT challenge AS payload FROM key_backup_unlock_authorities a WHERE identity_key=$1 AND expires_at>$2 AND NOT EXISTS (SELECT 1 FROM key_backup_unlock_entries e WHERE e.authority_id=a.authority_id AND consumed_at IS NOT NULL)")
-            .bind::<Text,_>(&identity).bind::<Timestamptz,_>(Utc::now().max(now))
+            .bind::<Text,_>(&identity).bind::<Timestamptz,_>(arkret_canonical::Timestamp::now().max(now))
             .get_result::<JsonPayloadRow>(&mut *conn).await.optional()?;
         if let Some(held) = live {
             return Ok(held.payload);

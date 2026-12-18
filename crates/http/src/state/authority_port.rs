@@ -18,7 +18,6 @@ use arkret_wire::{
     RealmAuthorityBundle, RealmAuthorityBundleRequestBody, RealmAuthorityHandoff,
     StreamScanRequestBody,
 };
-use chrono::Utc;
 use coland_services::authority_commit::{AuthenticatedPeerContext, AuthorityProtocolPort};
 use coland_services::identity::SessionIdentityState;
 use coland_services::{ServiceError, ServiceResult};
@@ -417,7 +416,7 @@ impl AuthorityProtocolPort for AppState {
             ),
         )
         .map_err(|error| ServiceError::Internal(error.to_string()))?;
-        let committed_at = Utc::now();
+        let committed_at = arkret_canonical::Timestamp::now();
         let mut unit = self
             .authority_commits()
             .prepare_ordinary_realm_bootstrap_unit(
@@ -633,7 +632,7 @@ impl AuthorityProtocolPort for AppState {
                         &[arkret_wire::CapabilityActionId::SIDECAR_WRITE]
                     },
                     facts: &facts,
-                    at: chrono::Utc::now(),
+                    at: arkret_canonical::Timestamp::now(),
                 };
                 coland_storage::require_session_content_ceiling(
                     &agent.metadata.scopes,
@@ -671,7 +670,7 @@ impl AuthorityProtocolPort for AppState {
                     guard,
                     method,
                     self.station_signing_key().as_ref(),
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .await;
         }
@@ -796,7 +795,7 @@ impl AuthorityProtocolPort for AppState {
                 actor: event.actual_signer(),
                 actions: &["ak.message.create"],
                 target: &target,
-                at: chrono::Utc::now(),
+                at: arkret_canonical::Timestamp::now(),
                 facts: &facts,
             };
             coland_storage::require_session_content_ceiling(
@@ -1404,7 +1403,7 @@ mod tests {
             authorization_ref: None,
             applet_id: None,
             external_ref: None,
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
             semantic_refs: Vec::new(),
             payload: Default::default(),
             producer_proof: None,

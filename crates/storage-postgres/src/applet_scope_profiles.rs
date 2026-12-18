@@ -94,7 +94,7 @@ pub(crate) async fn publish_basis(
     conn: &mut AsyncPgConnection,
     event: &Event,
     admission: &Admission,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<(
     Value,
     arkret_policy::applet_management::AppletManagementDecision,
@@ -201,7 +201,7 @@ pub(crate) async fn publish_basis(
 pub(crate) async fn prepare_control(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Admission> {
     let event_realm_id = event
         .require_realm_id()
@@ -465,7 +465,7 @@ pub(crate) async fn prepare(
     _conn: &mut AsyncPgConnection,
     _event: &Event,
     _guard: &AppletManagedDeviceScopeGuard,
-    _at: chrono::DateTime<chrono::Utc>,
+    _at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Admission> {
     Err(denied(
         "Realm Profile requires authenticated subject control, not Device admission",
@@ -475,7 +475,7 @@ pub(crate) async fn prepare_source(
     _conn: &mut AsyncPgConnection,
     _event: &Event,
     _source: crate::managed_forward_admission::Source<'_>,
-    _at: chrono::DateTime<chrono::Utc>,
+    _at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Admission> {
     Err(denied(
         "Realm Profile is not a managed business Device Event",

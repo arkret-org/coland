@@ -1,9 +1,9 @@
 //! Realm receipt policy currents and atomic admission.
 
+use arkret_canonical::Timestamp;
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::events_payloads::CurrentScopeReadReceiptPolicy;
 use arkret_wire::{CurrentRevision, CurrentSelector, Event, EventKind, ScopeRef, StreamCommit};
-use chrono::{DateTime, Utc};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
 use diesel_async::AsyncPgConnection;
 use horme::RunQueryDsl;
@@ -71,7 +71,7 @@ pub(crate) async fn upsert_verified_current_in_connection(
     conn: &mut AsyncPgConnection,
     source_stream_ref: &arkret_wire::StreamRef,
     current: &CurrentScopeReadReceiptPolicy,
-    updated_at: DateTime<Utc>,
+    updated_at: Timestamp,
 ) -> PersistenceResult<()> {
     current
         .validate()
@@ -119,7 +119,7 @@ mod tests {
         stream: &arkret_wire::StreamRef,
         revision: &CurrentRevision,
         value: &serde_json::Value,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> PersistenceResult<()> {
         if scope.realm_id() != Some(realm) || &stream.scope_ref() != scope {
             return Err(PersistenceError::SchemaViolation(
@@ -152,7 +152,7 @@ mod tests {
             arkret_wire::ScopeRef::realm(realm.clone()),
             arkret_wire::ScopeRef::realm(other),
         ];
-        let at = chrono::Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         for (i, scope) in scopes.iter().enumerate() {
             let realm = scope.require_realm_id().expect("Realm fixture");
             let stream = arkret_wire::StreamRef::from_scope(scope, None).unwrap();

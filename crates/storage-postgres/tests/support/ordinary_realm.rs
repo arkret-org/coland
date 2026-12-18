@@ -41,7 +41,7 @@ pub fn event(
     actor: &arkret_wire::DidCoreId,
     station: &arkret_wire::DidCoreId,
     payload: serde_json::Value,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
     let mut event = event_for_actor(
         kind,
@@ -76,7 +76,7 @@ pub fn event_for_actor(
     scope_ref: arkret_wire::ScopeRef,
     actor: arkret_wire::ActorId,
     payload: serde_json::Value,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
     let signer = actor.signing_principal_id().clone();
     let mut event = arkret_wire::test_support::raw_event_for_actor_at(
@@ -114,7 +114,7 @@ pub fn event_for_actor(
 /// The current Station's detached signature over a fixture `StreamCommit`.
 pub fn signature(
     station: &arkret_wire::DidCoreId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> arkret_wire::DetachedObjectSignature {
     // A did:webvh Core DID keeps only the SCID; any host projects back to it.
     let did = match station.as_str().strip_prefix("ak:did_core:webvh:") {
@@ -126,7 +126,7 @@ pub fn signature(
 
 pub fn signature_for_did(
     station_did: &arkret_wire::Did,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> arkret_wire::DetachedObjectSignature {
     arkret_wire::DetachedObjectSignature {
         verification_method: arkret_wire::DidUrl::new(format!("{station_did}#authority")).unwrap(),
@@ -157,7 +157,7 @@ pub fn bootstrap_unit_with_join_rule(
         None,
         &station(),
         None,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
 }
 
@@ -167,7 +167,12 @@ pub fn bootstrap_unit_for_account(
     account: &arkret_wire::AccountId,
     governing_did: &arkret_wire::Did,
 ) -> OrdinaryRealmBootstrapCommitUnit {
-    bootstrap_unit_for_account_at(seed, account, governing_did, chrono::Utc::now())
+    bootstrap_unit_for_account_at(
+        seed,
+        account,
+        governing_did,
+        arkret_canonical::Timestamp::now(),
+    )
 }
 
 /// A signed historical fixture may set its original acceptance time before admission.
@@ -175,7 +180,7 @@ pub fn bootstrap_unit_for_account_at(
     seed: &str,
     account: &arkret_wire::AccountId,
     governing_did: &arkret_wire::Did,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> OrdinaryRealmBootstrapCommitUnit {
     bootstrap_unit_with_join_rule_for_station(
         seed,
@@ -202,7 +207,7 @@ pub fn bootstrap_unit_with_history_for_account(
         Some(account),
         &arkret_wire::project_did_to_core_id(governing_did).unwrap(),
         Some(governing_did),
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
 }
 
@@ -213,7 +218,7 @@ fn bootstrap_unit_with_join_rule_for_station(
     founding_account: Option<&arkret_wire::AccountId>,
     governing_station: &arkret_wire::DidCoreId,
     governing_did: Option<&arkret_wire::Did>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> OrdinaryRealmBootstrapCommitUnit {
     use arkret_models_kernel::authority_commit::{
         OrdinaryRealmBootstrapUnitKind, OrdinaryRealmBootstrapUnitSubmission,
@@ -371,7 +376,7 @@ pub fn next_request(
     kind: arkret_wire::EventKind,
     actor: &arkret_wire::DidCoreId,
     payload: serde_json::Value,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> EventCommitRequest {
     if previous.event.actor_id.signing_principal_id() == actor {
         return next_request_for_actor(
@@ -401,7 +406,7 @@ pub fn next_human_request_for_actor(
     kind: arkret_wire::EventKind,
     actor: arkret_wire::ActorId,
     payload: serde_json::Value,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> EventCommitRequest {
     let mut event = event_for_actor(
         kind,
@@ -422,7 +427,7 @@ pub fn next_request_for_actor(
     kind: arkret_wire::EventKind,
     actor: arkret_wire::ActorId,
     payload: serde_json::Value,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> EventCommitRequest {
     let event = event_for_actor(
         kind,
@@ -470,7 +475,7 @@ pub fn reseal(event: &mut arkret_wire::Event) {
 pub fn request_for_event(
     previous: &AuthorityCommitTransaction,
     event: arkret_wire::Event,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> EventCommitRequest {
     let stream = event.stream_ref().unwrap();
     let continuing = previous.commit.stream_ref == stream;
@@ -603,7 +608,7 @@ impl Discussion {
             .expect("Realm fixture")
     }
 
-    pub fn committed_at(&self) -> chrono::DateTime<chrono::Utc> {
+    pub fn committed_at(&self) -> arkret_canonical::Timestamp {
         self.unit.transactions[0].commit.committed_at
     }
 
@@ -612,7 +617,7 @@ impl Discussion {
         &self,
         previous: &AuthorityCommitTransaction,
         body: &str,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> EventCommitRequest {
         next_request(
             previous,
@@ -925,7 +930,7 @@ pub async fn private_create(
     project: &AuthorityCommitTransaction,
     owner: &arkret_wire::AccountId,
 ) -> EventCommitRequest {
-    let at = project.commit.committed_at + chrono::Duration::milliseconds(1);
+    let at = project.commit.committed_at + jiff::SignedDuration::from_millis(1);
     let event = event_for_actor(
         arkret_wire::EventKind::RealmCreate,
         arkret_wire::ScopeRef::RealmGenesis,
@@ -1000,7 +1005,7 @@ pub async fn sidecar_project_strand(
     project: &AuthorityCommitTransaction,
     controller: &arkret_wire::AccountId,
 ) -> EventCommitRequest {
-    let at = project.commit.committed_at + chrono::Duration::milliseconds(1);
+    let at = project.commit.committed_at + jiff::SignedDuration::from_millis(1);
     let actor = arkret_wire::ActorId::account(controller.clone());
     let strand = next_request_for_actor(
         project,

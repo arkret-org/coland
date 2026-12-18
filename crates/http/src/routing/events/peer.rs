@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+#[cfg(test)]
+use arkret_canonical::Timestamp;
 use arkret_identifiers::DidCoreId;
 use arkret_models_collaboration::authority_commit::{
     PeerAuthoritySubmitRequestBody, PeerRegisteredAtomicUnit,
@@ -19,15 +21,13 @@ use arkret_models_kernel::principal_operations::{
     PcrGenesisAdmissionInput, PcrGenesisAdmissionResponseBody,
 };
 use arkret_wire::SignalRelayRequestBody;
-#[cfg(test)]
-use chrono::DateTime;
-use chrono::{Duration, Utc};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 #[cfg(test)]
 use coland_services::events::AcceptedEvent;
 #[cfg(test)]
 use coland_services::events::RealmMetadata as RealmMetaRecord;
+use jiff::SignedDuration;
 use salvo::http::StatusCode;
 use salvo::prelude::*;
 use serde_json::{Value, json};
@@ -222,7 +222,7 @@ async fn peer_account_status_submit(
     let idempotency_principal_id = arkret_wire::DidCoreId::new(source_id.clone())
         .map_err(|error| AppError::param_invalid(format!("Source-Service-ID invalid: {error}")))?;
     let idempotency_actor = arkret_wire::ActorId::service(idempotency_principal_id);
-    let stored_at = Utc::now();
+    let stored_at = arkret_canonical::Timestamp::now();
     let reservation = coland_services::jobs::IdempotencyState {
         authenticated_actor: idempotency_actor.clone(),
         operation_id: arkret_wire::ServiceOperationId::PEER_ACCOUNT_STATUS_COMMAND_SUBMIT_V1
@@ -232,7 +232,7 @@ async fn peer_account_status_submit(
         response_status: ACCOUNT_STATUS_IDEMPOTENCY_RESERVED_STATUS,
         response_body: json!({"state": ACCOUNT_STATUS_IDEMPOTENCY_RESERVED_STATE}),
         created_at: stored_at,
-        expires_at: stored_at + Duration::days(3650),
+        expires_at: stored_at + jiff::SignedDuration::from_hours((3650) * 24),
     };
     state
         .persistence()
@@ -738,7 +738,7 @@ async fn enqueue_account_status_fanout(
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let window_ms = i64::try_from(state.config().deactivation_propagation_window_ms)
         .map_err(|_| AppError::internal("deactivation propagation window exceeds i64"))?;
     let projection = state
@@ -746,7 +746,7 @@ async fn enqueue_account_status_fanout(
         .begin_account_status_propagation(
             record,
             &target_ids,
-            now + Duration::milliseconds(window_ms),
+            now + SignedDuration::from_millis(window_ms),
             now,
         )
         .await
@@ -849,7 +849,7 @@ fn sign_account_status_receipt(
     state: &AppState,
     record: &arkret_models_kernel::account_status::AccountStatusRecord,
 ) -> Result<arkret_models_kernel::account_status::AccountStatusReceipt, AppError> {
-    let accepted_at = Utc::now();
+    let accepted_at = arkret_canonical::Timestamp::now();
     let unsigned = UnsignedAccountStatusReceipt {
         receipt_id: arkret_wire::ReceiptId::new(crate::ids::generate("receipt"))
             .map_err(|error| AppError::internal(error.to_string()))?,
@@ -879,7 +879,7 @@ async fn historical_account_status_service_key(
     service_id: &DidCoreId,
     pinned_base_url: Option<&CanonicalServiceUrl>,
     verification_method: &str,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     label: &str,
 ) -> Result<ed25519_dalek::VerifyingKey, AppError> {
     crate::jws_verify::validate_verification_method_controller(
@@ -1284,15 +1284,15 @@ struct PeerReadAuthz {
 #[cfg(test)]
 #[derive(Clone, Debug)]
 struct PeerMembership {
-    joined_at: DateTime<Utc>,
-    invited_at: Option<DateTime<Utc>>,
+    joined_at: Timestamp,
+    invited_at: Option<Timestamp>,
 }
 
 #[cfg(test)]
 #[derive(Clone, Debug)]
 struct PendingPeerInvite {
     invitee_account_id: arkret_wire::AccountId,
-    invited_at: DateTime<Utc>,
+    invited_at: Timestamp,
 }
 
 #[cfg(test)]
@@ -1453,7 +1453,7 @@ fn record_payload(record: &AcceptedEvent) -> Option<&serde_json::Map<String, Val
 }
 
 #[cfg(test)]
-fn record_event_time(record: &AcceptedEvent) -> DateTime<Utc> {
+fn record_event_time(record: &AcceptedEvent) -> Timestamp {
     record
         .envelope
         .get("created_at")
@@ -1463,10 +1463,11 @@ fn record_event_time(record: &AcceptedEvent) -> DateTime<Utc> {
 }
 
 #[cfg(test)]
-fn parse_rfc3339(value: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value)
+fn parse_rfc3339(value: &str) -> Option<Timestamp> {
+    value
+        .parse::<arkret_canonical::Timestamp>()
         .ok()
-        .map(|dt| dt.with_timezone(&Utc))
+        .map(|dt| dt)
 }
 
 async fn parse_json_body<T>(req: &mut Request, message: &'static str) -> Result<T, AppError>
@@ -1591,7 +1592,7 @@ pub(in crate::routing) async fn authenticated_peer_context(
             &arkret_canonical::canonical_json_bytes(&(signature_input, signature))
                 .map_err(|error| AppError::internal(error.to_string()))?,
         );
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         Some(coland_storage::IdempotencyRecord {
             authenticated_actor: arkret_wire::ActorId::service(source_service_id.clone()),
             operation_id: arkret_wire::ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1.to_owned(),
@@ -1605,7 +1606,7 @@ pub(in crate::routing) async fn authenticated_peer_context(
                             .get::<crate::routing::federation::VerifiedPeerKeyDigest>()
                             .ok_or_else(|| AppError::internal("verified peer key state is absent"))?.0)}),
             created_at: now,
-            expires_at: now + chrono::Duration::hours(24),
+            expires_at: now + jiff::SignedDuration::from_hours(24),
         })
     } else {
         None
@@ -1779,7 +1780,7 @@ mod membership_identity_tests {
             canonical_digest: String::new(),
             canonical_bytes: Vec::new(),
             envelope: json!({"payload": payload}),
-            received_at: Utc::now(),
+            received_at: arkret_canonical::Timestamp::now(),
         }
     }
 
@@ -1862,7 +1863,7 @@ mod membership_identity_tests {
                 },
                 actor.clone(),
                 json!({"member_actor_id": actor, "membership": "leave"}),
-                Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .unwrap(),
         )
@@ -2016,7 +2017,7 @@ mod account_authority_identity_tests {
                 received_body,
                 &public_key,
                 &policy,
-                Utc::now().timestamp(),
+                arkret_canonical::Timestamp::now().as_second(),
             )
             .unwrap();
             let answer = b"{}";
@@ -2110,7 +2111,7 @@ mod account_status_resolution_tests {
 
     #[test]
     fn account_status_reservation_is_operation_scoped_and_explicit() {
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let authority = DidCoreId::new("ak:did_core:web:authority.example").unwrap();
         let mut record = coland_services::jobs::IdempotencyState {
             authenticated_actor: arkret_wire::ActorId::service(authority),
@@ -2121,7 +2122,7 @@ mod account_status_resolution_tests {
             response_status: ACCOUNT_STATUS_IDEMPOTENCY_RESERVED_STATUS,
             response_body: json!({"state": ACCOUNT_STATUS_IDEMPOTENCY_RESERVED_STATE}),
             created_at: now,
-            expires_at: now + Duration::days(1),
+            expires_at: now + jiff::SignedDuration::from_hours((1) * 24),
         };
         assert!(account_status_idempotency_is_pending(&record));
         assert_eq!(
@@ -2279,7 +2280,9 @@ mod account_status_refresh_http_pg_tests {
                     },
                     reason_code: None,
                     reason: None,
-                    issued_at: arkret_canonical::normalize_timestamp_canonical(Utc::now()),
+                    issued_at: arkret_canonical::normalize_timestamp_canonical(
+                        arkret_canonical::Timestamp::now(),
+                    ),
                     expires_at: None,
                 },
                 self.method.clone(),
@@ -2445,7 +2448,7 @@ mod account_status_refresh_http_pg_tests {
                         body,
                         &SigningKey::from_bytes(&SEED).verifying_key(),
                         &policy,
-                        Utc::now().timestamp(),
+                        arkret_canonical::Timestamp::now().as_second(),
                     )
                     .unwrap();
                     // Exercise a real verified incoming publication between the

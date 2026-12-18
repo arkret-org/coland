@@ -34,7 +34,9 @@ fn root_packet(fixture: &OriginFixture) -> KeyBackup {
     content_history::ContentRootBackupDraft {
         backup_id: BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7())).unwrap(),
         actor_id: ActorId::account(fixture.controller.history.account.clone()),
-        created_at: arkret_canonical::normalize_timestamp_canonical(Utc::now()),
+        created_at: arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now(),
+        ),
         expires_at: None,
         author: content_history::ContentRootBackupAuthor::Device {
             binding: author(fixture),

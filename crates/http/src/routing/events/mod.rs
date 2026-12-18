@@ -133,7 +133,6 @@ pub fn peer_router() -> Router {
 #[cfg(test)]
 mod tests {
     use arkret_wire::FreshnessState;
-    use chrono::Utc;
     use coland_services::identity::AgentSessionState as AgentSessionRecord;
 
     use super::*;
@@ -150,8 +149,8 @@ mod tests {
                 freshness_state: FreshnessState::Fresh,
             }) },
             session_grant: None,
-            expires_at: Utc::now() + chrono::Duration::minutes(5),
-            created_at: Utc::now(),
+            expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(5),
+            created_at: arkret_canonical::Timestamp::now(),
             revoked_at: None,
         }
     }
@@ -165,8 +164,8 @@ mod tests {
             audience: "did:webvh:z2dmjYwAPJzv5CZsnAzt8auVZRn1GfuxhpK2t3Q3K3rj4B1x:coland.local:webvh:service".to_owned(),
             session_public_key: None,
             session_grant: None,
-            expires_at: Utc::now() + chrono::Duration::minutes(5),
-            created_at: Utc::now(),
+            expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(5),
+            created_at: arkret_canonical::Timestamp::now(),
             revoked_at: None,
         }
     }

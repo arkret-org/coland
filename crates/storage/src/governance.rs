@@ -9,10 +9,9 @@ pub trait HandleReleaseStore: Send + Sync {
     async fn put(
         &self,
         localpart: &str,
-        released_at: chrono::DateTime<chrono::Utc>,
+        released_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()>;
-    async fn snapshot_all(&self)
-    -> PersistenceResult<Vec<(String, chrono::DateTime<chrono::Utc>)>>;
+    async fn snapshot_all(&self) -> PersistenceResult<Vec<(String, arkret_canonical::Timestamp)>>;
 }
 #[async_trait]
 pub trait RetentionPolicyStore: Send + Sync {
@@ -49,7 +48,7 @@ pub trait RealmOrganizationStatementStore: Send + Sync {
     async fn accepted_relationships(
         &self,
         realm_id: &arkret_wire::RealmId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<
         Vec<arkret_models_kernel::governance::realm_governance::RealmOrganizationRelationshipView>,
     >;
@@ -58,7 +57,7 @@ pub trait RealmOrganizationStatementStore: Send + Sync {
     async fn require_moderation_authority(
         &self,
         realm_id: &arkret_wire::RealmId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()>;
     async fn put(&self, record: &RealmOrganizationStatementRecord) -> PersistenceResult<()>;
     async fn snapshot_all(&self) -> PersistenceResult<Vec<RealmOrganizationStatementRecord>>;

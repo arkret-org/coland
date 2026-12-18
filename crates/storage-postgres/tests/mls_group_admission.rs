@@ -352,8 +352,8 @@ async fn mls_genesis_and_commit_install_the_group_at_their_commits() {
             &genesis.authority_commit,
             arkret_wire::EventKind::MlsGenesis,
             &founder,
-            mls.genesis_payload(&realm_id, at + chrono::TimeDelta::seconds(1)),
-            at + chrono::TimeDelta::seconds(1),
+            mls.genesis_payload(&realm_id, at + jiff::SignedDuration::from_secs(1)),
+            at + jiff::SignedDuration::from_secs(1),
         ),
         None,
         0,
@@ -688,7 +688,7 @@ async fn consumed_proposals_freeze_with_winning_commit_and_same_tuple_replacemen
                 target.selector.station_id.clone(),
             ),
             &target.selector.authorization_ref.event_id,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap(),
@@ -1480,7 +1480,7 @@ fn signed_device_allocation(
             verification_method: committer.verification_method.clone(),
         },
         issued_at: at,
-        expires_at: at + chrono::Duration::minutes(5),
+        expires_at: at + jiff::SignedDuration::from_mins(5),
         replaced_leaf,
         maintenance_authority_event_ref: None,
         signature: None,
@@ -1581,7 +1581,7 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
                 recipient.station_id.clone(),
             ),
             &recipient.authorization_ref.event_id,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap(),
@@ -2080,8 +2080,8 @@ async fn case_the_send_gate_refuses_a_revoked_device_at_the_mls_group_cut() {
     assert_eq!(groups.current(&scope).await.unwrap().unwrap(), before);
 
     let plaintext_at = arkret_canonical::normalize_timestamp_canonical(
-        chrono::Utc::now().max(authorized.authority_commit.commit.committed_at)
-            + chrono::TimeDelta::milliseconds(1),
+        arkret_canonical::Timestamp::now().max(authorized.authority_commit.commit.committed_at)
+            + jiff::SignedDuration::from_millis(1),
     );
     let plaintext = ordinary_realm::next_request(
         &authorized.authority_commit,
@@ -2248,7 +2248,9 @@ fn signed_claim_batch(
 
     let delivery = &welcome.delivery;
     let at = commit.authority_commit.commit.committed_at;
-    let expires_at = allocation.map_or(at + chrono::Duration::hours(1), |grant| grant.expires_at);
+    let expires_at = allocation.map_or(at + jiff::SignedDuration::from_hours(1), |grant| {
+        grant.expires_at
+    });
     let signer = ed25519_dalek::SigningKey::from_bytes(&[19; 32]);
     let multibase =
         arkret_canonical::ed25519_pubkey_to_did_key_multibase(signer.verifying_key().as_bytes());
@@ -3063,7 +3065,7 @@ async fn mls_retry_commit(
                 recipient.station_id.clone(),
             ),
             &recipient.authorization_ref.event_id,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap(),
@@ -3155,7 +3157,7 @@ fn mls_complete_retry_record(
         response_body: serde_json::to_value(SelfAuthoritySubmitResponseBody::Ordinary(outcome))
             .unwrap(),
         created_at: at,
-        expires_at: at + chrono::Duration::days(30),
+        expires_at: at + jiff::SignedDuration::from_hours((30) * 24),
     }
 }
 
@@ -3729,7 +3731,7 @@ async fn mls_source_results_survive_generic_cache_gc_and_follow_actual_source_de
     keys.record(&cache).await.unwrap();
     assert!(mls_result_source_pk(&pool, &cache).await.is_none());
     assert!(
-        keys.prune_expired(original.expires_at + chrono::Duration::seconds(1))
+        keys.prune_expired(original.expires_at + jiff::SignedDuration::from_secs(1))
             .await
             .unwrap()
             >= 1
@@ -3919,7 +3921,7 @@ async fn mls_native_private_import_preserves_exact_source_results_with_remapped_
         serde_json::json!({"expected_governance_generation":"0",
             "expected_realm_stream_commit_id":accepted.authority_commit.commit.commit_id,
             "new_governance_station_id":incoming}),
-        accepted.authority_commit.commit.committed_at + chrono::Duration::seconds(1),
+        accepted.authority_commit.commit.committed_at + jiff::SignedDuration::from_secs(1),
     );
     PgEventCommitUnitOfWork::new(pool.clone())
         .commit_event(change)
@@ -4081,8 +4083,8 @@ async fn mls_native_private_import_preserves_exact_source_results_with_remapped_
         .execute(&mut *conn).await.unwrap();
     drop(conn);
     let mut mirror = original.clone();
-    mirror.created_at += chrono::Duration::seconds(1);
-    mirror.expires_at += chrono::Duration::days(1);
+    mirror.created_at += jiff::SignedDuration::from_secs(1);
+    mirror.expires_at += jiff::SignedDuration::from_hours((1) * 24);
     target_keys.record(&mirror).await.unwrap();
     assert!(mls_result_source_pk(&target_pool, &mirror).await.is_none());
     incoming_store

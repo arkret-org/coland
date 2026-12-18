@@ -106,7 +106,7 @@ pub(super) async fn page(
                 rows: rows.into_iter().map(|(_, view)| view).collect(),
                 offset: 0,
             },
-            chrono::Utc::now().timestamp_millis() + 3_600_000,
+            arkret_canonical::Timestamp::now().as_millisecond() + 3_600_000,
         )
     };
     if snapshot.offset > snapshot.rows.len() {

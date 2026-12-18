@@ -628,7 +628,7 @@ pub(crate) async fn current_history_recipient_in_connection(
                 conn,
                 &recipient.actor_id,
                 device_id,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await
             .map_err(crate::PgTransactionError::into_persistence)?
@@ -677,7 +677,7 @@ pub(crate) async fn current_history_recipient_in_connection(
                     account,
                     device_id,
                     current.realm(),
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                     original
                         .event
                         .require_realm_id()
@@ -779,7 +779,7 @@ pub(crate) async fn home_human_device_producer(
         &event
             .require_realm_id()
             .map_err(coland_storage::PersistenceError::wire_validation)?,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
         event
             .require_realm_id()
             .map_err(coland_storage::PersistenceError::wire_validation)?

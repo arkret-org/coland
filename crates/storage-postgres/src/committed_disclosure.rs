@@ -109,7 +109,7 @@ pub(crate) async fn full_event_for_member_in_connection(
     conn: &mut AsyncPgConnection,
     row: &CommittedEventFullView,
     caller: &arkret_wire::ActorId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<bool> {
     if !crate::call_state_current_states::scope::disclose_original(
         conn,
@@ -127,7 +127,7 @@ pub(crate) async fn full_welcome_event_for_member_in_connection(
     conn: &mut AsyncPgConnection,
     row: &CommittedEventFullView,
     caller: &arkret_wire::ActorId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<bool> {
     if row.event.kind != arkret_wire::EventKind::MlsCommit {
         return Ok(false);
@@ -160,7 +160,7 @@ pub(crate) async fn mls_target_visible(
         Some(_) => return Ok(false),
         None => MemberReadSite::ReplicaMls,
     };
-    full_event_for_member(conn, row, caller, chrono::Utc::now(), site).await
+    full_event_for_member(conn, row, caller, arkret_canonical::Timestamp::now(), site).await
 }
 
 #[derive(Clone, Copy)]
@@ -174,7 +174,7 @@ async fn full_event_for_member(
     conn: &mut AsyncPgConnection,
     row: &CommittedEventFullView,
     caller: &arkret_wire::ActorId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     site: MemberReadSite<'_>,
 ) -> PersistenceResult<bool> {
     if matches!(
@@ -442,7 +442,7 @@ pub(crate) async fn member_event_visible_in_connection(
     conn: &mut AsyncPgConnection,
     row: &CommittedEventFullView,
     caller: &arkret_wire::ActorId,
-    _at: chrono::DateTime<chrono::Utc>,
+    _at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<bool> {
     let event = &row.event;
     if matches!(
@@ -601,7 +601,7 @@ pub(crate) async fn disclose_to_member_in_connection(
                 conn,
                 &row,
                 caller,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
                 MemberReadSite::Local,
             )
         })

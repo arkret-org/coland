@@ -111,7 +111,7 @@ pub(crate) async fn resolved_peer_route(
     let core = arkret_wire::DidCoreId::new(service_id.to_owned())
         .map_err(|error| format!("federation destination is not a service core id: {error}"))?;
     let resolver = state.service_route_resolver().map_err(str::to_owned)?;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let route = match resolver
         .resolve_route(&core, service_kind, now, force_refresh)
         .await

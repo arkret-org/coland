@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use arkret_canonical::Timestamp;
 use arkret_identity::{
     RealmAuthorityFreshness, RealmAuthorityKeyMap, VerifiedRealmAuthority,
     converge_verified_realm_authorities, verify_realm_authority_bundle,
@@ -13,7 +14,6 @@ use arkret_wire::{
     Base64UrlString, Did, DidUrl, RealmAuthorityBundle, RealmAuthorityBundleRequestBody, RealmId,
     RequestId,
 };
-use chrono::{DateTime, Utc};
 
 use super::{AppError, AppState, invalid_request, local_authority_bundle, unavailable};
 
@@ -35,7 +35,7 @@ async fn method_key(state: &AppState, method: &DidUrl) -> Result<PublicKeyMateri
 async fn historical_method_key(
     state: &AppState,
     method: &DidUrl,
-    signed_at: DateTime<Utc>,
+    signed_at: Timestamp,
     bundle: &RealmAuthorityBundle,
 ) -> Result<PublicKeyMaterial, AppError> {
     let did_text = method.as_str().split('#').next().unwrap_or_default();
@@ -97,7 +97,7 @@ pub(crate) async fn insert_historical_method_key(
     state: &AppState,
     keys: &mut RealmAuthorityKeyMap,
     method: &DidUrl,
-    signed_at: DateTime<Utc>,
+    signed_at: Timestamp,
     bundle: &RealmAuthorityBundle,
 ) -> Result<(), AppError> {
     keys.insert_at(
@@ -112,7 +112,7 @@ pub(crate) async fn verified_keys(
     state: &AppState,
     bundle: &RealmAuthorityBundle,
 ) -> Result<RealmAuthorityKeyMap, AppError> {
-    let mut methods: BTreeMap<DidUrl, BTreeSet<DateTime<Utc>>> = BTreeMap::new();
+    let mut methods: BTreeMap<DidUrl, BTreeSet<Timestamp>> = BTreeMap::new();
     let mut add_signature = |signature: &arkret_wire::DetachedObjectSignature| {
         methods
             .entry(signature.verification_method.clone())

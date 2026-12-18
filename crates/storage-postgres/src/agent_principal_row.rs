@@ -1,6 +1,6 @@
+use arkret_canonical::Timestamp;
 use arkret_identifiers::DidCoreId;
 use arkret_wire::OpaqueLocalId;
-use chrono::{DateTime, Utc};
 use coland_storage::{AccountPk, AgentPrincipalRecord, PersistenceError};
 use diesel::{AsChangeset, Insertable, Queryable, Selectable};
 use serde_json::Value;
@@ -32,7 +32,7 @@ pub(crate) struct AgentPrincipalRow {
     pub paired_request_digest: Option<String>,
     pub pending_pairing_commit_intent: Option<Value>,
     pub pairing_code: Option<String>,
-    pub pairing_expires_at: Option<DateTime<Utc>>,
+    pub pairing_expires_at: Option<Timestamp>,
     pub approval_request_id: Option<OpaqueLocalId>,
     pub controller_account_pk: Option<i64>,
     pub recipient_id: Option<DidCoreId>,
@@ -41,15 +41,15 @@ pub(crate) struct AgentPrincipalRow {
     /// Envelope for the pending runtime key request and its two digests; see
     /// [`RuntimeKeyMaterial`].
     pub runtime_key_material: Option<Value>,
-    pub approval_requested_at: Option<DateTime<Utc>>,
+    pub approval_requested_at: Option<Timestamp>,
     pub authorized_event_ref: Option<String>,
     pub authorized_verification_method: Option<String>,
     pub authorized_public_key_digest: Option<String>,
     pub authorized_key_event: Option<Value>,
-    pub state_changed_at: Option<DateTime<Utc>>,
+    pub state_changed_at: Option<Timestamp>,
     #[diesel(skip_update)]
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 /// Storage-local envelope for the pending runtime key request.
@@ -72,7 +72,7 @@ struct RuntimeKeyMaterial {
     public_key_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     attestation_digest: Option<String>,
-    proof_verified_at: Option<DateTime<Utc>>,
+    proof_verified_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -141,7 +141,7 @@ pub(crate) fn pack_runtime_key_material(
     request: Option<Value>,
     public_key_digest: Option<String>,
     attestation_digest: Option<String>,
-    proof_verified_at: Option<DateTime<Utc>>,
+    proof_verified_at: Option<Timestamp>,
 ) -> Result<Option<Value>, PersistenceError> {
     if request.is_none() && public_key_digest.is_none() && attestation_digest.is_none() {
         return Ok(None);

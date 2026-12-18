@@ -478,7 +478,7 @@ async fn validate_blob_uploads(
             serde_json::from_value(binding["actor_id"].clone()).map_err(invalid)?;
         let reference: CommittedEventRef =
             serde_json::from_value(binding["authorization_ref"].clone()).map_err(invalid)?;
-        let accepted_at: chrono::DateTime<chrono::Utc> =
+        let accepted_at: arkret_canonical::Timestamp =
             serde_json::from_value(binding["accepted_at"].clone()).map_err(invalid)?;
         let original = CommittedEventFullView {
             event: serde_json::from_value(row.value["event"].clone()).map_err(invalid)?,

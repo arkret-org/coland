@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use arkret_canonical::Timestamp;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 pub use coland_storage::{
     CursorRevocation as CursorRevocationState, SyncCursorRecord as CursorState,
 };
@@ -74,10 +74,8 @@ pub trait CursorStorePort: Send + Sync {
 
     async fn prune_expired(&self, now_ms: i64) -> ServiceResult<usize>;
     async fn record_revocation(&self, record: &CursorRevocationState) -> ServiceResult<()>;
-    async fn active_revocations(
-        &self,
-        now: DateTime<Utc>,
-    ) -> ServiceResult<Vec<CursorRevocationState>>;
+    async fn active_revocations(&self, now: Timestamp)
+    -> ServiceResult<Vec<CursorRevocationState>>;
 }
 
 pub use coland_storage::{
@@ -116,14 +114,14 @@ pub trait WebsocketAuthPort: Send + Sync {
         nonce: &str,
         replay: &WebsocketReplayState,
     ) -> ServiceResult<bool>;
-    async fn prune_expired(&self, now: DateTime<Utc>) -> ServiceResult<usize>;
+    async fn prune_expired(&self, now: Timestamp) -> ServiceResult<usize>;
 }
 
 #[derive(Clone)]
 pub struct SyncService {
     cursors: Arc<dyn CursorStorePort>,
     websocket_auth: Arc<dyn WebsocketAuthPort>,
-    reconnect_deadlines: Arc<Mutex<BTreeMap<String, DateTime<Utc>>>>,
+    reconnect_deadlines: Arc<Mutex<BTreeMap<String, Timestamp>>>,
 }
 
 impl SyncService {
@@ -206,21 +204,21 @@ impl SyncService {
         self.websocket_auth.as_ref()
     }
 
-    pub fn subscribe_retry_after_ms(&self, key: &str, now: DateTime<Utc>) -> Option<u64> {
+    pub fn subscribe_retry_after_ms(&self, key: &str, now: Timestamp) -> Option<u64> {
         let mut deadlines = self.reconnect_deadlines.lock();
         deadlines.retain(|_, deadline| *deadline > now);
         let deadline = deadlines.get(key)?;
-        Some((*deadline - now).num_milliseconds().max(1) as u64)
+        Some((*deadline - now).as_millis().max(1) as u64)
     }
 
-    pub fn arm_subscribe_reconnect(&self, key: String, now: DateTime<Utc>, delay_ms: u64) {
+    pub fn arm_subscribe_reconnect(&self, key: String, now: Timestamp, delay_ms: u64) {
         const MAX_RECONNECT_WINDOW_MS: u64 = 86_400_000;
         if delay_ms == 0 {
             return;
         }
         let clamped_ms = delay_ms.min(MAX_RECONNECT_WINDOW_MS) as i64;
         let mut deadlines = self.reconnect_deadlines.lock();
-        deadlines.insert(key, now + chrono::Duration::milliseconds(clamped_ms));
+        deadlines.insert(key, now + jiff::SignedDuration::from_millis(clamped_ms));
         deadlines.retain(|_, deadline| *deadline > now);
     }
 
@@ -230,7 +228,7 @@ impl SyncService {
         account_id: Option<&arkret_wire::AccountId>,
         device_id: Option<&str>,
         session_id: Option<&str>,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> bool {
         revocations
             .iter()
@@ -298,7 +296,7 @@ impl SyncService {
 
     pub async fn active_cursor_revocations(
         &self,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<Vec<CursorRevocationState>> {
         self.cursors.active_revocations(now).await
     }
@@ -408,7 +406,7 @@ mod tests {
 
         async fn active_revocations(
             &self,
-            _now: DateTime<Utc>,
+            _now: Timestamp,
         ) -> ServiceResult<Vec<CursorRevocationState>> {
             Ok(Vec::new())
         }
@@ -451,7 +449,7 @@ mod tests {
             unreachable!("the cursor tests never consume a WebSocket challenge")
         }
 
-        async fn prune_expired(&self, _now: DateTime<Utc>) -> ServiceResult<usize> {
+        async fn prune_expired(&self, _now: Timestamp) -> ServiceResult<usize> {
             unreachable!("the cursor tests never sweep the WebSocket challenge store")
         }
     }
@@ -486,16 +484,16 @@ mod tests {
             Arc::new(RecordingCursors::default()),
             Arc::new(UnusedWebsocketAuth),
         );
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let key = "ak.self.committed_event.stream.subscribe.v1|alice|realm-a";
         service.arm_subscribe_reconnect(key.to_owned(), now, 10_000);
         let retry_after = service
-            .subscribe_retry_after_ms(key, now + chrono::Duration::milliseconds(2_500))
+            .subscribe_retry_after_ms(key, now + jiff::SignedDuration::from_millis(2_500))
             .expect("cooldown active");
         assert!((7_400..=7_500).contains(&retry_after));
         assert!(
             service
-                .subscribe_retry_after_ms(key, now + chrono::Duration::milliseconds(10_000))
+                .subscribe_retry_after_ms(key, now + jiff::SignedDuration::from_millis(10_000))
                 .is_none()
         );
     }

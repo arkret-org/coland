@@ -24,7 +24,7 @@ pub(super) async fn prepare_boundary_current_source(
         "metadata":{"title":"Boundary current source before native membership","fields":{"calendar":{
             "start":"2026-10-19","end":"2026-10-20","timezone":"Etc/UTC","tzdb_version":"2025a","all_day":true,"status":"confirmed"}}},
         "state":"active","created_by":ActorId::account(fixture.pcr.history.account.clone()),
-        "created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
+        "created_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())
     }}));
     event.payload.get_mut("object").unwrap()["created_at"] = json!(
         arkret_canonical::format_timestamp_canonical(event.created_at)
@@ -108,7 +108,7 @@ async fn boundary_native_response(
         &covered,
         "sig1",
         &method,
-        chrono::Utc::now().timestamp(),
+        arkret_canonical::Timestamp::now().as_second(),
         &SigningKey::from_bytes(&[79; 32]),
     )
     .unwrap();
@@ -212,7 +212,7 @@ async fn boundary_worker_publication_and_budget(
             authority,
             fixture,
             reference.as_str(),
-            chrono::Duration::minutes(4),
+            jiff::SignedDuration::from_mins(4),
         );
         let state = if index % 2 == 0 {
             &reopened
@@ -318,7 +318,7 @@ async fn boundary_install_deadline(
     fixture: &Fixture,
     package: &AppletPackage,
     child: &GrantId,
-) -> chrono::DateTime<chrono::Utc> {
+) -> arkret_canonical::Timestamp {
     let record = fixture
         .state
         .test_persistence()
@@ -368,22 +368,22 @@ async fn boundary_install_deadline(
     }
     let deadline = deadline.unwrap();
     assert!(
-        deadline > chrono::Utc::now(),
+        deadline > arkret_canonical::Timestamp::now(),
         "finite installation expired during genuine setup; do not enlarge production TTL or fake time"
     );
     deadline
 }
 
-async fn boundary_wait_until(deadline: chrono::DateTime<chrono::Utc>) {
+async fn boundary_wait_until(deadline: arkret_canonical::Timestamp) {
     assert!(
-        chrono::Utc::now() < deadline,
+        arkret_canonical::Timestamp::now() < deadline,
         "must prepare the real response while authorization is live"
     );
     tokio::time::sleep(
-        (deadline - chrono::Utc::now()).to_std().unwrap() + std::time::Duration::from_millis(80),
+        std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now()).unwrap() + std::time::Duration::from_millis(80),
     )
     .await;
-    assert!(chrono::Utc::now() >= deadline);
+    assert!(arkret_canonical::Timestamp::now() >= deadline);
 }
 
 async fn boundary_business_source_still_live(
@@ -403,7 +403,7 @@ async fn boundary_business_source_still_live(
         .map(|row| (row.grant_id, row.value))
         .collect::<BTreeMap<_, _>>();
     let current=arkret_policy::grant_authority::current_subject_grants(&authority.actor_id,"ak.event.read",
-        &arkret_wire::WireResourceSelector::realm(fixture.realm.clone()),&grants,chrono::Utc::now(),
+        &arkret_wire::WireResourceSelector::realm(fixture.realm.clone()),&grants,arkret_canonical::Timestamp::now(),
         |reference|matches!(reference,IssuerAuthorityRef::RealmRoot{realm_id,authority_event_ref,authority_generation}
             if realm_id==&fixture.realm && Some(authority_event_ref)==fixture.authority_event_ref.as_ref() && *authority_generation==0)).unwrap();
     assert!(
@@ -511,7 +511,7 @@ async fn boundary_claim_expiry(
     query_owner: bool,
 ) {
     let deadline = boxed_step(|| boundary_install_deadline(fixture, package, child)).await;
-    assert!(authority.expires_at > deadline + chrono::Duration::seconds(10));
+    assert!(authority.expires_at > deadline + jiff::SignedDuration::from_secs(10));
     let (command, outcome) = if query_owner {
         boxed_step(|| boundary_claim_native_recipient(fixture, authority)).await
     } else {
@@ -520,7 +520,7 @@ async fn boundary_claim_expiry(
             authority,
             fixture,
             reference.as_str(),
-            chrono::Duration::minutes(4),
+            jiff::SignedDuration::from_mins(4),
         );
         let (status, value) = boxed_step(|| {
             device_post(
@@ -539,7 +539,7 @@ async fn boundary_claim_expiry(
         );
         (command, serde_json::from_value(value).unwrap())
     };
-    assert!(outcome.claim_receipt.expires_at > deadline + chrono::Duration::seconds(10));
+    assert!(outcome.claim_receipt.expires_at > deadline + jiff::SignedDuration::from_secs(10));
     let (path, operation, body) = if query_owner {
         (
             "/_arkret/self/keys/keypackage-claims/resolve",
@@ -575,8 +575,8 @@ async fn boundary_claim_expiry(
     let before = boxed_step(|| obligation_mls_footprint(fixture)).await;
     boxed_step(|| boundary_wait_until(deadline)).await;
     assert!(
-        chrono::Utc::now() < outcome.claim_receipt.expires_at
-            && chrono::Utc::now() < authority.expires_at
+        arkret_canonical::Timestamp::now() < outcome.claim_receipt.expires_at
+            && arkret_canonical::Timestamp::now() < authority.expires_at
     );
     assert!(
         prepared.take_bytes(None).await.is_err(),
@@ -668,12 +668,12 @@ async fn boundary_claim_native_recipient(
         1
     );
     let history = &fixture.pcr.history;
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut command = claim_request_with_lifetime(
         authority,
         fixture,
         &upload.keypackages[0].keypackage_ref,
-        chrono::Duration::minutes(4),
+        jiff::SignedDuration::from_mins(4),
     );
     command.requester_actor_id = None;
     command.requester_account_id = Some(history.account.clone());
@@ -1054,7 +1054,7 @@ async fn boundary_publish_first_root(
         backup_id: arkret_wire::BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7()))
             .unwrap(),
         realm_actor_id: candidate.actor_id.as_realm_actor_id().unwrap().clone(),
-        created_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        created_at: arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
         author: arkret::crypto::backup::KeyBackupAuthorizationBinding {
             device_id: authority.device_id.clone(),
             verification_method: DidUrl::new(format!(
@@ -1215,7 +1215,7 @@ async fn boundary_encrypted_read_expiry(
     group: &mut arkret_mls::ArkretMlsGroup,
 ) {
     let deadline = boxed_step(|| boundary_install_deadline(fixture, package, child)).await;
-    assert!(authority.expires_at > deadline + chrono::Duration::seconds(10));
+    assert!(authority.expires_at > deadline + jiff::SignedDuration::from_secs(10));
     assert!(
         authority.scopes.permits(
             &candidate.creation_scope,
@@ -1234,7 +1234,7 @@ async fn boundary_encrypted_read_expiry(
     .await;
     let path = format!("/_arkret/self/committed-events/{}", event.event_id);
     assert!(
-        chrono::Utc::now() < deadline,
+        arkret_canonical::Timestamp::now() < deadline,
         "the initial positive encrypted read must precede the original installation deadline"
     );
     let mut positive = boxed_step(|| {
@@ -1275,7 +1275,7 @@ async fn boundary_encrypted_read_expiry(
     assert_eq!(prepared.status_code, Some(StatusCode::OK));
     let before = boxed_step(|| obligation_mls_footprint(fixture)).await;
     boxed_step(|| boundary_wait_until(deadline)).await;
-    assert!(chrono::Utc::now() < authority.expires_at);
+    assert!(arkret_canonical::Timestamp::now() < authority.expires_at);
     assert!(
         prepared.take_bytes(None).await.is_err(),
         "actual prepared ciphertext must not be disclosed after original installation consent expires"
@@ -1309,7 +1309,7 @@ async fn boundary_finite_read_parent(
     fixture: &Fixture,
     package: &AppletPackage,
     authority: &coland_storage::AppletManagedDeviceAuthority,
-) -> chrono::DateTime<chrono::Utc> {
+) -> arkret_canonical::Timestamp {
     let service = ActorId::service(package.service_id.clone());
     let rows = fixture
         .state
@@ -1332,7 +1332,7 @@ async fn boundary_finite_read_parent(
         }
     }
     let deadline = arkret_canonical::normalize_timestamp_canonical(
-        chrono::Utc::now() + chrono::Duration::seconds(15),
+        arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(15),
     );
     let mut temporal =
         GrantConstraint::new(GrantConstraintKind::Temporal, GrantConstraintEffect::Allow);
@@ -1367,7 +1367,7 @@ async fn boundary_finite_read_parent(
             authority_event_ref: fixture.authority_event_ref.clone().unwrap(),
             authority_generation: 0,
         }],
-        issued_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        issued_at: arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
     };
     let id = boxed_step(|| obligation_admin_grant(fixture, parent.clone())).await;
     let parent_sources = [(id, parent)];
@@ -1386,7 +1386,7 @@ async fn boundary_exact_floor_expiry(
 ) {
     let request = boxed_step(|| boundary_exact_current(fixture, authority, source)).await;
     let deadline = boxed_step(|| boundary_finite_read_parent(fixture, package, authority)).await;
-    assert!(authority.expires_at > deadline + chrono::Duration::seconds(10));
+    assert!(authority.expires_at > deadline + jiff::SignedDuration::from_secs(10));
     let mut positive = boxed_step(|| {
         boundary_native_response(
             fixture,
@@ -1513,7 +1513,7 @@ pub(super) async fn run_boundary(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&candidate.actor_id, device, chrono::Utc::now())
+        .applet_managed_device_authority(&candidate.actor_id, device, arkret_canonical::Timestamp::now())
         .await
         .unwrap()
         .unwrap();
@@ -1749,7 +1749,7 @@ async fn boundary_human_pcr_handoff(
             .pcr_device_admission(
                 &human.pcr.history.account,
                 &human.pcr.history.founding_device_id,
-                chrono::Utc::now()
+                arkret_canonical::Timestamp::now()
             )
             .await
             .unwrap(),
@@ -1800,7 +1800,7 @@ async fn boundary_human_pcr_handoff(
         authority,
         &human,
         reference.as_str(),
-        chrono::Duration::minutes(4),
+        jiff::SignedDuration::from_mins(4),
     );
     use arkret_wire::{EndpointId, MlsJoinSigner, MlsLeafAllocation};
     let current = coland_storage_postgres::PgMlsGroupCurrentStore {
@@ -1838,7 +1838,7 @@ async fn boundary_human_pcr_handoff(
             authorization_event_ref: authority.authorization_ref.event_id.clone(),
             verification_method: committer_method.clone(),
         },
-        issued_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        issued_at: arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
         expires_at: command.expires_at,
         replaced_leaf: None,
         maintenance_authority_event_ref: None,
@@ -1966,7 +1966,7 @@ async fn boundary_human_pcr_handoff(
             .pcr_device_admission(
                 &human.pcr.history.account,
                 &human.pcr.history.founding_device_id,
-                chrono::Utc::now()
+                arkret_canonical::Timestamp::now()
             )
             .await
             .unwrap(),
@@ -2019,7 +2019,7 @@ async fn boundary_terminal_human_revoke(
     };
     use coland_storage::*;
     use ed25519_dalek::Signer as _;
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let account = fixture.pcr.history.account.clone();
     let device = fixture.pcr.history.founding_device_id.clone();
     let authorizer = arkret_wire::DeviceId::new(other.authorization.device_id.clone()).unwrap();
@@ -2133,7 +2133,7 @@ async fn boundary_terminal_human_revoke(
             .service_verification_method("station-signing")
             .unwrap(),
         fixture.state.station_signing_key().as_ref(),
-        arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
     )
     .await
     .unwrap();
@@ -2162,7 +2162,7 @@ async fn boundary_terminal_human_revoke(
             .service_verification_method("station-signing")
             .unwrap(),
         fixture.state.station_signing_key().as_ref(),
-        arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
     )
     .await
     .unwrap();
@@ -2178,7 +2178,7 @@ async fn boundary_terminal_human_revoke(
             .unwrap(),
         account.clone(),
         authorizer,
-        at + chrono::Duration::hours(1),
+        at + jiff::SignedDuration::from_hours(1),
         PreparedEventUnit::new(
             arkret_canonical::DigestSuite::Sha256,
             arkret_wire::EventAdmissionSubmission::new(revoke.clone()),
@@ -2254,7 +2254,7 @@ async fn boundary_terminal_human_revoke(
         .await
         .unwrap()
         .unwrap();
-    let decided_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let decided_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     terminal
         .rotation_mut()
         .unwrap()

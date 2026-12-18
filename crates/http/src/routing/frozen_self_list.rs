@@ -134,8 +134,8 @@ where
         }
         None => {
             let rows = load().await?;
-            let expiry = (chrono::Utc::now().timestamp_millis() + 3_600_000)
-                .min(session.expires_at.timestamp_millis());
+            let expiry = (arkret_canonical::Timestamp::now().as_millisecond() + 3_600_000)
+                .min(session.expires_at.as_millisecond());
             (
                 Position {
                     snapshot_id: uuid::Uuid::new_v4().to_string(),

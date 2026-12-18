@@ -2,7 +2,6 @@
 use arkret_wire::{
     DetachedSignatureContext, Did, DidCoreId, DidUrl, EventKind, RealmId, StreamCommitId,
 };
-use chrono::{Duration, Utc};
 use coland_storage::{
     ActorProfileStore, AgentControlAdmissionWrite, AgentPcrGenesisAdmissionWrite,
     AgentProvisionAdmissionWrite, AuthorityCommitStore, AuthorityCommitTransaction,
@@ -14,6 +13,7 @@ use coland_storage_postgres::{
 use diesel::sql_types::{BigInt, Text};
 use diesel_async::RunQueryDsl;
 use ed25519_dalek::{Signer as _, SigningKey};
+use jiff::SignedDuration;
 use rand_core::SeedableRng;
 
 use super::{
@@ -37,8 +37,8 @@ pub fn agent_provision_event(
     agent_id: &DidCoreId,
     agent_pcr_id: &RealmId,
     slug: &str,
-    created_at: chrono::DateTime<chrono::Utc>,
-    payload_created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
+    payload_created_at: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
     let mut event = arkret_wire::test_support::raw_event_at(
         EventKind::AgentProvision.as_str(),
@@ -97,7 +97,7 @@ pub async fn admit_controller_history_custody(
             .unwrap()
     } else {
         let at = arkret_canonical::normalize_timestamp_canonical(
-            head.committed_at + Duration::seconds(1),
+            head.committed_at + SignedDuration::from_secs(1),
         );
         // Disclose the exact initial policy signed into the founding certificate.
         let policy = principal.history.initial_policy.clone();
@@ -157,7 +157,7 @@ pub fn agent_control_event(
     authorization_ref: &str,
     kind: EventKind,
     payload: serde_json::Value,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
     let mut event = arkret_wire::test_support::raw_event_for_actor_at(
         kind.as_str(),
@@ -185,7 +185,7 @@ pub fn agent_key_authorization(
     fragment: &str,
     runtime_seed: [u8; 32],
     supersedes: Vec<(String, arkret_wire::EventId)>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> serde_json::Value {
     let method = format!("{agent_did}#{fragment}");
     let submit = arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1;
@@ -233,7 +233,7 @@ pub fn station_genesis_commit(
     template: &arkret_wire::StreamCommit,
     event: &arkret_wire::Event,
     station_did: &arkret_wire::Did,
-    committed_at: chrono::DateTime<chrono::Utc>,
+    committed_at: arkret_canonical::Timestamp,
 ) -> arkret_wire::StreamCommit {
     let realm_id = RealmId::from_event_id(&event.event_id);
     let mut commit = template.clone();
@@ -272,7 +272,7 @@ pub fn station_successor(
     commit.stream_position = previous.stream_position + 1;
     commit.previous_commit_ref = Some(previous.commit_id.clone());
     commit.event_ref = event.event_id.clone();
-    commit.committed_at = previous.committed_at + chrono::TimeDelta::seconds(offset_seconds);
+    commit.committed_at = previous.committed_at + jiff::SignedDuration::from_secs(offset_seconds);
     let identity =
         arkret_canonical::canonical::unsigned_value(&commit, &["commit_id", "signature"]).unwrap();
     commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
@@ -366,7 +366,7 @@ impl OriginFixture {
             arkret_canonical::DigestSuite::Sha256,
             arkret_canonical::sha256_bytes(agent.as_str().as_bytes()),
         ));
-        let at = parent.committed_at + Duration::seconds(1);
+        let at = parent.committed_at + SignedDuration::from_secs(1);
         let event = agent_provision_event(
             &self.controller.history,
             &self.history_custody,
@@ -389,7 +389,7 @@ impl OriginFixture {
         transition: &str,
         previous: &str,
     ) -> AuthorityCommitTransaction {
-        let at = parent.committed_at + Duration::seconds(1);
+        let at = parent.committed_at + SignedDuration::from_secs(1);
         let event = agent_control_event(
             &self.controller.history,
             &self.agent,
@@ -509,7 +509,7 @@ impl OriginFixture {
                             expires_at: None,
                         },
                         attested_at: at,
-                        expires_at: at + Duration::minutes(5),
+                        expires_at: at + SignedDuration::from_mins(5),
 
                         owner_transfer_acceptance_intent_digest: None,
                     },
@@ -531,7 +531,7 @@ impl OriginFixture {
                 principal_endpoint: &"https://agent-origin.example/".parse().unwrap(),
                 local_id: &local_id,
                 controller_principal_id: &controller.history.account.principal_id,
-                version_created_at: at - Duration::seconds(2),
+                version_created_at: at - SignedDuration::from_secs(2),
                 root_seed: &[101; 32],
                 next_root_public_key_multibase: &next_root,
             },
@@ -640,8 +640,12 @@ impl OriginFixture {
         );
         let mut pc = station_successor(&head, &provision, &station_did, 1);
         origin_seal(&mut pc, &method, &issuer);
-        let mut gc =
-            station_genesis_commit(&head, &genesis, &station_did, at + Duration::seconds(2));
+        let mut gc = station_genesis_commit(
+            &head,
+            &genesis,
+            &station_did,
+            at + SignedDuration::from_secs(2),
+        );
         origin_seal(&mut gc, &method, &issuer);
         Self {
             _lease: lease,
@@ -775,7 +779,7 @@ impl OriginFixture {
                 .await
                 .unwrap();
         }
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         store
             .webvh()
             .put_document(coland_storage::WebvhDocumentRecord {
@@ -785,7 +789,7 @@ impl OriginFixture {
                 sequence: 2,
                 method_evidence: serde_json::json!({}),
                 fetched_at: now,
-                expires_at: now + Duration::minutes(15),
+                expires_at: now + SignedDuration::from_mins(15),
                 updated_at: now,
             })
             .await
@@ -828,7 +832,7 @@ impl OriginFixture {
                 .expect("Realm fixture"),
             None,
             at,
-            at + Duration::minutes(5),
+            at + SignedDuration::from_mins(5),
         )
         .unwrap();
         let tx = origin_tx(event, commit, &self.station);
@@ -845,7 +849,7 @@ impl OriginFixture {
         .unwrap();
         tx
     }
-    pub fn runtime_event(&self, at: chrono::DateTime<Utc>) -> arkret_wire::Event {
+    pub fn runtime_event(&self, at: arkret_canonical::Timestamp) -> arkret_wire::Event {
         let event = arkret_wire::test_support::raw_event_for_actor_at(
             EventKind::MessageCreate.as_str(),
             arkret_wire::ScopeRef::Realm {

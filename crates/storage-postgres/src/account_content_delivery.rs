@@ -51,9 +51,9 @@ pub(crate) struct DeliveryGuard {
 }
 
 pub(crate) struct DeliveryClockProof {
-    checked_at: chrono::DateTime<chrono::Utc>,
-    key_expiry: Option<chrono::DateTime<chrono::Utc>>,
-    credential_expiry: Option<chrono::DateTime<chrono::Utc>>,
+    checked_at: arkret_canonical::Timestamp,
+    key_expiry: Option<arkret_canonical::Timestamp>,
+    credential_expiry: Option<arkret_canonical::Timestamp>,
     key_scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope,
     session_scope: Option<(Vec<String>, arkret_models_identity::SessionGrantScope)>,
     scope_operations: Vec<(
@@ -82,7 +82,7 @@ type ContentReadTimeProof = (
 );
 
 struct NativeReplyTimeProof {
-    checked_at: chrono::DateTime<chrono::Utc>,
+    checked_at: arkret_canonical::Timestamp,
     agent: AccountId,
     controller: AccountId,
     agent_cut: crate::realm_authorization_cut::RealmAuthorizationCut,
@@ -98,7 +98,7 @@ struct NativeReplyTimeProof {
     body_events: Vec<arkret_wire::Event>,
 }
 impl NativeReplyTimeProof {
-    fn permits_at(&self, at: chrono::DateTime<chrono::Utc>) -> bool {
+    fn permits_at(&self, at: arkret_canonical::Timestamp) -> bool {
         if at < self.checked_at
             || !self.agent_cut.time_sources_unchanged(self.checked_at, at)
             || !self
@@ -173,7 +173,7 @@ struct NativeReplyContext<'a> {
 }
 
 impl DeliveryClockProof {
-    pub(crate) fn permits_at(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+    pub(crate) fn permits_at(&self, now: arkret_canonical::Timestamp) -> bool {
         if self
             .native_reply
             .as_ref()
@@ -330,7 +330,7 @@ impl DeliveryGuard {
     pub(crate) fn private_clock_permits(&self) -> bool {
         self.clock
             .as_ref()
-            .is_none_or(|proof| proof.permits_at(chrono::Utc::now()))
+            .is_none_or(|proof| proof.permits_at(arkret_canonical::Timestamp::now()))
     }
     pub(crate) fn connection(&mut self) -> &mut AsyncPgConnection {
         self.lease
@@ -344,7 +344,7 @@ impl AccountContentDeliveryGuard for DeliveryGuard {
     fn permits_handoff(&self) -> bool {
         self.clock
             .as_ref()
-            .is_some_and(|proof| proof.permits_at(chrono::Utc::now()))
+            .is_some_and(|proof| proof.permits_at(arkret_canonical::Timestamp::now()))
     }
     async fn finish(mut self: Box<Self>) -> PersistenceResult<()> {
         sql_query("ROLLBACK")
@@ -628,7 +628,7 @@ pub(crate) async fn authorizing_key_scope_in_connection(
         &endpoint.agent_id,
         &endpoint.authorization_ref,
         &endpoint.verification_method,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await?;
     let current = crate::committed_disclosure::accepted_full_event_in_connection(
@@ -738,7 +738,7 @@ async fn delivery_reader_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
     actor: &ActorId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<ActorId>> {
     if direct_delivery_in_connection(conn, realm).await? {
         return Ok(Some(actor.clone()));
@@ -750,7 +750,7 @@ async fn delivery_source_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
     actor: &ActorId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     lock: bool,
 ) -> PersistenceResult<Option<arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef>>
 {
@@ -786,7 +786,7 @@ async fn require_delivery_policy_in_connection(
     operation: AgentPolicyOperation,
     action: CapabilityActionId,
     resources: &[arkret_models_kernel::governance::operation_wire::PolicyResourceSelector],
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     if direct_delivery_in_connection(conn, realm).await? {
         return Ok(());
@@ -802,7 +802,7 @@ pub(crate) async fn require_owned_current_source_in_connection(
     event: &arkret_wire::Event,
     owner: &AccountId,
     account: &AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     require_owned_content_source_in_connection(
         conn,
@@ -820,7 +820,7 @@ async fn require_owned_content_source_in_connection(
     event: &arkret_wire::Event,
     owner: &AccountId,
     account: &AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     action: CapabilityActionId,
 ) -> PersistenceResult<()> {
     require_owned_content_sources_in_connection(
@@ -841,7 +841,7 @@ pub(crate) async fn require_owned_content_sources_in_connection(
     events: &[arkret_wire::Event],
     owner: &AccountId,
     account: &AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     action: CapabilityActionId,
 ) -> PersistenceResult<()> {
     let Some(first) = events.first() else {
@@ -919,18 +919,18 @@ pub(crate) async fn require_owned_content_sources_in_connection(
 /// the local Account/endpoint and already observed conflicting evidence.
 struct RemoteWatchGuard {
     held: Box<DeliveryGuard>,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
 }
 
 #[async_trait::async_trait]
 impl AccountContentDeliveryGuard for RemoteWatchGuard {
     fn permits_handoff(&self) -> bool {
-        chrono::Utc::now() < self.expires_at
+        arkret_canonical::Timestamp::now() < self.expires_at
             && self
                 .held
                 .clock
                 .as_ref()
-                .is_none_or(|clock| clock.permits_at(chrono::Utc::now()))
+                .is_none_or(|clock| clock.permits_at(arkret_canonical::Timestamp::now()))
     }
     async fn finish(self: Box<Self>) -> PersistenceResult<()> {
         self.held.finish().await
@@ -939,7 +939,7 @@ impl AccountContentDeliveryGuard for RemoteWatchGuard {
 
 struct RealmActorMaterialGuard {
     held: Box<DeliveryGuard>,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
     local_cut: Option<crate::realm_authorization_cut::RealmAuthorizationCut>,
     target: arkret_wire::WireResourceSelector,
     action: CapabilityActionId,
@@ -948,7 +948,7 @@ struct RealmActorMaterialGuard {
 #[async_trait::async_trait]
 impl AccountContentDeliveryGuard for RealmActorMaterialGuard {
     fn permits_handoff(&self) -> bool {
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         now < self.expires_at
             && self
                 .held
@@ -984,7 +984,7 @@ async fn acquire_realm_actor_material(
         .ok_or_else(|| unavailable("missing material witness"))?;
     let actor = ActorId::account(account.clone());
     outcome
-        .validate_for_request(request, &actor, chrono::Utc::now())
+        .validate_for_request(request, &actor, arkret_canonical::Timestamp::now())
         .map_err(|_| unavailable("invalid material witness"))?;
     let (realm_id, generation, authority_ref) = outcome.realm_authority_cut();
     let (issued_at, expires_at) = outcome.validity_window();
@@ -1049,7 +1049,7 @@ async fn acquire_realm_actor_material(
                     held.connection(),
                     request.actor_id(),
                     &actor,
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .await?;
             }
@@ -1058,7 +1058,7 @@ async fn acquire_realm_actor_material(
                     held.connection(),
                     request.realm_ghost_id(),
                     &actor,
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .await?;
             }
@@ -1130,7 +1130,7 @@ pub(crate) async fn private_agent_clock(
     target: arkret_wire::WireResourceSelector,
     facts: coland_storage::OperationFacts,
     action: CapabilityActionId,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<DeliveryClockProof> {
     if endpoint.agent_id != account.principal_id || input.watch_delivery_device.is_some() {
         return Err(unavailable(
@@ -1159,7 +1159,7 @@ pub(crate) async fn private_agent_clock(
         &endpoint.agent_id,
     ))
     .await?;
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     Box::pin(
         crate::authority_commit::check_agent_endpoint_current_in_connection(
             conn,
@@ -1213,7 +1213,7 @@ pub(crate) async fn validate_private_delivery_credentials(
     station: &DidCoreId,
     input: &coland_storage::AccountContentDeliveryInput,
     operation: PrivateDeliveryOperation,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let PrivateDeliveryOperation {
         target,
@@ -1260,7 +1260,7 @@ pub(crate) async fn validate_private_delivery_credentials(
         #[derive(QueryableByName)]
         struct LiveSession {
             #[diesel(sql_type=diesel::sql_types::Timestamptz)]
-            expires_at: chrono::DateTime<chrono::Utc>,
+            expires_at: arkret_canonical::Timestamp,
         }
         let device = input
             .watch_delivery_device
@@ -1271,7 +1271,9 @@ pub(crate) async fn validate_private_delivery_credentials(
             .bind::<Text,_>(account.station_id.as_str()).bind::<Text,_>(&device.device_id)
             .get_result::<LiveSession>(held.connection()).await.optional().map_err(PersistenceError::database)?
             .ok_or_else(|| PersistenceError::NotFound("local Watch session was withdrawn or changed".to_owned()))?;
-        if session.expires_at != expires_at || session.expires_at <= chrono::Utc::now() {
+        if session.expires_at != expires_at
+            || session.expires_at <= arkret_canonical::Timestamp::now()
+        {
             return Err(unavailable("local Watch session expiry changed"));
         }
     }
@@ -1615,7 +1617,7 @@ async fn revalidate_committed_events_in_connection(
     actor: ActorId,
     realms: &std::collections::BTreeSet<arkret_wire::RealmId>,
     input: &coland_storage::AccountContentDeliveryInput,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     for row in &input.committed_events {
         let realm = row
@@ -1871,7 +1873,7 @@ async fn native_reply_time_proof_in_connection(
         &mut *conn,
         realm,
         &actor,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
         true,
     ))
     .await?
@@ -1933,7 +1935,7 @@ async fn native_reply_time_proof_in_connection(
             &controller_cut,
             &full.event,
             &source,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )?;
         let resources = crate::agent_management_admission::event_content_resources(&full.event)?;
         for action in [
@@ -1945,7 +1947,7 @@ async fn native_reply_time_proof_in_connection(
         body_events.push(full.event.clone());
     }
     let proof = NativeReplyTimeProof {
-        checked_at: chrono::Utc::now(),
+        checked_at: arkret_canonical::Timestamp::now(),
         agent: account.clone(),
         controller: reply.controller.clone(),
         agent_cut,
@@ -1987,7 +1989,7 @@ async fn revalidate_projection_inputs_in_connection(
     realms: &std::collections::BTreeSet<arkret_wire::RealmId>,
     input: &mut coland_storage::AccountContentDeliveryInput,
     facts: &mut QueuedContentFacts,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let DeliveryAuthority {
         account,
@@ -2320,7 +2322,7 @@ async fn revalidate_content_inputs_in_connection(
     realms: &std::collections::BTreeSet<arkret_wire::RealmId>,
     input: &mut coland_storage::AccountContentDeliveryInput,
     facts: &mut QueuedContentFacts,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let DeliveryAuthority {
         account,
@@ -2867,9 +2869,10 @@ fn require_replicated_mls_delivery_cut<'a>(
             .await?
             .ok_or_else(denied)?
             .stream_position;
-        let controller = delivery_reader_in_connection(conn, realm, &actor, chrono::Utc::now())
-            .await?
-            .ok_or_else(denied)?;
+        let controller =
+            delivery_reader_in_connection(conn, realm, &actor, arkret_canonical::Timestamp::now())
+                .await?
+                .ok_or_else(denied)?;
         let mut membership_floor = 0;
         for member in [actor.clone(), controller] {
             let join =
@@ -3067,7 +3070,7 @@ async fn acquire_owned_delivery_guard(
             guard.connection(),
             realm,
             &actor,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
             true,
         ))
         .await
@@ -3089,7 +3092,7 @@ async fn acquire_owned_delivery_guard(
             unavailable("current owned Agent source is unavailable")
         })?;
     }
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     Box::pin(
         crate::authority_commit::check_agent_endpoint_current_in_connection(
             guard.connection(),
@@ -3352,7 +3355,7 @@ async fn acquire_owned_delivery_guard(
             guard.connection(),
             realm,
             &actor,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
             true,
         ))
         .await?
@@ -3726,11 +3729,11 @@ mod delivery_budget_tests {
         let database = TestDatabase::lease().await;
         let pool = build_pool(database.url(), PoolTuning::default()).unwrap();
         let mut guard = DeliveryGuard::begin(&pool).await.unwrap();
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         guard.set_private_clock(Some(DeliveryClockProof {
-            checked_at: now - chrono::Duration::seconds(1),
+            checked_at: now - jiff::SignedDuration::from_secs(1),
             key_expiry: None,
-            credential_expiry: Some(now + chrono::Duration::milliseconds(120)),
+            credential_expiry: Some(now + jiff::SignedDuration::from_millis(120)),
             key_scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope {
                 actions: Vec::new(),
                 resources: Vec::new(),

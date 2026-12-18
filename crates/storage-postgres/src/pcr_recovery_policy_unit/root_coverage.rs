@@ -26,7 +26,7 @@ struct Candidate {
 }
 
 fn active_factor(policy: &RecoveryPolicy, key_ref: Option<&str>) -> bool {
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     policy.methods.iter().any(|method| matches!(method, RecoveryMethod::RecoveryUnlock { keys }
         if keys.iter().any(|key| key_ref.is_none_or(|reference| key.backup_hpke.key_agreement_ref.as_str() == reference)
             && key.not_before <= at && at < key.expires_at && key.revoked_at.is_none_or(|revoked| at < revoked))))

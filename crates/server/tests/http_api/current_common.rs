@@ -69,8 +69,10 @@ pub(crate) fn fixture_account_actor(state: &AppState, principal_did: &str) -> ar
 /// Render a timestamp exactly as the SDK's canonical wire serializer does
 /// (fixed milliseconds, `Z` suffix). The canonical deserializer rejects every
 /// other RFC 3339 spelling, so hand-built fixture JSON must use this.
-pub(crate) fn canonical_timestamp(at: chrono::DateTime<chrono::Utc>) -> String {
-    at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+pub(crate) fn canonical_timestamp(at: arkret_canonical::Timestamp) -> String {
+    at.utc_datetime()
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
 }
 
 pub(crate) fn test_config() -> AppConfig {

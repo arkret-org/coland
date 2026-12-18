@@ -14,7 +14,7 @@ use super::{
     DeviceRevocationGateSelector, DeviceRevocationGateStatus, JsonPayloadRow, Jsonb, Nullable,
     OptionalExtension, PersistenceError, PersistenceResult, PgPool, PgTransactionError,
     QueryableByName, RecipientDeliveryRecord, RecipientQueueSelector, RunQueryDsl, Text,
-    Timestamptz, Utc, Uuid, Value, async_trait, fresh_device_message_ack_token, pg_conn, sql_query,
+    Timestamptz, Uuid, Value, async_trait, fresh_device_message_ack_token, pg_conn, sql_query,
     sql_types,
 };
 pub struct PgDeviceMessageStore {
@@ -37,7 +37,7 @@ struct DeviceMessageRow {
     #[diesel(sql_type = Jsonb)]
     content: Value,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<Utc>,
+    created_at: arkret_canonical::Timestamp,
 }
 impl TryFrom<DeviceMessageRow> for DeviceMessageRecord {
     type Error = PersistenceError;
@@ -80,9 +80,9 @@ struct DeviceMessageAckTokenRow {
     #[diesel(sql_type = Jsonb)]
     recipient_device_authorization: Value,
     #[diesel(sql_type = Timestamptz)]
-    expires_at: chrono::DateTime<Utc>,
+    expires_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    consumed_at: Option<chrono::DateTime<Utc>>,
+    consumed_at: Option<arkret_canonical::Timestamp>,
 }
 #[derive(QueryableByName)]
 struct DeviceMessageTxnRow {
@@ -103,7 +103,7 @@ struct DeviceMessageSnapshotRow {
     #[diesel(sql_type = Text)]
     device_id: String,
     #[diesel(sql_type = Timestamptz)]
-    updated_at: chrono::DateTime<Utc>,
+    updated_at: arkret_canonical::Timestamp,
 }
 
 /// The caller holds the recipient delivery order lock and has verified admission.
@@ -364,7 +364,7 @@ impl DeviceMessageStore for PgDeviceMessageStore {
                     &guard.agent_id,
                     &guard.authorization_ref,
                     &guard.verification_method,
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .await
                 {
@@ -629,7 +629,7 @@ impl DeviceInventoryStore for PgDeviceInventoryStore {
     async fn revoke_account(
         &self,
         account: &arkret_wire::AccountId,
-        revoked_at: chrono::DateTime<Utc>,
+        revoked_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<usize> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query("UPDATE devices SET revoked_at=$3,updated_at=GREATEST(updated_at,$3) WHERE actor_id=$1 AND station_id=$2 AND revoked_at IS NULL")
@@ -715,11 +715,11 @@ struct DeviceRow {
     #[diesel(sql_type = Text)]
     verification_state: String,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    revoked_at: Option<arkret_canonical::Timestamp>,
 }
 impl From<DeviceRow> for DeviceInventoryRecord {
     fn from(row: DeviceRow) -> Self {

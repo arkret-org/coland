@@ -725,7 +725,7 @@ fn did_operation_submit_outcome(
     did: Did,
     sequence: u64,
     version_id: &str,
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
 ) -> JsonResult<DidOperationSubmitResponseBody> {
     let operation_ref = format!("{did}?versionId={version_id}");
     json_ok(DidOperationSubmitResponseBody {

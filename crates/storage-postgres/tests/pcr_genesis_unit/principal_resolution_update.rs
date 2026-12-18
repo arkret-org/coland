@@ -29,9 +29,11 @@ async fn signed_resolution_cas_is_atomic_and_survives_cache_eviction_and_reopen(
     let initial = resolutions.by_account_id(&account).await.unwrap().unwrap();
     let inception = serde_json::to_value(&history.inception.operation).unwrap();
     let mut entries = vec![inception.clone()];
-    let time = chrono::DateTime::parse_from_rfc3339(inception["versionTime"].as_str().unwrap())
+    let time = inception["versionTime"]
+        .as_str()
         .unwrap()
-        .with_timezone(&chrono::Utc);
+        .parse::<arkret_canonical::Timestamp>()
+        .unwrap();
     let next_key = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
         SigningKey::from_bytes(&[72; 32]).verifying_key().as_bytes(),
     );
@@ -40,7 +42,7 @@ async fn signed_resolution_cas_is_atomic_and_survives_cache_eviction_and_reopen(
             did: history.did.as_str(),
             local_id: &local,
             previous_entries: &entries,
-            version_created_at: time + chrono::TimeDelta::seconds(1),
+            version_created_at: time + jiff::SignedDuration::from_secs(1),
             current_root_seed: &[71; 32],
             next_root_public_key_multibase: &next_key,
             state: &inception["state"],
@@ -74,7 +76,7 @@ async fn signed_resolution_cas_is_atomic_and_survives_cache_eviction_and_reopen(
             current_did: history.did.as_str(),
             target_did: &target,
             previous_entries: &entries,
-            version_created_at: time + chrono::TimeDelta::seconds(2),
+            version_created_at: time + jiff::SignedDuration::from_secs(2),
             current_update_seed: &[72; 32],
             next_update_public_key_multibase: &next_key,
             state: &state,
@@ -90,7 +92,7 @@ async fn signed_resolution_cas_is_atomic_and_survives_cache_eviction_and_reopen(
                 did: entry["state"]["id"].as_str().unwrap().into(),
                 sequence: index as u64 + 1,
                 operation: entry.clone(),
-                created_at: time + chrono::TimeDelta::seconds(index as i64),
+                created_at: time + jiff::SignedDuration::from_secs(index as i64),
             })
             .await
             .unwrap();
@@ -106,7 +108,7 @@ async fn signed_resolution_cas_is_atomic_and_survives_cache_eviction_and_reopen(
             payload.clone(),
             &initial.pcr_realm_id,
         );
-        event.created_at += chrono::TimeDelta::milliseconds(nonce);
+        event.created_at += jiff::SignedDuration::from_millis(nonce);
         let event = device_history_fixture::sign_event(
             event,
             fixture.device_verification_method.clone(),
@@ -114,7 +116,7 @@ async fn signed_resolution_cas_is_atomic_and_survives_cache_eviction_and_reopen(
         );
         fixture.append(vec![event.clone()]);
         let mut commit = fixture.commits.last().unwrap().clone();
-        commit.committed_at = chrono::Utc::now();
+        commit.committed_at = arkret_canonical::Timestamp::now();
         let identity =
             arkret_canonical::canonical::unsigned_value(&commit, &["commit_id", "signature"])
                 .unwrap();

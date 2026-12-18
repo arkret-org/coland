@@ -21,7 +21,7 @@ fn unavailable(detail: impl std::fmt::Display) -> PersistenceError {
 
 pub(crate) fn require_deadline(
     source: &OwnerTransferSuccessorSource,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let core = &source.evidence().device_projection_attestation.attestation;
     if at < core.attested_at
@@ -167,8 +167,8 @@ pub(crate) async fn require_author_current(
     transaction: &AuthorityCommitTransaction,
     forwarded: Option<&coland_storage::ForwardedProducerDeviceEvidence>,
 ) -> PersistenceResult<(
-    chrono::DateTime<chrono::Utc>,
-    Option<chrono::DateTime<chrono::Utc>>,
+    arkret_canonical::Timestamp,
+    Option<arkret_canonical::Timestamp>,
 )> {
     let event = &transaction.event;
     let producer = event
@@ -180,7 +180,7 @@ pub(crate) async fn require_author_current(
         .as_ref()
         .and_then(|fact| fact.as_account_device())
         .ok_or_else(|| unavailable("root controller original producer source is unavailable"))?;
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     if producer.account_id.station_id == transaction.expected_authority.service_id {
         let pcr = native_successor_pcr(conn, &producer.account_id).await?;
         crate::realm_authorization_cut::RealmAuthorizationCut::read(conn, &pcr, &event.actor_id)
@@ -232,7 +232,7 @@ pub(crate) async fn require_author_current(
                 core.expires_at.min(
                     core.authorization_window
                         .expires_at
-                        .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC),
+                        .unwrap_or(arkret_canonical::Timestamp::MAX),
                 ),
             ),
         ))
@@ -280,10 +280,10 @@ pub(crate) async fn require_creator(
             conn,
             &producer.account_id,
             &producer.device_id,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await?;
-    let final_now = chrono::Utc::now();
+    let final_now = arkret_canonical::Timestamp::now();
     if final_now < authorization.not_before
         || authorization
             .expires_at
@@ -357,7 +357,7 @@ pub(crate) async fn require_source(
             conn,
             account,
             &device,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .map_err(crate::PgTransactionError::into_persistence)?
@@ -385,7 +385,10 @@ pub(crate) async fn require_source(
     }
     // Both signed Commit time and the clock after every wait must be covered.
     // The same check at the original Commit time later verifies the archive.
-    for at in [transaction.commit.committed_at, chrono::Utc::now()] {
+    for at in [
+        transaction.commit.committed_at,
+        arkret_canonical::Timestamp::now(),
+    ] {
         arkret_identity::account_device_signer_evidence::verify_owner_transfer_successor_evidence(
             source.evidence(),
             &intent,

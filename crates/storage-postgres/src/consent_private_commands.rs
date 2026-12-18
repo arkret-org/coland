@@ -25,7 +25,7 @@ struct Fence {
     #[diesel(sql_type=Text)]
     request_digest: String,
     #[diesel(sql_type=Timestamptz)]
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
     #[diesel(sql_type=Jsonb)]
     outcome: Value,
 }
@@ -139,7 +139,7 @@ pub(crate) async fn execute(
     quota: &NewSourceQuotaConstraints,
     prepared: Option<&coland_storage::PreparedPrivateInviteDelivery>,
 ) -> Result<ConsentPrivateProxyResponseBody, PgTransactionError> {
-    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     request.validate_at(source, now).map_err(invalid)?;
     let cut =
         crate::pcr_private_authority::lock_holder(conn, &request.holder_account_id, Some(acceptor))
@@ -252,7 +252,7 @@ async fn apply_command(
     acceptor: &DidCoreId,
     quota: &NewSourceQuotaConstraints,
     prepared: Option<&coland_storage::PreparedPrivateInviteDelivery>,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> Result<ConsentPrivateCommandResponseBody, PgTransactionError> {
     authority.require_acceptor(holder, acceptor)?;
     let realm = &authority.realm_id;
@@ -377,7 +377,7 @@ pub(crate) async fn execute_native(
         return Err(invalid("native Human command requires its account Station").into());
     }
     crate::pcr_private_authority::require_active_human_account(conn, holder).await?;
-    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     if let ConsentPrivateContext::HolderSession(context) = context {
         let status =
             crate::pcr_device_status_reader::confirmed_pcr_device_status_at_private_authority(

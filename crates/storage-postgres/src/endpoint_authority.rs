@@ -1,5 +1,6 @@
 //! Immutable projections of accepted user endpoint certificates. All mutations
 //! occur in the PCR event transaction under an account scoped advisory lock.
+use arkret_canonical::Timestamp;
 use arkret_models_kernel::events_payloads::device_identity::{
     DeviceAuthorizationBindingKind, DeviceAuthorizePayload,
 };
@@ -13,7 +14,6 @@ use arkret_wire::{
     EndpointGenerationEntry, EndpointRecoveryPolicyCore, EndpointSubject, Event, EventId,
     RecoveryMethod, ResolutionMethodHistoryEvidence, WireError,
 };
-use chrono::{DateTime, Utc};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
@@ -58,7 +58,7 @@ mod tests {
                         fixture.founding_device_id.clone(),
                     ),
                     not_before: when,
-                    expires_at: Some(when + chrono::Duration::days(30)),
+                    expires_at: Some(when + jiff::SignedDuration::from_hours((30) * 24)),
                     binding: DeviceAuthorizationBindingKind::AcceptedDevice,
                     authorized_generation_ref: 1,
                     applet_id: None,
@@ -71,8 +71,8 @@ mod tests {
                 serde_json::to_value(p).unwrap(),
             )
         };
-        let first = at + chrono::Duration::seconds(1);
-        let second = first + chrono::Duration::seconds(1);
+        let first = at + jiff::SignedDuration::from_secs(1);
+        let second = first + jiff::SignedDuration::from_secs(1);
         let original = issue(first);
         let replacement = issue(second);
         for candidate in [true, false] {
@@ -113,7 +113,7 @@ mod tests {
         use arkret_signatures::endpoint_auth::{
             generation_certificate_input, sign_endpoint_input, sign_generation_anchor_pop,
         };
-        let third = second + chrono::Duration::seconds(1);
+        let third = second + jiff::SignedDuration::from_secs(1);
         let mut recovered = possession_with(
             &fixture.account,
             DeviceAuthorizationSpec {
@@ -181,7 +181,7 @@ mod tests {
             endpoint_subject: subject.clone(),
             delegation_depth: 1,
             not_before: time,
-            expires_at: time + chrono::Duration::days(5),
+            expires_at: time + jiff::SignedDuration::from_hours((5) * 24),
         };
         let proposal = propose(third);
         let pending = register_reconfirmation(&pool, &proposal.clone().into(), third)
@@ -226,13 +226,13 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(accepted.candidate_pop_signature.as_ref(), Some(&signature));
-        let early = third + chrono::Duration::seconds(900);
+        let early = third + jiff::SignedDuration::from_secs(900);
         assert!(
             register_reconfirmation(&pool, &propose(early).into(), early)
                 .await
                 .is_err()
         );
-        let later = third + chrono::Duration::seconds(901);
+        let later = third + jiff::SignedDuration::from_secs(901);
         assert!(
             reconfirmation(&pool, &fixture.account, &subject, None, None, later)
                 .await
@@ -386,7 +386,7 @@ mod tests {
                 .unwrap(),
             entry
         );
-        let later = at + chrono::Duration::seconds(1);
+        let later = at + jiff::SignedDuration::from_secs(1);
         let revoke = fixture.event(arkret_wire::EventKind::DeviceRevoke,serde_json::json!({"device_id":fixture.founding_device_id,"revoked_by":account.principal_id,
         "revoked_at":arkret_canonical::format_timestamp_canonical(later),"reason":"security_rotation"}));
         suspend(
@@ -426,9 +426,9 @@ struct Grant {
     generation: u64,
     subject: EndpointSubject,
     path: Vec<EndpointCapabilityCert>,
-    valid_from: DateTime<Utc>,
-    valid_until: Option<DateTime<Utc>>,
-    suspended_at: Option<DateTime<Utc>>,
+    valid_from: Timestamp,
+    valid_until: Option<Timestamp>,
+    suspended_at: Option<Timestamp>,
 }
 
 impl Grant {
@@ -439,7 +439,7 @@ impl Grant {
             if (a,k,s,m)==(b,l,t,n))
     }
 
-    fn active(&self, at: DateTime<Utc>) -> bool {
+    fn active(&self, at: Timestamp) -> bool {
         self.valid_from <= at
             && self.valid_until.is_none_or(|end| end > at)
             && self.suspended_at.is_none_or(|end| end > at)
@@ -457,7 +457,7 @@ struct Snapshot {
     #[diesel(sql_type=BigInt)]
     revision: i64,
     #[diesel(sql_type=Timestamptz)]
-    accepted_at: DateTime<Utc>,
+    accepted_at: Timestamp,
     #[diesel(sql_type=Jsonb)]
     state: serde_json::Value,
     #[diesel(sql_type=Text)]
@@ -472,7 +472,7 @@ struct Original {
 async fn snapshot(
     conn: &mut AsyncPgConnection,
     account: &AccountId,
-    at: DateTime<Utc>,
+    at: Timestamp,
     write: bool,
 ) -> PersistenceResult<Option<(i64, Ledger)>> {
     if write {
@@ -517,7 +517,7 @@ pub(crate) async fn resolve(
     pool: &PgPool,
     account: &AccountId,
     authorization: &EventId,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<EndpointAuthBundleEntry> {
     let mut conn = pg_conn(pool).await?;
     resolve_in_connection(&mut conn, account, authorization, at).await
@@ -526,7 +526,7 @@ pub(crate) async fn resolve_in_connection(
     conn: &mut AsyncPgConnection,
     account: &AccountId,
     authorization: &EventId,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<EndpointAuthBundleEntry> {
     let (_, ledger) = snapshot(conn, account, at, false)
         .await?
@@ -581,7 +581,7 @@ impl Ledger {
     fn verified_entry(
         &self,
         grant: &Grant,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> PersistenceResult<EndpointAuthBundleEntry> {
         if grant.generation != self.generation()? || !grant.active(at) {
             return Err(invalid("inactive endpoint"));
@@ -608,7 +608,7 @@ impl Ledger {
         &self,
         conn: &mut AsyncPgConnection,
         event: &Event,
-        at: DateTime<Utc>,
+        at: Timestamp,
         revision: i64,
     ) -> PersistenceResult<()> {
         let account = &self.root.account_id;
@@ -695,7 +695,7 @@ impl EndpointAuthorityVerifier for AcceptedVerifier<'_> {
         account: &AccountId,
         generation: u64,
         device: &DeviceId,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> arkret_wire::Result<()> {
         self.shared
             .verify_device_at(account, generation, device, at)?;
@@ -745,7 +745,7 @@ impl EndpointAuthorityVerifier for AcceptedVerifier<'_> {
 pub(crate) async fn authorize_device(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    at: DateTime<Utc>,
+    at: Timestamp,
     anchor: Option<&arkret_models_identity::PrincipalRegistrationAnchor>,
 ) -> PersistenceResult<()> {
     let account = event
@@ -902,7 +902,7 @@ impl Ledger {
     fn delegation(
         &self,
         cert: EndpointCapabilityCert,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> PersistenceResult<Vec<EndpointCapabilityCert>> {
         let issuer = self
             .grants
@@ -922,7 +922,7 @@ impl Ledger {
     // A fresh candidate PoP and issuer signature are checked by insert_grant.
     // Neither a stale certificate nor an approval by a former parent can be
     // carried through a generation change. Preserve every previous cut.
-    fn replace_device(&mut self, grant: &Grant, at: DateTime<Utc>) -> PersistenceResult<bool> {
+    fn replace_device(&mut self, grant: &Grant, at: Timestamp) -> PersistenceResult<bool> {
         let Some(device) = subject_device(&grant.subject) else {
             return Ok(false);
         };
@@ -961,7 +961,7 @@ impl Ledger {
     fn insert_grant(
         &mut self,
         grant: Grant,
-        at: DateTime<Utc>,
+        at: Timestamp,
         renewal: bool,
     ) -> PersistenceResult<()> {
         if let Some(previous) = self
@@ -991,7 +991,7 @@ pub(crate) async fn policy(
     event: &Event,
     account: &AccountId,
     p: &arkret_models_crypto::RecoveryPolicySetPayload,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<()> {
     let (revision, mut ledger) = snapshot(conn, account, at, true)
         .await?
@@ -1053,8 +1053,9 @@ pub(crate) async fn policy(
                 .republication_device_approval
                 .as_ref()
                 .ok_or_else(|| invalid("missing independent republication approval"))?;
-            let signed_age = at.signed_duration_since(cert.policy.not_before);
-            if signed_age < chrono::TimeDelta::zero() || signed_age > chrono::TimeDelta::seconds(60)
+            let signed_age = at.duration_since(cert.policy.not_before);
+            if signed_age < jiff::SignedDuration::ZERO
+                || signed_age > jiff::SignedDuration::from_secs(60)
             {
                 return Err(invalid(
                     "republication approval outside the acceptance clock window",
@@ -1118,7 +1119,7 @@ pub(crate) async fn suspend(
     event: &Event,
     account: &AccountId,
     device: &DeviceId,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<()> {
     let Some((revision, mut ledger)) = snapshot(conn, account, at, true).await? else {
         return Ok(());
@@ -1153,7 +1154,7 @@ pub(crate) async fn agent(
     conn: &mut AsyncPgConnection,
     event: &Event,
     controller: &AccountId,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<()> {
     use arkret_models_collaboration::events_payloads::agent::{
         AgentKeyAuthorizePayload, AgentKeyRevokePayload,
@@ -1260,7 +1261,7 @@ pub(crate) async fn cache_remote(
     account: &AccountId,
     device: &DeviceId,
     authorization: &EventId,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<()> {
     use crate::{AsyncConnection, PgTransactionError};
     let mut conn = pg_conn(pool).await?;
@@ -1382,7 +1383,7 @@ pub(crate) async fn retain_remote(
     account: &AccountId,
     device: &DeviceId,
     authorization: &EventId,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> Result<(), crate::PgTransactionError> {
     let subject = remote_subject(entry)?;
     if subject_device(&subject) != Some(device) {
@@ -1398,7 +1399,7 @@ pub(crate) async fn retain_remote_subject(
     account: &AccountId,
     subject: EndpointSubject,
     authorization: &EventId,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> Result<(), crate::PgTransactionError> {
     let account_key = arkret_canonical::canonical_json_string(account).map_err(invalid)?;
     let original = serde_json::to_value(entry).map_err(invalid)?;
@@ -1501,7 +1502,7 @@ pub(crate) async fn verify_replica_endpoint(
     conn: &mut AsyncPgConnection,
     fact: Option<&arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
     bundle: Option<&EndpointAuthBundleEntry>,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> Result<(), crate::PgTransactionError> {
     use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
     let Some((fact, id)) = fact.and_then(|f| Some((f, f.user_bundle_id()?))) else {
@@ -1639,7 +1640,7 @@ struct ReconfirmationRow {
 pub(crate) async fn current_bundle(
     pool: &PgPool,
     account: &AccountId,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<EndpointAuthBundle> {
     let mut conn = pg_conn(pool).await?;
     let (_, ledger) = snapshot(&mut conn, account, at, false)
@@ -1663,7 +1664,7 @@ pub(crate) async fn current_bundle(
 pub(crate) async fn register_reconfirmation(
     pool: &PgPool,
     candidate: &WireCandidate,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<EndpointReconfirmation> {
     exchange(
         pool,
@@ -1681,7 +1682,7 @@ pub(crate) async fn reconfirmation(
     subject: &EndpointSubject,
     digest: Option<&Hash>,
     pop: Option<&Base64UrlString>,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<EndpointReconfirmation> {
     let signed = match (digest, pop) {
         (Some(d), Some(p)) => Some((d, p)),
@@ -1722,7 +1723,7 @@ async fn exchange(
     subject: &EndpointSubject,
     proposal: Option<&WireCandidate>,
     signed: Option<(&Hash, &Base64UrlString)>,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<EndpointReconfirmation> {
     use crate::{AsyncConnection, PgTransactionError};
     let mut conn = pg_conn(pool).await?;
@@ -1858,7 +1859,7 @@ async fn exchange(
 async fn validate_frozen_approval(
     conn: &mut AsyncPgConnection,
     cert: &EndpointCapabilityCert,
-    at: DateTime<Utc>,
+    at: Timestamp,
     required: bool,
 ) -> PersistenceResult<()> {
     let proposal = EndpointCapabilityProposal {
@@ -1910,7 +1911,7 @@ async fn append_service_history(
     conn: &mut AsyncPgConnection,
     root: &mut EndpointAuthBundle,
     proof: &EndpointAuthorityProof,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<()> {
     if proof.method != EndpointAuthorityMethod::TrustedRecoveryService {
         return Ok(());

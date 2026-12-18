@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use arkret_canonical::Timestamp;
 use arkret_models_identity::{
     OrganizationControlProof, OrganizationControlProofKind, OrganizationHandleAttestationStatus,
     OrganizationRegistrationChallenge, OrganizationRegistrationChallengeRequestBody,
@@ -11,19 +12,19 @@ use arkret_models_identity::{
 };
 use arkret_signatures::{Ed25519DetachedJwsVerifier, PublicKeyMaterial};
 use arkret_wire::{Did, DidCoreId, DidUrl, Hash, PayloadProof, ProofContextId, TrustDomainId};
-use chrono::{DateTime, Duration, Utc};
 use coland_storage::{
     OrganizationRegistrationCurrent, OrganizationRegistrationEnsureCommit,
     OrganizationRegistrationLifecycleCommit, OrganizationRegistrationRefreshCommit,
     OrganizationRegistrationStore, OrganizationRegistrationTerminalReason, PersistenceError,
     PersistenceStore,
 };
+use jiff::SignedDuration;
 use serde_json::{Map, Value, json};
 
 use crate::identity::{DidService, PinnedDidDocumentState, PinnedDidVersionStatus};
 
-const CHALLENGE_LIFETIME: Duration = Duration::seconds(300);
-const RECEIPT_LIFETIME: Duration = Duration::days(90);
+const CHALLENGE_LIFETIME: SignedDuration = SignedDuration::from_secs(300);
+const RECEIPT_LIFETIME: SignedDuration = jiff::SignedDuration::from_hours((90) * 24);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OrganizationRegistrationErrorCode {
@@ -144,7 +145,7 @@ impl OrganizationRegistrationService {
         origin: &str,
         trust_domain: &str,
         issuer_id: &DidCoreId,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<OrganizationRegistrationChallenge, OrganizationRegistrationError> {
         request
             .validate()
@@ -217,7 +218,7 @@ impl OrganizationRegistrationService {
         &self,
         request: OrganizationRegistrationEnsureRequestBody,
         signer: &dyn OrganizationRegistrationReceiptSigner,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<OrganizationRegistrationResponseBody, OrganizationRegistrationError> {
         validate_handle_attestation(&request, now)?;
         let request_digest = request
@@ -339,7 +340,7 @@ impl OrganizationRegistrationService {
         request: OrganizationRegistrationEnsureRequestBody,
         current: &OrganizationRegistrationCurrent,
         signer: &dyn OrganizationRegistrationReceiptSigner,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<OrganizationRegistrationResponseBody, OrganizationRegistrationError> {
         validate_refresh_request(&request)?;
         let request_digest = request
@@ -434,7 +435,7 @@ impl OrganizationRegistrationService {
         request: OrganizationRegistrationRevokeRequestBody,
         current: &OrganizationRegistrationCurrent,
         signer: &dyn OrganizationRegistrationReceiptSigner,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<OrganizationRegistrationResponseBody, OrganizationRegistrationError> {
         if current.generation.organization_id != request.organization_id {
             return Err(not_found("authorized organization registration differs"));
@@ -488,7 +489,7 @@ impl OrganizationRegistrationService {
         &self,
         challenge_id: &str,
         request_digest: &Hash,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<Option<OrganizationRegistrationResponseBody>, OrganizationRegistrationError> {
         let Some(record) = self
             .store()
@@ -575,7 +576,7 @@ impl OrganizationRegistrationService {
         pinned: &PinnedDidDocumentState,
         current: Option<&OrganizationRegistrationCurrent>,
         signer: &dyn OrganizationRegistrationReceiptSigner,
-        now: DateTime<Utc>,
+        now: Timestamp,
         reject_expired_receipt: bool,
     ) -> Result<(), OrganizationRegistrationError> {
         if reject_expired_receipt
@@ -665,7 +666,7 @@ impl OrganizationRegistrationService {
         &self,
         request: &OrganizationRegistrationEnsureRequestBody,
         current: Option<&OrganizationRegistrationCurrent>,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<(), OrganizationRegistrationError> {
         let Some(current) = current else {
             return Ok(());
@@ -1196,7 +1197,7 @@ fn sign_outcome(
     local_admin_subject_id: &DidCoreId,
     delegated_scopes: &[arkret_models_identity::OrganizationRegistrationScope],
     status: OrganizationRegistrationStatus,
-    now: DateTime<Utc>,
+    now: Timestamp,
     created: bool,
 ) -> Result<OrganizationRegistrationResponseBody, OrganizationRegistrationError> {
     let issued_at = canonical_time(now);
@@ -1255,7 +1256,7 @@ fn sign_outcome(
 
 fn validate_handle_attestation(
     request: &OrganizationRegistrationEnsureRequestBody,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), OrganizationRegistrationError> {
     validate_declared_governance_quorum(&request.control_proof)?;
     request
@@ -1301,7 +1302,7 @@ fn validate_declared_governance_quorum(
     Ok(())
 }
 
-fn canonical_time(value: DateTime<Utc>) -> DateTime<Utc> {
+fn canonical_time(value: Timestamp) -> Timestamp {
     arkret_canonical::normalize_timestamp_canonical(value)
 }
 
@@ -1442,7 +1443,7 @@ mod tests {
         control_signer: Ed25519DetachedJwsSigner,
         governance_signers: Vec<Ed25519DetachedJwsSigner>,
         receipt_signer: TestReceiptSigner,
-        now: DateTime<Utc>,
+        now: Timestamp,
     }
 
     fn semantic_fixture(
@@ -1532,9 +1533,9 @@ mod tests {
                     .expect("registry receipt verification method is a DID URL"),
                 signer: Ed25519DetachedJwsSigner::from_seed([41; 32], receipt_vm),
             },
-            now: DateTime::parse_from_rfc3339("2026-05-01T00:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
+            now: "2026-05-01T00:00:00Z"
+                .parse::<arkret_canonical::Timestamp>()
+                .unwrap(),
         }
     }
 
@@ -1556,7 +1557,7 @@ mod tests {
         local_admin_subject_id: &DidCoreId,
         proof_kind: OrganizationControlProofKind,
         signers: &[&Ed25519DetachedJwsSigner],
-        created_at: DateTime<Utc>,
+        created_at: Timestamp,
     ) -> OrganizationControlProof {
         let mut proofs = Vec::new();
         for signer in signers {
@@ -1766,7 +1767,7 @@ mod tests {
             &fixture.admin_id,
             OrganizationControlProofKind::ResolvedVerificationMethod,
             &[&fixture.control_signer],
-            fixture.now + Duration::minutes(1),
+            fixture.now + SignedDuration::from_mins(1),
         );
         let resolved_request = ensure_request(
             &fixture,
@@ -1779,7 +1780,7 @@ mod tests {
             .ensure(
                 resolved_request.clone(),
                 &fixture.receipt_signer,
-                fixture.now + Duration::minutes(2),
+                fixture.now + SignedDuration::from_mins(2),
             )
             .await;
         let resolved_observation = observe_registration(&first_result);
@@ -1791,7 +1792,7 @@ mod tests {
             .ensure(
                 resolved_request.clone(),
                 &fixture.receipt_signer,
-                fixture.now + Duration::minutes(2),
+                fixture.now + SignedDuration::from_mins(2),
             )
             .await;
         let replay_observation = observe_registration(&replay_result);
@@ -1807,7 +1808,7 @@ mod tests {
             .ensure(
                 scope_mismatch,
                 &fixture.receipt_signer,
-                fixture.now + Duration::minutes(2),
+                fixture.now + SignedDuration::from_mins(2),
             )
             .await;
         let scope_mismatch_observation = observe_registration(&scope_mismatch_result);
@@ -1819,7 +1820,7 @@ mod tests {
                 "https://registry.example",
                 "ak:trust_domain:registry.example",
                 fixture.receipt_signer.issuer_id(),
-                fixture.now + Duration::minutes(2),
+                fixture.now + SignedDuration::from_mins(2),
             )
             .await
             .unwrap();
@@ -1836,11 +1837,11 @@ mod tests {
                         &fixture.admin_id,
                         OrganizationControlProofKind::GovernanceQuorum,
                         &[&fixture.governance_signers[0]],
-                        fixture.now + Duration::minutes(2),
+                        fixture.now + SignedDuration::from_mins(2),
                     ),
                 ),
                 &fixture.receipt_signer,
-                fixture.now + Duration::minutes(2),
+                fixture.now + SignedDuration::from_mins(2),
             )
             .await;
         let quorum_short_observation = observe_registration(&quorum_short_result);
@@ -1852,7 +1853,7 @@ mod tests {
                 "https://registry.example",
                 "ak:trust_domain:registry.example",
                 fixture.receipt_signer.issuer_id(),
-                fixture.now + Duration::minutes(2),
+                fixture.now + SignedDuration::from_mins(2),
             )
             .await
             .unwrap();
@@ -1862,7 +1863,7 @@ mod tests {
             &fixture.admin_id,
             OrganizationControlProofKind::ResolvedVerificationMethod,
             &[&fixture.control_signer],
-            fixture.now + Duration::minutes(2),
+            fixture.now + SignedDuration::from_mins(2),
         );
         invalid_resolved_proof.proofs[0].jws = Some(tamper_detached_jws(
             invalid_resolved_proof.proofs[0].jws.as_deref().unwrap(),
@@ -1877,7 +1878,7 @@ mod tests {
                     invalid_resolved_proof,
                 ),
                 &fixture.receipt_signer,
-                fixture.now + Duration::minutes(2),
+                fixture.now + SignedDuration::from_mins(2),
             )
             .await;
         assert_eq!(
@@ -1895,7 +1896,7 @@ mod tests {
                 "https://registry.example",
                 "ak:trust_domain:registry.example",
                 fixture.receipt_signer.issuer_id(),
-                fixture.now + Duration::minutes(2),
+                fixture.now + SignedDuration::from_mins(2),
             )
             .await
             .unwrap();
@@ -1908,7 +1909,7 @@ mod tests {
                 &fixture.governance_signers[0],
                 &fixture.governance_signers[1],
             ],
-            fixture.now + Duration::minutes(2),
+            fixture.now + SignedDuration::from_mins(2),
         );
         invalid_quorum_proof.proofs[0].jws = Some(tamper_detached_jws(
             invalid_quorum_proof.proofs[0].jws.as_deref().unwrap(),
@@ -1923,7 +1924,7 @@ mod tests {
                     invalid_quorum_proof,
                 ),
                 &fixture.receipt_signer,
-                fixture.now + Duration::minutes(2),
+                fixture.now + SignedDuration::from_mins(2),
             )
             .await;
         assert_eq!(
@@ -1938,7 +1939,7 @@ mod tests {
                 "https://registry.example",
                 "ak:trust_domain:registry.example",
                 fixture.receipt_signer.issuer_id(),
-                fixture.now + Duration::minutes(2),
+                fixture.now + SignedDuration::from_mins(2),
             )
             .await
             .unwrap();
@@ -1952,7 +1953,7 @@ mod tests {
                 &fixture.admin_id,
                 OrganizationControlProofKind::ResolvedVerificationMethod,
                 &[&fixture.control_signer],
-                fixture.now + Duration::minutes(2),
+                fixture.now + SignedDuration::from_mins(2),
             ),
         );
         redirected.local_admin_subject_id =
@@ -1962,7 +1963,7 @@ mod tests {
             .ensure(
                 redirected,
                 &fixture.receipt_signer,
-                fixture.now + Duration::minutes(2),
+                fixture.now + SignedDuration::from_mins(2),
             )
             .await;
         let redirect_observation = observe_registration(&redirect_result);
@@ -1981,7 +1982,7 @@ mod tests {
                     .unwrap()
                     .unwrap(),
                 &fixture.receipt_signer,
-                fixture.now + Duration::minutes(3),
+                fixture.now + SignedDuration::from_mins(3),
             )
             .await
             .unwrap();
@@ -1992,7 +1993,7 @@ mod tests {
                 "https://registry.example",
                 "ak:trust_domain:registry.example",
                 fixture.receipt_signer.issuer_id(),
-                fixture.now + Duration::minutes(4),
+                fixture.now + SignedDuration::from_mins(4),
             )
             .await
             .unwrap();
@@ -2002,7 +2003,7 @@ mod tests {
             &fixture.admin_id,
             OrganizationControlProofKind::ResolvedVerificationMethod,
             &[&fixture.control_signer],
-            fixture.now + Duration::minutes(4),
+            fixture.now + SignedDuration::from_mins(4),
         );
         let refresh_result = fixture
             .service
@@ -2015,7 +2016,7 @@ mod tests {
                     .unwrap()
                     .unwrap(),
                 &fixture.receipt_signer,
-                fixture.now + Duration::minutes(4),
+                fixture.now + SignedDuration::from_mins(4),
             )
             .await;
         let refresh_observation = observe_registration(&refresh_result);
@@ -2027,7 +2028,7 @@ mod tests {
                 "https://registry.example",
                 "ak:trust_domain:registry.example",
                 fixture.receipt_signer.issuer_id(),
-                fixture.now + Duration::minutes(5),
+                fixture.now + SignedDuration::from_mins(5),
             )
             .await
             .unwrap();
@@ -2044,11 +2045,11 @@ mod tests {
                         &fixture.admin_id,
                         OrganizationControlProofKind::ResolvedVerificationMethod,
                         &[&fixture.control_signer],
-                        fixture.now + Duration::minutes(5),
+                        fixture.now + SignedDuration::from_mins(5),
                     ),
                 ),
                 &fixture.receipt_signer,
-                fixture.now + Duration::minutes(5),
+                fixture.now + SignedDuration::from_mins(5),
             )
             .await;
         let generation_two_observation = observe_registration(&generation_two_result);
@@ -2059,7 +2060,7 @@ mod tests {
             .ensure(
                 resolved_request.clone(),
                 &fixture.receipt_signer,
-                fixture.now + Duration::minutes(5),
+                fixture.now + SignedDuration::from_mins(5),
             )
             .await;
         assert_eq!(
@@ -2077,7 +2078,7 @@ mod tests {
                 "https://registry.example",
                 "ak:trust_domain:registry.example",
                 fixture.receipt_signer.issuer_id(),
-                fixture.now + Duration::minutes(6),
+                fixture.now + SignedDuration::from_mins(6),
             )
             .await
             .unwrap();
@@ -2094,11 +2095,11 @@ mod tests {
                         &fixture.admin_id,
                         OrganizationControlProofKind::ResolvedVerificationMethod,
                         &[&fixture.control_signer],
-                        fixture.now + Duration::minutes(6),
+                        fixture.now + SignedDuration::from_mins(6),
                     ),
                 ),
                 &fixture.receipt_signer,
-                fixture.now + Duration::minutes(6),
+                fixture.now + SignedDuration::from_mins(6),
             )
             .await;
         let scope_change_observation = observe_registration(&scope_change_result);
@@ -2119,7 +2120,7 @@ mod tests {
                     .unwrap()
                     .unwrap(),
                 &fixture.receipt_signer,
-                fixture.now + Duration::minutes(7),
+                fixture.now + SignedDuration::from_mins(7),
             )
             .await
             .unwrap();
@@ -2130,7 +2131,7 @@ mod tests {
                 "https://registry.example",
                 "ak:trust_domain:registry.example",
                 fixture.receipt_signer.issuer_id(),
-                fixture.now + Duration::minutes(8),
+                fixture.now + SignedDuration::from_mins(8),
             )
             .await
             .unwrap();
@@ -2150,11 +2151,11 @@ mod tests {
                             &fixture.governance_signers[0],
                             &fixture.governance_signers[1],
                         ],
-                        fixture.now + Duration::minutes(8),
+                        fixture.now + SignedDuration::from_mins(8),
                     ),
                 ),
                 &fixture.receipt_signer,
-                fixture.now + Duration::minutes(8),
+                fixture.now + SignedDuration::from_mins(8),
             )
             .await;
         let quorum_observation = observe_registration(&quorum_result);
@@ -2184,7 +2185,7 @@ mod tests {
                 &stale_fixture.admin_id,
                 OrganizationControlProofKind::ResolvedVerificationMethod,
                 &[&stale_fixture.control_signer],
-                stale_fixture.now + Duration::minutes(1),
+                stale_fixture.now + SignedDuration::from_mins(1),
             ),
         );
         stale_fixture
@@ -2192,17 +2193,17 @@ mod tests {
             .ensure(
                 stale_request.clone(),
                 &stale_fixture.receipt_signer,
-                stale_fixture.now + Duration::minutes(1),
+                stale_fixture.now + SignedDuration::from_mins(1),
             )
             .await
             .unwrap();
-        let expired_at = stale_fixture.now + RECEIPT_LIFETIME + Duration::minutes(2);
+        let expired_at = stale_fixture.now + RECEIPT_LIFETIME + SignedDuration::from_mins(2);
         let stale_result = stale_fixture
             .service
             .ensure(
                 stale_request,
                 &stale_fixture.receipt_signer,
-                expired_at + Duration::minutes(1),
+                expired_at + SignedDuration::from_mins(1),
             )
             .await;
         let stale_observation = observe_registration(&stale_result);
@@ -2213,7 +2214,7 @@ mod tests {
                 "https://registry.example",
                 "ak:trust_domain:registry.example",
                 stale_fixture.receipt_signer.issuer_id(),
-                expired_at + Duration::minutes(2),
+                expired_at + SignedDuration::from_mins(2),
             )
             .await
             .unwrap();
@@ -2223,7 +2224,7 @@ mod tests {
             &stale_fixture.admin_id,
             OrganizationControlProofKind::ResolvedVerificationMethod,
             &[&stale_fixture.control_signer],
-            expired_at + Duration::minutes(3),
+            expired_at + SignedDuration::from_mins(3),
         );
         let refreshed = stale_fixture
             .service
@@ -2235,7 +2236,7 @@ mod tests {
                     stale_recovery_proof,
                 ),
                 &stale_fixture.receipt_signer,
-                expired_at + Duration::minutes(3),
+                expired_at + SignedDuration::from_mins(3),
             )
             .await
             .unwrap();
@@ -2267,7 +2268,7 @@ mod tests {
                 &rotation_fixture.admin_id,
                 OrganizationControlProofKind::ResolvedVerificationMethod,
                 &[&rotation_fixture.control_signer],
-                rotation_fixture.now + Duration::minutes(1),
+                rotation_fixture.now + SignedDuration::from_mins(1),
             ),
         );
         rotation_fixture
@@ -2275,7 +2276,7 @@ mod tests {
             .ensure(
                 rotation_request.clone(),
                 &rotation_fixture.receipt_signer,
-                rotation_fixture.now + Duration::minutes(1),
+                rotation_fixture.now + SignedDuration::from_mins(1),
             )
             .await
             .unwrap();
@@ -2289,7 +2290,7 @@ mod tests {
             .ensure(
                 rotation_request,
                 &rotation_fixture.receipt_signer,
-                rotation_fixture.now + Duration::minutes(2),
+                rotation_fixture.now + SignedDuration::from_mins(2),
             )
             .await;
         assert_eq!(
@@ -2312,7 +2313,7 @@ mod tests {
             &first.registration_receipt,
             scope_change.registration_generation(),
             OrganizationRegistrationStatus::Active,
-            fixture.now + Duration::days(1),
+            fixture.now + jiff::SignedDuration::from_hours((1) * 24),
         );
         let superseded_observation =
             observe_validation(&superseded_result, "organization_registration_revoked");
@@ -2490,7 +2491,7 @@ mod tests {
                 .await
                 .unwrap();
             let created_at = match case {
-                "before_creation" => challenge.created_at - Duration::milliseconds(1),
+                "before_creation" => challenge.created_at - SignedDuration::from_millis(1),
                 "at_expiry" => challenge.expires_at,
                 _ => challenge.created_at,
             };
@@ -2638,9 +2639,9 @@ mod tests {
                 .await
                 .unwrap();
             let created_at = match case {
-                "before_creation" => challenge.created_at - Duration::milliseconds(1),
+                "before_creation" => challenge.created_at - SignedDuration::from_millis(1),
                 "at_expiry" => challenge.expires_at,
-                "last_instant" => challenge.expires_at - Duration::milliseconds(1),
+                "last_instant" => challenge.expires_at - SignedDuration::from_millis(1),
                 _ => challenge.created_at,
             };
             let (kind, signers) = if case == "quorum_digest" {

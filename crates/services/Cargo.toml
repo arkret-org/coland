@@ -32,7 +32,7 @@ arkret-signatures = { workspace = true, features = ["collaboration", "signer"] }
 arkret-wire.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
-chrono = { workspace = true, features = ["serde"] }
+jiff = { workspace = true }
 ed25519-dalek.workspace = true
 futures-util.workspace = true
 hex.workspace = true

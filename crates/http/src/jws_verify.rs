@@ -126,7 +126,7 @@ fn document_for_verification_sync(
                 ),
             )]),
             also_known_as: Vec::new(),
-            updated_at: Some(chrono::Utc::now()),
+            updated_at: Some(arkret_canonical::Timestamp::now()),
             raw_properties: BTreeMap::new(),
         });
     }
@@ -138,7 +138,7 @@ fn document_for_verification_sync(
                 arkret_canonical::ed25519_pubkey_to_did_key_multibase(key.as_bytes()),
             )]),
             also_known_as: Vec::new(),
-            updated_at: Some(chrono::Utc::now()),
+            updated_at: Some(arkret_canonical::Timestamp::now()),
             raw_properties: BTreeMap::new(),
         });
     }
@@ -171,7 +171,7 @@ async fn document_for_verification(
                 ),
             )]),
             also_known_as: Vec::new(),
-            updated_at: Some(chrono::Utc::now()),
+            updated_at: Some(arkret_canonical::Timestamp::now()),
             raw_properties: BTreeMap::new(),
         });
     }
@@ -183,7 +183,7 @@ async fn document_for_verification(
                 arkret_canonical::ed25519_pubkey_to_did_key_multibase(key.as_bytes()),
             )]),
             also_known_as: Vec::new(),
-            updated_at: Some(chrono::Utc::now()),
+            updated_at: Some(arkret_canonical::Timestamp::now()),
             raw_properties: BTreeMap::new(),
         });
     }
@@ -871,10 +871,11 @@ fn principal_binding_acceptance(
         .ok_or_else(|| "principal device key cannot form an accepted binding".to_owned())?;
     let document_digest =
         arkret_identity::document_canonical_digest(document).map_err(|error| error.to_string())?;
-    let verified_at = chrono::Utc::now();
+    let verified_at = arkret_canonical::Timestamp::now();
     // The acceptance inherits the high-risk freshness window that gated it, so
     // a binding can never outlive the evidence it rests on.
-    let expires_at = verified_at + chrono::Duration::seconds(HIGH_RISK_DID_FRESHNESS_MAX_SECS);
+    let expires_at =
+        verified_at + jiff::SignedDuration::from_secs(HIGH_RISK_DID_FRESHNESS_MAX_SECS);
     // §5.2 — the evidence digest is the digest of the canonical evidence
     // receipt, and the receipt is retained so an auditor can recompute it.
     // coland's resolver boundary surfaces no method proof set on this path, so
@@ -977,7 +978,7 @@ pub async fn resolve_ed25519_pubkey_async(
 pub async fn resolve_ed25519_pubkey_at(
     state: &AppState,
     verification_method: &str,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Result<VerifyingKey, String> {
     let did = arkret_identity::verification_method_did(verification_method)
         .map_err(|error| error.to_string())?;
@@ -1124,7 +1125,7 @@ pub async fn enforce_high_risk_did_freshness(state: &AppState, did: &Did) -> Res
             "DID method did:key cannot satisfy high-risk history and version pinning: {did}"
         ));
     }
-    let max_age = chrono::Duration::seconds(HIGH_RISK_DID_FRESHNESS_MAX_SECS);
+    let max_age = jiff::SignedDuration::from_secs(HIGH_RISK_DID_FRESHNESS_MAX_SECS);
     let record = state
         .dids()
         .document(did.as_str())
@@ -1137,7 +1138,7 @@ pub async fn enforce_high_risk_did_freshness(state: &AppState, did: &Did) -> Res
             "DID document freshness unavailable for high-risk verification: no ingested record for {did}"
         ));
     };
-    match evaluate_did_document_freshness(&record, chrono::Utc::now(), max_age) {
+    match evaluate_did_document_freshness(&record, arkret_canonical::Timestamp::now(), max_age) {
         DidDocumentFreshness::Fresh => {
             state
                 .cache_resolved_did_document(record)
@@ -1278,7 +1279,7 @@ mod did_binding_tests {
                 ),
             )]),
             also_known_as: Vec::new(),
-            updated_at: Some(chrono::Utc::now()),
+            updated_at: Some(arkret_canonical::Timestamp::now()),
             raw_properties: BTreeMap::new(),
         }
     }

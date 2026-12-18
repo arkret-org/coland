@@ -170,7 +170,7 @@ pub(crate) async fn exact(
         if !cut.permits_unreserved_current_actions(
             &[arkret_wire::CapabilityActionId::REALM_MEMBER_ORIGIN_READ],
             &target,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         ) {
             return Ok(SelfExactCurrentRead::NotFound);
         }

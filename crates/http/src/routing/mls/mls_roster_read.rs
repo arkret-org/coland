@@ -170,7 +170,7 @@ async fn governance_page(
             &head,
             &verification_method,
             key.as_ref(),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .map_err(|error| internal_read_error(error, "mls_roster_authority_read"))?;

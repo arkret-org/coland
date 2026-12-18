@@ -1,7 +1,7 @@
+use arkret_canonical::Timestamp;
 use arkret_models_collaboration::objects::read_receipts::{BoundReadCursor, ReadCursorMarker};
 use arkret_wire::{AccountId, DidCoreId, Event, RealmId};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 
 use crate::{PersistenceResult, SelfProducerCommitGuard};
 
@@ -34,7 +34,7 @@ pub struct ReadCursorAdvance {
     pub station_id: DidCoreId,
     /// Upper bound for the recipient queue while materializing this winner.
     pub per_device_queue_capacity: usize,
-    pub accepted_at: DateTime<Utc>,
+    pub accepted_at: Timestamp,
 }
 
 /// The first saved outcome of an advance, or why it was refused.

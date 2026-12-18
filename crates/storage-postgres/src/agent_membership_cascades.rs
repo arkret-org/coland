@@ -68,7 +68,7 @@ impl coland_storage::AgentMembershipCascadeStore for PgAgentMembershipCascadeSto
 
     async fn incomplete_agent_cleanup_intents(
         &self,
-        _now: chrono::DateTime<Utc>,
+        _now: arkret_canonical::Timestamp,
         limit: usize,
     ) -> PersistenceResult<Vec<AgentCleanupRecord>> {
         let limit = i64::try_from(limit).map_err(|_| {

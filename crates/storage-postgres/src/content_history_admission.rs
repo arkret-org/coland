@@ -32,7 +32,7 @@ async fn require_request_in_connection(
     let request = event
         .as_mls_history_request()
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    let at = chrono::Utc::now().max(transaction.commit.committed_at);
+    let at = arkret_canonical::Timestamp::now().max(transaction.commit.committed_at);
     request
         .validate_at(event.created_at, at)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
@@ -225,7 +225,7 @@ async fn require_grant_in_connection(
     request
         .validate_at(
             original.event.created_at,
-            chrono::Utc::now().max(transaction.commit.committed_at),
+            arkret_canonical::Timestamp::now().max(transaction.commit.committed_at),
         )
         .map_err(|error| refused(error.to_string()))?;
     let cut = crate::committed_disclosure::accepted_full_event_in_connection(
@@ -323,7 +323,7 @@ async fn require_grant_in_connection(
     request
         .validate_at(
             original.event.created_at,
-            chrono::Utc::now().max(transaction.commit.committed_at),
+            arkret_canonical::Timestamp::now().max(transaction.commit.committed_at),
         )
         .map_err(|error| refused(error.to_string()))?;
     Ok(())

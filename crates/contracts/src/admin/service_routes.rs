@@ -3,8 +3,8 @@
 //! These DTOs expose only state already verified and persisted by Coland.
 //! They are not Arkret discovery artifacts and carry no authorization.
 
+use arkret_canonical::Timestamp;
 use arkret_wire::DidCoreId;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -20,7 +20,7 @@ pub struct AdminServiceRouteSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_expires_at: Option<DateTime<Utc>>,
+    pub cache_expires_at: Option<Timestamp>,
     pub quarantined: bool,
 }
 
@@ -42,7 +42,7 @@ pub struct AdminServiceMethodState {
     pub did: String,
     pub method_history_head: String,
     pub version_id: String,
-    pub verified_at: DateTime<Utc>,
+    pub verified_at: Timestamp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,15 +53,15 @@ pub struct AdminServiceRouteCurrent {
     pub method_history_head: String,
     pub version_id: String,
     pub base_url: String,
-    pub verified_at: DateTime<Utc>,
+    pub verified_at: Timestamp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(salvo_oapi::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AdminServiceRouteCache {
-    pub verified_at: DateTime<Utc>,
-    pub cache_expires_at: DateTime<Utc>,
+    pub verified_at: Timestamp,
+    pub cache_expires_at: Timestamp,
     pub routable_at_observed_at: bool,
 }
 
@@ -72,7 +72,7 @@ pub struct AdminServiceRouteQuarantine {
     pub version_id: String,
     pub accepted_digest: String,
     pub conflicting_digest: String,
-    pub quarantined_at: DateTime<Utc>,
+    pub quarantined_at: Timestamp,
     /// Admin-private local diagnostic context. It is never protocol evidence.
     #[cfg_attr(feature = "openapi", salvo(schema(value_type = serde_json::Value)))]
     pub diagnostic: Value,
@@ -95,6 +95,6 @@ pub struct AdminServiceRouteDetail {
     #[serde(default)]
     pub quarantine: Vec<AdminServiceRouteQuarantine>,
     pub quarantine_truncated: bool,
-    pub observed_at: DateTime<Utc>,
+    pub observed_at: Timestamp,
     pub authority: String,
 }

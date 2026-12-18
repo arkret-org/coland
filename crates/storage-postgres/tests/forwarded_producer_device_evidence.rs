@@ -60,7 +60,7 @@ async fn forwarded_evidence_is_retained_with_the_first_commit_or_not_at_all() {
         previous,
         arkret_wire::EventKind::MemberState,
         serde_json::json!({"realm_id":previous.event.require_realm_id().expect("Realm fixture"),"member_actor_id":actor,"membership":"join"}),
-        previous.commit.committed_at + chrono::TimeDelta::seconds(1),
+        previous.commit.committed_at + jiff::SignedDuration::from_secs(1),
     );
     let mut request =
         historical_human::request_for_event(&origin, previous, event, previous.commit.committed_at);

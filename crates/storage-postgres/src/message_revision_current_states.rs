@@ -675,10 +675,8 @@ async fn require_plaintext_message_service(
                     && service.get("expires_at").is_none_or(|expires| {
                         expires
                             .as_str()
-                            .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
-                            .is_some_and(|time| {
-                                time.with_timezone(&chrono::Utc) > commit.committed_at
-                            })
+                            .and_then(|time| time.parse::<arkret_canonical::Timestamp>().ok())
+                            .is_some_and(|time| time > commit.committed_at)
                     })
             })
         });
@@ -709,7 +707,7 @@ pub(crate) struct MessageTarget {
     pub(crate) message_id: arkret_wire::MessageId,
     pub(crate) current_commit_id: String,
     pub(crate) author: arkret_wire::ActorId,
-    pub(crate) created_at: chrono::DateTime<chrono::Utc>,
+    pub(crate) created_at: arkret_canonical::Timestamp,
     pub(crate) strand_id: arkret_wire::StrandId,
     pub(crate) scope_ref: arkret_wire::ScopeRef,
 }

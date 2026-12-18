@@ -35,7 +35,7 @@ pub(crate) use series::admit_series;
 pub(crate) async fn current_root_recipient(
     conn: &mut AsyncPgConnection,
     backup: &arkret_models_crypto::KeyBackup,
-) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
+) -> PersistenceResult<arkret_canonical::Timestamp> {
     backup.validate().map_err(unavailable)?;
     let actor = &backup.actor_id;
     let binding = backup
@@ -91,7 +91,7 @@ pub(crate) async fn current_root_recipient(
             "native root recipient declaration differs from its immutable original",
         ));
     }
-    Ok(chrono::DateTime::<chrono::Utc>::MAX_UTC)
+    Ok(arkret_canonical::Timestamp::MAX)
 }
 
 #[derive(QueryableByName)]

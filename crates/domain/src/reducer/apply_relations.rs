@@ -25,7 +25,7 @@ impl ProjectionState {
     pub(crate) fn apply_relation_create(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Ok(operation_realm) = operation.require_realm_id() else {
             return ProjectionEffect::Rejected {
@@ -89,7 +89,7 @@ impl ProjectionState {
     pub(crate) fn apply_relation_replace(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Ok(realm) = operation.require_realm_id() else {
             return ProjectionEffect::Rejected {
@@ -169,7 +169,7 @@ impl ProjectionState {
     fn install_relation(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
         operation_realm: &str,
         domain_key: String,
         relation_id: String,
@@ -456,7 +456,7 @@ impl ProjectionState {
     pub(crate) fn apply_relation_update(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
         _hlc: &ServerHlc,
     ) -> ProjectionEffect {
         let Ok(operation_realm) = operation.require_realm_id() else {
@@ -726,7 +726,7 @@ mod relation_primary_domain_tests {
     #[test]
     fn replay_replaces_a_tuple_once_and_preserves_the_old_tombstone() {
         let mut state = ProjectionState::default();
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let actor = |name: &str| {
             json!({"kind":"account","account_id":{
                 "principal_id":format!("ak:did_core:web:{name}.example"),
@@ -780,7 +780,7 @@ mod relation_primary_domain_tests {
     #[test]
     fn active_primary_domain_rejects_second_create_without_review_state() {
         let mut projection = ProjectionState::default();
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let first = create("000000000001", Value::Null);
         let first_id =
             arkret_identifiers::RelationId::from_event_id(&first.context.event_id).to_string();
@@ -801,7 +801,7 @@ mod relation_primary_domain_tests {
 
     #[test]
     fn corrupt_current_domain_rejects_create() {
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let candidate = create("000000000011", Value::Null);
         let payload =
             serde_json::from_value::<RelationCreatePayload>(candidate.payload.clone()).unwrap();
@@ -839,7 +839,7 @@ mod relation_primary_domain_tests {
     #[test]
     fn missing_current_domain_index_rejects_update_and_tombstone_without_mutation() {
         let mut projection = ProjectionState::default();
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let create = create("000000000003", Value::Null);
         let relation_id =
             arkret_identifiers::RelationId::from_event_id(&create.context.event_id).to_string();
@@ -920,7 +920,7 @@ mod relation_primary_domain_tests {
     #[test]
     fn tombstoned_domain_can_create_new_event_derived_relation_id() {
         let mut projection = ProjectionState::default();
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let first = create("000000000006", Value::Null);
         let first_id =
             arkret_identifiers::RelationId::from_event_id(&first.context.event_id).to_string();

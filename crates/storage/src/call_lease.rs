@@ -2,15 +2,15 @@
 //! lease persistence (`call-state.md` §5). A Join Commit identifies one exact
 //! participant leg.
 
+use arkret_canonical::Timestamp;
 use arkret_models_collaboration::SignalStreamFrame;
 use arkret_wire::StreamCommitId;
-use chrono::{DateTime, Utc};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidatedCallLease {
     pub roster_join_commit_id: StreamCommitId,
-    pub issued_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub issued_at: Timestamp,
+    pub expires_at: Timestamp,
     pub call_key_access_revision: u64,
 }
 
@@ -18,7 +18,7 @@ pub struct ValidatedCallLease {
 /// durable lease ledger.
 pub fn validate_lease_handoff(
     frame: &SignalStreamFrame,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Option<ValidatedCallLease> {
     let SignalStreamFrame::CallMediaLease {
         roster_join_commit_id,

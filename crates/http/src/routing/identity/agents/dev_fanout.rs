@@ -139,7 +139,7 @@ pub(super) async fn prepare_provision_event(
         ));
     }
 
-    let committed_at = chrono::Utc::now();
+    let committed_at = arkret_canonical::Timestamp::now();
     let method = arkret_wire::DidUrl::new(
         crate::routing::federation::federation_service_signature_key_id(
             state.service_did().as_str(),
@@ -218,7 +218,7 @@ pub(super) async fn submit_signed_agent_event(
         .await
         .map_err(|error| agent_control_admission_error(error.conflict_code(), error.detail()))?;
     let event_id = event.event_id.to_string();
-    let committed_at = chrono::Utc::now();
+    let committed_at = arkret_canonical::Timestamp::now();
     let method = arkret_wire::DidUrl::new(
         crate::routing::federation::federation_service_signature_key_id(
             state.service_did().as_str(),

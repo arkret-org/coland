@@ -12,7 +12,7 @@ fn publish_uses_exact_controller_exceptions_and_is_independent_of_serve() {
             &realm(),
             controller,
             agent,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
             AgentPolicyOperation::Publish,
         )
     };
@@ -97,7 +97,7 @@ fn check(
         actor: &actor,
         actions,
         target: &target,
-        at: chrono::Utc::now(),
+        at: arkret_canonical::Timestamp::now(),
         facts,
     };
     executable_actions(
@@ -289,7 +289,7 @@ fn wrong_account_or_realm_and_conflicting_facts_are_rejected() {
         actor: &actor,
         actions: &["ak.message.create"],
         target: &target,
-        at: chrono::Utc::now(),
+        at: arkret_canonical::Timestamp::now(),
         facts: &facts,
     };
     assert!(
@@ -342,7 +342,7 @@ fn authorize(policies: &[Policy], actions: &[&str]) -> PersistenceResult<()> {
             .map(|action| (*action).to_owned())
             .collect::<Vec<_>>(),
         &[WireResourceSelector::realm(realm())],
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
 }
 
@@ -436,7 +436,7 @@ fn join_only_policy_keeps_existing_scoped_and_aggregate_authorization_open() {
                     &account("agent"),
                     &actions,
                     std::slice::from_ref(&resource),
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .is_ok()
             );
@@ -449,7 +449,7 @@ fn join_only_policy_keeps_existing_scoped_and_aggregate_authorization_open() {
                     &account("agent"),
                     &actions,
                     std::slice::from_ref(&resource),
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .is_err()
             );
@@ -478,7 +478,7 @@ fn unrestricted_authorization_still_validates_complete_policy_and_identity() {
                 &account("agent"),
                 &actions,
                 std::slice::from_ref(&resource),
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .is_err()
         );
@@ -491,7 +491,7 @@ fn unrestricted_authorization_still_validates_complete_policy_and_identity() {
             &account("agent"),
             &actions,
             &[resource],
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .is_err()
     );
@@ -499,7 +499,7 @@ fn unrestricted_authorization_still_validates_complete_policy_and_identity() {
 
 #[test]
 fn join_default_requires_distinct_accounts_and_join_ban_does_not_stop_execute() {
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     assert!(require_join(&[], &realm(), &account("controller"), &account("agent"), at).is_ok());
     assert!(require_join(&[], &realm(), &account("agent"), &account("agent"), at).is_err());
     let policies = [policy(None, vec!["join"], "deny")];
@@ -537,7 +537,7 @@ fn join_default_requires_distinct_accounts_and_join_ban_does_not_stop_execute() 
 #[test]
 fn controller_join_ban_matches_future_agents_and_exact_station_not_sibling_owners() {
     let policies = [policy(None, vec!["join"], "deny")];
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     for agent in [account("agent"), account("future-agent")] {
         assert!(require_join(&policies, &realm(), &account("controller"), &agent, at).is_err());
     }
@@ -583,7 +583,7 @@ fn controller_join_ban_matches_future_agents_and_exact_station_not_sibling_owner
 
 #[test]
 fn join_refuses_unmapped_content_scopes_and_unresolved_approval() {
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     for effect in ["quarantine", "require_review"] {
         assert!(
             require_join(
@@ -636,7 +636,7 @@ fn member_event_read_obeys_read_ban_without_turning_join_or_execute_into_read_ba
             &realm(),
             &account("controller"),
             &account("agent"),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
     };
     assert!(read(&[]).is_ok());
@@ -665,7 +665,7 @@ fn member_event_read_obeys_read_ban_without_turning_join_or_execute_into_read_ba
 
 #[test]
 fn member_event_read_preserves_full_controller_identity_and_refuses_unresolved_scopes() {
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let policies = [policy(None, vec!["read"], "deny")];
     let mut foreign = account("controller");
     foreign.station_id = "ak:did_core:web:other-station.example".parse().unwrap();
@@ -699,7 +699,7 @@ fn execution_event(scope: arkret_wire::ScopeRef) -> arkret_wire::Event {
         scope,
         ActorId::account(account("agent")),
         json!({}),
-        arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
     )
     .unwrap()
 }
@@ -916,7 +916,7 @@ fn unrelated_object_rule_does_not_deny_join_or_publish() {
                 &realm(),
                 &account("controller"),
                 &account("agent"),
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
                 operation
             )
             .is_ok()
@@ -929,7 +929,7 @@ fn unrelated_object_rule_does_not_deny_join_or_publish() {
             &realm(),
             &account("controller"),
             &account("agent"),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
             AgentPolicyOperation::Join
         )
         .is_err()
@@ -945,7 +945,7 @@ fn unrelated_object_rule_does_not_deny_join_or_publish() {
             &realm(),
             &account("controller"),
             &account("agent"),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
             AgentPolicyOperation::Join
         )
         .is_ok()
@@ -957,7 +957,7 @@ fn unrelated_object_rule_does_not_deny_join_or_publish() {
             &realm(),
             &account("controller"),
             &account("agent"),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
             AgentPolicyOperation::Join
         )
         .is_err()
@@ -993,7 +993,7 @@ fn authorization_exact_selectors_and_every_action_preserve_priority_intersection
             &account("agent"),
             actions,
             resources,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
     };
     assert!(
@@ -1081,7 +1081,7 @@ fn authorization_default_deny_needs_whole_domain_allow_and_never_current_object_
             &account("agent"),
             &["ak.message.create".into()],
             std::slice::from_ref(target),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
     };
     assert!(run(&p, &target).is_ok());
@@ -1105,7 +1105,7 @@ fn execution_uses_exact_object_identity_and_does_not_preempt_unrelated_content_a
     let raw=arkret_wire::test_support::raw_event_for_actor_at(
         arkret_wire::EventKind::MessageCreate.as_str(), arkret_wire::ScopeRef::Realm {realm_id:realm()},
         ActorId::account(account("agent")), json!({"strand_id":"ak:strand:AT47eNekH0_aKZyIMsXq_s1FAWdYXC71_CUxQ5O478t-","track_name":"main"}),
-        arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())).unwrap();
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())).unwrap();
     let mut restriction = policy(Some(vec!["ak.message.create"]), vec!["execute"], "deny");
     restriction.rules[0].resources = Some(vec![PolicyResourceSelector {
         kind: PolicyResourceKind::Object,
@@ -1162,11 +1162,11 @@ fn authorization_object_effects_unknown_service_and_disabled_policy_remain_close
             &account("agent"),
             &["ak.message.create".into()],
             std::slice::from_ref(&target),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
     };
     assert!(run(&p).is_err()); // A future authored Event may be that exact Object.
-    p.expires_at = Some(chrono::Utc::now() - chrono::TimeDelta::seconds(1));
+    p.expires_at = Some(arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1));
     assert!(run(&p).is_ok());
     p.expires_at = None;
     p.rules[0].resources.as_mut().unwrap()[0].kind = PolicyResourceKind::Service;

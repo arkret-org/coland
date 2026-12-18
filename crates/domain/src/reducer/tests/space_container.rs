@@ -1,7 +1,7 @@
 use super::*;
 
 fn seed_realm_member(state: &mut ProjectionState, realm_id: &str, member: &str) {
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let member = account_actor_string(member);
     state.realm_states.insert(
         realm_id.to_owned(),

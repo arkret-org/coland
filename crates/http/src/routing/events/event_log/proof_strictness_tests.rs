@@ -91,8 +91,8 @@ fn session() -> SessionRecord {
         audience: crate::test_event::station_id().to_string(),
         session_public_key: None,
         session_grant: None,
-        expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
-        created_at: chrono::Utc::now(),
+        expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_hours(1),
+        created_at: arkret_canonical::Timestamp::now(),
         revoked_at: None,
     }
 }
@@ -101,7 +101,7 @@ fn session() -> SessionRecord {
 async fn media_plaintext_service_is_not_read_from_the_realm_meta_mirror() {
     let state = make_state(true);
     let realm_id = "ak:realm:Ac-UY3Pau13QQGFsa1i0Ncx61I9bOu86K1F-dM8J34tC";
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     state
         .realms()
         .store_realm_metadata(
@@ -159,7 +159,7 @@ async fn applet_registration_requires_realm_admin() {
     install_collaboration_realm(&state, realm_id);
     let owner = "ak:did_core:web:alice.example";
     let outsider = "ak:did_core:web:mallory.example";
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     state
         .test_persistence()
         .capability_grant_current_states()

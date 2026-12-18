@@ -1,10 +1,11 @@
 //! Real historical issuer and controller-device sources for native Agent tests.
 //! This helper prepares material only; production admission decides and freezes it.
+use arkret_canonical::Timestamp;
 use arkret_wire::{AccountId, DeviceId, Did, DidCoreId, DidUrl, EventId};
-use chrono::{DateTime, Duration, Utc};
 use coland_storage::AuthorityCommitStore;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgPool};
 use ed25519_dalek::SigningKey;
+use jiff::SignedDuration;
 use rand_core::SeedableRng;
 
 #[derive(Clone)]
@@ -77,7 +78,7 @@ impl HistoricalControlStation {
     /// Rotate the assertion key without changing either the Station or its kid.
     pub fn rotated_authority_history(
         &self,
-        at: DateTime<Utc>,
+        at: Timestamp,
         seed: &[u8; 32],
     ) -> arkret_models_identity::AuthenticatedServiceResolution {
         let public = |seed| {
@@ -111,7 +112,7 @@ impl HistoricalControlStation {
             serde_json::from_value(state).unwrap(),
             vec![self.inception.log_entry.clone(), update.log_entry],
             vec![],
-            at + Duration::seconds(1),
+            at + SignedDuration::from_secs(1),
         )
         .unwrap()
     }
@@ -140,9 +141,10 @@ impl HistoricalControlStation {
             control_key_ref: DidCoreIdentityKeyRef::new("fixture:coland:webvh-control-key")
                 .unwrap(),
             version_id: self.inception.version_id.clone(),
-            last_verified_at: Utc::now(),
+            last_verified_at: arkret_canonical::Timestamp::now(),
         };
-        let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+        let now =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let provider_did =
             Did::new("did:webvh:z6mkfixture:provider.example:webvh:service").unwrap();
         let log_head_digest =
@@ -251,7 +253,7 @@ impl HistoricalControlStation {
         let payload: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
             serde_json::from_value(serde_json::to_value(&original.event.payload).unwrap()).unwrap();
         assert_eq!(payload.device_id, *device);
-        let at: DateTime<Utc> = transaction.commit.committed_at;
+        let at: Timestamp = transaction.commit.committed_at;
         let root = arkret_models_identity::AccountDeviceSignerEvidence {
             device_projection_attestation:
                 arkret_signatures::device_projection::sign_device_projection_attestation(
@@ -282,7 +284,7 @@ impl HistoricalControlStation {
                             expires_at: payload.expires_at.flatten(),
                         },
                         attested_at: at,
-                        expires_at: at + Duration::minutes(5),
+                        expires_at: at + SignedDuration::from_mins(5),
 
                         owner_transfer_acceptance_intent_digest: None,
                     },
@@ -386,11 +388,7 @@ pub async fn admit_genesis(
     store.admit_agent_pcr_genesis(write).await
 }
 
-pub fn managed_agent_did(
-    controller: &arkret_wire::DidCoreId,
-    label: &str,
-    at: DateTime<Utc>,
-) -> Did {
+pub fn managed_agent_did(controller: &arkret_wire::DidCoreId, label: &str, at: Timestamp) -> Did {
     let endpoint = "https://agent-fixture.example/".parse().unwrap();
     let local_id = format!("{label}-{}", uuid::Uuid::now_v7().simple());
     let next = arkret_canonical::ed25519_pubkey_to_did_key_multibase(

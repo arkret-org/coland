@@ -248,13 +248,18 @@ async fn organization_registration_sdk_uses_delegate_core_and_durable_generation
     };
     assert!(
         registrations
-            .revoke(revoke.clone(), &old_current, &signer, chrono::Utc::now())
+            .revoke(
+                revoke.clone(),
+                &old_current,
+                &signer,
+                arkret_canonical::Timestamp::now()
+            )
             .await
             .is_err()
     );
     assert!(
         registrations
-            .ensure(refresh.clone(), &signer, chrono::Utc::now())
+            .ensure(refresh.clone(), &signer, arkret_canonical::Timestamp::now())
             .await
             .is_err()
     );
@@ -273,7 +278,12 @@ async fn organization_registration_sdk_uses_delegate_core_and_durable_generation
     assert_eq!(terminal.registration_generation(), 2);
     assert!(
         registrations
-            .revoke(revoke, &old_current, &signer, chrono::Utc::now())
+            .revoke(
+                revoke,
+                &old_current,
+                &signer,
+                arkret_canonical::Timestamp::now()
+            )
             .await
             .is_err()
     );

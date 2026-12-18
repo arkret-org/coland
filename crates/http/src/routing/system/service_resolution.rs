@@ -1,6 +1,5 @@
 use arkret_models_identity::{AuthenticatedServiceResolution, W3cDidDocument};
 use arkret_wire::DidCoreId;
-use chrono::Utc;
 use coland_http::error::AppError;
 use salvo::extract::PathParam;
 use salvo::prelude::*;
@@ -107,8 +106,11 @@ pub(crate) async fn current_authenticated_service_resolution(
         .take(terminal + 1)
         .map(|event| event.operation)
         .collect::<Vec<_>>();
-    let now = chrono::DateTime::<Utc>::from_timestamp_millis(Utc::now().timestamp_millis())
-        .ok_or_else(|| AppError::internal("current service resolution timestamp is invalid"))?;
+    let now = arkret_canonical::Timestamp::from_millisecond(
+        arkret_canonical::Timestamp::now().as_millisecond(),
+    )
+    .ok()
+    .ok_or_else(|| AppError::internal("current service resolution timestamp is invalid"))?;
     arkret_identity::build_authenticated_webvh_service_resolution(
         stored.identity.service_id.clone(),
         "station".to_owned(),

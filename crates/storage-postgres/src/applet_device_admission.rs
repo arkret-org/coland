@@ -91,7 +91,7 @@ pub(crate) async fn installation(
     conn: &mut AsyncPgConnection,
     event: &Event,
     guard: &AppletManagedDeviceScopeGuard,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<(arkret_models_applet::AppletRegistrationPayload, Value)> {
     let authority = &guard.authority;
     let actual_action = action(event)?;
@@ -141,7 +141,7 @@ pub(crate) async fn installation_for_device(
     scope: &ScopeRef,
     service_did_document: &arkret_identity::W3cDidDocument,
     actions: &[CapabilityActionId],
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     writer: bool,
 ) -> PersistenceResult<(arkret_models_applet::AppletRegistrationPayload, Value)> {
     if !matches!(scope, ScopeRef::Realm { .. }) || !authority.scopes.permits(scope, actions) {
@@ -160,7 +160,7 @@ pub(crate) async fn installation_for_keypackage_publication(
     authority: &coland_storage::AppletManagedDeviceAuthority,
     scope: &ScopeRef,
     service_did_document: &arkret_identity::W3cDidDocument,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     writer: bool,
 ) -> PersistenceResult<(arkret_models_applet::AppletRegistrationPayload, Value)> {
     if !matches!(scope, ScopeRef::Realm { .. }) || !authority.scopes.contains_scope(scope) {
@@ -179,7 +179,7 @@ async fn installation_at_scope(
     authority: &coland_storage::AppletManagedDeviceAuthority,
     scope: &ScopeRef,
     service_did_document: &arkret_identity::W3cDidDocument,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     writer: bool,
 ) -> PersistenceResult<(arkret_models_applet::AppletRegistrationPayload, Value)> {
     installation_identity(
@@ -206,7 +206,7 @@ pub(crate) async fn installation_identity(
     service: &arkret_wire::DidCoreId,
     scope: &ScopeRef,
     service_did_document: &arkret_identity::W3cDidDocument,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     writer: bool,
 ) -> PersistenceResult<(arkret_models_applet::AppletRegistrationPayload, Value)> {
     let registration = crate::managed_message_actor::registration_for_scope(
@@ -293,7 +293,7 @@ pub(crate) async fn installation_source(
     conn: &mut AsyncPgConnection,
     event: &Event,
     source: Source<'_>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<(arkret_models_applet::AppletRegistrationPayload, Value)> {
     source.ensure_event(event, at)?;
     installation(conn, event, source.guard(), at).await
@@ -305,7 +305,7 @@ pub(crate) async fn require_installation_binding(
     conn: &mut AsyncPgConnection,
     event: &Event,
     guard: &AppletManagedDeviceScopeGuard,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     require_installation_source(conn, event, Source::Local(guard), at).await
 }
@@ -314,7 +314,7 @@ pub(crate) async fn require_installation_source(
     conn: &mut AsyncPgConnection,
     event: &Event,
     source: Source<'_>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let event_realm_id = event
         .require_realm_id()
@@ -399,7 +399,7 @@ pub(crate) async fn select_management(
     conn: &mut AsyncPgConnection,
     event: &Event,
     registration: &arkret_models_applet::AppletRegistrationPayload,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<(
     Vec<arkret_models_kernel::governance::operation_wire::Policy>,
     arkret_policy::applet_management::AppletManagementDecision,
@@ -486,7 +486,7 @@ async fn business_basis_source(
     conn: &mut AsyncPgConnection,
     event: &Event,
     source: Source<'_>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<BusinessBasis> {
     let resolved_event_realm_id = event
         .require_realm_id()
@@ -708,7 +708,7 @@ pub(crate) async fn require_mls_permission_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
     guard: &AppletManagedDeviceScopeGuard,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     probe_quota: bool,
 ) -> PersistenceResult<()> {
     require_mls_permission_source(conn, event, Source::Local(guard), at, probe_quota).await
@@ -718,7 +718,7 @@ pub(crate) async fn require_mls_permission_source(
     conn: &mut AsyncPgConnection,
     event: &Event,
     source: Source<'_>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     probe_quota: bool,
 ) -> PersistenceResult<()> {
     let event_realm_id = event

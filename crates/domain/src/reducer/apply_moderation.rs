@@ -80,7 +80,7 @@ impl ProjectionState {
     /// Fold every live decision for one target using the normative tightening
     /// order `hard_deny > quarantine > require_review > none`.
     pub fn effective_moderation_verdict(&self, target_ref: &str) -> &'static str {
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let mut rank = 0;
         for (key, settled) in &self.facets {
             if key.1.facet() != facet::MODERATION_STATE
@@ -136,7 +136,9 @@ impl ProjectionState {
             for entry in &state.assertions {
                 let id = entry.tag_id.event_id();
                 if id.as_str() == decision_id
-                    && state.active_decision_at(id, chrono::Utc::now()).is_some()
+                    && state
+                        .active_decision_at(id, arkret_canonical::Timestamp::now())
+                        .is_some()
                 {
                     items.push(serde_json::json!(entry));
                 }
@@ -277,7 +279,7 @@ impl ProjectionState {
     pub(crate) fn apply_moderation_decision_lift(
         &mut self,
         operation: &Operation,
-        _now: chrono::DateTime<chrono::Utc>,
+        _now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Ok(operation_realm) = operation.require_realm_id() else {
             return ProjectionEffect::Rejected {

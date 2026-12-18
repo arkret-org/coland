@@ -100,7 +100,8 @@ pub(super) async fn exercise(
         old_reader.clone(),
         {
             let mut r = reader.clone();
-            r.credential_expires_at = chrono::Utc::now() - chrono::Duration::seconds(1);
+            r.credential_expires_at =
+                arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1);
             r
         },
         {

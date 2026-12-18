@@ -5,12 +5,12 @@
 //! committed, and enqueue any MLS Welcome deliveries. Each Realm and
 //! Sidecar stream advances independently.
 
+use arkret_canonical::Timestamp;
 use arkret_wire::{
     CommitStreamHead, Event, EventId, MlsWelcomeDelivery, RealmAuthorityHandoff,
     RealmStateSnapshot, StreamCommit, StreamCommitId, StreamRef,
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 
 use crate::{PersistenceError, PersistenceResult};
 
@@ -21,18 +21,18 @@ pub const MAX_COMMIT_CLOCK_ROLLBACK_SECONDS: i64 = 300;
 /// Enforce the `StreamCommit.committed_at` non-decreasing invariant per stream
 /// when signing a successor commit, rejecting severe clock rollbacks.
 pub fn clamp_monotonic_committed_at(
-    requested_at: DateTime<Utc>,
-    previous_committed_at: Option<DateTime<Utc>>,
-) -> PersistenceResult<DateTime<Utc>> {
+    requested_at: Timestamp,
+    previous_committed_at: Option<Timestamp>,
+) -> PersistenceResult<Timestamp> {
     let requested_at = arkret_canonical::normalize_timestamp_canonical(requested_at);
     if let Some(previous_at) = previous_committed_at {
         let previous_at = arkret_canonical::normalize_timestamp_canonical(previous_at);
-        let rollback = previous_at.signed_duration_since(requested_at);
-        if rollback > chrono::Duration::seconds(MAX_COMMIT_CLOCK_ROLLBACK_SECONDS) {
+        let rollback = previous_at.duration_since(requested_at);
+        if rollback > jiff::SignedDuration::from_secs(MAX_COMMIT_CLOCK_ROLLBACK_SECONDS) {
             return Err(PersistenceError::Conflict(format!(
                 "{}: station clock rolled back by {}s beyond monotonic commit tolerance ({}s)",
                 crate::ConflictCode::TemporarilyUnavailable.as_str(),
-                rollback.num_seconds(),
+                rollback.as_secs(),
                 MAX_COMMIT_CLOCK_ROLLBACK_SECONDS,
             )));
         }
@@ -189,7 +189,7 @@ pub struct ForwardAttemptRecord {
     pub terminal_outcome: Option<arkret_wire::AuthoritySubmitResponseBody>,
     pub status: ForwardAttemptStatus,
     pub reason_code: Option<String>,
-    pub attempted_at: DateTime<Utc>,
+    pub attempted_at: Timestamp,
 }
 
 impl ForwardAttemptRecord {
@@ -212,7 +212,7 @@ pub enum ManagedMlsRefusalSource<'a> {
 pub struct QueuedEventRecord {
     pub event: Event,
     pub status: QueuedEventStatus,
-    pub queued_at: DateTime<Utc>,
+    pub queued_at: Timestamp,
     pub committed: Option<StreamCommit>,
     pub rejection_reason: Option<String>,
     pub forward_attempt: Option<ForwardAttemptRecord>,
@@ -324,7 +324,7 @@ pub type MembershipCompensationSigner<'a> = &'a (
     &CurrentRealmAuthority,
     Option<&arkret_wire::CommitStreamHead>,
     &arkret_models_kernel::authority_commit::HistoricalProducerSignerFact,
-    DateTime<Utc>,
+    Timestamp,
 ) -> PersistenceResult<StreamCommit>
             + Send
             + Sync
@@ -523,22 +523,22 @@ pub enum RealmActorMaterialCaller {
     },
     Account {
         account_id: arkret_wire::AccountId,
-        expires_at: DateTime<Utc>,
+        expires_at: Timestamp,
     },
     Control {
         authority: AppletControlCarrier,
-        expires_at: DateTime<Utc>,
+        expires_at: Timestamp,
     },
     Service {
         service_id: arkret_wire::DidCoreId,
         verification_method: arkret_wire::DidUrl,
         public_key: [u8; 32],
         authenticated_document: arkret_identity::W3cDidDocument,
-        expires_at: DateTime<Utc>,
+        expires_at: Timestamp,
     },
     Device {
         guard: Box<crate::AppletManagedDeviceScopeGuard>,
-        expires_at: DateTime<Utc>,
+        expires_at: Timestamp,
     },
 }
 
@@ -630,7 +630,7 @@ pub struct CallDeadline {
     pub roster_commit: Option<arkret_wire::StreamCommitId>,
     pub generation: u64,
     pub from: arkret_models_collaboration::events_payloads::call::CallLifecycleState,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -662,7 +662,7 @@ impl CaptureClosureProducer {
     pub fn signer_fact(
         &self,
         event: &arkret_wire::Event,
-        committed_at: DateTime<Utc>,
+        committed_at: Timestamp,
     ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>
     {
         SelfProducerCommitGuard::CaptureClosure(Box::new(self.clone()))
@@ -674,7 +674,7 @@ impl SelfProducerCommitGuard {
     pub fn call_signer_fact(
         &self,
         event: &arkret_wire::Event,
-        committed_at: DateTime<Utc>,
+        committed_at: Timestamp,
     ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>
     {
         use arkret_models_kernel::authority_commit::{
@@ -1686,7 +1686,7 @@ pub struct CommittedReplica {
     /// committed-replication item. A verified scan has no such carrier.
     pub genesis_event_ref: Option<EventId>,
     pub role: CommittedReplicaRole,
-    pub received_at: chrono::DateTime<chrono::Utc>,
+    pub received_at: arkret_canonical::Timestamp,
     /// The Welcomes the item carried for recipients this Station hosts whose
     /// claims the serving layer re-verified against this Station's ledger
     /// (encryption-and-audit.md §2.2 cross-station recipient); queued in the same
@@ -1760,14 +1760,14 @@ pub struct ReplicaBootstrapInstall {
 /// Inputs for the same read-only Signal eligibility cut used by every layer.
 #[derive(Clone, Copy, Debug)]
 pub struct SignalScopeAuthorityQuery<'a> {
-    pub sender_endpoint: Option<(&'a arkret_wire::EndpointId, chrono::DateTime<chrono::Utc>)>,
+    pub sender_endpoint: Option<(&'a arkret_wire::EndpointId, arkret_canonical::Timestamp)>,
     pub recipient: Option<(&'a arkret_wire::ActorId, &'a arkret_wire::EndpointId)>,
     pub scope: &'a arkret_wire::ScopeRef,
     pub authority_commit_id: &'a StreamCommitId,
     pub sender: &'a arkret_wire::ActorId,
     pub signal_class: arkret_wire::SignalClass,
-    pub sent_at: DateTime<Utc>,
-    pub at: DateTime<Utc>,
+    pub sent_at: Timestamp,
+    pub at: Timestamp,
     pub include_product_authority: bool,
     pub product_agent: Option<(
         &'a arkret_wire::AccountId,
@@ -1868,7 +1868,7 @@ pub struct HumanPcrHistoryReader {
     pub device_id: arkret_wire::DeviceId,
     pub credential_device_binding:
         Option<arkret_models_identity::session_credential::SessionGrantDeviceBinding>,
-    pub credential_expires_at: DateTime<Utc>,
+    pub credential_expires_at: Timestamp,
     pub account_status_observation: Option<AccountStatusCurrentObservation>,
 }
 
@@ -2025,7 +2025,7 @@ pub struct AccountContentDeliveryInput {
         crate::BlobRecord,
         arkret_wire::CapabilityActionId,
     )>,
-    pub credential_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub credential_expires_at: Option<arkret_canonical::Timestamp>,
     pub agent_session_scope: Option<(Vec<String>, arkret_models_identity::SessionGrantScope)>,
     pub agent_endpoint: Option<crate::AgentEndpointGuard>,
     pub applet_endpoint: Option<AppletManagedDeviceScopeGuard>,
@@ -2233,7 +2233,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         issuer: &str,
         actor: &arkret_wire::ActorId,
         endpoint: &arkret_wire::EndpointId,
-        expires: chrono::DateTime<chrono::Utc>,
+        expires: arkret_canonical::Timestamp,
         scope: Option<(&[String], &arkret_models_identity::SessionGrantScope)>,
     ) -> PersistenceResult<Vec<arkret_models_collaboration::SignalStreamFrame>> {
         let _ = (issuer, actor, endpoint, expires, scope);
@@ -2300,7 +2300,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         _digest: &[u8; 32],
         _grant: &BlobPresignGrant,
-        _purge_after: chrono::DateTime<chrono::Utc>,
+        _purge_after: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         Err(PersistenceError::Conflict(
             "blob presign storage unavailable".into(),
@@ -2397,7 +2397,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn prepare_agent_origin_state(
         &self,
         event: &Event,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> PersistenceResult<arkret_models_identity::AgentAuthorityState> {
         let _ = (event, at);
         Err(crate::PersistenceError::Conflict(
@@ -2424,7 +2424,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         event: &Event,
         evidence: &arkret_models_identity::AgentProducerEvidence,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> PersistenceResult<()> {
         let _ = (event, evidence, at);
         Err(crate::PersistenceError::Conflict(
@@ -2444,7 +2444,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn prepare_realm_device_signer_fact(
         &self,
         _event: &arkret_wire::Event,
-        _at: chrono::DateTime<chrono::Utc>,
+        _at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFact>
     {
         Err(PersistenceError::Internal(
@@ -2455,7 +2455,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn prepare_account_device_signer_fact(
         &self,
         event: &Event,
-        admitted_at: DateTime<Utc>,
+        admitted_at: Timestamp,
     ) -> PersistenceResult<
         Option<arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact>,
     >;
@@ -2503,7 +2503,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         service: &arkret_wire::DidCoreId,
         document: &arkret_identity::W3cDidDocument,
         method: &arkret_wire::DidUrl,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
         governor: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<arkret_models_applet::AppletGhostLookupResponseBody> {
         let _ = (query, service, document, method, expires_at, governor);
@@ -2516,7 +2516,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         request: &arkret_models_applet::RealmGhostMaterialRequestBody,
         account: &arkret_wire::AccountId,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
         governor: &arkret_wire::DidCoreId,
         sign: RealmGhostMaterialSigner<'_>,
     ) -> PersistenceResult<arkret_models_applet::RealmGhostMaterialResponseBody> {
@@ -2576,7 +2576,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         expected: &AppletControlCarrier,
         metadata: &arkret_models_applet::RealmActorControlHttpMetadata,
-        signature_expires_at: DateTime<Utc>,
+        signature_expires_at: Timestamp,
     ) -> PersistenceResult<()> {
         let _ = (expected, metadata, signature_expires_at);
         Err(crate::PersistenceError::Conflict(
@@ -2587,7 +2587,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn prepare_realm_actor_control_signer_fact(
         &self,
         event: &Event,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>
     {
         let _ = (event, at);
@@ -2615,7 +2615,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         event: &Event,
         guard: &crate::AppletEventProducerGuard,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>
     {
         let _ = (event, guard, at);
@@ -2783,7 +2783,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         local_service_id: &arkret_wire::DidCoreId,
         peer: &arkret_wire::DidCoreId,
         witnesses: &[crate::RealmFanoutAuthorityWitness],
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool>;
 
     async fn install_committed_replica(
@@ -2830,7 +2830,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         commit: &arkret_wire::StreamCommit,
         genesis_event_ref: Option<&EventId>,
         welcomes: &[VerifiedMlsWelcome],
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<CommittedReplicaOutcome>;
 
     /// Store one verified withheld StreamCommit as a continuity-only chain node
@@ -2938,14 +2938,14 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn due_call_deadlines(
         &self,
         _issuer: &arkret_wire::DidCoreId,
-        _now: DateTime<Utc>,
+        _now: Timestamp,
     ) -> PersistenceResult<Vec<CallDeadline>> {
         Ok(Vec::new())
     }
     async fn due_capture_closures(
         &self,
         _issuer: &arkret_wire::DidCoreId,
-        _now: DateTime<Utc>,
+        _now: Timestamp,
     ) -> PersistenceResult<Vec<CaptureClosure>> {
         Ok(Vec::new())
     }
@@ -3063,7 +3063,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         >,
     >;
 
-    async fn queue_event(&self, event: &Event, queued_at: DateTime<Utc>) -> PersistenceResult<()>;
+    async fn queue_event(&self, event: &Event, queued_at: Timestamp) -> PersistenceResult<()>;
 
     /// Native same-cut root custody and original retention before Service signing.
     async fn prepare_content_backup_source(
@@ -3091,7 +3091,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         event: &Event,
         submission: &arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> PersistenceResult<()> {
         let _ = (event, submission, at);
         Err(crate::PersistenceError::Conflict(
@@ -3106,7 +3106,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         event: &Event,
         request: &arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody,
         agent_session: Option<&arkret_models_identity::SessionGrantMetadata>,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> PersistenceResult<
         Box<arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody>,
     > {
@@ -3122,7 +3122,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         event: &Event,
         outcome: &arkret_wire::AuthoritySubmitResponseBody,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> PersistenceResult<()> {
         let _ = (event, outcome, at);
         Err(crate::PersistenceError::Conflict(
@@ -3136,7 +3136,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         event_id: &arkret_wire::EventId,
         status: ForwardAttemptStatus,
         reason_code: Option<&str>,
-        attempted_at: DateTime<Utc>,
+        attempted_at: Timestamp,
     ) -> PersistenceResult<()>;
 
     async fn queued_event(
@@ -3156,7 +3156,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         predecessor: &arkret_wire::UuidV7,
         request: &arkret_models_kernel::authority_commit::PeerAuthorityForwardMlsRequestBody,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> PersistenceResult<()>;
 
     async fn retain_forwarded_mls_approval_shortfall(
@@ -3200,7 +3200,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn admit_event_transaction(
         &self,
         transaction: &AuthorityCommitTransaction,
-        queued_at: DateTime<Utc>,
+        queued_at: Timestamp,
     ) -> PersistenceResult<AuthorityCommitWriteOutcome>;
 
     /// Test fixture: [`Self::admit_event_transaction`] that also rechecks the
@@ -3211,7 +3211,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         transaction: &AuthorityCommitTransaction,
         guard: &SelfProducerCommitGuard,
-        queued_at: DateTime<Utc>,
+        queued_at: Timestamp,
     ) -> PersistenceResult<AuthorityCommitWriteOutcome>;
 
     /// Read an exact durable outcome before resolving live producer or approval
@@ -3228,7 +3228,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn admit_ordinary_realm_bootstrap_unit(
         &self,
         unit: &OrdinaryRealmBootstrapCommitUnit,
-        queued_at: DateTime<Utc>,
+        queued_at: Timestamp,
     ) -> PersistenceResult<OrdinaryRealmBootstrapCommitOutcome>;
 
     /// Self bootstrap admission rechecks every exact producer binding in the
@@ -3237,7 +3237,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         unit: &OrdinaryRealmBootstrapCommitUnit,
         producer_guards: &[SelfProducerCommitGuard],
-        queued_at: DateTime<Utc>,
+        queued_at: Timestamp,
     ) -> PersistenceResult<OrdinaryRealmBootstrapCommitOutcome>;
 
     /// Admit the caller-authored Direct Conversation founding unit in one
@@ -3251,7 +3251,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         unit: &DirectConversationFoundingCommitUnit,
         producer_guards: &[SelfProducerCommitGuard; 4],
-        queued_at: DateTime<Utc>,
+        queued_at: Timestamp,
     ) -> PersistenceResult<DirectConversationFoundingCommitOutcome>;
 
     /// Look up or freeze the outbound canonical forward. Never refresh a proof on retry.
@@ -3270,7 +3270,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         unit: &DirectConversationFoundingCommitUnit,
         admission: &DirectForwardAdmission,
-        queued_at: DateTime<Utc>,
+        queued_at: Timestamp,
     ) -> PersistenceResult<DirectConversationFoundingCommitOutcome>;
 
     /// Materialize a verified, source-committed founding unit atomically on
@@ -3281,7 +3281,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         evidence: &arkret_models_collaboration::objects::direct_conversation::DirectConversationFoundingAuthorityEvidence,
         bundles: &[arkret_wire::EndpointAuthBundleEntry],
         local_station: &arkret_wire::DidCoreId,
-        received_at: DateTime<Utc>,
+        received_at: Timestamp,
     ) -> PersistenceResult<arkret_models_kernel::authority_commit::AggregateAcceptanceStatus>;
 
     /// Evaluate the Direct Conversation admission table
@@ -3307,7 +3307,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn admit_pcr_genesis_unit(
         &self,
         unit: &PcrGenesisCommitUnit,
-        queued_at: DateTime<Utc>,
+        queued_at: Timestamp,
     ) -> PersistenceResult<PcrGenesisCommitOutcome>;
 
     /// Admit one `accepted_device` `ak.device.authorize` relayed by the
@@ -3321,7 +3321,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn admit_accepted_device_authorization(
         &self,
         transaction: &AuthorityCommitTransaction,
-        queued_at: DateTime<Utc>,
+        queued_at: Timestamp,
     ) -> PersistenceResult<AcceptedDeviceAuthorizationOutcome>;
 
     /// One ordinary managed PCR successor, relayed by its exact Service.
@@ -3488,7 +3488,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn stream_head_with_committed_at(
         &self,
         stream_ref: &StreamRef,
-    ) -> PersistenceResult<Option<(CommitStreamHead, DateTime<Utc>)>>;
+    ) -> PersistenceResult<Option<(CommitStreamHead, Timestamp)>>;
 
     /// Resolve the unique successful StreamCommit for one Event id.
     ///
@@ -3704,7 +3704,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         realm: &arkret_wire::RealmId,
         caller: &arkret_wire::ActorId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<
         Option<
             arkret_models_kernel::governance::realm_governance::RealmOrganizationRelationshipList,
@@ -4016,7 +4016,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         endpoint: &crate::AppletManagedDeviceScopeGuard,
         issuer: &arkret_wire::DidCoreId,
-        credential_expires_at: chrono::DateTime<chrono::Utc>,
+        credential_expires_at: arkret_canonical::Timestamp,
         sign: RealmStateSnapshotSigner<'_>,
     ) -> PersistenceResult<Option<RealmStateSnapshot>> {
         let _ = (endpoint, issuer, credential_expires_at, sign);
@@ -4464,7 +4464,7 @@ mod mls_installation_tests {
                 arkret_wire::DidCoreId::new("ak:did_core:web:mls-station.example").unwrap(),
             )),
             serde_json::to_value(payload).unwrap(),
-            chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
+            arkret_canonical::Timestamp::from_parts(1_800_000_000, 0).unwrap(),
         )
         .unwrap()
     }
@@ -4580,8 +4580,8 @@ pub struct BlobPresignGrant {
     pub blob_ref: arkret_wire::BlobRef,
     pub scope_ref: Option<arkret_wire::ScopeRef>,
     pub issuer_id: arkret_wire::DidCoreId,
-    pub issued_at: chrono::DateTime<chrono::Utc>,
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub issued_at: arkret_canonical::Timestamp,
+    pub expires_at: arkret_canonical::Timestamp,
     pub purpose: String,
     pub nonce: String,
     pub access_scope: BlobPresignAccess,

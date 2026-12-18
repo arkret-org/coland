@@ -717,7 +717,7 @@ mod tests {
             },
             actor,
             serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Wrong producer"}),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap();
         let mut wrong = originals[0].clone();

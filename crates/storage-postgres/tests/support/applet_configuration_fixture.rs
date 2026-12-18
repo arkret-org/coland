@@ -273,7 +273,7 @@ pub(super) async fn run_configuration(pool: PgPool) {
                 &completion.applet_id,
                 &completion.request_digest,
                 &delivery.idempotency_key,
-                chrono::Utc::now()
+                arkret_canonical::Timestamp::now()
             )
             .await
             .is_err(),
@@ -452,7 +452,7 @@ pub(super) async fn run_configuration(pool: PgPool) {
             "policy_id":policy_id,"expected_commit_id":null,
             "value":{"schema":"ak.schema.policy.v1","id":policy_id,"realm_id":factory.fixture.realm,
                 "policy_kind":"applet","default_effect":"allow","created_by":administrator,
-                "created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
+                "created_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),
                 "rules":[{"rule_id":"configuration_creation","kind":"applet","effect":"require_review",
                     "applet_target":{"kind":"all"},"applet_operations":["create_bot"],
                     "review_requirement":{"approver_actor_ids":[administrator],"min_approver_count":1,"max_age_ms":3600000}}]}
@@ -712,7 +712,7 @@ pub(super) async fn run_configuration(pool: PgPool) {
                 &completion.applet_id,
                 &completion.request_digest,
                 &fresh.idempotency_key,
-                chrono::Utc::now()
+                arkret_canonical::Timestamp::now()
             )
             .await
             .is_err(),
@@ -900,7 +900,7 @@ async fn activate_fixture_handoff(
             },
             &previous.state.service_core_id(),
             "station",
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap();
@@ -919,7 +919,7 @@ async fn activate_fixture_handoff(
         .await
         .unwrap()
         .unwrap();
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let snapshot = coland_services::authority_commit::build_signed_realm_state_snapshot(
         &material,
         previous
@@ -1093,7 +1093,7 @@ async fn activate_fixture_handoff(
     bundle.current_assertion.current_service_id = handoff.to_service_id.clone();
     bundle.current_assertion.last_handoff_ref = Some(handoff.handoff_id.clone());
     bundle.current_assertion.realm_stream_head = head;
-    bundle.current_assertion.expires_at = at + chrono::Duration::minutes(5);
+    bundle.current_assertion.expires_at = at + jiff::SignedDuration::from_mins(5);
     bundle.current_assertion.signature = sign_detached_object(
         &arkret_canonical::unsigned_value(&bundle.current_assertion, &["signature"]).unwrap(),
         DetachedSignatureContext::RealmAuthorityCurrentAssertion,
@@ -1425,7 +1425,7 @@ fn configuration_review_vote(
     request: &coland_storage::management_review::ManagementReviewRequestBody,
 ) -> arkret_wire::ApprovalSignature {
     use arkret_wire::*;
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let root = SigningKey::from_bytes(&[70; 32]);
     let multibase =
         arkret_canonical::ed25519_pubkey_to_did_key_multibase(root.verifying_key().as_bytes());
@@ -1498,7 +1498,7 @@ async fn cross_station_configuration(
                 },
                 &service_id,
                 "station",
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await
             .unwrap();
@@ -1509,7 +1509,7 @@ async fn cross_station_configuration(
     let invite = governor.admin_event(EventKind::InviteCreate, realm_scope.clone(), json!({
         "invitee_account_id":account_station.pcr.history.account,
         "introduction_evidence_digest":format!("sha256:{}", "c".repeat(64)),
-        "expires_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now()+chrono::Duration::hours(1))
+        "expires_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_hours(1))
     }));
     boxed_step(|| accepted_admin_domain_event(governor, invite.clone())).await;
     let authority = governor
@@ -1618,7 +1618,7 @@ async fn cross_station_configuration(
         "subject":ActorId::account(account_station.pcr.history.account.clone()),
         "actions":["ak.realm.admin"],"resources":[{"kind":"realm","realm_id":governor.realm}],"constraints":[],
         "issuer_authority_refs":[{"kind":"realm_root","realm_id":governor.realm,"authority_event_id":governor.authority_event_ref,"authority_generation":"0"}],
-        "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
+        "issued_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())
     }}));
     let grant_id = arkret_wire::GrantId::from_event_id(&grant.event_id);
     let grant_event_id = grant.event_id.clone();
@@ -1796,7 +1796,7 @@ async fn configuration_peer_post_wire(
             .service_verification_method("station-signing")
             .unwrap()
             .as_str(),
-        chrono::Utc::now().timestamp(),
+        arkret_canonical::Timestamp::now().as_second(),
         source.state.station_signing_key().as_ref(),
     )
     .unwrap();

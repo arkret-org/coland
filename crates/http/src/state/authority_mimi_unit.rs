@@ -44,7 +44,7 @@ pub(crate) async fn commit_mimi_event(
             &request.service_resolutions,
             &[entry],
             &digest,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )?
         .ok_or_else(|| denied("missing remote Account Device producer authority"))?;
         AdmittedProducer::Forwarded(Box::new(verified))
@@ -63,7 +63,7 @@ pub(crate) async fn commit_mimi_event(
             event,
             authority,
             source,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
             None,
         )
         .map_err(|error| {
@@ -74,7 +74,7 @@ pub(crate) async fn commit_mimi_event(
         })?;
         let entry = required_bundle(state, request, &authority.endpoint_auth_bundle_id).await?;
         let verified = verified
-            .bind_endpoint_authority(entry, chrono::Utc::now())
+            .bind_endpoint_authority(entry, arkret_canonical::Timestamp::now())
             .map_err(|e| {
                 ServiceError::protocol(e.error_code().unwrap_or(ErrorCode::SignatureInvalid), e)
             })?;
@@ -119,7 +119,7 @@ pub(crate) async fn commit_mimi_event(
         } else {
             let authority = state
                 .persistence()
-                .applet_managed_event_producer(event, chrono::Utc::now())
+                .applet_managed_event_producer(event, arkret_canonical::Timestamp::now())
                 .await?
                 .ok_or_else(|| denied("MIMI Realm Device has no current authority"))?;
             if &authority.actor_id != event.actual_signer()

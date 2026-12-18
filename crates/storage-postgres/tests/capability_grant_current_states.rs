@@ -70,7 +70,7 @@ async fn postgres_reads_capability_value_and_revision_from_one_current_row() {
         "issued_at": "2026-09-21T00:00:00.000Z",
         "status": "active"
     });
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let event_id =
         arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x44; 32]);
     let mut conn = pool.get().await.unwrap();
@@ -134,7 +134,7 @@ fn fixture_did(core_id: &arkret_wire::DidCoreId) -> String {
 
 fn fixture_signature(
     service_id: &arkret_wire::DidCoreId,
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
 ) -> arkret_wire::DetachedObjectSignature {
     arkret_wire::DetachedObjectSignature {
         verification_method: arkret_wire::DidUrl::new(format!(
@@ -153,7 +153,7 @@ fn producer_event(
     actor_id: &arkret_wire::DidCoreId,
     station_id: &arkret_wire::DidCoreId,
     payload: serde_json::Value,
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
     let mut event = arkret_wire::test_support::raw_event_at(
         kind.as_str(),
@@ -192,7 +192,7 @@ fn transaction(
     event: &arkret_wire::Event,
     stream_position: u64,
     previous_commit_ref: Option<arkret_wire::StreamCommitId>,
-    committed_at: chrono::DateTime<chrono::Utc>,
+    committed_at: arkret_canonical::Timestamp,
 ) -> AuthorityCommitTransaction {
     let commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         format!("{}:{stream_position}", event.event_id).as_bytes(),
@@ -260,9 +260,9 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
         .install_genesis_authority(&authority)
         .await
         .unwrap();
-    let now = chrono::DateTime::parse_from_rfc3339("2026-09-21T00:00:00Z")
-        .unwrap()
-        .to_utc();
+    let now = "2026-09-21T00:00:00Z"
+        .parse::<arkret_canonical::Timestamp>()
+        .unwrap();
     let root_commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         b"capability-root-current",
     ));
@@ -412,14 +412,14 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
             "grant_id": grant_id.clone(),
             "expected_commit_id": COMMIT_ID
         }),
-        now + chrono::TimeDelta::seconds(1),
+        now + jiff::SignedDuration::from_secs(1),
     );
     let stale_tx = transaction(
         &authority,
         &stale,
         1,
         Some(create_tx.commit.commit_id.clone()),
-        now + chrono::TimeDelta::seconds(1),
+        now + jiff::SignedDuration::from_secs(1),
     );
     assert!(matches!(
         authority_store
@@ -454,14 +454,14 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
             "grant_id": grant_id,
             "expected_commit_id": created.revision.commit_id
         }),
-        now + chrono::TimeDelta::seconds(2),
+        now + jiff::SignedDuration::from_secs(2),
     );
     let revoke_tx = transaction(
         &authority,
         &revoke,
         1,
         Some(create_tx.commit.commit_id.clone()),
-        now + chrono::TimeDelta::seconds(2),
+        now + jiff::SignedDuration::from_secs(2),
     );
     assert_eq!(
         authority_store
@@ -554,14 +554,14 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
             &actor_id,
             &station_id,
             serde_json::json!({"grant": grant}),
-            now + chrono::TimeDelta::seconds(3),
+            now + jiff::SignedDuration::from_secs(3),
         );
         let candidate_tx = transaction(
             &authority,
             &candidate,
             2,
             Some(revoke_tx.commit.commit_id.clone()),
-            now + chrono::TimeDelta::seconds(3),
+            now + jiff::SignedDuration::from_secs(3),
         );
         let error = authority_store
             .admit_event_transaction(&candidate_tx, now)
@@ -640,7 +640,7 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
     let mut head = revoke_tx.commit.commit_id.clone();
     for (offset, (name, grant)) in admitted.into_iter().enumerate() {
         let position = 2 + offset as u64;
-        let at = now + chrono::TimeDelta::seconds(4 + offset as i64);
+        let at = now + jiff::SignedDuration::from_secs(4 + offset as i64);
         let candidate = producer_event(
             arkret_wire::EventKind::CapabilityGrant,
             &realm_id,
@@ -677,8 +677,8 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
     // This is the actual PostgreSQL native acceptance path. Fixtures above
     // use structural producer signatures; these assertions establish atomic
     // storage/admission behavior, not a second cryptographic verification gate.
-    let parent_at = now + chrono::TimeDelta::seconds(20);
-    let parent_expiry = now + chrono::TimeDelta::seconds(120);
+    let parent_at = now + jiff::SignedDuration::from_secs(20);
+    let parent_expiry = now + jiff::SignedDuration::from_secs(120);
     let mut parent_body = grant_body(
         serde_json::to_value(&actor).unwrap(),
         "ak.message.mention.broadcast",
@@ -710,7 +710,7 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
     diesel::sql_query("UPDATE realm_policy_bundle_current_states SET value=jsonb_set(value,'{max_authority_lifetime_ms}','10000'::jsonb) WHERE realm_id=$1")
         .bind::<Text,_>(realm_id.as_str()).execute(&mut *conn).await.unwrap();
     drop(conn);
-    let child_at = now + chrono::TimeDelta::seconds(30);
+    let child_at = now + jiff::SignedDuration::from_secs(30);
     let mut child_body = grant_body(
         serde_json::to_value(&actor).unwrap(),
         "ak.message.mention.broadcast",
@@ -765,20 +765,20 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
             .authority_root_ref
     );
 
-    let root_at = now + chrono::TimeDelta::seconds(40);
+    let root_at = now + jiff::SignedDuration::from_secs(40);
     let mut too_long = grant_body(
         serde_json::to_value(&actor).unwrap(),
         "ak.message.mention.broadcast",
     );
     too_long["constraints"] = serde_json::json!([{"constraint_kind":"temporal","effect":"allow",
-        "expires_at":arkret_canonical::format_timestamp_canonical(root_at + chrono::TimeDelta::milliseconds(10001))}]);
+        "expires_at":arkret_canonical::format_timestamp_canonical(root_at + jiff::SignedDuration::from_millis(10001))}]);
     let refused = producer_event(
         arkret_wire::EventKind::CapabilityGrant,
         &realm_id,
         &actor_id,
         &station_id,
         serde_json::json!({"grant":too_long}),
-        now - chrono::TimeDelta::seconds(1),
+        now - jiff::SignedDuration::from_secs(1),
     );
     let refused_tx = transaction(
         &authority,
@@ -822,7 +822,7 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
 
     too_long["constraints"][0]["expires_at"] =
         serde_json::json!(arkret_canonical::format_timestamp_canonical(
-            root_at + chrono::TimeDelta::milliseconds(10000)
+            root_at + jiff::SignedDuration::from_millis(10000)
         ));
     let exact = producer_event(
         arkret_wire::EventKind::CapabilityGrant,
@@ -830,7 +830,7 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
         &actor_id,
         &station_id,
         serde_json::json!({"grant":too_long}),
-        now - chrono::TimeDelta::seconds(1),
+        now - jiff::SignedDuration::from_secs(1),
     );
     let exact_tx = transaction(
         &authority,
@@ -856,14 +856,14 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
         &actor_id,
         &station_id,
         serde_json::json!({"grant_id":parent_id,"expected_commit_id":parent_tx.commit.commit_id}),
-        root_at + chrono::TimeDelta::seconds(1),
+        root_at + jiff::SignedDuration::from_secs(1),
     );
     let revoke_parent_tx = transaction(
         &authority,
         &revoke_parent,
         11,
         Some(exact_tx.commit.commit_id.clone()),
-        root_at + chrono::TimeDelta::seconds(1),
+        root_at + jiff::SignedDuration::from_secs(1),
     );
     assert_eq!(
         authority_store
@@ -875,7 +875,7 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
     child_body["issuer_authority_refs"] =
         serde_json::json!([{"kind":"grant","grant_id":child_current.grant_id}]);
     child_body["constraints"][0]["max_authority_depth"] = serde_json::json!(1);
-    let after_revoke_at = root_at + chrono::TimeDelta::seconds(2);
+    let after_revoke_at = root_at + jiff::SignedDuration::from_secs(2);
     let after_revoke = producer_event(
         arkret_wire::EventKind::CapabilityGrant,
         &realm_id,

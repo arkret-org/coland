@@ -160,7 +160,7 @@ fn agent_provision_event(
     seed: [u8; 32],
     agent_id: &DidCoreId,
     agent_pcr_id: &RealmId,
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
     let event = arkret_wire::test_support::raw_event_at(
         EventKind::AgentProvision.as_str(),
@@ -188,7 +188,7 @@ fn agent_provision_event(
 
 fn fixture_signature(
     issuer: &str,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     transcript: &[u8],
 ) -> arkret_wire::DetachedObjectSignature {
     let key =
@@ -221,7 +221,7 @@ fn normal_round(
     responder: &AccountId,
     request_event_ref: &arkret_wire::EventId,
     response_event_ref: &arkret_wire::EventId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> ContactRoundEvidenceBundle {
     use arkret_models_collaboration::contact_operations::*;
     let domain = arkret_wire::TrustDomainId::new(TRUST_DOMAIN).unwrap();
@@ -364,7 +364,7 @@ fn normal_round(
             }],
             None,
             at,
-            at + chrono::Duration::hours(1),
+            at + jiff::SignedDuration::from_hours(1),
             |bytes| Ok(source_signature(account, bytes)),
         )
         .unwrap()
@@ -399,8 +399,11 @@ async fn accept_contact(
     responder: &AccountId,
     status: &str,
 ) -> Hash {
-    let at =
-        chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap();
+    let at = arkret_canonical::Timestamp::from_millisecond(
+        arkret_canonical::Timestamp::now().as_millisecond(),
+    )
+    .ok()
+    .unwrap();
     let request_event_ref = unique_event_id("contact-request");
     let response_event_ref = unique_event_id("contact-response");
     let evidence = normal_round(
@@ -562,7 +565,7 @@ fn authored(
     pair: &Pair,
     payload: serde_json::Value,
     semantic_refs: Vec<arkret_wire::SemanticRef>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
     let mut event = arkret_wire::test_support::raw_event_for_actor_at(
         kind.as_str(),
@@ -624,7 +627,7 @@ async fn founding_unit(
     pair: &Pair,
     shape: &UnitShape,
     idempotency_key: arkret_wire::UuidV7,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> DirectConversationFoundingCommitUnit {
     let create = authored(
         EventKind::RealmCreate,
@@ -775,8 +778,12 @@ fn key() -> arkret_wire::UuidV7 {
     arkret_wire::UuidV7::new(uuid::Uuid::now_v7()).unwrap()
 }
 
-fn now() -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap()
+fn now() -> arkret_canonical::Timestamp {
+    arkret_canonical::Timestamp::from_millisecond(
+        arkret_canonical::Timestamp::now().as_millisecond(),
+    )
+    .ok()
+    .unwrap()
 }
 
 async fn count(pool: &PgPool, sql: &str, realm_id: &RealmId) -> i64 {
@@ -1278,7 +1285,7 @@ async fn founding_unit_commits_four_consecutive_commits_and_exact_retry_replays_
     }
     // An exact retry re-signed later still answers with the original four
     // byte-identical Commits; the fourth committed_at never moves.
-    let later = at + chrono::Duration::seconds(5);
+    let later = at + jiff::SignedDuration::from_secs(5);
     let mut retry = unit.clone();
     for transaction in &mut retry.transactions {
         transaction.commit.committed_at = later;
@@ -1811,7 +1818,7 @@ async fn peer_founding_missing_contact_dependency_writes_nothing() {
         &origin_bootstrap,
         original.signature.verification_method.clone(),
         &snapshot_key,
-        original.created_at + chrono::Duration::milliseconds(1),
+        original.created_at + jiff::SignedDuration::from_millis(1),
     )
     .unwrap();
     assert_ne!(refreshed.snapshot_id, original.snapshot_id);
@@ -2342,7 +2349,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         &controller_head,
         &genesis,
         &station_did,
-        provision_commit.committed_at + chrono::TimeDelta::seconds(1),
+        provision_commit.committed_at + jiff::SignedDuration::from_secs(1),
     );
     historical_control_source::admit_genesis(
         &profiles,
@@ -2430,7 +2437,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
 
     // Provision and Agent PCR alone are insufficient: no current runtime key
     // means the controller binding is not live, and the whole unit writes zero.
-    let no_key_at = genesis_commit.committed_at + chrono::TimeDelta::milliseconds(1);
+    let no_key_at = genesis_commit.committed_at + jiff::SignedDuration::from_millis(1);
     let no_key = founding_unit(&pair, &shape, key(), no_key_at).await;
     let no_key_result = store
         .admit_self_direct_conversation_founding_unit(&no_key, &pair.guards(), no_key_at)
@@ -2491,7 +2498,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         AgentControlAdmissionOutcome::Committed(_)
     ));
 
-    let unit_at = key_commit.committed_at + chrono::TimeDelta::milliseconds(1);
+    let unit_at = key_commit.committed_at + jiff::SignedDuration::from_millis(1);
     let unit = founding_unit(&pair, &shape, key(), unit_at).await;
     assert!(matches!(
         store
@@ -2585,7 +2592,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
     let content_store =
         coland_storage_postgres::PgCapabilityGrantCurrentStateStore { pool: pool.clone() };
     let issued = content_store
-        .agent_session_authority(&content_request, chrono::Utc::now())
+        .agent_session_authority(&content_request, arkret_canonical::Timestamp::now())
         .await
         .unwrap();
     assert_eq!(issued.granted_scope, content_request.requested_scope);
@@ -2600,7 +2607,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         .push(arkret_wire::CapabilityActionId::MESSAGE_CREATE.to_owned());
     assert_eq!(
         content_store
-            .agent_session_authority(&write_request, chrono::Utc::now())
+            .agent_session_authority(&write_request, arkret_canonical::Timestamp::now())
             .await
             .unwrap()
             .granted_scope,
@@ -2645,7 +2652,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
             &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
             &controller,
             &key_event.event_id,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap(),
@@ -2722,7 +2729,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
     let signal_scope = arkret_wire::ScopeRef::Realm {
         realm_id: realm_id.clone(),
     };
-    let signal_at = bound.authority_commit.commit.committed_at + chrono::TimeDelta::seconds(1);
+    let signal_at = bound.authority_commit.commit.committed_at + jiff::SignedDuration::from_secs(1);
     let signal = store
         .signal_scope_authority(coland_storage::SignalScopeAuthorityQuery {
             sender_endpoint: None,
@@ -2745,14 +2752,14 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
     assert!(signal.recipient_actors.contains(&peer));
     assert_eq!(
         content_store
-            .agent_session_authority(&content_request, chrono::Utc::now())
+            .agent_session_authority(&content_request, arkret_canonical::Timestamp::now())
             .await
             .unwrap()
             .granted_scope,
         content_request.requested_scope
     );
     let can_write = content_store
-        .agent_session_authority(&write_request, chrono::Utc::now())
+        .agent_session_authority(&write_request, arkret_canonical::Timestamp::now())
         .await
         .unwrap();
     assert_eq!(can_write.granted_scope, write_request.requested_scope);
@@ -2772,7 +2779,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
     drop(conn);
     assert!(
         content_store
-            .agent_session_authority(&content_request, chrono::Utc::now())
+            .agent_session_authority(&content_request, arkret_canonical::Timestamp::now())
             .await
             .is_err(),
         "a frozen participant source cannot bypass current Agent pause"
@@ -2847,7 +2854,7 @@ async fn assert_direct_handoff_refused(
     store: &PgAuthorityCommitStore,
     realm: &RealmId,
     station_did: &arkret_wire::Did,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) {
     let material = store
         .realm_state_snapshot_material(realm)
@@ -3320,7 +3327,7 @@ async fn sourced_cited_at(
     actor: ActorId,
     payload: serde_json::Value,
     cites: Cites<'_>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> coland_storage::EventCommitRequest {
     let mut request = cited(previous, kind, actor.clone(), payload, cites);
     request.authority_commit.event.created_at = at;
@@ -3535,7 +3542,7 @@ async fn record_peer_welcome(
     let claim_id = format!("ak:keypackage_claim:{}", uuid::Uuid::now_v7());
     let welcome_id = format!("ak:mls_welcome_delivery:{}", uuid::Uuid::now_v7());
     let request_id = uuid::Uuid::now_v7().simple().to_string();
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
         "INSERT INTO peer_keypackage_claims \
@@ -3546,9 +3553,9 @@ async fn record_peer_welcome(
     .bind::<Text, _>(station.as_str())
     .bind::<Text, _>(&request_id)
     .bind::<Text, _>(format!("sha256:{}", "6".repeat(64)))
-    .bind::<BigInt, _>(now.timestamp_millis() + 3_600_000)
-    .bind::<BigInt, _>(now.timestamp() + 86_400)
-    .bind::<BigInt, _>(now.timestamp())
+    .bind::<BigInt, _>(now.as_millisecond() + 3_600_000)
+    .bind::<BigInt, _>(now.as_second() + 86_400)
+    .bind::<BigInt, _>(now.as_second())
     .bind::<Text, _>(state)
     .execute(&mut *conn)
     .await
@@ -3821,7 +3828,7 @@ async fn assert_direct_replica_governance_fixed(
         response_body: serde_json::json!({
             "signature_digest":fixture_hash('e'),"key_state_digest":fixture_hash('f')}),
         created_at: transaction.commit.committed_at,
-        expires_at: transaction.commit.committed_at + chrono::Duration::minutes(1),
+        expires_at: transaction.commit.committed_at + jiff::SignedDuration::from_mins(1),
     };
     let member = PgAuthorityCommitStore {
         pool: member_pool.clone(),
@@ -4437,7 +4444,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
                 &coland_storage_postgres::PgPersistenceStore::new(pair.pool.clone()),
                 &pair.peer,
                 &pair.peer_guard.as_ref().unwrap().authorization_ref.event_id,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await
             .unwrap(),
@@ -4514,7 +4521,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
             "authorization_basis": basis,
             "initial_exact_pair_group_state_event_id": group_state_ref,
             "created_at": arkret_canonical::format_timestamp_canonical(
-                at + chrono::Duration::seconds(seconds),
+                at + jiff::SignedDuration::from_secs(seconds),
             ),
         })
     };
@@ -4655,7 +4662,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
         // A complete, genuinely accepted pair MLS state is still insufficient
         // for a Signal until the single participant confirmation is accepted.
         let signal_before = dc_footprint(&pool, &realm_id).await;
-        let signal_at = head.commit.committed_at + chrono::TimeDelta::seconds(1);
+        let signal_at = head.commit.committed_at + jiff::SignedDuration::from_secs(1);
         assert!(
             store
                 .signal_scope_authority(coland_storage::SignalScopeAuthorityQuery {
@@ -4810,7 +4817,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
     );
     // Session eligibility reads the same accepted pair and Contact heads in
     // a REPEATABLE READ, READ ONLY transaction. A row lock here caused 503.
-    let signal_at = head.commit.committed_at + chrono::TimeDelta::seconds(1);
+    let signal_at = head.commit.committed_at + jiff::SignedDuration::from_secs(1);
     let signal_cut = store
         .signal_scope_authority(coland_storage::SignalScopeAuthorityQuery {sender_endpoint:None,recipient:None,
  include_product_authority: false, product_agent: None,
@@ -5045,7 +5052,8 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
         .await;
         uow.commit_event(leave.clone()).await.unwrap();
         let signal_before = dc_footprint(&pool, &realm_id).await;
-        let signal_at = leave.authority_commit.commit.committed_at + chrono::TimeDelta::seconds(1);
+        let signal_at =
+            leave.authority_commit.commit.committed_at + jiff::SignedDuration::from_secs(1);
         assert!(
             store
                 .signal_scope_authority(coland_storage::SignalScopeAuthorityQuery {
@@ -5185,7 +5193,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
                     peer.clone(),
                     ciphertext(&facts.main_strand_id, 1, &add_ref),
                     Cites::Participant(&binding_ref),
-                    head.commit.committed_at + chrono::Duration::seconds(1),
+                    head.commit.committed_at + jiff::SignedDuration::from_secs(1),
                 ))
                 .await
             )
@@ -5471,8 +5479,8 @@ async fn exercise_bound_direct_deadline(
             .event_inserted
     );
 
-    let due = anchor.committed_at + chrono::TimeDelta::seconds(60);
-    let just_before = due - chrono::TimeDelta::milliseconds(1);
+    let due = anchor.committed_at + jiff::SignedDuration::from_secs(60);
+    let just_before = due - jiff::SignedDuration::from_millis(1);
     assert!(
         store
             .due_call_deadlines(&pair.station, just_before)
@@ -5516,7 +5524,8 @@ async fn exercise_bound_direct_deadline(
         station_seed,
     );
     let worker = coland_http::state::spawn_call_deadline_worker(state);
-    let remaining = (due - chrono::Utc::now()).to_std().unwrap_or_default();
+    let remaining =
+        std::time::Duration::try_from(due - arkret_canonical::Timestamp::now()).unwrap_or_default();
     let terminal = tokio::time::timeout(remaining + std::time::Duration::from_secs(12), async {
         loop {
             let cut = store
@@ -6386,7 +6395,7 @@ fn public_blob(bytes: &[u8]) -> coland_storage::MlsPublicBlob {
 async fn direct_group_genesis(
     pair: &Pair,
     unit: &DirectConversationFoundingCommitUnit,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> (
     coland_storage::EventCommitRequest,
     arkret_mls::ArkretMlsGroup,
@@ -6680,9 +6689,13 @@ async fn claim_peer_package(
     };
     let device_ref = device.as_ref().map(|_| auth_ref);
     let agent_ref = agent_method.as_ref().map(|_| auth_ref);
-    let at =
-        chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap();
-    let expires = at + chrono::Duration::minutes(if issuer_history.is_some() { 4 } else { 30 });
+    let at = arkret_canonical::Timestamp::from_millisecond(
+        arkret_canonical::Timestamp::now().as_millisecond(),
+    )
+    .ok()
+    .unwrap();
+    let expires =
+        at + jiff::SignedDuration::from_mins(if issuer_history.is_some() { 4 } else { 30 });
     assert_eq!(package.actor_id, pair.peer_actor());
     #[derive(diesel::QueryableByName)]
     struct Owner {
@@ -6718,15 +6731,15 @@ async fn claim_peer_package(
                     .unwrap(),
                 last_resort: false,
                 last_resort_realm_id: None,
-                lifetime_not_before: package.created_at.timestamp(),
-                lifetime_not_after: package.expires_at.unwrap().timestamp(),
+                lifetime_not_before: package.created_at.as_second(),
+                lifetime_not_after: package.expires_at.unwrap().as_second(),
                 claimed_by_mls_group_id: None,
                 device_authorize_event_id: device_ref.map(ToString::to_string),
                 agent_key_authorize_event_id: agent_ref.map(ToString::to_string),
                 claimed_at: None,
                 claim_expires_at_unix_ms: None,
                 consumed_at: None,
-                created_at: package.created_at.timestamp(),
+                created_at: package.created_at.as_second(),
             })
             .await
             .unwrap()
@@ -6868,10 +6881,10 @@ async fn claim_peer_package(
         outcome: Some(serde_json::to_value(&outcome).unwrap()),
         terminal_receipt: None,
         consume_receipt: None,
-        claim_expires_at_unix_ms: Some(expires.timestamp_millis()),
-        expires_at: expires.timestamp() + 86400,
+        claim_expires_at_unix_ms: Some(expires.as_millisecond()),
+        expires_at: expires.as_second() + 86400,
         state: "claimed".into(),
-        updated_at: at.timestamp(),
+        updated_at: at.as_second(),
     };
     let admission = issuer_history.map(|history| {
         arkret::verify_keypackage_claim_outcome(&outcome, history).unwrap();
@@ -6900,8 +6913,8 @@ async fn claim_peer_package(
             device_authorize_event_id: device_ref.map(|x| x.as_str()),
             agent_key_authorize_event_id: agent_ref.map(|x| x.as_str()),
             device_revocation_gate: guard.cloned(),
-            claimed_at_unix_ms: at.timestamp_millis(),
-            claim_expires_at_unix_ms: expires.timestamp_millis(),
+            claimed_at_unix_ms: at.as_millisecond(),
+            claim_expires_at_unix_ms: expires.as_millisecond(),
             ledger: &ledger,
         })
         .await
@@ -7027,7 +7040,7 @@ async fn consume_owned_agent_welcome(
         .consume_claim(
             &package.keypackage_id,
             group_id.as_str(),
-            now.timestamp_millis(),
+            now.as_millisecond(),
             Some(coland_storage::MlsKeyPackageConsumeEvidence {
                 request: &consume,
                 receipt: &receipt,

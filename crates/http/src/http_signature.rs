@@ -69,7 +69,11 @@ pub(crate) fn preflight(
         ));
     }
     policy
-        .validate(&input, digest, chrono::Utc::now().timestamp())
+        .validate(
+            &input,
+            digest,
+            arkret_canonical::Timestamp::now().as_second(),
+        )
         .map_err(|e| transport_error(e.into()))?;
     verify_http_content_digest(
         digest.map(|v| ("content-digest", v)),
@@ -160,7 +164,7 @@ pub fn verify_signed_http_request(
         body,
         public_key,
         policy,
-        chrono::Utc::now().timestamp(),
+        arkret_canonical::Timestamp::now().as_second(),
     )
 }
 
@@ -189,7 +193,7 @@ pub fn verify_signed_canonical_json_request(
         body,
         public_key,
         policy,
-        chrono::Utc::now().timestamp(),
+        arkret_canonical::Timestamp::now().as_second(),
     )
 }
 
@@ -227,7 +231,7 @@ pub(crate) async fn claim_transport_nonce(
     signer: &str,
     input: &SignatureInput,
 ) -> Result<(), AppError> {
-    let expiry = chrono::DateTime::from_timestamp(input.expires, 0)
+    let expiry = arkret_canonical::Timestamp::from_parts(input.expires, 0)
         .ok_or_else(|| crate::app_error!(SignatureWindowInvalid, "invalid signature expiry"))?;
     let fresh = state
         .persistence()

@@ -24,7 +24,7 @@ struct ExecutionRow {
     #[diesel(sql_type = Text)]
     request_hash: String,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
 }
 
 fn refused(detail: &str) -> PersistenceError {
@@ -82,7 +82,7 @@ pub(super) async fn retain_reject_only_account_projection(
         response_status: 202,
         response_body: serde_json::to_value(&pending).map_err(PersistenceError::database)?,
         created_at: receipt.accepted_at,
-        expires_at: receipt.accepted_at + chrono::Duration::days(36_500),
+        expires_at: receipt.accepted_at + jiff::SignedDuration::from_hours((36_500) * 24),
     };
     crate::idempotency::record_exact_idempotency_in_connection(conn, &intent).await?;
     Ok(())
@@ -250,7 +250,7 @@ pub(super) async fn complete(
         sql_query("DELETE FROM idempotency_keys WHERE authenticated_actor=$1 AND source_event_pk IS NULL")
             .bind::<Jsonb, _>(serde_json::to_value(&actor).map_err(PersistenceError::database)?)
             .execute(&mut *conn).await?;
-        let completed_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let completed_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let package = sign(completed_at)?;
         package.validate_bindings().map_err(PersistenceError::database)?;
         let receipt = &package.receipt;
@@ -283,7 +283,7 @@ pub(super) async fn complete(
             response_status: 200,
             response_body: serde_json::to_value(&completed).map_err(PersistenceError::database)?,
             created_at: intent.created_at,
-            expires_at: intent.created_at + chrono::Duration::days(36_500),
+            expires_at: intent.created_at + jiff::SignedDuration::from_hours((36_500) * 24),
         };
         crate::idempotency::record_exact_idempotency_in_connection(conn, &completed_record).await?;
         Ok(completed)

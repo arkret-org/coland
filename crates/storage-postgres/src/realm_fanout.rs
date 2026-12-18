@@ -304,7 +304,7 @@ pub(crate) fn plaintext_message(event: &arkret_wire::Event) -> bool {
 /// private plaintext services for message content at `commit_at`.
 pub(crate) fn plaintext_message_service_ids(
     value: &Value,
-    commit_at: chrono::DateTime<chrono::Utc>,
+    commit_at: arkret_canonical::Timestamp,
 ) -> Vec<String> {
     let Ok(payload) = serde_json::from_value::<
         arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload,
@@ -331,7 +331,7 @@ pub(crate) fn plaintext_message_service_ids(
 async fn plaintext_message_services(
     conn: &mut AsyncPgConnection,
     realm_id: &arkret_wire::RealmId,
-    commit_at: chrono::DateTime<chrono::Utc>,
+    commit_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Vec<String>> {
     let Some(row) = sql_query(
         "SELECT b.value FROM realm_bootstrap_current_states b \
@@ -454,7 +454,7 @@ async fn remote_targets(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     authority_station: &arkret_wire::DidCoreId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<BTreeMap<arkret_wire::DidCoreId, Vec<RealmFanoutAuthorityWitness>>> {
     let event_realm_id = event
         .require_realm_id()
@@ -564,7 +564,7 @@ async fn membership_targets(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     authority_station: &arkret_wire::DidCoreId,
-    commit_at: chrono::DateTime<chrono::Utc>,
+    commit_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<BTreeMap<arkret_wire::DidCoreId, Vec<RealmFanoutAuthorityWitness>>> {
     let event_realm_id = event
         .require_realm_id()
@@ -724,7 +724,7 @@ pub(crate) async fn fanout_still_owed_in_connection(
     local_station: &arkret_wire::DidCoreId,
     peer: &arkret_wire::DidCoreId,
     witnesses: &[RealmFanoutAuthorityWitness],
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<bool> {
     let targets = remote_targets(conn, event, local_station, at).await?;
     Ok(targets

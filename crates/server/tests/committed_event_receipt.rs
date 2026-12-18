@@ -9,7 +9,6 @@
 
 use arkret_canonical::DigestSuite;
 use arkret_wire::{DidCoreId, DidUrl, Event, EventKind, ScopeRef, StreamCommit};
-use chrono::{Duration, Utc};
 use coland_http::state::AppState;
 use coland_services::ServiceError;
 use coland_services::committed_receipt::{
@@ -19,6 +18,7 @@ use coland_test_support::AppStateTestExt as _;
 use coland_test_support::device_authorization_history::sign_event;
 use coland_test_support::governance_authority::{GovernanceChain, GovernanceSigner};
 use coland_test_support::pcr_genesis::PcrGenesisFixture;
+use jiff::SignedDuration;
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
@@ -46,7 +46,7 @@ fn unsigned_event(
         principal,
         station,
         serde_json::json!({ "name": name }),
-        Utc::now() - Duration::seconds(1),
+        arkret_canonical::Timestamp::now() - SignedDuration::from_secs(1),
     )
     .unwrap()
 }
@@ -154,7 +154,7 @@ fn non_governance_service_receipt_verifies_frozen_source_and_fails_closed_withou
             scope.clone(),
             actor.clone(),
             serde_json::json!({"content":{"kind":"ak.content.text","text":"original"}}),
-            Utc::now() - Duration::seconds(1),
+            arkret_canonical::Timestamp::now() - SignedDuration::from_secs(1),
         )
         .unwrap();
         raw.applet_id = Some(applet.clone());
@@ -318,7 +318,7 @@ fn non_governance_receiver_verifies_original_human_fact_and_legacy_is_unavailabl
         let source = origin
             .test_persistence()
             .authority_commits()
-            .prepare_account_device_signer_fact(&replica, Utc::now())
+            .prepare_account_device_signer_fact(&replica, arkret_canonical::Timestamp::now())
             .await
             .unwrap()
             .unwrap();
@@ -361,7 +361,7 @@ fn non_governance_receiver_verifies_original_human_fact_and_legacy_is_unavailabl
         let local_source = receiver
             .test_persistence()
             .authority_commits()
-            .prepare_account_device_signer_fact(&local, Utc::now())
+            .prepare_account_device_signer_fact(&local, arkret_canonical::Timestamp::now())
             .await
             .unwrap()
             .unwrap();
@@ -522,7 +522,7 @@ fn non_governance_receiver_verifies_original_human_fact_and_legacy_is_unavailabl
         changed.key.governance_generation += 1;
         substitutions.push(changed);
         let mut changed = fact.clone();
-        changed.accepted_at += Duration::seconds(1);
+        changed.accepted_at += SignedDuration::from_secs(1);
         substitutions.push(changed);
         let mut changed = fact.clone();
         changed.key.authorization_ref.stream_position += 1;

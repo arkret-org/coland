@@ -13,7 +13,7 @@ use crate::{AsyncPgConnection, PersistenceError, PgTransactionError};
 pub(crate) struct RootPacket {
     pub actor: ActorId,
     pub recipient_subject: ActorId,
-    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub expires_at: Option<arkret_canonical::Timestamp>,
     pub roots: Vec<(Hash, ContentRootContext)>,
     backup: arkret_models_crypto::KeyBackup,
 }
@@ -49,7 +49,7 @@ impl RootPacket {
     pub(crate) async fn current_recipient_valid_until(
         &self,
         conn: &mut AsyncPgConnection,
-    ) -> crate::PersistenceResult<chrono::DateTime<chrono::Utc>> {
+    ) -> crate::PersistenceResult<arkret_canonical::Timestamp> {
         if self.backup.actor_id.as_realm_actor_id().is_some() {
             return crate::realm_actor_content_backup::current_root_recipient(conn, &self.backup)
                 .await;
@@ -200,7 +200,7 @@ pub(crate) async fn current_root_in_connection(
     actor: &ActorId,
     root: &Hash,
     context: &ContentRootContext,
-) -> Result<(RootPacket, chrono::DateTime<chrono::Utc>), PgTransactionError> {
+) -> Result<(RootPacket, arkret_canonical::Timestamp), PgTransactionError> {
     #[derive(QueryableByName)]
     struct Candidate {
         #[diesel(sql_type=diesel::sql_types::Uuid)]
@@ -228,7 +228,7 @@ pub(crate) async fn current_root_in_connection(
             }
             if packet
                 .expires_at
-                .is_some_and(|expires| expires <= chrono::Utc::now())
+                .is_some_and(|expires| expires <= arkret_canonical::Timestamp::now())
             {
                 continue;
             }

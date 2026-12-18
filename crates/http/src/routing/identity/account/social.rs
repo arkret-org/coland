@@ -397,7 +397,7 @@ async fn contact_list_rows(
     records: Vec<ContactRecord>,
 ) -> Result<Vec<ContactView>, AppError> {
     let mut rows: BTreeMap<String, ContactView> = BTreeMap::new();
-    let mut selected = BTreeMap::<String, (ContactState, chrono::DateTime<chrono::Utc>)>::new();
+    let mut selected = BTreeMap::<String, (ContactState, arkret_canonical::Timestamp)>::new();
     let mut records = records;
     records.sort_by(|left, right| {
         left.created_at
@@ -696,8 +696,8 @@ fn contact_state_rank(state: &ContactState) -> u8 {
 }
 
 fn contact_candidate_replaces(
-    current: (ContactState, chrono::DateTime<chrono::Utc>),
-    candidate: (ContactState, chrono::DateTime<chrono::Utc>),
+    current: (ContactState, arkret_canonical::Timestamp),
+    candidate: (ContactState, arkret_canonical::Timestamp),
 ) -> bool {
     match (current.0, candidate.0) {
         (ContactState::PendingOutgoing, ContactState::PendingIncoming) => false,

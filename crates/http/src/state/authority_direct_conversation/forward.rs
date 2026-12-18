@@ -284,7 +284,7 @@ pub(in crate::state) async fn accept(
         origin.digest.clone()
     };
     let mut producers = Vec::with_capacity(4);
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     for (i, item) in forward.unit.events.iter().enumerate() {
         let device = forward.producer_device_evidences.as_ref().map(|d| &d[i]);
         let id = device

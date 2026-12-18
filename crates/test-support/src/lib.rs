@@ -94,7 +94,7 @@ fn leased_fixture_persistence_with_pool(
             if serve_webvh {
                 // A serving fixture needs the exact signed inception document
                 // and log in one formal transaction, just like native startup.
-                let now = chrono::Utc::now();
+                let now = arkret_canonical::Timestamp::now();
                 let document = coland_storage::WebvhDocumentRecord {
                     did: log.did.clone(),
                     did_document: log.operation["state"].clone(),
@@ -143,7 +143,7 @@ const DEMO_REALM_ID: &str = "ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQ
 
 /// The two rows the development demo projection reads.
 async fn seed_demo_data(store: &dyn PersistenceStore) {
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     store
         .accounts()
         .put(&coland_storage::AccountRecord {
@@ -254,7 +254,7 @@ pub async fn app_state_with_persistence(
     {
         let log = fixture_service_webvh_log(&config, signing_seed);
         if config.embedded_webvh_provider_enabled {
-            let now = chrono::Utc::now();
+            let now = arkret_canonical::Timestamp::now();
             let document = coland_storage::WebvhDocumentRecord {
                 did: log.did.clone(),
                 did_document: log.operation["state"].clone(),
@@ -339,9 +339,9 @@ fn fixture_prepared_service_inception(
     rng_seed.update(b"coland:test-fixture-webvh-update:");
     rng_seed.update(config.public_base_url.as_bytes());
     let mut rng = rand_chacha::ChaCha20Rng::from_seed(rng_seed.finalize().into());
-    let version_created_at = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
-        .expect("fixture WebVH timestamp")
-        .with_timezone(&chrono::Utc);
+    let version_created_at = "2026-01-01T00:00:00Z"
+        .parse::<arkret_canonical::Timestamp>()
+        .expect("fixture WebVH timestamp");
     arkret_signatures::webvh::prepare_service_inception_with_did_key_seed(
         &mut rng,
         &arkret_signatures::webvh::ServiceInceptionInput {
@@ -368,9 +368,9 @@ fn fixture_service_webvh_log(
         did: prepared.did.clone(),
         sequence: 1,
         operation: prepared.log_entry.clone(),
-        created_at: chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
-            .expect("fixture WebVH timestamp")
-            .with_timezone(&chrono::Utc),
+        created_at: "2026-01-01T00:00:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .expect("fixture WebVH timestamp"),
     }
 }
 
@@ -566,7 +566,7 @@ fn fixture_service_identity_for_did_and_version(
             control_key_ref: DidCoreIdentityKeyRef::new("fixture:coland:webvh-control-key")
                 .expect("fixture control key ref"),
             version_id,
-            last_verified_at: chrono::Utc::now(),
+            last_verified_at: arkret_canonical::Timestamp::now(),
         },
     }
 }
@@ -623,7 +623,8 @@ fn fixture_stored_service_identity(
     } else {
         format!("sha256:{}", "0".repeat(64))
     };
-    let issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let issued_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let provider_did = Did::new("did:webvh:z6mkfixture:provider.example:webvh:service".to_owned())
         .expect("fixture provider DID");
     let mut receipt = ServiceRegistrationReceipt {
@@ -802,7 +803,8 @@ pub fn approve_test_rotation(
     use ed25519_dalek::Signer as _;
     let draft = request.approval_request(1).unwrap();
     let issuer = request.account_id.station_id.clone();
-    let issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let issued_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut approval = arkret_models_crypto::SecurityRotationAaApproval {
         issuer_id: issuer.clone(),
         station_id: issuer.clone(),
@@ -815,7 +817,7 @@ pub fn approve_test_rotation(
         purpose: draft.purpose(),
         execution_window_expires_at: None,
         issued_at,
-        expires_at: issued_at + chrono::Duration::minutes(5),
+        expires_at: issued_at + jiff::SignedDuration::from_mins(5),
         verification_method: arkret_wire::DidUrl::new(format!(
             "did:{}#rotation-authority",
             issuer.as_str().strip_prefix("ak:did_core:").unwrap()

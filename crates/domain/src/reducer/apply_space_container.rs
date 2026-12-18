@@ -61,7 +61,7 @@ impl ProjectionState {
     pub(crate) fn apply_space_container_create(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Ok(operation_realm) = operation.require_realm_id() else {
             return ProjectionEffect::Rejected {
@@ -174,7 +174,7 @@ impl ProjectionState {
     pub(crate) fn apply_space_container_update(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Some(container_space_id) = space_container_id_from_payload(&operation.payload) else {
             return ProjectionEffect::Rejected {
@@ -249,7 +249,7 @@ impl ProjectionState {
     pub(crate) fn apply_space_container_parent(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Some(container_space_id) = space_container_id_from_payload(&operation.payload) else {
             return ProjectionEffect::Rejected {
@@ -303,7 +303,7 @@ impl ProjectionState {
     pub(crate) fn apply_space_container_lifecycle(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
         transition: SpaceContainerLifecycleTransition,
     ) -> ProjectionEffect {
         let Some(container_space_id) = space_container_id_from_payload(&operation.payload) else {

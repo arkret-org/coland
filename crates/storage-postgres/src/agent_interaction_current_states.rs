@@ -49,7 +49,7 @@ pub(crate) async fn controller_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     agent: &AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<AccountId>> {
     read_controller_in_connection(conn, realm, agent, at, true, None).await
 }
@@ -59,7 +59,7 @@ pub(crate) async fn controller_snapshot_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     agent: &AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<AccountId>> {
     read_controller_in_connection(conn, realm, agent, at, false, None).await
 }
@@ -70,7 +70,7 @@ pub(crate) async fn controller_for_accepted_join_in_connection(
     agent: &AccountId,
     event: &Event,
     commit: &StreamCommit,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     lock: bool,
 ) -> PersistenceResult<Option<AccountId>> {
     read_controller_in_connection(
@@ -108,7 +108,7 @@ struct OwnedCurrentSourceRow {
 
 fn owned_current_source(
     row: &OwnedCurrentSourceRow,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<(Event, StreamCommit)> {
     let event: Event = serde_json::from_value(
         row.envelope
@@ -406,7 +406,7 @@ async fn read_controller_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     agent: &AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     lock: bool,
     expected_join: Option<(&Event, &StreamCommit)>,
 ) -> PersistenceResult<Option<AccountId>> {
@@ -431,7 +431,7 @@ pub(crate) async fn governed_join_pair(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     agent: &AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     lock: bool,
     expected_join: Option<(&Event, &StreamCommit)>,
 ) -> PersistenceResult<Option<GovernedJoinPair>> {
@@ -550,7 +550,7 @@ pub(crate) async fn owned_provenance_in_connection(
     conn: &mut AsyncPgConnection,
     agent: &AccountId,
     controller: &AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     lock: bool,
 ) -> PersistenceResult<Option<Value>> {
     owned_provenance(conn, agent, controller, at, lock, false).await
@@ -560,7 +560,7 @@ async fn owned_provenance(
     conn: &mut AsyncPgConnection,
     agent: &AccountId,
     controller: &AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     lock: bool,
     allow_paused_history: bool,
 ) -> PersistenceResult<Option<Value>> {
@@ -804,7 +804,7 @@ pub(crate) async fn owned_bootstrap_in_connection(
     agent: &AccountId,
     controller: &AccountId,
     ownership: &Value,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     lock: bool,
 ) -> PersistenceResult<Value> {
     let provision_event: Event =
@@ -938,8 +938,8 @@ fn validate_owned_bootstrap_history(
     pcr: &RealmId,
     authorization: &arkret_wire::DidUrl,
     requested_scope_digest: &arkret_wire::Hash,
-    genesis_accepted_at: chrono::DateTime<chrono::Utc>,
-    at: chrono::DateTime<chrono::Utc>,
+    genesis_accepted_at: arkret_canonical::Timestamp,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let inception = history
         .entries
@@ -1225,7 +1225,7 @@ pub(crate) async fn install_in_connection(
     agent: &AccountId,
     revision: &CurrentRevision,
     value: &AgentInteractionCurrentValue,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let key = arkret_wire::derive_agent_interaction_current_key(agent).map_err(invalid)?;
     sql_query("INSERT INTO agent_interaction_current_states (realm_id,current_key,agent_account_id,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(realm_id,current_key) DO UPDATE SET current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position,value=EXCLUDED.value,updated_at=EXCLUDED.updated_at")
@@ -1425,10 +1425,10 @@ mod owned_review_bootstrap_tests {
         AccountId,
         RealmId,
         arkret_wire::DidUrl,
-        chrono::DateTime<chrono::Utc>,
+        arkret_canonical::Timestamp,
     ) {
         let at = "2026-10-01T00:00:00.000Z"
-            .parse::<chrono::DateTime<chrono::Utc>>()
+            .parse::<arkret_canonical::Timestamp>()
             .unwrap();
         let controller: AccountId = serde_json::from_value(json!({
             "principal_id":"ak:did_core:webvh:z6mkfixturecontroller",
@@ -1470,7 +1470,7 @@ mod owned_review_bootstrap_tests {
                 did: &inception.did,
                 local_id: &inception.local_id,
                 previous_entries: std::slice::from_ref(&inception.log_entry),
-                version_created_at: at + chrono::TimeDelta::seconds(1),
+                version_created_at: at + jiff::SignedDuration::from_secs(1),
                 current_root_seed: &[102; 32],
                 next_root_public_key_multibase: &next,
                 controller_principal_id: &controller.principal_id,
@@ -1499,7 +1499,7 @@ mod owned_review_bootstrap_tests {
                 &authorization,
                 &digest,
                 at,
-                at + chrono::TimeDelta::seconds(1)
+                at + jiff::SignedDuration::from_secs(1)
             )
             .is_ok()
         );
@@ -1515,7 +1515,7 @@ mod owned_review_bootstrap_tests {
                 &authorization,
                 &digest,
                 at,
-                at + chrono::TimeDelta::seconds(1)
+                at + jiff::SignedDuration::from_secs(1)
             )
             .is_err()
         );
@@ -1547,7 +1547,7 @@ mod owned_review_bootstrap_tests {
                 &authorization,
                 &expected,
                 at,
-                at + chrono::TimeDelta::seconds(1)
+                at + jiff::SignedDuration::from_secs(1)
             )
             .is_err()
         );
@@ -1566,7 +1566,7 @@ mod owned_review_bootstrap_tests {
                 &authorization,
                 &digest,
                 at,
-                at + chrono::TimeDelta::seconds(1)
+                at + jiff::SignedDuration::from_secs(1)
             )
             .is_err()
         );

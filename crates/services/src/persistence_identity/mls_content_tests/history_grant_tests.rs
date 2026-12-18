@@ -34,12 +34,12 @@ async fn request(
     cut: &coland_storage::AuthorityCommitTransaction,
     key: &arkret_crypto::hpke::X25519HpkeKeyPair,
 ) -> EventCommitRequest {
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let value = ordinary_realm::next_request(
         previous,
         EventKind::MlsHistoryRequest,
         prepared.endpoint.actor_id.signing_principal_id(),
-        json!({"recipient":prepared.endpoint,"recipient_hpke_key_base64url":arkret_canonical::base64url_encode(key.public_key()),"history_cut":reference(cut),"expires_at":arkret_canonical::format_timestamp_canonical(at+chrono::Duration::seconds(600))}),
+        json!({"recipient":prepared.endpoint,"recipient_hpke_key_base64url":arkret_canonical::base64url_encode(key.public_key()),"history_cut":reference(cut),"expires_at":arkret_canonical::format_timestamp_canonical(at+jiff::SignedDuration::from_secs(600))}),
         at,
     );
     fixture_future(|| ordinary_realm::source_request(pool, value)).await
@@ -75,7 +75,7 @@ async fn grant_event(
         EventKind::MlsHistoryGrant,
         previous.event.actor_id.signing_principal_id(),
         serde_json::to_value(grant).unwrap(),
-        arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
     );
     fixture_future(|| ordinary_realm::source_request(pool, value)).await
 }
@@ -123,7 +123,7 @@ async fn prepare_history(pool: &PgPool) -> PreparedHistory {
     let source = ordinary_realm::request_for_event(
         &prepared.request.authority_commit,
         event,
-        arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
     );
     let source = fixture_future(|| ordinary_realm::source_request(pool, source)).await;
     fixture_future(|| uow.commit_event(source.clone()))
@@ -143,13 +143,14 @@ async fn native_current_list_titles_commit_as_one_recipient_only_grant() {
         let hpke = arkret_crypto::hpke::generate_x25519_keypair().unwrap();
         let board = arkret_wire::SpaceId::from_event_id(&prepared.strategy_event.event_id);
         let list = arkret_wire::SpaceId::from_event_id(&source.authority_commit.event.event_id);
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let cut = reference(&prepared.request.authority_commit);
         let payload = arkret_models_crypto::HistoryRequest {
             recipient: prepared.endpoint.clone(),
             recipient_hpke_key_base64url: arkret_canonical::base64url_encode(hpke.public_key()),
             history_cut: cut.clone(),
-            expires_at: at + chrono::Duration::seconds(600),
+            expires_at: at + jiff::SignedDuration::from_secs(600),
             current_list_space_ids: Some(vec![list.clone()]),
         };
         let request = ordinary_realm::next_request(
@@ -244,7 +245,7 @@ async fn native_history_grants_bind_current_endpoint_exact_request_source_cut_an
         let later = ordinary_realm::request_for_event(
             &requested.authority_commit,
             later_event,
-            arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
         );
         let later = fixture_future(|| ordinary_realm::source_request(&pool, later)).await;
         fixture_future(|| uow.commit_event(later.clone()))
@@ -531,7 +532,7 @@ async fn native_history_root_requires_a_real_closed_epoch_and_full_authorized_in
             EventKind::MlsCommit,
             prepared.endpoint.actor_id.signing_principal_id(),
             serde_json::to_value(payload).unwrap(),
-            arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
         );
         closure.authority_commit.mls_state = Some(MlsStateInstallation {
             recovery_source: None,
@@ -620,8 +621,8 @@ async fn expired_history_request_refuses_new_grants_but_preserves_exact_accepted
         let pool = database.pool();
         let (prepared, context, root, _, source) = fixture_future(|| prepare_history(&pool)).await;
         let hpke = arkret_crypto::hpke::generate_x25519_keypair().unwrap();
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-        let expires = at + chrono::Duration::seconds(10);
+        let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+        let expires = at + jiff::SignedDuration::from_secs(10);
         let request = ordinary_realm::next_request(
             &source.authority_commit,
             EventKind::MlsHistoryRequest,
@@ -660,7 +661,7 @@ async fn expired_history_request_refuses_new_grants_but_preserves_exact_accepted
         let accepted = fixture_future(|| grant_event(&pool, &request.authority_commit, &value)).await;
         fixture_future(|| uow.commit_event(accepted.clone())).await.unwrap();
         tokio::time::sleep(
-            (expires - chrono::Utc::now()).to_std().unwrap_or_default()
+            std::time::Duration::try_from(expires - arkret_canonical::Timestamp::now()).unwrap_or_default()
                 + std::time::Duration::from_millis(50),
         )
         .await;

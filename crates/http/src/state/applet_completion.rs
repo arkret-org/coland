@@ -56,7 +56,7 @@ pub async fn deliver_pending_applet_completions(state: &AppState) -> Result<usiz
                         &completion.applet_id,
                         &completion.request_digest,
                         &delivery_key,
-                        chrono::Utc::now(),
+                        arkret_canonical::Timestamp::now(),
                     )
                     .await
                     .map_err(|error| error.to_string())?;

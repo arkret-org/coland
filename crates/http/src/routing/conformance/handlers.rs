@@ -236,7 +236,7 @@ struct CanonicalEventDiagnostic {
     kind: String,
     canonical_digest: String,
     #[serde(serialize_with = "arkret_canonical::serde_helpers::serialize_canonical_timestamp")]
-    received_at: chrono::DateTime<chrono::Utc>,
+    received_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Debug, Serialize)]
@@ -249,7 +249,7 @@ struct ProjectionEventDiagnostic {
     operation_id: Option<String>,
     sender: Option<String>,
     #[serde(serialize_with = "arkret_canonical::serde_helpers::serialize_canonical_timestamp")]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
 }
 
 /// Errors that mean "the vector_id encodes a deliberate reject path" — used
@@ -400,16 +400,13 @@ pub async fn cursor(body: JsonBody<CursorVectorRequest>) -> JsonResult<CursorVec
     let mut hasher = Sha256::new();
     hasher.update(event_ids.join(",").as_bytes());
     let digest: [u8; 32] = hasher.finalize().into();
-    let cursor_issued_at = chrono::Utc::now()
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .expect("midnight is valid")
-        .and_utc();
+    let today = arkret_canonical::Timestamp::now().utc_datetime().date();
+    let cursor_issued_at = arkret_canonical::Timestamp::from_jiff(jiff::tz::TimeZone::UTC.to_timestamp(today.at(0, 0, 0, 0)).expect("midnight is valid"));
     let shape = Cursor {
         v: "1".to_owned(),
         purpose: CursorPurpose::Stream,
         issued_at: cursor_issued_at,
-        expires_at: cursor_issued_at + chrono::Duration::milliseconds(Cursor::STREAM_TTL_MAX_MS),
+        expires_at: cursor_issued_at + jiff::SignedDuration::from_millis(Cursor::STREAM_TTL_MAX_MS),
         h: URL_SAFE_NO_PAD.encode(digest),
     };
     let cursor_token = shape
@@ -1019,9 +1016,12 @@ async fn mint_query_barrier_cursor(
     row_count: usize,
     query_digest: &str,
 ) -> Result<String, AppError> {
-    let minted = Cursor::new_at(chrono::Utc::now(), Cursor::BARRIER_TTL_MAX_MS)
-        .map_err(|error| AppError::internal(format!("mint barrier cursor: {error}")))?
-        .with_barrier();
+    let minted = Cursor::new_at(
+        arkret_canonical::Timestamp::now(),
+        Cursor::BARRIER_TTL_MAX_MS,
+    )
+    .map_err(|error| AppError::internal(format!("mint barrier cursor: {error}")))?
+    .with_barrier();
     let token = minted
         .encode()
         .map_err(|error| AppError::internal(format!("encode barrier cursor: {error}")))?;
@@ -1038,8 +1038,8 @@ async fn mint_query_barrier_cursor(
             purpose: "barrier".to_owned(),
             positions: None,
             target: Some(json!({ "row_count": row_count })),
-            issued_at_ms: minted.issued_at.timestamp_millis(),
-            expires_at_ms: minted.expires_at.timestamp_millis(),
+            issued_at_ms: minted.issued_at.as_millisecond(),
+            expires_at_ms: minted.expires_at.as_millisecond(),
         },
     )
     .await?;

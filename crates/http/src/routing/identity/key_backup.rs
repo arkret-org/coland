@@ -1,5 +1,6 @@
 //! Encrypted key-backup CRUD.
 
+use arkret_canonical::Timestamp;
 use arkret_identifiers::{BackupId, EventId};
 use arkret_models_crypto::{
     AccountKeyBackupUnlockProof, BackupKind, KeyBackup, KeyBackupKdfName, KeyBackupRecipientMethod,
@@ -7,7 +8,6 @@ use arkret_models_crypto::{
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Utc};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use ed25519_dalek::{Signature, Verifier as _};
@@ -84,7 +84,8 @@ pub(in crate::routing) async fn validate_rotation_replacement_backup(
     validate_key_backup_body_typed(&backup.backup_id, &backup.actor_id, &backup)?;
     enforce_recovery_policy_ref_typed(state, "", &backup).await?;
     if backup.encryption.recipient_method == KeyBackupRecipientMethod::RecoveryPublicKey {
-        validate_current_recovery_recipient(state, &backup, Utc::now()).await?;
+        validate_current_recovery_recipient(state, &backup, arkret_canonical::Timestamp::now())
+            .await?;
     }
     Ok(())
 }
@@ -144,7 +145,8 @@ pub(crate) async fn recovery_unlock_manifest(
                 .get("expires_at")
                 .and_then(Value::as_str)
                 .is_none_or(|time| {
-                    chrono::DateTime::parse_from_rfc3339(time).is_ok_and(|time| time > Utc::now())
+                    time.parse::<arkret_canonical::Timestamp>()
+                        .is_ok_and(|time| time > arkret_canonical::Timestamp::now())
                 })
         {
             manifest.push(backup);
@@ -545,8 +547,8 @@ mod tests {
                 "expires_at",
                 json!(arkret_canonical::format_timestamp_canonical(
                     challenge.issued_at
-                        + chrono::Duration::seconds(300)
-                        + chrono::Duration::milliseconds(1)
+                        + jiff::SignedDuration::from_secs(300)
+                        + jiff::SignedDuration::from_millis(1)
                 )),
             ),
         ] {
@@ -660,7 +662,8 @@ mod tests {
         let mut tampered_window = base;
         tampered_window.expires_at = "2026-08-01T01:00:00.000Z".parse().unwrap();
         assert!(tampered_window.delete_intent_digest(None).is_err());
-        tampered_window.expires_at = tampered_window.issued_at + chrono::Duration::seconds(299);
+        tampered_window.expires_at =
+            tampered_window.issued_at + jiff::SignedDuration::from_secs(299);
         assert_ne!(
             baseline,
             tampered_window.delete_intent_digest(None).unwrap()

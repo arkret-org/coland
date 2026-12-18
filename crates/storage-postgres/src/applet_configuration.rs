@@ -78,7 +78,7 @@ async fn gate(
     if !cut.permits_unreserved_current_actions(
         &[CapabilityActionId::REALM_ADMIN],
         &WireResourceSelector::realm(realm.clone()),
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     ) {
         return Err(PersistenceError::Conflict(
             "capability_denied: configuration requires the original Account's current Realm administration".into(),
@@ -416,7 +416,7 @@ pub(crate) async fn source(
 ) -> PersistenceResult<Outcome> {
     gate(conn, governor, intent, false, current).await?;
     source.validate_for(intent).map_err(invalid)?;
-    if source.evaluated_at > chrono::Utc::now() {
+    if source.evaluated_at > arkret_canonical::Timestamp::now() {
         return Err(invalid("configuration outcome evaluation is in the future"));
     }
     let document = &producer.service_did_document;
@@ -503,7 +503,7 @@ pub(crate) async fn source(
             let candidate = crate::realm_actor_control::creation(event)?
                 .ok_or_else(|| invalid("configuration requires a creation candidate"))?;
             outcome.admission_status = if review_id(conn, intent).await?.is_none()
-                && candidate.expires_at <= chrono::Utc::now()
+                && candidate.expires_at <= arkret_canonical::Timestamp::now()
             {
                 Admission::Denied
             } else {
@@ -612,7 +612,7 @@ pub(crate) async fn require_candidate(
         if !cut.permits_unreserved_current_actions(
             &[CapabilityActionId::REALM_ADMIN],
             &WireResourceSelector::realm(event_realm_id.clone()),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         ) {
             return Err(invalid(
                 "configuration administrator no longer has authority",

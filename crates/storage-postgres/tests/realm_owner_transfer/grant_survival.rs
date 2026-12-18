@@ -62,7 +62,7 @@ fn grant_payload(
         "resources":[{"kind":"realm","realm_id":realm}],
         "constraints":[{"constraint_kind":"temporal","constraint_subkind":"window",
             "effect":"allow","expires_at":arkret_canonical::format_timestamp_canonical(
-                at + chrono::TimeDelta::minutes(15))}],
+                at + jiff::SignedDuration::from_mins(15))}],
         "issuer_authority_refs":[source],
         "issued_at":arkret_canonical::format_timestamp_canonical(at)
     }})

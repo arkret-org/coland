@@ -62,7 +62,7 @@ fn approver_status_code(lifecycle: PcrDeviceLifecycle) -> ConflictCode {
 pub(crate) async fn admit_accepted_device_unit_in_connection(
     conn: &mut AsyncPgConnection,
     transaction: &AuthorityCommitTransaction,
-    queued_at: chrono::DateTime<chrono::Utc>,
+    queued_at: arkret_canonical::Timestamp,
 ) -> Result<AcceptedDeviceAuthorizationOutcome, PgTransactionError> {
     let event = &transaction.event;
     let commit = &transaction.commit;

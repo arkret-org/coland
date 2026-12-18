@@ -323,7 +323,7 @@ async fn run_native_runtime_recovery<F>(
     let inventory = runtime.mls_key_package_inventory(&device).await.unwrap();
     assert_eq!(inventory.entries.len(), request.keypackages.len());
     assert_eq!(
-        inventory.usable_single_use_count(chrono::Utc::now()),
+        inventory.usable_single_use_count(arkret_canonical::Timestamp::now()),
         request.keypackages.len()
     );
     for entry in &request.keypackages {

@@ -32,9 +32,7 @@ async fn register_with_not_onboarded_gateway_fails_closed_without_writes_body() 
     .await;
     let service = app_from_state(state.clone());
 
-    use arkret_push::models_push::{
-        PushRegisterDeviceIntent, PushUnregisterDeviceIntent,
-    };
+    use arkret_push::models_push::{PushRegisterDeviceIntent, PushUnregisterDeviceIntent};
     let intent:PushRegisterDeviceIntent=serde_json::from_value(serde_json::json!({
         "device_id":device_id,"request_id":"ak:request:01964137-0000-7000-8000-000000000001",
         "push_gateway_url":"https://push.example","push_key":"opaque-provider-token","platform":"desktop","app_id":"inkson"

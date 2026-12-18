@@ -56,7 +56,7 @@ pub(crate) fn creation(event: &Event) -> PersistenceResult<Option<RealmActorCrea
             != (ScopeRef::RealmControl {
                 realm_id: actor.realm_id.clone(),
             })
-        || candidate.expires_at > event.created_at + chrono::Duration::minutes(5)
+        || candidate.expires_at > event.created_at + jiff::SignedDuration::from_mins(5)
         || event.actor_id != ActorId::service(candidate.service_id.clone())
         || event.applet_id.as_ref() != Some(&candidate.applet_id)
         || event.authorization_ref.as_deref() != Some(candidate.creation_authorization_ref.as_str())
@@ -174,7 +174,7 @@ pub(crate) async fn recovery_service_fact(
     conn: &mut AsyncPgConnection,
     event: &Event,
     guard: &coland_storage::AppletEventProducerGuard,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact> {
     let event_realm_id = event
         .require_realm_id()

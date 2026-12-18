@@ -189,7 +189,7 @@ async fn blocked_by_moderation(
     .load::<CoveredModeration>(conn)
     .await
     .map_err(PersistenceError::database)?;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     for row in rows {
         let stale = || {
             PersistenceError::Conflict(
@@ -283,7 +283,7 @@ pub(super) async fn store(
     pool: &PgPool,
     digest: &[u8; 32],
     grant: &coland_storage::BlobPresignGrant,
-    purge_after: chrono::DateTime<chrono::Utc>,
+    purge_after: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let mut conn = pg_conn(pool).await?;
     sql_query("WITH expired AS (DELETE FROM blob_presign_grants WHERE purge_after < now())

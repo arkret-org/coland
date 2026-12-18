@@ -1,16 +1,16 @@
 use std::sync::Arc;
 
+use arkret_canonical::Timestamp;
 use arkret_identifiers::DidCoreId;
 use arkret_wire::ActorId;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 pub use coland_storage::INTERNAL_IDEMPOTENCY_OPERATION;
 
 use crate::ServiceResult;
 
 #[async_trait]
 pub trait MaintenancePort: Send + Sync {
-    async fn prune_expired_idempotency(&self, now: DateTime<Utc>) -> ServiceResult<usize>;
+    async fn prune_expired_idempotency(&self, now: Timestamp) -> ServiceResult<usize>;
     async fn idempotency_record(
         &self,
         principal_id: &DidCoreId,
@@ -73,7 +73,7 @@ impl JobsService {
         self.runtime_health.database_pool_in_use()
     }
 
-    pub async fn prune_expired_idempotency(&self, now: DateTime<Utc>) -> ServiceResult<usize> {
+    pub async fn prune_expired_idempotency(&self, now: Timestamp) -> ServiceResult<usize> {
         self.maintenance.prune_expired_idempotency(now).await
     }
 
@@ -132,7 +132,7 @@ mod tests {
 
     #[async_trait]
     impl MaintenancePort for StaticMaintenance {
-        async fn prune_expired_idempotency(&self, _now: DateTime<Utc>) -> ServiceResult<usize> {
+        async fn prune_expired_idempotency(&self, _now: Timestamp) -> ServiceResult<usize> {
             Ok(3)
         }
         async fn idempotency_record(
@@ -160,7 +160,7 @@ mod tests {
         let service = JobsService::new(Arc::new(StaticMaintenance), Arc::new(StaticRuntimeHealth));
         assert_eq!(
             service
-                .prune_expired_idempotency(Utc::now())
+                .prune_expired_idempotency(arkret_canonical::Timestamp::now())
                 .await
                 .expect("prune idempotency"),
             3

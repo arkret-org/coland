@@ -36,15 +36,15 @@ pub(crate) fn is_approval_constraint(constraint: &GrantConstraint) -> bool {
 }
 
 pub(crate) fn approval_deadline(
-    approved_at: chrono::DateTime<chrono::Utc>,
-    committed_at: chrono::DateTime<chrono::Utc>,
-    timeout: Option<chrono::TimeDelta>,
+    approved_at: arkret_canonical::Timestamp,
+    committed_at: arkret_canonical::Timestamp,
+    timeout: Option<jiff::SignedDuration>,
 ) -> bool {
     // The shared signature verifier owns the independent future-only guard.
     // Timeout has only an upper age boundary, with no additional lower bound.
     timeout.is_none_or(|age| {
         approved_at
-            .checked_add_signed(age)
+            .checked_add(age)
             .is_some_and(|deadline| committed_at <= deadline)
     })
 }
@@ -55,7 +55,7 @@ pub(crate) fn grant_vote_is_current(
     grant: &CapabilityGrant,
     action: CapabilityActionId,
     signature: &arkret_wire::ApprovalSignature,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> bool {
     if signature.input.approved_at < approval_not_before(grant, signature.input.action) {
         return false;
@@ -75,8 +75,8 @@ pub(crate) fn grant_vote_is_current(
         .all(|constraint| match constraint.timeout_ms {
             Some(ms) => i64::try_from(ms)
                 .ok()
-                .and_then(chrono::TimeDelta::try_milliseconds)
-                .filter(|age| *age > chrono::TimeDelta::zero())
+                .map(jiff::SignedDuration::from_millis)
+                .filter(|age| *age > jiff::SignedDuration::ZERO)
                 .is_some_and(|age| approval_deadline(signature.input.approved_at, at, Some(age))),
             None => true,
         })
@@ -109,11 +109,11 @@ pub(crate) async fn require_grant_approvals(
 enum GrantApprovalSource<'a> {
     Event {
         event: &'a Event,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     },
 }
 impl GrantApprovalSource<'_> {
-    fn at(&self) -> chrono::DateTime<chrono::Utc> {
+    fn at(&self) -> arkret_canonical::Timestamp {
         match self {
             Self::Event { at, .. } => *at,
         }
@@ -178,8 +178,8 @@ async fn require_with_source(
             Some(ms) => Some(
                 i64::try_from(ms)
                     .ok()
-                    .and_then(chrono::TimeDelta::try_milliseconds)
-                    .filter(|age| *age > chrono::TimeDelta::zero())
+                    .map(jiff::SignedDuration::from_millis)
+                    .filter(|age| *age > jiff::SignedDuration::ZERO)
                     .ok_or_else(|| missing(action, 0, 0))?,
             ),
             None => None,
@@ -252,29 +252,29 @@ mod tests {
     use super::approval_deadline;
     #[test]
     fn approval_timeout_uses_signed_time_and_includes_the_exact_deadline() {
-        let signed = chrono::DateTime::parse_from_rfc3339("2026-09-30T00:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
-        let age = chrono::TimeDelta::seconds(60);
+        let signed = "2026-09-30T00:00:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
+        let age = jiff::SignedDuration::from_secs(60);
         assert!(approval_deadline(signed, signed + age, Some(age)));
         assert!(!approval_deadline(
             signed,
-            signed + age + chrono::TimeDelta::milliseconds(1),
+            signed + age + jiff::SignedDuration::from_millis(1),
             Some(age)
         ));
         assert!(approval_deadline(
             signed,
-            signed - chrono::TimeDelta::milliseconds(1),
+            signed - jiff::SignedDuration::from_millis(1),
             Some(age)
         ));
         assert!(approval_deadline(
             signed,
-            signed + chrono::TimeDelta::days(365),
+            signed + jiff::SignedDuration::from_hours((365) * 24),
             None
         ));
         assert!(!approval_deadline(
-            chrono::DateTime::<chrono::Utc>::MAX_UTC,
-            chrono::DateTime::<chrono::Utc>::MAX_UTC,
+            arkret_canonical::Timestamp::MAX,
+            arkret_canonical::Timestamp::MAX,
             Some(age)
         ));
     }

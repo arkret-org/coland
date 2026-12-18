@@ -19,7 +19,7 @@ pub(crate) async fn actor_realm_authorization(
     state: &AppState,
     realm_id: &RealmId,
     actor: &ActorId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Result<ActorRealmAuthorization, AppError> {
     state
         .persistence()
@@ -36,7 +36,7 @@ pub(crate) async fn authorize(
     actor: &ActorId,
     actions: &[&str],
     resource: &str,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Result<CapabilityVerdict, AppError> {
     let Ok(realm_id) = RealmId::new(realm_id.to_owned()) else {
         return Ok(CapabilityVerdict::Denied);
@@ -61,7 +61,7 @@ pub(crate) async fn actor_may(
     actor: &ActorId,
     actions: &[&str],
     resource: &str,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Result<bool, &'static str> {
     authorize(state, realm_id, actor, actions, resource, at)
         .await

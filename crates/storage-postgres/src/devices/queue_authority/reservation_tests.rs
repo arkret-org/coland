@@ -25,8 +25,8 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
     let request_id = Base64UrlString::new(arkret_canonical::base64url_encode([index; 32])).unwrap();
     let claim_id =
         KeypackageClaimId::new(format!("ak:keypackage_claim:{}", uuid::Uuid::now_v7())).unwrap();
-    let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
-    let expires_at = now + chrono::TimeDelta::hours(1);
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    let expires_at = now + jiff::SignedDuration::from_hours(1);
     let request: arkret_models_crypto::PeerKeyPackagesClaimFields = serde_json::from_value(json!({
         "claim_request_id": request_id, "requester_account_id": actor,
         "intended_scope": scope,
@@ -113,10 +113,10 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
         outcome: Some(serde_json::to_value(outcome).unwrap()),
         terminal_receipt: None,
         consume_receipt: None,
-        claim_expires_at_unix_ms: Some(expires_at.timestamp_millis()),
-        expires_at: expires_at.timestamp(),
+        claim_expires_at_unix_ms: Some(expires_at.as_millisecond()),
+        expires_at: expires_at.as_second(),
         state: "claimed".into(),
-        updated_at: now.timestamp(),
+        updated_at: now.as_second(),
     }
 }
 

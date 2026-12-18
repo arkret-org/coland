@@ -70,7 +70,7 @@ pub(super) async fn commit(
             &state.service_core_id(),
             method,
             state.station_signing_key().as_ref(),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await?;
     state

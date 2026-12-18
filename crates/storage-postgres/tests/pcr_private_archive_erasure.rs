@@ -84,7 +84,7 @@ async fn frozen_org() -> FrozenOrg {
             display_name: Some("private Organization profile".into()),
             biography: Some("private archive body".into()),
             avatar_blob_ref: None,
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         })
         .await
         .unwrap();
@@ -143,7 +143,9 @@ fn status_pair(
             status,
             reason_code: None,
             reason: None,
-            issued_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+            issued_at: arkret_canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::now(),
+            ),
             expires_at: None,
         },
         arkret_wire::DidUrl::new(&fixture.producer.did_key_id).unwrap(),
@@ -182,7 +184,9 @@ fn status_pair(
             account_id: record.account_id.clone(),
             status_sequence: record.status_sequence,
             receiver_id: frozen.receiver.clone(),
-            accepted_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+            accepted_at: arkret_canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::now(),
+            ),
             verification_method: receiver_method,
         },
         &receiver_key,
@@ -249,7 +253,7 @@ fn completion(
     pending: &AccountErasureExecution,
     signing_key: &ed25519_dalek::SigningKey,
     method: &arkret_wire::DidUrl,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<ErasureReceiptPackage> {
     let receipt_id = arkret_models_kernel::governance::erasure::account_erasure_receipt_id(
         &pending.triggering_status_record_id,

@@ -824,7 +824,7 @@ async fn revoke_install_inner(
             .invalidate_widget_token(
                 &widget_install_selector(&record),
                 token_ref.as_str(),
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await
             .map_err(|error| {
@@ -1100,7 +1100,10 @@ async fn build_revoke_plan(
     ) {
         state
             .event_queries()
-            .widget_tokens(&widget_install_selector(record), chrono::Utc::now())
+            .widget_tokens(
+                &widget_install_selector(record),
+                arkret_canonical::Timestamp::now(),
+            )
             .await
             .map_err(|error| {
                 AppError::internal(format!("cannot read widget token inventory: {error}"))

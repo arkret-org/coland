@@ -34,7 +34,7 @@ struct History {
 
 fn native_key(
     kid: &DidUrl,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     history: Option<&AuthenticatedServiceResolution>,
 ) -> PersistenceResult<arkret_signatures::PublicKeyMaterial> {
     let did = arkret_identity::verification_method_did(kid.as_str()).map_err(unavailable)?;

@@ -14,7 +14,7 @@ async fn prepare_view(
     conn: &mut AsyncPgConnection,
     input: &AccountContentDeliveryInput,
     query: &SidecarCapturePrepareQuery,
-) -> PersistenceResult<(SidecarCaptureSeriesContextResponseBody, DateTime<Utc>)> {
+) -> PersistenceResult<(SidecarCaptureSeriesContextResponseBody, Timestamp)> {
     let cut = Box::pin(current(
         conn,
         input,
@@ -34,7 +34,7 @@ async fn prepare_view(
         backup_hpke: cut.recipient,
     };
     result
-        .validate_for_request(query, Utc::now())
+        .validate_for_request(query, arkret_canonical::Timestamp::now())
         .map_err(PersistenceError::wire_validation)?;
     Ok((result, cut.valid_until))
 }
@@ -155,13 +155,13 @@ struct SegmentDelivery {
     held: Box<DeliveryGuard>,
     input: AccountContentDeliveryInput,
     expected: SidecarCaptureSeriesContextResponseBody,
-    expires: DateTime<Utc>,
+    expires: Timestamp,
 }
 
 #[async_trait::async_trait]
 impl AccountContentDeliveryGuard for SegmentDelivery {
     fn permits_handoff(&self) -> bool {
-        Utc::now() < self.expires
+        arkret_canonical::Timestamp::now() < self.expires
     }
     async fn prepare_handoff(&mut self) -> bool {
         self.permits_handoff()

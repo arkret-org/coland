@@ -134,7 +134,7 @@ async fn package(
     redaction: &coland_storage::AuthorityCommitTransaction,
 ) -> ErasureReceiptPackage {
     let id = format!("ak:receipt:{}", uuid::Uuid::now_v7());
-    let at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let trigger = ErasureTrigger::Event {
         event_id: redaction.event.event_id.clone(),
     };
@@ -181,7 +181,7 @@ async fn publish_audit(
     previous: &coland_storage::AuthorityCommitTransaction,
     package: &ErasureReceiptPackage,
 ) -> coland_storage::EventCommitRequest {
-    let at = previous.commit.committed_at + Duration::seconds(1);
+    let at = previous.commit.committed_at + jiff::SignedDuration::from_secs(1);
     let mut event = historical_human::ordinary_realm::event_for_actor(
         EventKind::AuditErasureReceipt,
         arkret_wire::ScopeRef::Realm {
@@ -712,7 +712,7 @@ async fn run(departure: Option<&str>) {
     let mut feedback = package.clone();
     feedback.receipt.receipt_id = format!("ak:receipt:{}", uuid::Uuid::now_v7());
     feedback.receipt.issuer_id = receiver.state.service_core_id();
-    feedback.receipt.completed_at += Duration::milliseconds(1);
+    feedback.receipt.completed_at += jiff::SignedDuration::from_millis(1);
     feedback.receipt.issued_at = Some(feedback.receipt.completed_at);
     sign_package(&receiver.state, &mut feedback).await;
     let body = arkret_canonical::canonical_json_string(&feedback.clone()).unwrap();

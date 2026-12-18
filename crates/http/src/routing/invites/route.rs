@@ -46,7 +46,12 @@ pub(super) async fn verified_invite_route(
             state
                 .service_route_resolver()
                 .map_err(|_| no_route())?
-                .resolve_carrier(carrier, target, "station", chrono::Utc::now())
+                .resolve_carrier(
+                    carrier,
+                    target,
+                    "station",
+                    arkret_canonical::Timestamp::now(),
+                )
                 .await
                 .map_err(|_| no_route())?;
         }
@@ -58,7 +63,8 @@ pub(super) async fn verified_invite_route(
         )
         .await
         .map_err(|_| no_route())?;
-        if route.service_id() != target || !route.is_routable_at(chrono::Utc::now()) {
+        if route.service_id() != target || !route.is_routable_at(arkret_canonical::Timestamp::now())
+        {
             return Err(no_route());
         }
         route.authenticated_resolution.ok_or_else(no_route)?
@@ -69,7 +75,7 @@ pub(super) async fn verified_invite_route(
             &original.account_id,
             &resolution,
             None,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .map_err(|_| crate::app_error!(SignatureInvalid, "invalid invite locator acceptance"))?;
     }

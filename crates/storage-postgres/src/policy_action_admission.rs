@@ -88,7 +88,7 @@ pub(crate) async fn current_quorum(
     action: CapabilityActionId,
     target: &arkret_wire::WireResourceSelector,
     facts: &coland_storage::OperationFacts,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<u64>> {
     current_operation_quorum(
         conn,
@@ -110,7 +110,7 @@ pub(crate) async fn current_operation_quorum(
     action: CapabilityActionId,
     target: &arkret_wire::WireResourceSelector,
     facts: &coland_storage::OperationFacts,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<u64>> {
     use diesel::sql_types::Text;
     use horme::{OptionalExtension, RunQueryDsl};

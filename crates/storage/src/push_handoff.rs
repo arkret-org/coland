@@ -1,9 +1,9 @@
+use arkret_canonical::Timestamp;
 use arkret_push::{
     PushRegistrationHandoffRequestBody, PushRegistrationHandoffState, PushRegistrationId,
     PushRegistrationInstallationReceipt, PushRegistrationRecord,
 };
 use arkret_wire::{AccountId, DeviceId, DidCoreId, Hash};
-use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use super::{PersistenceError, PersistenceResult, async_trait};
@@ -22,7 +22,7 @@ pub enum PushRegistrationHandoffIntentStatus {
 /// permanently failing prefix from starving later Gateway destinations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PushRegistrationHandoffRetryCursor {
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
     pub registration_id: PushRegistrationId,
 }
 
@@ -33,7 +33,7 @@ pub struct PushRegistrationHandoffRetryCursor {
 /// head after reaching the end so the failed row remains observable.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PushRegistrationHandoffExpiryCursor {
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     pub registration_id: String,
 }
 
@@ -57,8 +57,8 @@ pub struct PushHardLogoutJournalRecord {
     pub device_id: DeviceId,
     pub cnf_jkt: String,
     pub auth_side_confirmed: bool,
-    pub completed_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
+    pub completed_at: Option<Timestamp>,
+    pub created_at: Timestamp,
 }
 
 impl PushRegistrationHandoffRetryCursor {
@@ -149,8 +149,8 @@ pub struct PushRegistrationHandoffIntentRecord {
     pub pending_active_request: Option<Vec<u8>>,
     pub status: PushRegistrationHandoffIntentStatus,
     pub receipt: Option<PushRegistrationInstallationReceipt>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 impl PushRegistrationHandoffIntentRecord {
@@ -160,7 +160,7 @@ impl PushRegistrationHandoffIntentRecord {
         device_authorization: crate::DeviceRevocationGateSelector,
         client_input_digest: Hash,
         request: &PushRegistrationHandoffRequestBody,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> PersistenceResult<Self> {
         request
             .validate()
@@ -439,7 +439,7 @@ pub fn apply_verified_push_registration_receipt(
     record: &PushRegistrationHandoffIntentRecord,
     expected_request_digest: &Hash,
     receipt: &PushRegistrationInstallationReceipt,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> PersistenceResult<PushRegistrationHandoffReceiptWrite> {
     record.validate()?;
     if &record.request_digest != expected_request_digest {
@@ -487,7 +487,7 @@ pub trait PushRegistrationHandoffStore: Send + Sync {
     ) -> PersistenceResult<
         Option<(
             arkret_identifiers::PushTargetId,
-            Option<chrono::DateTime<chrono::Utc>>,
+            Option<arkret_canonical::Timestamp>,
         )>,
     >;
 
@@ -515,7 +515,7 @@ pub trait PushRegistrationHandoffStore: Send + Sync {
     async fn mark_hard_logout_completed(
         &self,
         grant_token_digest: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> PersistenceResult<()>;
 
     async fn ensure_desired_intent(
@@ -526,7 +526,7 @@ pub trait PushRegistrationHandoffStore: Send + Sync {
         client_input_digest: &Hash,
         request: &PushRegistrationHandoffRequestBody,
         session_revocation_ref: Option<&str>,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> PersistenceResult<PushRegistrationHandoffIntentWrite> {
         self.ensure_bound_intent(
             None,
@@ -550,7 +550,7 @@ pub trait PushRegistrationHandoffStore: Send + Sync {
         client_input_digest: &Hash,
         request: &PushRegistrationHandoffRequestBody,
         session_revocation_ref: Option<&str>,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> PersistenceResult<PushRegistrationHandoffIntentWrite>;
 
     async fn get_intent(
@@ -574,7 +574,7 @@ pub trait PushRegistrationHandoffStore: Send + Sync {
         registration_id: &PushRegistrationId,
         expected_request_digest: &Hash,
         receipt: &PushRegistrationInstallationReceipt,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> PersistenceResult<PushRegistrationHandoffReceiptWrite>;
 
     /// Atomically convert every exact current public handoff route and pending
@@ -587,8 +587,8 @@ pub trait PushRegistrationHandoffStore: Send + Sync {
         account_id: &AccountId,
         device_id: &DeviceId,
         installation: Option<&str>,
-        cutoff: Option<chrono::DateTime<chrono::Utc>>,
-        now: DateTime<Utc>,
+        cutoff: Option<arkret_canonical::Timestamp>,
+        now: Timestamp,
     ) -> PersistenceResult<Vec<PushRegistrationHandoffIntentRecord>> {
         self.begin_bound_unregistration(None, account_id, device_id, installation, cutoff, now)
             .await
@@ -600,8 +600,8 @@ pub trait PushRegistrationHandoffStore: Send + Sync {
         account_id: &AccountId,
         device_id: &DeviceId,
         installation: Option<&str>,
-        cutoff: Option<chrono::DateTime<chrono::Utc>>,
-        now: DateTime<Utc>,
+        cutoff: Option<arkret_canonical::Timestamp>,
+        now: Timestamp,
     ) -> PersistenceResult<Vec<PushRegistrationHandoffIntentRecord>>;
 
     /// Retire one exact installation before changing its target context.
@@ -610,7 +610,7 @@ pub trait PushRegistrationHandoffStore: Send + Sync {
     async fn retire_public_push_registration(
         &self,
         snapshot: &PushRegistrationHandoffIntentRecord,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> PersistenceResult<PushRegistrationHandoffIntentRecord>;
 
     /// Reconcile every active public route and pending active handoff for an
@@ -620,7 +620,7 @@ pub trait PushRegistrationHandoffStore: Send + Sync {
     async fn begin_public_push_account_deactivation(
         &self,
         account_id: &AccountId,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> PersistenceResult<usize>;
 
     /// Turn a bounded stable page of active public handoffs whose registration
@@ -631,7 +631,7 @@ pub trait PushRegistrationHandoffStore: Send + Sync {
     async fn expire_public_push_registrations(
         &self,
         source_station_id: &DidCoreId,
-        now: DateTime<Utc>,
+        now: Timestamp,
         after: Option<&PushRegistrationHandoffExpiryCursor>,
         limit: usize,
     ) -> PersistenceResult<PushRegistrationHandoffExpiryPage>;
@@ -659,7 +659,7 @@ pub trait PushRegistrationHandoffStore: Send + Sync {
         authorization: &crate::DeviceRevocationGateSelector,
         registration: &PushRegistrationRecord,
         session_revocation_ref: Option<&str>,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> PersistenceResult<PushRegistrationHandoffReceiptWrite>;
 }
 
@@ -742,7 +742,7 @@ mod tests {
         request: &PushRegistrationHandoffRequestBody,
         source: &DidCoreId,
         destination: &DidCoreId,
-        stored_at: DateTime<Utc>,
+        stored_at: Timestamp,
     ) -> PushRegistrationInstallationReceipt {
         let mut receipt = PushRegistrationInstallationReceipt {
             registration_id: request.registration_id().clone(),
@@ -772,7 +772,7 @@ mod tests {
     #[test]
     fn prepares_exact_active_and_revoked_desired_intents() {
         let (source, destination) = identities();
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let active = active_request();
         let route = local_route(&source, &destination, active.device_id());
         let active_record = PushRegistrationHandoffIntentRecord::prepare(
@@ -830,7 +830,7 @@ mod tests {
     fn verified_receipt_commit_is_cas_and_exactly_replayable() {
         let (source, destination) = identities();
         let request = active_request();
-        let prepared_at = Utc::now();
+        let prepared_at = arkret_canonical::Timestamp::now();
         let record = PushRegistrationHandoffIntentRecord::prepare(
             source.clone(),
             local_route(&source, &destination, request.device_id()),
@@ -844,13 +844,13 @@ mod tests {
             &request,
             &source,
             &destination,
-            prepared_at + chrono::Duration::seconds(1),
+            prepared_at + jiff::SignedDuration::from_secs(1),
         );
         let stored = match apply_verified_push_registration_receipt(
             &record,
             &record.request_digest,
             &receipt,
-            prepared_at + chrono::Duration::seconds(2),
+            prepared_at + jiff::SignedDuration::from_secs(2),
         )
         .unwrap()
         {
@@ -867,7 +867,7 @@ mod tests {
                 &stored,
                 &stored.request_digest,
                 &receipt,
-                prepared_at + chrono::Duration::seconds(3),
+                prepared_at + jiff::SignedDuration::from_secs(3),
             )
             .unwrap(),
             PushRegistrationHandoffReceiptWrite::ExactReplay(_)
@@ -879,7 +879,7 @@ mod tests {
                 &stored,
                 &wrong_digest,
                 &receipt,
-                prepared_at + chrono::Duration::seconds(3),
+                prepared_at + jiff::SignedDuration::from_secs(3),
             ),
             Err(PersistenceError::Conflict(_))
         ));
@@ -889,7 +889,7 @@ mod tests {
     fn revoke_replaces_active_and_rejects_late_active_receipt() {
         let (source, destination) = identities();
         let active = active_request();
-        let prepared_at = Utc::now();
+        let prepared_at = arkret_canonical::Timestamp::now();
         let route = local_route(&source, &destination, active.device_id());
         let active_record = PushRegistrationHandoffIntentRecord::prepare(
             source.clone(),
@@ -913,7 +913,7 @@ mod tests {
             device_authorization(&source, revoked.device_id()),
             client_input_digest('2'),
             &revoked,
-            prepared_at + chrono::Duration::seconds(1),
+            prepared_at + jiff::SignedDuration::from_secs(1),
         )
         .unwrap();
         let pending_revoked =
@@ -941,9 +941,9 @@ mod tests {
                 &revoked,
                 &source,
                 &destination,
-                prepared_at + chrono::Duration::seconds(2),
+                prepared_at + jiff::SignedDuration::from_secs(2),
             ),
-            prepared_at + chrono::Duration::seconds(3),
+            prepared_at + jiff::SignedDuration::from_secs(3),
         )
         .unwrap();
         let PushRegistrationHandoffReceiptWrite::Stored(terminal) = terminal else {
@@ -965,7 +965,7 @@ mod tests {
             device_authorization(&source, wrong_device_revoke.device_id()),
             client_input_digest('2'),
             &wrong_device_revoke,
-            prepared_at + chrono::Duration::seconds(1),
+            prepared_at + jiff::SignedDuration::from_secs(1),
         )
         .unwrap();
         assert!(matches!(
@@ -977,13 +977,13 @@ mod tests {
             &active,
             &source,
             &destination,
-            prepared_at + chrono::Duration::seconds(1),
+            prepared_at + jiff::SignedDuration::from_secs(1),
         );
         let confirmed_active = match apply_verified_push_registration_receipt(
             &active_record,
             &active_record.request_digest,
             &active_receipt,
-            prepared_at + chrono::Duration::seconds(1),
+            prepared_at + jiff::SignedDuration::from_secs(1),
         )
         .unwrap()
         {
@@ -1023,7 +1023,7 @@ mod tests {
             device_authorization(&source, other_active.device_id()),
             client_input_digest('3'),
             &other_active,
-            prepared_at + chrono::Duration::seconds(2),
+            prepared_at + jiff::SignedDuration::from_secs(2),
         )
         .unwrap();
         assert!(matches!(
@@ -1035,14 +1035,14 @@ mod tests {
             &active,
             &source,
             &destination,
-            prepared_at + chrono::Duration::seconds(2),
+            prepared_at + jiff::SignedDuration::from_secs(2),
         );
         assert!(matches!(
             apply_verified_push_registration_receipt(
                 &revoked_record,
                 &active_record.request_digest,
                 &late_active_receipt,
-                prepared_at + chrono::Duration::seconds(3),
+                prepared_at + jiff::SignedDuration::from_secs(3),
             ),
             Err(PersistenceError::Conflict(_))
         ));

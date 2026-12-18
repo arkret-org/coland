@@ -1,8 +1,8 @@
 //! Durable Origin intent and immutable verified sibling retention.
 //! This module uses the sole formal carrier; rows are not authority bypasses.
+use arkret_canonical::Timestamp;
 use arkret_models_identity::AgentProducerEvidence;
 use arkret_wire::{Event, RequestId};
-use chrono::{DateTime, Utc};
 use diesel::sql_types::{BigInt, Binary, Jsonb, Text};
 use diesel::{QueryableByName, sql_query};
 use horme::{OptionalExtension, RunQueryDsl};
@@ -150,7 +150,7 @@ pub(crate) async fn gate_request_in_connection(
         .get_result::<TextRow>(&mut *conn).await.optional().map_err(PersistenceError::database)? {
         return RequestId::new(row.value).map_err(invalid);
     }
-    let request = RequestId::new_v7_at(Utc::now().timestamp_millis() as u64);
+    let request = RequestId::new_v7_at(arkret_canonical::Timestamp::now().as_millisecond() as u64);
     sql_query(
         "INSERT INTO agent_origin_gate_intents(event_id,intent_digest,request_id,retry_expires_at) VALUES($1,$2,$3,now()+interval '300 seconds')",
     )
@@ -167,7 +167,7 @@ pub(crate) async fn retain_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
     evidence: &AgentProducerEvidence,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<()> {
     let account = event
         .actual_signer()

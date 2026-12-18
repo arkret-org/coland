@@ -1,9 +1,9 @@
 //! Ephemeral grants to the authenticated endpoint. Neither a queued Signal
 //! nor a stored token is a source of authority for a renewal.
+use arkret_canonical::Timestamp;
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::SignalStreamFrame;
 use arkret_wire::{ActorId, CapabilityActionId as Action, EndpointId, EventId};
-use chrono::{DateTime, Utc};
 use serde_json::json;
 
 use super::*;
@@ -15,10 +15,10 @@ pub(crate) async fn read(
     issuer: &str,
     actor: &ActorId,
     endpoint: &EndpointId,
-    expires: DateTime<Utc>,
+    expires: Timestamp,
     session: AgentSession<'_>,
 ) -> PersistenceResult<Vec<SignalStreamFrame>> {
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     if expires <= now || actor.as_account_id().is_none() {
         return Ok(vec![]);
     }
@@ -71,8 +71,8 @@ struct Leg<'a> {
     actor: &'a ActorId,
     endpoint: &'a EndpointId,
     session: AgentSession<'a>,
-    issued_at: DateTime<Utc>,
-    expires: DateTime<Utc>,
+    issued_at: Timestamp,
+    expires: Timestamp,
     call: CallId,
     join: StreamCommit,
     participant: CallParticipant,
@@ -126,7 +126,7 @@ impl Leg<'_> {
         };
         let mut until = self
             .expires
-            .min(self.issued_at + chrono::Duration::seconds(60));
+            .min(self.issued_at + jiff::SignedDuration::from_secs(60));
         if let Some(v) = json!(original.event.payload)
             .get("expires_at")
             .filter(|v| !v.is_null())
@@ -297,7 +297,9 @@ impl Leg<'_> {
             }
             media.screen &= allows(Action::CALL_SCREEN_SHARE);
         }
-        if until <= Utc::now() || !(media.audio || media.video || media.screen) {
+        if until <= arkret_canonical::Timestamp::now()
+            || !(media.audio || media.video || media.screen)
+        {
             return Ok(None);
         }
         let frame = SignalStreamFrame::CallMediaLease {
@@ -321,7 +323,7 @@ pub(crate) async fn record_handoff_in_connection(
     conn: &mut AsyncPgConnection,
     frame: &SignalStreamFrame,
 ) -> PersistenceResult<bool> {
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let Some(lease) = coland_storage::call_lease::validate_lease_handoff(frame, now) else {
         return Ok(false);
     };
@@ -360,12 +362,12 @@ pub(crate) async fn lease_covers_in_connection(
     conn: &mut AsyncPgConnection,
     join: &arkret_wire::StreamCommitId,
     revision: u64,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<bool> {
     let Ok(revision) = i64::try_from(revision) else {
         return Ok(false);
     };
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let cutoff = now.max(at);
     Ok(sql_query(
         "SELECT EXISTS( \

@@ -65,26 +65,28 @@ struct AckRow {
     #[diesel(sql_type=Array<BigInt>)]
     delivered_positions: Vec<i64>,
     #[diesel(sql_type=Timestamptz)]
-    expires_at: chrono::DateTime<Utc>,
+    expires_at: arkret_canonical::Timestamp,
     #[diesel(sql_type=Nullable<Timestamptz>)]
-    consumed_at: Option<chrono::DateTime<Utc>>,
+    consumed_at: Option<arkret_canonical::Timestamp>,
 }
 struct PendingPage {
     held: Box<crate::account_content_delivery::DeliveryGuard>,
     proof: crate::applet_content_delivery::ReadProof,
-    deadline: chrono::DateTime<Utc>,
+    deadline: arkret_canonical::Timestamp,
 }
 #[async_trait]
 impl AccountContentDeliveryGuard for PendingPage {
     fn permits_handoff(&self) -> bool {
-        let at = Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         at < self.deadline && self.proof.permits_at(at)
     }
     async fn prepare_handoff(&mut self) -> bool {
         if !self.permits_handoff() {
             return false;
         }
-        let Ok(remaining) = (self.deadline - Utc::now()).to_std() else {
+        let Ok(remaining) =
+            std::time::Duration::try_from(self.deadline - arkret_canonical::Timestamp::now())
+        else {
             return false;
         };
         matches!(
@@ -140,7 +142,7 @@ async fn continuation(
     token: &str,
 ) -> PersistenceResult<(i64, SyncCursorRecord)> {
     use arkret_server::{CursorAuthority, CursorAuthorityError, CursorBindingRecord};
-    let now = Utc::now().timestamp_millis();
+    let now = arkret_canonical::Timestamp::now().as_millisecond();
     let purpose = arkret_wire::cursor::CursorPurpose::Stream;
     let cursor = arkret_wire::cursor::Cursor::decode_for_purpose_at(token, now, &purpose).map_err(
         |error| {
@@ -189,12 +191,14 @@ async fn continuation(
         &endpoint.authority.realm_id,
         &stored.service_id,
         None,
-        chrono::DateTime::from_timestamp_millis(stored.issued_at_ms).ok_or_else(|| {
-            cursor_error(
-                "cursor_integrity_invalid",
-                "cursor issuance time is invalid",
-            )
-        })?,
+        arkret_canonical::Timestamp::from_millisecond(stored.issued_at_ms)
+            .ok()
+            .ok_or_else(|| {
+                cursor_error(
+                    "cursor_integrity_invalid",
+                    "cursor issuance time is invalid",
+                )
+            })?,
     )
     .await?;
     let expected = cursor_context(
@@ -246,9 +250,9 @@ async fn require_device(
     conn: &mut AsyncPgConnection,
     authority: &AppletManagedDeviceAuthority,
     scope: &ScopeRef,
-    deadline: chrono::DateTime<Utc>,
+    deadline: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
-    let at = Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let current = crate::boxed_future(|| {
         crate::realm_actor_device_authority::current_in_connection(
             conn,
@@ -276,7 +280,7 @@ async fn material_deadline(
     conn: &mut AsyncPgConnection,
     endpoint: &AppletManagedDeviceScopeGuard,
     welcome: &arkret_wire::MlsWelcomeDelivery,
-) -> PersistenceResult<chrono::DateTime<Utc>> {
+) -> PersistenceResult<arkret_canonical::Timestamp> {
     let welcome_realm_id = welcome
         .effective_scope
         .require_realm_id()
@@ -374,7 +378,7 @@ async fn material_deadline(
         state,
         PersistedKeyPackageClaimState::Revoked | PersistedKeyPackageClaimState::Retired
     ) || (matches!(state, PersistedKeyPackageClaimState::Available) && !package.last_resort)
-        || Utc::now().timestamp() < package.lifetime_not_before
+        || arkret_canonical::Timestamp::now().as_second() < package.lifetime_not_before
         || row.key_package_use
             != if package.last_resort {
                 "last_resort"
@@ -384,17 +388,17 @@ async fn material_deadline(
     {
         return Err(denied("queued Welcome package is no longer usable"));
     }
-    let mut deadline = chrono::DateTime::from_timestamp(row.expires_at, 0)
+    let mut deadline = arkret_canonical::Timestamp::from_parts(row.expires_at, 0)
         .ok_or_else(|| denied("claim retention is invalid"))?
         .min(
-            chrono::DateTime::from_timestamp(package.lifetime_not_after, 0)
+            arkret_canonical::Timestamp::from_parts(package.lifetime_not_after, 0)
                 .ok_or_else(|| denied("package lifetime is invalid"))?,
         );
     match row.state.as_str() {
         "claimed" | "last_resort_claimed" => {
             deadline = deadline.min(
                 row.claim_expires_at_unix_ms
-                    .and_then(chrono::DateTime::from_timestamp_millis)
+                    .and_then(|millis| arkret_canonical::Timestamp::from_millisecond(millis).ok())
                     .ok_or_else(|| denied("original claim window is absent"))?,
             );
         }
@@ -419,7 +423,7 @@ async fn material_deadline(
                 conn,
                 &full,
                 &welcome.recipient_actor_id,
-                Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
         })
         .await?
@@ -433,7 +437,7 @@ async fn material_deadline(
     if payload.governance_binding().effective_scope() != &endpoint.effective_scope {
         return Err(denied("queued Welcome Add binds another group scope"));
     }
-    if Utc::now() >= deadline {
+    if arkret_canonical::Timestamp::now() >= deadline {
         return Err(denied("queued Welcome material window ended"));
     }
     Ok(deadline)
@@ -480,7 +484,8 @@ pub(super) async fn read(
     let (after, inputs) = if let Some(token) = input.after {
         let (position, record) = continuation(held.connection(), endpoint, token).await?;
         deadline = deadline.min(
-            chrono::DateTime::from_timestamp_millis(record.expires_at_ms)
+            arkret_canonical::Timestamp::from_millisecond(record.expires_at_ms)
+                .ok()
                 .ok_or_else(|| denied("cursor expiry is invalid"))?,
         );
         (position, vec![record])
@@ -572,10 +577,11 @@ pub(super) async fn read(
         cumulative.extend_from_slice(&positions);
         sql_query("INSERT INTO device_message_ack_tokens(acknowledgement_token,recipient,device_id,recipient_device_authorization,effective_scope,delivered_positions,queue_position,issued_at,expires_at,consumed_at) VALUES($1,$2,$3,$4,$5,$6,$7,NOW(),$8,NULL)")
             .bind::<Text,_>(&token).bind::<Text,_>(subject(authority)?).bind::<Text,_>(authority.device_id.as_str()).bind::<Jsonb,_>(&binding)
-            .bind::<Jsonb,_>(&scope).bind::<Array<BigInt>,_>(&cumulative).bind::<BigInt,_>(position).bind::<Timestamptz,_>(Utc::now()+chrono::Duration::hours(24))
+            .bind::<Jsonb,_>(&scope).bind::<Array<BigInt>,_>(&cumulative).bind::<BigInt,_>(position).bind::<Timestamptz,_>(arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_hours(24))
             .execute(held.connection()).await.map_err(PersistenceError::database)?;
-        let cursor = arkret_wire::cursor::Cursor::new_at(Utc::now(), 3_600_000)
-            .map_err(PersistenceError::database)?;
+        let cursor =
+            arkret_wire::cursor::Cursor::new_at(arkret_canonical::Timestamp::now(), 3_600_000)
+                .map_err(PersistenceError::database)?;
         let record = SyncCursorRecord {
             handle: cursor.h.clone(),
             binding_subject: Some(subject(authority)?),
@@ -588,8 +594,8 @@ pub(super) async fn read(
             target: Some(
                 json!({"queue_position":position,"endpoint":endpoint_binding(endpoint)?,"delivered_positions":cumulative}),
             ),
-            issued_at_ms: cursor.issued_at.timestamp_millis(),
-            expires_at_ms: cursor.expires_at.timestamp_millis(),
+            issued_at_ms: cursor.issued_at.as_millisecond(),
+            expires_at_ms: cursor.expires_at.as_millisecond(),
         };
         crate::sync_cursor::upsert_in_connection(held.connection(), &record, &inputs)
             .await
@@ -602,7 +608,9 @@ pub(super) async fn read(
     crate::sync_cursor::validate_issuance_inputs(held.connection(), &inputs)
         .await
         .map_err(PgTransactionError::into_persistence)?;
-    if Utc::now() >= deadline || !proof.permits_at(Utc::now()) {
+    if arkret_canonical::Timestamp::now() >= deadline
+        || !proof.permits_at(arkret_canonical::Timestamp::now())
+    {
         return Err(denied("native queue authority ended before publication"));
     }
     Ok(AppletDeviceQueuePage {
@@ -641,7 +649,7 @@ pub(super) async fn ack(
         let Some(stored)=stored else{return Ok(None)};
         let scope=serde_json::to_value(scope).map_err(PersistenceError::database)?;
         if stored.recipient!=subject(authority)? || stored.device_id!=authority.device_id.as_str()
-            || stored.recipient_device_authorization!=binding || stored.effective_scope!=scope || Utc::now()>=stored.expires_at
+            || stored.recipient_device_authorization!=binding || stored.effective_scope!=scope || arkret_canonical::Timestamp::now()>=stored.expires_at
             || stored.delivered_positions.is_empty() || stored.delivered_positions[0]<=0 || !stored.delivered_positions.windows(2).all(|pair|pair[0]<pair[1]) {return Ok(None);}
         require_device(conn,authority,input.effective_scope,input.transport_expires_at).await?;
         if stored.consumed_at.is_some(){return Ok(Some(0));}
@@ -650,7 +658,7 @@ pub(super) async fn ack(
             .execute(&mut *conn).await?;
         sql_query("UPDATE device_message_ack_tokens SET consumed_at=NOW() WHERE acknowledgement_token=$1 AND consumed_at IS NULL").bind::<Text,_>(token).execute(&mut *conn).await?;
         require_device(conn,authority,input.effective_scope,input.transport_expires_at).await?;
-        if Utc::now()>=stored.expires_at {return Err(denied("native ACK token expired before completion").into());}
+        if arkret_canonical::Timestamp::now()>=stored.expires_at {return Err(denied("native ACK token expired before completion").into());}
         Ok(Some(count))
     }).await.map_err(PgTransactionError::into_persistence)
 }

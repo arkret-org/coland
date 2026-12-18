@@ -283,7 +283,7 @@ impl ProjectionState {
     pub(crate) fn apply_membership(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Ok(operation_realm) = operation.require_realm_id() else {
             return ProjectionEffect::Rejected {
@@ -456,7 +456,7 @@ impl ProjectionState {
     pub fn restore_accepted_membership(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Ok(operation_realm) = operation.require_realm_id() else {
             return ProjectionEffect::Rejected {
@@ -498,7 +498,7 @@ impl ProjectionState {
         &mut self,
         operation: &Operation,
         payload: &Value,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
         new_state: String,
         member: String,
         realm_id: String,
@@ -604,7 +604,7 @@ impl ProjectionState {
     pub(crate) fn apply_realm_set_default_strand(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Ok(operation_realm) = operation.require_realm_id() else {
             return ProjectionEffect::Rejected {
@@ -702,7 +702,7 @@ impl ProjectionState {
     pub(crate) fn apply_realm_lifecycle(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
         kind: arkret_wire::EventKind,
     ) -> ProjectionEffect {
         let Ok(operation_realm) = operation.require_realm_id() else {

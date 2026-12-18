@@ -357,7 +357,7 @@ async fn historical_human_locked_full_source_equality_rejects_resigned_substitut
                 fact.key.revision.commit_id = arkret_wire::StreamCommitId::from_digest([0x9b; 32]);
             }
             1 => fact.key.governance_generation += 1,
-            2 => fact.accepted_at += chrono::TimeDelta::seconds(1),
+            2 => fact.accepted_at += jiff::SignedDuration::from_secs(1),
             3 => {
                 fact.key.authorization_ref.event_id = arkret_wire::EventId::from_digest(
                     arkret_canonical::DigestSuite::Sha256,
@@ -569,7 +569,7 @@ async fn production_uow_exact_accepted_retry_precedes_current_revocation_and_nev
     // A changed original Commit is not an exact accepted witness, even when
     // the caller re-signs it using the same real Station fixture key.
     let mut changed = request;
-    changed.authority_commit.commit.committed_at += chrono::TimeDelta::milliseconds(1);
+    changed.authority_commit.commit.committed_at += jiff::SignedDuration::from_millis(1);
     historical_human::seal_commit(
         &mut changed.authority_commit.commit,
         &fixture.pcr.history.station_did,
@@ -598,7 +598,7 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
         historical_human::HumanFixture::new(&member_pool, member_state.service_did()).await;
     let member_account = joining.pcr.history.account.clone();
     let previous = source.unit.transactions.last().unwrap();
-    let at = previous.commit.committed_at + chrono::TimeDelta::seconds(1);
+    let at = previous.commit.committed_at + jiff::SignedDuration::from_secs(1);
     let actor = arkret_wire::ActorId::account(member_account.clone());
     let event = historical_human::signed_ordinary_event(
         &joining,
@@ -694,7 +694,7 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
             arkret_wire::DidUrl::new(format!("{}#authority", source.pcr.history.station_did))
                 .unwrap(),
             &key,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap();
         arkret_signatures::detached_object::verify_detached_object_signature(
@@ -1042,7 +1042,7 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
         .as_mut()
         .and_then(|fact| fact.as_account_device_mut())
         .unwrap()
-        .accepted_at += chrono::TimeDelta::seconds(1);
+        .accepted_at += jiff::SignedDuration::from_secs(1);
     assert!(member.install_committed_replica(&changed).await.is_err());
     assert_eq!(footprint(&member_pool).await, before);
 }
@@ -1197,7 +1197,7 @@ mod forward_retention {
                         status: arkret_wire::AuthorityCommitStatus::Duplicate,
                         commit: transaction.commit.clone(),
                     },
-                    transaction.commit.committed_at + chrono::Duration::seconds(1),
+                    transaction.commit.committed_at + jiff::SignedDuration::from_secs(1),
                 )
                 .await
                 .unwrap();
@@ -1218,7 +1218,7 @@ mod forward_retention {
             assert_eq!(retained.status, ForwardAttemptStatus::Forwarding);
             assert!(retained.reason_code.is_none());
             let mut fork = transaction.commit.clone();
-            fork.committed_at += chrono::TimeDelta::milliseconds(1);
+            fork.committed_at += jiff::SignedDuration::from_millis(1);
             historical_human::seal_commit(&mut fork, &source.pcr.history.station_did);
             let error = reopened
                 .retain_forwarded_outcome(
@@ -1289,7 +1289,7 @@ async fn later_pcr_revision_is_retryable_without_rewriting_or_authorizing_the_or
         history.founding_device_signing_seed,
     );
     let pcr_head = fixture.pcr.unit.transactions.last().unwrap();
-    let profile_at = pcr_head.commit.committed_at + chrono::Duration::seconds(2);
+    let profile_at = pcr_head.commit.committed_at + jiff::SignedDuration::from_secs(2);
     let mut profile = ordinary_realm::next_human_request_for_actor(
         pcr_head,
         arkret_wire::EventKind::ProfileCreate,
@@ -1306,7 +1306,7 @@ async fn later_pcr_revision_is_retryable_without_rewriting_or_authorizing_the_or
         })
         .await
         .unwrap();
-    let stale_at = profile_at - chrono::Duration::milliseconds(500);
+    let stale_at = profile_at - jiff::SignedDuration::from_millis(500);
     let probe = ordinary_realm::next_human_request_for_actor(
         fixture.unit.transactions.last().unwrap(),
         arkret_wire::EventKind::RealmProfile,
@@ -1334,7 +1334,10 @@ async fn later_pcr_revision_is_retryable_without_rewriting_or_authorizing_the_or
     );
     assert_eq!(footprint(&pool).await, before);
     let fresh = store
-        .prepare_account_device_signer_fact(&original, profile_at + chrono::Duration::seconds(1))
+        .prepare_account_device_signer_fact(
+            &original,
+            profile_at + jiff::SignedDuration::from_secs(1),
+        )
         .await
         .unwrap()
         .unwrap();

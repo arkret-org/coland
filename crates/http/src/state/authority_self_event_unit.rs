@@ -17,7 +17,6 @@
 use arkret_wire::{
     AuthorityCommitStatus, AuthoritySubmitResponseBody, Event, EventAdmissionSubmission,
 };
-use chrono::Utc;
 use coland_services::{ServiceError, ServiceResult};
 use coland_storage::SelfProducerCommitGuard;
 
@@ -671,7 +670,7 @@ async fn prepare_self_event_unit(
             Some(super::authority_forward::owner_transfer::received(
                 event,
                 source.evidence().clone(),
-                Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )?)
         }
         (arkret_wire::EventKind::RealmOwnerTransfer, None) => {
@@ -684,7 +683,7 @@ async fn prepare_self_event_unit(
         }
         (_, None) => None,
     };
-    let committed_at = Utc::now();
+    let committed_at = arkret_canonical::Timestamp::now();
     let method = arkret_wire::DidUrl::new(
         crate::routing::federation::federation_service_signature_key_id(
             state.service_did().as_str(),
@@ -1069,7 +1068,8 @@ pub(crate) async fn submit_applet_event(
             capture_host: None,
             service_did_document,
         };
-        let committed_at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+        let committed_at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let fact = state
             .authority_commits()
             .prepare_service_signer_fact(&event, &producer, committed_at)
@@ -1343,9 +1343,9 @@ mod claim_privacy_tests {
             arkret_canonical::DigestSuite::Sha256,
             [31; 32],
         ));
-        let at = chrono::DateTime::parse_from_rfc3339("2026-10-10T00:00:00.123Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let at = "2026-10-10T00:00:00.123Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let payload = MlsGenesisPayload {
             cipher_suite: NonEmptyString::new("MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519")
                 .unwrap(),
@@ -1382,7 +1382,7 @@ mod claim_privacy_tests {
             if let Some(delta) = inner_delta {
                 candidate["created_at"] =
                     serde_json::Value::String(arkret_canonical::format_timestamp_canonical(
-                        at + chrono::Duration::milliseconds(delta),
+                        at + jiff::SignedDuration::from_millis(delta),
                     ));
             }
             let event = arkret_wire::test_support::raw_event_for_actor_at(
@@ -1408,7 +1408,7 @@ mod claim_privacy_tests {
                 result.unwrap();
                 for delta in [-1, 1] {
                     let mut changed = event.clone();
-                    changed.created_at += chrono::Duration::milliseconds(delta);
+                    changed.created_at += jiff::SignedDuration::from_millis(delta);
                     assert_eq!(
                         validate_replay_event_identity(&changed)
                             .unwrap_err()

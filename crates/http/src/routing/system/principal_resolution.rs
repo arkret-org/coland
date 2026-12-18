@@ -64,7 +64,7 @@ pub(crate) async fn current_public_principal_resolution(
 
     let (method_history_evidence, normalized_did_document) =
         principal_method_history_evidence(state, &record.projection, true).await?;
-    let issued_at = chrono::Utc::now();
+    let issued_at = arkret_canonical::Timestamp::now();
     let method_history_evidence_digest = Hash::new(
         arkret_canonical::canonical_sha256(&method_history_evidence).map_err(|error| {
             AppError::internal(format!("method history evidence digest failed: {error}"))
@@ -83,7 +83,7 @@ pub(crate) async fn current_public_principal_resolution(
                 method_history_evidence_digest,
                 issued_at,
                 expires_at: issued_at
-                    + chrono::Duration::seconds(PROJECTION_ATTESTATION_TTL_SECONDS),
+                    + jiff::SignedDuration::from_secs(PROJECTION_ATTESTATION_TTL_SECONDS),
             },
             verification_method,
             state.station_signing_key().as_ref(),

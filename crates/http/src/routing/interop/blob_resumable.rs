@@ -325,14 +325,18 @@ async fn request_owner(
 
 fn is_expired(meta: &StagedUpload) -> bool {
     arkret_canonical::parse_timestamp_canonical(&meta.expires_at)
-        .map(|expires| expires < chrono::Utc::now())
+        .map(|expires| expires < arkret_canonical::Timestamp::now())
         .unwrap_or(true)
 }
 
 fn http_date(rfc3339: &str) -> Option<String> {
     arkret_canonical::parse_timestamp_canonical(rfc3339)
         .ok()
-        .map(|t| t.format("%a, %d %b %Y %H:%M:%S GMT").to_string())
+        .map(|t| {
+            t.utc_datetime()
+                .strftime("%a, %d %b %Y %H:%M:%S GMT")
+                .to_string()
+        })
 }
 
 fn set_tus_header(res: &mut Response) {
@@ -588,8 +592,8 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let upload_id = uuid::Uuid::new_v4().simple().to_string();
     let created_at = arkret_canonical::format_timestamp_canonical(now());
     let expires_at = arkret_canonical::format_timestamp_canonical(
-        chrono::Utc::now()
-            + chrono::Duration::seconds(
+        arkret_canonical::Timestamp::now()
+            + jiff::SignedDuration::from_secs(
                 state.config().resumable_upload_incomplete_ttl_seconds as i64,
             ),
     );
@@ -1233,8 +1237,8 @@ async fn complete_resumable_upload(
         uploaded_by: actor.to_owned(),
         created_at: received_at,
     };
-    let expires_at = match chrono::DateTime::parse_from_rfc3339(&meta.expires_at) {
-        Ok(value) => value.with_timezone(&chrono::Utc),
+    let expires_at = match meta.expires_at.parse::<arkret_canonical::Timestamp>() {
+        Ok(value) => value,
         Err(_) => {
             render_error(
                 res,

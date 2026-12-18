@@ -18,7 +18,7 @@ pub struct PendingReplayEntry {
     pub reason: String,
     pub operation_id: String,
     pub operation: Operation,
-    pub queued_at: chrono::DateTime<chrono::Utc>,
+    pub queued_at: arkret_canonical::Timestamp,
 }
 
 /// R3.1 — structured cache row for a single directed Realm link.
@@ -36,8 +36,8 @@ pub struct RealmLinkState {
     pub status: String,
     pub label: Option<String>,
     pub commitment: Option<String>,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
+    pub updated_at: arkret_canonical::Timestamp,
 }
 
 /// SOL-ORG-02 — structured cache row for one `ak.realm.organization`
@@ -64,9 +64,9 @@ pub struct RealmOrganizationStatementState {
     /// Endorsement scopes covered by the organization's consent
     /// (snake_case `control_scopes[]` items).
     pub control_scopes: Vec<String>,
-    pub issued_at: chrono::DateTime<chrono::Utc>,
-    pub not_before: Option<chrono::DateTime<chrono::Utc>>,
-    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub issued_at: arkret_canonical::Timestamp,
+    pub not_before: Option<arkret_canonical::Timestamp>,
+    pub expires_at: Option<arkret_canonical::Timestamp>,
     pub supersedes_statement_id: Option<String>,
     pub revokes_statement_id: Option<String>,
     /// Digest of the Realm control frontier the organization evaluated.
@@ -77,13 +77,13 @@ pub struct RealmOrganizationStatementState {
     pub delegation_ref: Option<String>,
     /// `authorization.issuer_role` (snake_case).
     pub issuer_role: String,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: arkret_canonical::Timestamp,
 }
 
 impl RealmOrganizationStatementState {
     /// `true` when this is an `active` statement currently inside its
     /// validity window (`not_before <= now < expires_at`).
-    pub fn is_effective_active(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+    pub fn is_effective_active(&self, now: arkret_canonical::Timestamp) -> bool {
         if self.status != "active" {
             return false;
         }
@@ -181,11 +181,11 @@ pub struct SpaceContainerProjection {
     pub parent_ref: Option<String>,
     pub rank: Option<String>,
     pub state: SpaceContainerLifecycleState,
-    pub state_changed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub state_changed_at: Option<arkret_canonical::Timestamp>,
     pub created_by: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
     pub updated_by: Option<String>,
-    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub updated_at: Option<arkret_canonical::Timestamp>,
     /// A tombstoned home Realm leaves this container read-only.
     pub orphaned: bool,
 }
@@ -255,7 +255,7 @@ pub struct StrandProjection {
     pub encrypted_content: Option<Value>,
     pub fields: BTreeMap<String, Value>,
     pub state: ObjectLifecycleState,
-    pub state_changed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub state_changed_at: Option<arkret_canonical::Timestamp>,
     /// Business-progression axis (`common-fields.md` §5.3). Orthogonal to
     /// `state`: archive never moves `stage`, and `stage=done` never archives.
     /// Written at create from the wire object and afterwards only by
@@ -264,11 +264,11 @@ pub struct StrandProjection {
     /// Reducer-derived timestamp of the most recent real stage transition.
     /// Never read from the wire, absent while `stage` is absent, and left
     /// untouched by a same-value self-transition (`common-fields.md` §5.3.3).
-    pub stage_changed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub stage_changed_at: Option<arkret_canonical::Timestamp>,
     pub created_by: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
     pub updated_by: Option<String>,
-    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub updated_at: Option<arkret_canonical::Timestamp>,
     /// `schema_refs` — the profile activation axis. Its calendar entry and the
     /// `metadata.fields.calendar` subtree co-occur in both directions.
     pub schema_refs: Vec<String>,
@@ -291,9 +291,9 @@ pub struct SidecarProjection {
     pub source_realm_id: String,
     pub controller_account_id: arkret_wire::AccountId,
     pub state: arkret_models_collaboration::sidecar::SidecarState,
-    pub state_changed_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub state_changed_at: Option<arkret_canonical::Timestamp>,
+    pub created_at: arkret_canonical::Timestamp,
+    pub updated_at: Option<arkret_canonical::Timestamp>,
 }
 
 /// One versioned mapping from an existing source Relation or Strand into a
@@ -305,7 +305,7 @@ pub struct SidecarContextProjection {
     pub version: u64,
     pub predecessor_event_ref: Option<String>,
     pub attach_event_ref: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
 }
 
 /// Latest accepted registration of a canonical Applet identity.
@@ -322,8 +322,8 @@ pub struct AppletProjection {
     pub registration_epoch: String,
     /// Exact accepted Event scope used by profile-bound grant rules.
     pub registration_scope_ref: Option<Value>,
-    pub registered_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub registered_at: arkret_canonical::Timestamp,
+    pub updated_at: arkret_canonical::Timestamp,
 }
 
 /// State enum shared by Strand projections (mirrors SDK
@@ -360,7 +360,7 @@ impl ObjectLifecycleState {
 /// `redaction_ref` on the message tombstone (strand-and-message.md §9).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RedactionCellValue {
-    pub redacted_at: chrono::DateTime<chrono::Utc>,
+    pub redacted_at: arkret_canonical::Timestamp,
     pub by: String,
     pub reason: Option<String>,
     pub redaction_event_id: Option<String>,
@@ -375,7 +375,7 @@ pub struct ProjectedMessageView {
     pub realm_id: String,
     pub sender: String,
     pub thread_id: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
     /// `Some(content)` for live messages; `None` when a redaction tombstone
     /// is in effect (the projection layer replaced the payload).
     pub content: Option<Value>,
@@ -395,11 +395,11 @@ pub struct MessageState {
     pub content: Value,
     pub encrypted: bool,
     pub operation_id: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
     /// If this is a revision, points to the original event_id.
     pub revision_of: Option<String>,
     /// If redacted, the tombstone timestamp.
-    pub redacted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub redacted_at: Option<arkret_canonical::Timestamp>,
 }
 
 /// Active current entries use the SDK's complete actor and accepted source.
@@ -418,7 +418,7 @@ pub struct RsvpProjection {
     pub entry: Value,
     pub source_event_id: EventId,
     pub source_event_digest: Hash,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -429,7 +429,7 @@ pub struct PinProjection {
     pub note: Option<Value>,
     pub actor_id: String,
     pub active: bool,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -444,8 +444,8 @@ pub struct PollState {
     pub votes: BTreeMap<arkret_wire::ActorId, Vec<String>>,
     pub responses:
         BTreeMap<arkret_wire::EventId, arkret_models_collaboration::poll::VerifiedPollVote>,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
+    pub updated_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -460,8 +460,8 @@ pub struct ColandRelationState {
     pub state: String,
     pub source_event_id: Option<String>,
     pub source_event_digest: Option<String>,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
+    pub updated_at: arkret_canonical::Timestamp,
 }
 
 /// Restart-safe metadata for the one authoritative current Relation value in
@@ -510,9 +510,9 @@ pub struct ColandMembershipState {
     /// First effective invite frontier retained after a later join so
     /// `history_access=since_join` can start at the invite boundary while
     /// `history_access=since_join` starts at the join boundary.
-    pub invited_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub joined_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub invited_at: Option<arkret_canonical::Timestamp>,
+    pub joined_at: arkret_canonical::Timestamp,
+    pub updated_at: arkret_canonical::Timestamp,
     /// Machine-readable reason for the current state when the transition was
     /// not member-initiated (for example `controller_membership_ended` on the
     /// forced Agent cascade, actor.md §3.3). `None` for ordinary
@@ -526,8 +526,8 @@ pub struct ColandRealmState {
     pub owner: Option<String>,
     pub title: Option<String>,
     pub deleted: bool,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
+    pub updated_at: arkret_canonical::Timestamp,
     /// Round 4 (B1.2) — Realm trust domain. Captured and locked
     /// immutable on the first `ak.realm.create`; subsequent events that
     /// attempt to set a different trust domain MUST be rejected with

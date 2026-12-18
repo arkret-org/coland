@@ -61,7 +61,7 @@ async fn postgres_agent_participation_cas_mismatch_has_zero_effect_and_serialize
             "ak:did_core:web:controller.example".to_owned(),
             realm.to_string(),
             arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         ))
         .await
         .unwrap();
@@ -300,7 +300,7 @@ async fn postgres_realm_directory_hydration_preserves_unrelated_live_metadata() 
         .unwrap()
         .unwrap();
     other_meta.deleted = true;
-    other_meta.updated_at += chrono::TimeDelta::days(1);
+    other_meta.updated_at += jiff::SignedDuration::from_hours((1) * 24);
     store
         .realm_meta()
         .put(other.realm_id().as_str(), &other_meta)
@@ -656,7 +656,7 @@ impl FixtureCommitStream {
         &mut self,
         settlement: FixtureCommitSettlement,
         event: &arkret_wire::Event,
-        committed_at: chrono::DateTime<chrono::Utc>,
+        committed_at: arkret_canonical::Timestamp,
     ) -> AuthorityCommitTransaction {
         let stream_ref = event
             .stream_ref()
@@ -712,7 +712,7 @@ fn fixture_did(core_id: &arkret_wire::DidCoreId) -> String {
 /// service the genesis authority carries.
 fn fixture_authority_signature(
     service_id: &arkret_wire::DidCoreId,
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
 ) -> arkret_wire::DetachedObjectSignature {
     arkret_wire::DetachedObjectSignature {
         verification_method: arkret_wire::DidUrl::new(format!(
@@ -738,7 +738,7 @@ fn signed_event_request(
     station_id: &arkret_wire::DidCoreId,
     kind: &str,
     payload: serde_json::Value,
-    received_at: chrono::DateTime<chrono::Utc>,
+    received_at: arkret_canonical::Timestamp,
 ) -> coland_storage::EventCommitRequest {
     let mut event = arkret_wire::test_support::raw_event_at(
         kind,
@@ -859,7 +859,7 @@ async fn postgres_self_producer_guard_rejects_before_event_and_commit_writes() {
     let actor_id = arkret_wire::DidCoreId::new("ak:did_core:web:self-guard-actor.example").unwrap();
     let mut stream = FixtureCommitStream::new(&realm_id, &station_id);
     stream.install(&pool).await;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let mut request = signed_event_request(
         &mut stream,
         FixtureCommitSettlement::RolledBack,
@@ -985,8 +985,11 @@ async fn postgres_relation_current_state_is_exact_commit_cas_and_atomic() {
         previous_commit_ref: Some(discussion.head.authority_commit.commit.commit_id.clone()),
     };
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let now =
-        chrono::DateTime::from_timestamp_micros(chrono::Utc::now().timestamp_micros()).unwrap();
+    let now = arkret_canonical::Timestamp::from_microsecond(
+        arkret_canonical::Timestamp::now().as_microsecond(),
+    )
+    .ok()
+    .unwrap();
     let domain = serde_json::json!({
         "domain_kind":"tuple",
         "relation_kind":"references",
@@ -1004,7 +1007,7 @@ async fn postgres_relation_current_state_is_exact_commit_cas_and_atomic() {
                    settlement: FixtureCommitSettlement,
                    kind: arkret_wire::EventKind,
                    payload: serde_json::Value,
-                   at: chrono::DateTime<chrono::Utc>| {
+                   at: arkret_canonical::Timestamp| {
         signed_event_request(
             stream,
             settlement,
@@ -1038,7 +1041,7 @@ async fn postgres_relation_current_state_is_exact_commit_cas_and_atomic() {
         }),
         now,
     );
-    let create_lifecycle_time = now + chrono::TimeDelta::seconds(1);
+    let create_lifecycle_time = now + jiff::SignedDuration::from_secs(1);
     create.authority_commit.commit.committed_at = create_lifecycle_time;
     let create_replay = create.clone();
     let create_commit = create.authority_commit.commit.clone();
@@ -1083,7 +1086,7 @@ async fn postgres_relation_current_state_is_exact_commit_cas_and_atomic() {
             "expected_commit_id":create_commit.commit_id,
             "relation":definition
         }),
-        now + chrono::TimeDelta::seconds(1),
+        now + jiff::SignedDuration::from_secs(1),
     );
     let rejected_event_id = active_create.authority_commit.event.event_id.clone();
     let rejected_commit_id = active_create.authority_commit.commit.commit_id.clone();
@@ -1104,7 +1107,7 @@ async fn postgres_relation_current_state_is_exact_commit_cas_and_atomic() {
             "patch":{"fields.note":"stale"},
             "relation_id":first_relation_id
         }),
-        now + chrono::TimeDelta::seconds(2),
+        now + jiff::SignedDuration::from_secs(2),
     );
     let rejected_event_id = stale_update.authority_commit.event.event_id.clone();
     let rejected_commit_id = stale_update.authority_commit.commit.commit_id.clone();
@@ -1131,7 +1134,7 @@ async fn postgres_relation_current_state_is_exact_commit_cas_and_atomic() {
             "patch":{"fields.note":"missing"},
             "relation_id":first_relation_id
         }),
-        now + chrono::TimeDelta::seconds(3),
+        now + jiff::SignedDuration::from_secs(3),
     );
     let rejected_event_id = missing_update.authority_commit.event.event_id.clone();
     let rejected_commit_id = missing_update.authority_commit.commit.commit_id.clone();
@@ -1151,7 +1154,7 @@ async fn postgres_relation_current_state_is_exact_commit_cas_and_atomic() {
             "patch":{"fields.note":"updated"},
             "relation_id":first_relation_id
         }),
-        now + chrono::TimeDelta::seconds(4),
+        now + jiff::SignedDuration::from_secs(4),
     );
     let update_commit = update.authority_commit.commit.clone();
     assert!(uow.commit_event(update).await.unwrap().event_inserted);
@@ -1167,9 +1170,9 @@ async fn postgres_relation_current_state_is_exact_commit_cas_and_atomic() {
             "relation_id":first_relation_id,
             "reason":"superseded"
         }),
-        now + chrono::TimeDelta::seconds(5),
+        now + jiff::SignedDuration::from_secs(5),
     );
-    let tombstone_lifecycle_time = now + chrono::TimeDelta::seconds(6);
+    let tombstone_lifecycle_time = now + jiff::SignedDuration::from_secs(6);
     tombstone.authority_commit.commit.committed_at = tombstone_lifecycle_time;
     let tombstone_commit = tombstone.authority_commit.commit.clone();
     assert!(uow.commit_event(tombstone).await.unwrap().event_inserted);
@@ -1197,7 +1200,7 @@ async fn postgres_relation_current_state_is_exact_commit_cas_and_atomic() {
             "expected_commit_id":tombstone_commit.commit_id,
             "relation":definition
         }),
-        now + chrono::TimeDelta::seconds(7),
+        now + jiff::SignedDuration::from_secs(7),
     );
     let replacement_id =
         arkret_wire::RelationId::from_event_id(&replacement.authority_commit.event.event_id);
@@ -1255,7 +1258,7 @@ async fn postgres_relation_current_state_is_exact_commit_cas_and_atomic() {
             "patch":{"fields.note":"must-not-land"},
             "relation_id":replacement_id
         }),
-        now + chrono::TimeDelta::seconds(8),
+        now + jiff::SignedDuration::from_secs(8),
     );
     let rejected_event_id = domain_mismatch.authority_commit.event.event_id.clone();
     let rejected_commit_id = domain_mismatch.authority_commit.commit.commit_id.clone();
@@ -1295,7 +1298,7 @@ async fn postgres_relation_current_state_is_exact_commit_cas_and_atomic() {
             "patch":{"fields.note":"must-not-heal"},
             "relation_id":replacement_id
         }),
-        now + chrono::TimeDelta::seconds(9),
+        now + jiff::SignedDuration::from_secs(9),
     );
     let rejected_event_id = invalid_state_update.authority_commit.event.event_id.clone();
     let rejected_commit_id = invalid_state_update
@@ -1338,8 +1341,11 @@ async fn postgres_queue_refuses_a_second_envelope_under_one_event_id() {
         &format!("event-id-collision:{}", uuid::Uuid::now_v7()),
     )
     .await;
-    let created_at =
-        chrono::DateTime::from_timestamp_micros(chrono::Utc::now().timestamp_micros()).unwrap();
+    let created_at = arkret_canonical::Timestamp::from_microsecond(
+        arkret_canonical::Timestamp::now().as_microsecond(),
+    )
+    .ok()
+    .unwrap();
     let batch = |event| EventBatchCommitRequest {
         events: vec![event],
         realm_organization_proof: None,
@@ -1413,8 +1419,11 @@ async fn postgres_agent_store_accepts_spec_agent_binding() {
     let suffix = uuid::Uuid::now_v7().simple().to_string();
     let scid = format!("zTest{suffix}");
     let agent_id = format!("ak:did_core:key:{scid}");
-    let now = chrono::DateTime::from_timestamp_micros(chrono::Utc::now().timestamp_micros())
-        .expect("timestamp round-trip");
+    let now = arkret_canonical::Timestamp::from_microsecond(
+        arkret_canonical::Timestamp::now().as_microsecond(),
+    )
+    .ok()
+    .expect("timestamp round-trip");
     let record = AgentPrincipalRecord::new(
         agent_id.clone(),
         "ak:did_core:web:controller.example".to_owned(),
@@ -1447,8 +1456,11 @@ async fn postgres_agent_table_rejects_non_key_agent_ids() {
     let suffix = uuid::Uuid::now_v7().simple().to_string();
     let agent_id = format!("ak:did_core:web:zLeft{suffix}");
     let realm_id = event_derived_realm_id(agent_id.as_bytes());
-    let now = chrono::DateTime::from_timestamp_micros(chrono::Utc::now().timestamp_micros())
-        .expect("timestamp round-trip");
+    let now = arkret_canonical::Timestamp::from_microsecond(
+        arkret_canonical::Timestamp::now().as_microsecond(),
+    )
+    .ok()
+    .expect("timestamp round-trip");
 
     use diesel::sql_types::{Text, Timestamptz};
     use diesel_async::RunQueryDsl;
@@ -1545,7 +1557,7 @@ async fn postgres_local_current_member_read_requires_matching_authority_and_comm
     let commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         format!("{namespace}:commit").as_bytes(),
     ));
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let stream_ref = serde_json::json!({"kind":"realm","realm_id":realm_id});
     let mut conn = pool.get().await.unwrap();
     let event_pk: i64 = {
@@ -1725,15 +1737,15 @@ async fn postgres_applet_authoring_preview_has_one_durable_exact_winner() {
     let _db_guard = DB_GUARD.lock().await;
     let store = PgAppletStore { pool };
     let subject_key = format!("applet-preview:{}", uuid::Uuid::now_v7());
-    let now = chrono::Utc::now();
-    let candidate = |basis: &str, request: &str, issued_at: chrono::DateTime<chrono::Utc>| {
+    let now = arkret_canonical::Timestamp::now();
+    let candidate = |basis: &str, request: &str, issued_at: arkret_canonical::Timestamp| {
         AppletAuthoringPreviewRecord {
             subject_key: subject_key.clone(),
             basis_digest: basis.to_owned(),
             request_digest: request.to_owned(),
             signed_request: serde_json::json!({"request": request}),
             issued_at,
-            expires_at: issued_at + chrono::Duration::minutes(5),
+            expires_at: issued_at + jiff::SignedDuration::from_mins(5),
         }
     };
     let first = candidate("basis-a", "request-a", now);
@@ -1750,7 +1762,7 @@ async fn postgres_applet_authoring_preview_has_one_durable_exact_winner() {
             .issue_authoring_preview(candidate(
                 "basis-a",
                 "request-a-new-signature",
-                now + chrono::Duration::seconds(1),
+                now + jiff::SignedDuration::from_secs(1),
             ))
             .await
             .unwrap()
@@ -1762,7 +1774,7 @@ async fn postgres_applet_authoring_preview_has_one_durable_exact_winner() {
             .issue_authoring_preview(candidate(
                 "basis-b",
                 "request-b",
-                now + chrono::Duration::seconds(2),
+                now + jiff::SignedDuration::from_secs(2),
             ))
             .await
             .unwrap()
@@ -1774,7 +1786,7 @@ async fn postgres_applet_authoring_preview_has_one_durable_exact_winner() {
             .issue_authoring_preview(candidate(
                 "basis-b",
                 "request-b-reissued",
-                now + chrono::Duration::minutes(7),
+                now + jiff::SignedDuration::from_mins(7),
             ))
             .await
             .unwrap()
@@ -2103,7 +2115,7 @@ async fn postgres_account_data_cas_treats_an_absent_key_as_revision_zero() {
         revision: 8,
         payload: serde_json::json!({"value": "must-not-land"}),
         tombstone: false,
-        updated_at: chrono::Utc::now(),
+        updated_at: arkret_canonical::Timestamp::now(),
     };
     assert!(matches!(
         store.compare_and_set(&invalid_create, 7).await.unwrap(),
@@ -2117,7 +2129,7 @@ async fn postgres_account_data_cas_treats_an_absent_key_as_revision_zero() {
         revision: 1,
         payload: serde_json::json!({"value": 1}),
         tombstone: false,
-        updated_at: chrono::Utc::now(),
+        updated_at: arkret_canonical::Timestamp::now(),
     };
     assert!(matches!(
         store.compare_and_set(&created, 0).await.unwrap(),
@@ -2152,7 +2164,7 @@ async fn postgres_retention_policy_preserves_full_actor_after_reopen() {
             realm_id: realm.clone(),
             ttl_seconds: 86_400,
             updated_by: author.clone(),
-            updated_at: chrono::Utc::now(),
+            updated_at: arkret_canonical::Timestamp::now(),
         };
         store.put(&record).await.unwrap();
         let reopened = PgRetentionPolicyStore { pool: pool.clone() };
@@ -2193,7 +2205,7 @@ async fn postgres_adapter_satisfies_invite_new_source_ledger_contract() {
             display_name: None,
             biography: None,
             avatar_blob_ref: None,
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         })
         .await
         .unwrap();
@@ -2238,7 +2250,7 @@ async fn postgres_applet_parent_sources_keep_exact_installation_instances() {
         let key=coland_storage::applet_effective_scope_key(&first.effective_scope).unwrap();
         let expected=store.get(applet.as_str(),first_body.service_id.as_str(),&key).await.unwrap().unwrap();
         let target:arkret_wire::DidCoreId=serde_json::from_value(expected["target_station_id"].clone()).unwrap();
-        let at=arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at=arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let mut closed=expected.clone();
         closed["status"]=serde_json::json!("revoked");
         closed["revoked_at"]=serde_json::json!(arkret_canonical::format_timestamp_canonical(at));
@@ -2283,7 +2295,7 @@ async fn postgres_applet_parent_sources_keep_exact_installation_instances() {
         let keeper_key=coland_storage::applet_effective_scope_key(&keeper.effective_scope).unwrap();
         let keeper_record=store.get(applet.as_str(),keeper_body.service_id.as_str(),&keeper_key).await.unwrap().unwrap();
         let mut keeper_closed=keeper_record.clone();
-        let at=arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at=arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         keeper_closed["status"]=serde_json::json!("revoked");
         keeper_closed["revoked_at"]=serde_json::json!(arkret_canonical::format_timestamp_canonical(at));
         assert!(store.fence_installation(applet.as_str(),keeper_body.service_id.as_str(),

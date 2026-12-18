@@ -60,7 +60,7 @@ async fn realm_device_transport_refusals(
         .applet_managed_device_authority(
             &candidate.actor_id,
             &original_metadata.device_id,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap()
@@ -228,7 +228,7 @@ async fn realm_device_physical_expiry_refuses_current_http(
         .find(|original| original.event.payload.get("actor_id") == Some(&json!(candidate.actor_id)))
         .expect("real accepted Realm actor creation");
     let expires_at = arkret_canonical::normalize_timestamp_canonical(
-        chrono::Utc::now() + chrono::Duration::seconds(5),
+        arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(5),
     );
     let device = boxed_step(|| {
         authorize_device_until(
@@ -245,11 +245,11 @@ async fn realm_device_physical_expiry_refuses_current_http(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&candidate.actor_id, &device, chrono::Utc::now())
+        .applet_managed_device_authority(&candidate.actor_id, &device, arkret_canonical::Timestamp::now())
         .await
         .unwrap()
         .expect("Device must actually be admitted before expiry");
-    assert!(chrono::Utc::now() < expires_at);
+    assert!(arkret_canonical::Timestamp::now() < expires_at);
     let metadata = arkret_models_applet::AppletManagedDeviceMetadata {
         actor_id: candidate.actor_id.clone(),
         device_id: device,
@@ -260,8 +260,7 @@ async fn realm_device_physical_expiry_refuses_current_http(
     let fingerprint = arkret_canonical::ed25519_pubkey_to_did_key_multibase(&authority.public_key);
     let before = boxed_step(|| native_business_footprint(fixture)).await;
     tokio::time::sleep(
-        (expires_at - chrono::Utc::now())
-            .to_std()
+        std::time::Duration::try_from(expires_at - arkret_canonical::Timestamp::now())
             .unwrap_or_default()
             + std::time::Duration::from_millis(30),
     )
@@ -348,7 +347,7 @@ async fn realm_creation_quota_grant(fixture: &Fixture, source: &Event) -> arkret
         }))
         .unwrap(),
     );
-    payload.grant.issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    payload.grant.issued_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let event = fixture.admin_event(
         EventKind::CapabilityGrant,
         source.scope_ref.clone(),
@@ -417,7 +416,7 @@ async fn realm_creation_uniqueness_refuses_new_originals(
         &SigningKey::from_bytes(&[33; 32]),
     )
     .unwrap();
-    arkret_identity::verify_realm_actor_initial_resolution(&candidate, chrono::Utc::now()).unwrap();
+    arkret_identity::verify_realm_actor_initial_resolution(&candidate, arkret_canonical::Timestamp::now()).unwrap();
     let event = arkret::author_realm_actor_create(
         candidate.clone(),
         arkret_canonical::DigestSuite::Sha256,
@@ -500,7 +499,7 @@ async fn realm_device_wrong_possession_is_rejected(
     candidate: &RealmActorCreatePayload,
     correct: &arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload,
     metadata: &RealmActorControlHttpMetadata,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) {
     use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
     use ed25519_dalek::Signer as _;
@@ -594,7 +593,7 @@ async fn realm_device_noncanonical_expiry_is_rejected(
     candidate: &RealmActorCreatePayload,
     correct: &arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload,
     metadata: &RealmActorControlHttpMetadata,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) {
     use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
     let mut payload = serde_json::to_value(correct).unwrap();
@@ -729,7 +728,7 @@ async fn realm_creation_quota_exhaustion(
         .unwrap()
     );
     let candidate: RealmActorCreatePayload = serde_json::from_value(value).unwrap();
-    arkret_identity::verify_realm_actor_initial_resolution(&candidate, chrono::Utc::now()).unwrap();
+    arkret_identity::verify_realm_actor_initial_resolution(&candidate, arkret_canonical::Timestamp::now()).unwrap();
     retain_candidate_preview(fixture, package, &candidate).await;
     let event = arkret::author_realm_actor_create(
         candidate.clone(),
@@ -771,7 +770,7 @@ async fn realm_profile_control_and_writer_atomicity(
     use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
     use arkret_models_kernel::events_payloads::actor_profile::ActorProfileCreatePayload;
     use diesel_async::SimpleAsyncConnection as _;
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let payload: ActorProfileCreatePayload = serde_json::from_value(json!({"object": {
         "actor_id":candidate.actor_id,
         "actor_kind": match candidate.actor_role {
@@ -895,7 +894,7 @@ async fn realm_profile_update_source_failure_and_cas(
     use arkret_models_kernel::events_payloads::actor_profile::ActorProfileUpdatePayload;
     use diesel_async::SimpleAsyncConnection as _;
     let make_update = |label: &str| {
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let payload: ActorProfileUpdatePayload = serde_json::from_value(json!({
             "actor_profile_id":arkret_wire::ActorProfileId::from_event_id(&original.event.event_id),
             "patch":{"display_name":label},
@@ -980,7 +979,7 @@ async fn realm_profile_update_source_failure_and_cas(
     );
     let mut repeated_creation = original.event.clone();
     repeated_creation.created_at =
-        arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     repeated_creation.producer_proof = None;
     let mut authored = arkret_wire::AuthoredEvent::finalize_with_digest_suite(
         repeated_creation,

@@ -103,7 +103,7 @@ pub async fn active_device_revocation_gate_selector(
     // the same-cut PCR device status, and nothing else.
     let admission = state
         .persistence()
-        .pcr_device_admission(&account, &device_id, chrono::Utc::now())
+        .pcr_device_admission(&account, &device_id, arkret_canonical::Timestamp::now())
         .await
         .map_err(|error| {
             ServiceError::Conflict(format!("PCR device status unavailable: {error}"))

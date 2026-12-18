@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use chrono::Utc;
 use coland_storage::*;
 use serde_json::Value;
 
@@ -169,7 +168,7 @@ impl crate::identity::AccountLookupPort for PersistenceAccountLookup {
     async fn record_handle_release(
         &self,
         localpart: &str,
-        released_at: chrono::DateTime<chrono::Utc>,
+        released_at: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<()> {
         self.0.handle_releases().put(localpart, released_at).await?;
         Ok(())
@@ -311,7 +310,7 @@ impl crate::identity::AccountDataPort for PersistenceAccountData {
 
     async fn prune_changes_before(
         &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
+        cutoff: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<u64> {
         Ok(self.0.account_data().prune_changes_before(cutoff).await?)
     }
@@ -425,7 +424,7 @@ impl crate::identity::ContactPort for PersistenceContacts {
     }
     async fn save_contact_with_result(
         &self,
-        expected_updated_at: chrono::DateTime<chrono::Utc>,
+        expected_updated_at: arkret_canonical::Timestamp,
         contact: crate::identity::ContactRecord,
         result: coland_storage::IdempotencyRecord,
     ) -> crate::ServiceResult<bool> {
@@ -466,7 +465,7 @@ impl crate::identity::ContactPort for PersistenceContacts {
 
     async fn save_contact_if_updated_at(
         &self,
-        expected_updated_at: chrono::DateTime<chrono::Utc>,
+        expected_updated_at: arkret_canonical::Timestamp,
         contact: crate::identity::ContactRecord,
     ) -> crate::ServiceResult<bool> {
         Ok(self
@@ -724,8 +723,8 @@ impl crate::identity::AgentPairingPort for PersistenceAgentPairing {
     async fn controller_agent_page(
         &self,
         controller: &str,
-        through: chrono::DateTime<chrono::Utc>,
-        after: Option<(chrono::DateTime<chrono::Utc>, &str)>,
+        through: arkret_canonical::Timestamp,
+        after: Option<(arkret_canonical::Timestamp, &str)>,
         limit: u16,
     ) -> crate::ServiceResult<Vec<crate::identity::AgentPairingState>> {
         Ok(self
@@ -980,7 +979,7 @@ impl crate::identity::KeyBackupPort for PersistenceKeyBackups {
         &self,
         account_id: &arkret_wire::AccountId,
         device_id: &arkret_wire::DeviceId,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
         query: &crate::identity::KeyBackupListQuery,
     ) -> crate::ServiceResult<coland_storage::ConfirmedKeyBackupListPage> {
         Ok(self
@@ -994,7 +993,7 @@ impl crate::identity::KeyBackupPort for PersistenceKeyBackups {
         &self,
         account_id: &arkret_wire::AccountId,
         device_id: &arkret_wire::DeviceId,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<Option<arkret_models_crypto::BackupActiveSeriesState>> {
         Ok(self
             .0
@@ -1037,7 +1036,7 @@ impl crate::identity::KeyBackupPort for PersistenceKeyBackups {
     async fn issue_unlock_challenge(
         &self,
         challenge: Value,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<Value> {
         Ok(self
             .0
@@ -1050,7 +1049,7 @@ impl crate::identity::KeyBackupPort for PersistenceKeyBackups {
         authority_id: &str,
         holder: &str,
         request_digest: &str,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<bool> {
         Ok(self
             .0
@@ -1127,7 +1126,7 @@ impl crate::identity::KeyBackupPort for PersistenceKeyBackups {
     async fn issue_delete_challenge(
         &self,
         record: coland_storage::KeyBackupDeleteChallengeRecord,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<coland_storage::KeyBackupDeleteChallengeRecord> {
         Ok(self
             .0
@@ -1149,7 +1148,7 @@ impl crate::identity::KeyBackupPort for PersistenceKeyBackups {
         challenge_id: &str,
         backup: Value,
         recovery_session_id: Option<&str>,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<bool> {
         Ok(self
             .0
@@ -1160,7 +1159,7 @@ impl crate::identity::KeyBackupPort for PersistenceKeyBackups {
 
     async fn prune_expired_delete_challenges(
         &self,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<usize> {
         Ok(self
             .0
@@ -1208,7 +1207,7 @@ impl crate::identity::SessionIdentityPort for PersistenceSessions {
     async fn revoke_session(
         &self,
         token_hash: &str,
-        revoked_at: chrono::DateTime<chrono::Utc>,
+        revoked_at: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<Option<crate::identity::SessionIdentityState>> {
         let Some(mut session) = self.0.sessions().get(token_hash).await? else {
             return Ok(None);
@@ -1224,7 +1223,7 @@ impl crate::identity::SessionIdentityPort for PersistenceSessions {
     async fn revoke_account_sessions(
         &self,
         account_id: &arkret_wire::AccountId,
-        revoked_at: chrono::DateTime<chrono::Utc>,
+        revoked_at: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<usize> {
         Ok(self
             .0
@@ -1237,7 +1236,7 @@ impl crate::identity::SessionIdentityPort for PersistenceSessions {
         &self,
         account_id: &arkret_wire::AccountId,
         device_id: &str,
-        revoked_at: chrono::DateTime<chrono::Utc>,
+        revoked_at: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<usize> {
         Ok(self
             .0

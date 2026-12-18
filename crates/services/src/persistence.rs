@@ -52,7 +52,7 @@ impl PersistenceHandle {
         &self,
         original: &coland_storage::InviteLocatorRecord,
         delivery_reference: &arkret_wire::Hash,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         self.persistence
             .invite_locators()
@@ -66,9 +66,9 @@ impl PersistenceHandle {
         reference: &arkret_wire::Hash,
         intent: &arkret_wire::Hash,
         attempt: coland_storage::InviteTransportAttempt<'_>,
-        invite_expires: chrono::DateTime<chrono::Utc>,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<Option<chrono::DateTime<chrono::Utc>>> {
+        invite_expires: arkret_canonical::Timestamp,
+        now: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<Option<arkret_canonical::Timestamp>> {
         self.persistence
             .invite_locators()
             .bind_delivery(holder, reference, intent, attempt, invite_expires, now)
@@ -78,7 +78,7 @@ impl PersistenceHandle {
     pub async fn register_endpoint_reconfirmation(
         &self,
         candidate: &arkret_wire::EndpointCapabilityProposal,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::EndpointReconfirmation> {
         self.persistence
             .register_endpoint_reconfirmation(candidate, at)
@@ -90,7 +90,7 @@ impl PersistenceHandle {
         subject: &arkret_wire::EndpointSubject,
         candidate_digest: Option<&arkret_wire::Hash>,
         candidate_pop_signature: Option<&arkret_wire::Base64UrlString>,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::EndpointReconfirmation> {
         self.persistence
             .endpoint_reconfirmation(
@@ -105,7 +105,7 @@ impl PersistenceHandle {
     pub async fn current_endpoint_auth_bundle(
         &self,
         account: &arkret_wire::AccountId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<arkret_wire::EndpointAuthBundle> {
         self.persistence
             .current_endpoint_auth_bundle(account, at)
@@ -115,7 +115,7 @@ impl PersistenceHandle {
         &self,
         account: &arkret_wire::AccountId,
         authorization: &arkret_wire::EventId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<arkret_wire::EndpointAuthBundleEntry> {
         self.persistence
             .endpoint_auth_bundle(account, authorization, at)
@@ -133,7 +133,7 @@ impl PersistenceHandle {
         account: &arkret_wire::AccountId,
         device: &arkret_wire::DeviceId,
         authorization: &arkret_wire::EventId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         self.persistence
             .verify_and_store_remote_endpoint_bundle(entry, account, device, authorization, at)
@@ -156,7 +156,7 @@ impl PersistenceHandle {
         request: &coland_storage::management_review::ManagementReviewRequestBody,
         producer: Option<&coland_storage::SelfProducerCommitGuard>,
         current: &coland_storage::ManagementReviewCurrent,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
         self.persistence
             .agents()
@@ -168,7 +168,7 @@ impl PersistenceHandle {
         caller: &arkret_wire::ActorId,
         request: &coland_storage::management_review::ManagementReviewLookupRequestBody,
         current: &coland_storage::ManagementReviewCurrent,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
         self.persistence
             .agents()
@@ -203,7 +203,7 @@ impl PersistenceHandle {
         request: &coland_storage::management_review::ManagementReviewDecisionRequestBody,
         methods: &[coland_storage::ApprovalHistoricalMethod],
         current: &coland_storage::ManagementReviewCurrent,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
         self.persistence
             .agents()
@@ -246,7 +246,7 @@ impl PersistenceHandle {
     ) -> PersistenceResult<
         Vec<(
             arkret_models_kernel::governance::erasure::ErasureReceiptPackage,
-            chrono::DateTime<chrono::Utc>,
+            arkret_canonical::Timestamp,
         )>,
     > {
         self.persistence
@@ -312,7 +312,7 @@ impl PersistenceHandle {
         &self,
         realm: &arkret_wire::RealmId,
         caller: &arkret_wire::ActorId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<
         Option<
             arkret_models_kernel::governance::realm_governance::RealmOrganizationRelationshipList,
@@ -327,7 +327,7 @@ impl PersistenceHandle {
     pub async fn require_organization_moderation_authority(
         &self,
         realm_id: &arkret_wire::RealmId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         self.persistence
             .realm_organization_statements()
@@ -609,9 +609,9 @@ impl PersistenceHandle {
     pub async fn check_join_device(
         &self,
         signer: &arkret_wire::MlsJoinSigner,
-        issued_at: chrono::DateTime<chrono::Utc>,
-        expiry: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
+        issued_at: arkret_canonical::Timestamp,
+        expiry: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<arkret_canonical::Timestamp> {
         self.persistence
             .mls_key_packages()
             .check_join_device(signer, issued_at, expiry)
@@ -918,7 +918,7 @@ impl PersistenceHandle {
         &self,
         issuer_id: &arkret_wire::DidCoreId,
         subject_id: &arkret_wire::DidCoreId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         self.persistence
             .actor_profiles()
@@ -1015,7 +1015,7 @@ impl PersistenceHandle {
     pub async fn check_realm_invite_link_preview(
         &self,
         request: &arkret_models_kernel::governance::realm_join_intake::PeerRealmJoinPreviewRequestBody,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         self.persistence
             .invite_current_states()
@@ -1060,7 +1060,7 @@ impl PersistenceHandle {
     pub async fn agent_session_authority(
         &self,
         request: &coland_storage::AgentSessionAuthorityRequest,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::AgentSessionAuthorityView> {
         self.persistence
             .capability_grant_current_states()
@@ -1073,7 +1073,7 @@ impl PersistenceHandle {
         &self,
         realm_id: &arkret_wire::RealmId,
         actor: &arkret_wire::ActorId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::ActorRealmAuthorization> {
         self.persistence
             .capability_grant_current_states()
@@ -1178,7 +1178,7 @@ impl PersistenceHandle {
         &self,
         account_id: &arkret_wire::AccountId,
         holder_service_id: &arkret_wire::DidCoreId,
-        observed_at: chrono::DateTime<chrono::Utc>,
+        observed_at: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<Vec<coland_storage::AccountStatusAffectedServiceObservation>> {
         Ok(self
             .persistence
@@ -1203,8 +1203,8 @@ impl PersistenceHandle {
         &self,
         record: &arkret_models_kernel::account_status::AccountStatusRecord,
         destinations: &[arkret_wire::DidCoreId],
-        deadline_at: chrono::DateTime<chrono::Utc>,
-        now: chrono::DateTime<chrono::Utc>,
+        deadline_at: arkret_canonical::Timestamp,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<coland_storage::AccountStatusPropagationProjection> {
         Ok(self
             .persistence
@@ -1217,7 +1217,7 @@ impl PersistenceHandle {
         &self,
         account_status_record_id: &arkret_wire::AccountStatusRecordId,
         destination_id: &arkret_wire::DidCoreId,
-        acknowledged_at: chrono::DateTime<chrono::Utc>,
+        acknowledged_at: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<Option<coland_storage::AccountStatusPropagationProjectionTransition>>
     {
         Ok(self
@@ -1234,7 +1234,7 @@ impl PersistenceHandle {
     pub async fn current_account_status_propagation_projection(
         &self,
         account_id: &arkret_wire::AccountId,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<Option<coland_storage::AccountStatusPropagationProjectionTransition>>
     {
         Ok(self
@@ -1307,7 +1307,7 @@ impl PersistenceHandle {
 
     pub async fn incomplete_agent_cleanup_intents(
         &self,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
         limit: usize,
     ) -> crate::ServiceResult<Vec<coland_storage::AgentCleanupRecord>> {
         Ok(self
@@ -1332,7 +1332,7 @@ impl PersistenceHandle {
         &self,
         account: &arkret_wire::ActorId,
         device_id: &arkret_wire::DeviceId,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<Option<coland_storage::AppletManagedDeviceAuthority>> {
         Ok(self
             .persistence
@@ -1344,7 +1344,7 @@ impl PersistenceHandle {
     pub async fn applet_managed_event_producer(
         &self,
         event: &arkret_wire::Event,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Option<coland_storage::AppletManagedDeviceAuthority>> {
         self.persistence
             .device_revocations()
@@ -1356,7 +1356,7 @@ impl PersistenceHandle {
         &self,
         expected: &coland_storage::AppletManagedDeviceAuthority,
         metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
-        signature_expires_at: chrono::DateTime<chrono::Utc>,
+        signature_expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::AppletManagedDeviceAuthority> {
         self.persistence
             .device_revocations()
@@ -1409,7 +1409,7 @@ impl PersistenceHandle {
         backup: &arkret_models_crypto::KeyBackup,
         credential: &coland_storage::AppletManagedDeviceAuthority,
         effective_scope: &arkret_wire::ScopeRef,
-        credential_expires_at: chrono::DateTime<chrono::Utc>,
+        credential_expires_at: arkret_canonical::Timestamp,
         idempotency_key: &str,
     ) -> PersistenceResult<Option<arkret_models_crypto::RealmActorBackupPutResponseBody>> {
         self.persistence
@@ -1528,7 +1528,7 @@ impl PersistenceHandle {
         &self,
         account: &arkret_wire::AccountId,
         device_id: &arkret_wire::DeviceId,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<arkret_wire::AccountDeviceRevocationAdmissionDecision> {
         Ok(self
             .persistence
@@ -1557,7 +1557,7 @@ impl PersistenceHandle {
     ) -> crate::ServiceResult<
         Option<(
             arkret_identifiers::PushTargetId,
-            Option<chrono::DateTime<chrono::Utc>>,
+            Option<arkret_canonical::Timestamp>,
         )>,
     > {
         Ok(self
@@ -1639,7 +1639,7 @@ impl PersistenceHandle {
     pub async fn mark_push_hard_logout_completed(
         &self,
         grant_token_digest: &str,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<()> {
         Ok(self
             .persistence
@@ -1661,7 +1661,7 @@ impl PersistenceHandle {
         submission: &coland_storage::ActorPrivateEventSubmission,
         request: &arkret_push::PushRegistrationHandoffRequestBody,
         session_revocation_ref: Option<&str>,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<coland_storage::PushRegistrationHandoffIntentWrite> {
         Ok(self
             .persistence
@@ -1685,8 +1685,8 @@ impl PersistenceHandle {
         device_id: &arkret_wire::DeviceId,
         installation: Option<&str>,
         submission: Option<&coland_storage::ActorPrivateEventSubmission>,
-        cutoff: Option<chrono::DateTime<chrono::Utc>>,
-        now: chrono::DateTime<chrono::Utc>,
+        cutoff: Option<arkret_canonical::Timestamp>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<Vec<coland_storage::PushRegistrationHandoffIntentRecord>> {
         Ok(self
             .persistence
@@ -1705,7 +1705,7 @@ impl PersistenceHandle {
     pub async fn retire_public_push_registration(
         &self,
         snapshot: &coland_storage::PushRegistrationHandoffIntentRecord,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<coland_storage::PushRegistrationHandoffIntentRecord> {
         Ok(self
             .persistence
@@ -1717,7 +1717,7 @@ impl PersistenceHandle {
     pub async fn begin_public_push_account_deactivation(
         &self,
         account_id: &arkret_wire::AccountId,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<usize> {
         Ok(self
             .persistence
@@ -1742,7 +1742,7 @@ impl PersistenceHandle {
     pub async fn expire_public_push_registrations(
         &self,
         source_station_id: &arkret_wire::DidCoreId,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
         after: Option<&coland_storage::PushRegistrationHandoffExpiryCursor>,
         limit: usize,
     ) -> crate::ServiceResult<coland_storage::PushRegistrationHandoffExpiryPage> {
@@ -1759,7 +1759,7 @@ impl PersistenceHandle {
         registration_id: &arkret_push::PushRegistrationId,
         expected_request_digest: &arkret_wire::Hash,
         receipt: &arkret_push::PushRegistrationInstallationReceipt,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<coland_storage::PushRegistrationHandoffReceiptWrite> {
         Ok(self
             .persistence
@@ -1785,7 +1785,7 @@ impl PersistenceHandle {
         authorization: &coland_storage::DeviceRevocationGateSelector,
         registration: &arkret_push::PushRegistrationRecord,
         session_revocation_ref: Option<&str>,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<coland_storage::PushRegistrationHandoffReceiptWrite> {
         Ok(self
             .persistence
@@ -2155,7 +2155,7 @@ impl PersistenceHandle {
     }
 
     pub async fn seed_demo_identity(&self) -> crate::ServiceResult<()> {
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let account = coland_storage::AccountRecord {
             pk: coland_storage::AccountPk(0),
             principal_id: arkret_wire::DidCoreId::new("ak:did_core:web:alice.example".to_owned())
@@ -2226,7 +2226,7 @@ impl PersistenceHandle {
     pub async fn record_dpop_jti_replay(
         &self,
         replay_key: &str,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         self.persistence
             .sessions()
@@ -2240,7 +2240,7 @@ impl PersistenceHandle {
         source_service_id: &str,
         key_id: &str,
         nonce: &str,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         self.persistence
             .federation_operations()
@@ -2251,7 +2251,7 @@ impl PersistenceHandle {
     pub async fn revoke_local_devices(
         &self,
         account: &arkret_wire::AccountId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<usize> {
         self.persistence.devices().revoke_account(account, at).await
     }
@@ -2349,7 +2349,7 @@ impl coland_storage::DeviceRevocationStore for PersistenceHandle {
         &self,
         actor: &arkret_wire::ActorId,
         device_id: &arkret_wire::DeviceId,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Option<coland_storage::AppletManagedDeviceAuthority>> {
         self.persistence
             .device_revocations()
@@ -2361,7 +2361,7 @@ impl coland_storage::DeviceRevocationStore for PersistenceHandle {
         &self,
         expected: &coland_storage::AppletManagedDeviceAuthority,
         metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
-        signature_expires_at: chrono::DateTime<chrono::Utc>,
+        signature_expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::AppletManagedDeviceAuthority> {
         self.persistence
             .device_revocations()
@@ -2372,7 +2372,7 @@ impl coland_storage::DeviceRevocationStore for PersistenceHandle {
     async fn applet_managed_event_producer(
         &self,
         event: &arkret_wire::Event,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Option<coland_storage::AppletManagedDeviceAuthority>> {
         self.persistence
             .device_revocations()
@@ -2384,7 +2384,7 @@ impl coland_storage::DeviceRevocationStore for PersistenceHandle {
         &self,
         expected: &coland_storage::AppletManagedDeviceAuthority,
         metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
-        signature_expires_at: chrono::DateTime<chrono::Utc>,
+        signature_expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::AppletManagedDeviceAuthority> {
         self.persistence
             .device_revocations()
@@ -2396,7 +2396,7 @@ impl coland_storage::DeviceRevocationStore for PersistenceHandle {
         &self,
         account: &arkret_wire::ActorId,
         device_id: &arkret_wire::DeviceId,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Option<coland_storage::AppletManagedDeviceAuthority>> {
         self.persistence
             .device_revocations()
@@ -2417,7 +2417,7 @@ impl coland_storage::DeviceRevocationStore for PersistenceHandle {
         &self,
         account: &arkret_wire::AccountId,
         device_id: &arkret_wire::DeviceId,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<arkret_wire::AccountDeviceRevocationAdmissionDecision> {
         self.persistence
             .device_revocations()
@@ -2497,7 +2497,7 @@ impl coland_storage::DeviceRevocationStore for PersistenceHandle {
     async fn complete_material_cleanup(
         &self,
         event_id: &arkret_wire::EventId,
-        completed_at: chrono::DateTime<chrono::Utc>,
+        completed_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         self.persistence
             .device_revocations()
@@ -2508,7 +2508,7 @@ impl coland_storage::DeviceRevocationStore for PersistenceHandle {
     async fn complete_mls_obligation(
         &self,
         event_id: &arkret_wire::EventId,
-        completed_at: chrono::DateTime<chrono::Utc>,
+        completed_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         self.persistence
             .device_revocations()

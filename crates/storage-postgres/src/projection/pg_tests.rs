@@ -77,7 +77,7 @@ async fn hydration_does_not_overwrite_a_concurrent_realm_projection() {
     let writing = service.clone();
     let (written_tx, written_rx) = mpsc::channel();
     let writer = std::thread::spawn(move || {
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         assert!(writing.reconcile_realm_owner(&written_realm, &written_owner, false, now, now));
         written_tx.send(()).unwrap();
     });
@@ -110,8 +110,9 @@ async fn submicrosecond_receipt_roundtrip_preserves_exact_projection_retry() {
     let discussion =
         ordinary_realm::open_human_discussion(&pool, &uuid::Uuid::now_v7().to_string()).await;
     let event = &discussion.unit.transactions[0].event;
-    let received_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
-        + chrono::TimeDelta::nanoseconds(123_456);
+    let received_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
+            + jiff::SignedDuration::from_nanos(123_456);
     let record = ProjectionEventRecord {
         event_id: event.event_id.to_string(),
         realm_id: event.require_realm_id().expect("Realm fixture").to_string(),
@@ -140,7 +141,7 @@ async fn submicrosecond_receipt_roundtrip_preserves_exact_projection_retry() {
         ProjectionEventAppendOutcome::AlreadyExists
     );
     let mut changed = record;
-    changed.received_at += chrono::TimeDelta::milliseconds(1);
+    changed.received_at += jiff::SignedDuration::from_millis(1);
     assert!(matches!(
         store.append(changed).await,
         Err(coland_storage::PersistenceError::Conflict(reason))

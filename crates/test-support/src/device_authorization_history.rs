@@ -14,11 +14,10 @@
 //! `pcr_genesis` does that and hands out selectors built from the admission
 //! result.
 
-use arkret_canonical::DigestSuite;
+use arkret_canonical::{DigestSuite, Timestamp};
 use arkret_models_identity::{PrincipalRegistrationAnchor, ResolutionCommitment, W3cDidDocument};
 use arkret_models_kernel::events_payloads::*;
 use arkret_wire::*;
-use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signer, SigningKey};
 
 fn founding_recovery_policy(
@@ -26,12 +25,13 @@ fn founding_recovery_policy(
     did: &Did,
     method: &DidUrl,
     seed: [u8; 32],
-    issued_at: DateTime<Utc>,
+    issued_at: Timestamp,
 ) -> arkret_models_crypto::RecoveryPolicy {
     let id = arkret_canonical::sha256_hex(account.principal_id.as_str());
     let start = arkret_canonical::format_timestamp_canonical(issued_at);
-    let expires_at =
-        arkret_canonical::format_timestamp_canonical(issued_at + chrono::Duration::days(3650));
+    let expires_at = arkret_canonical::format_timestamp_canonical(
+        issued_at + jiff::SignedDuration::from_hours((3650) * 24),
+    );
     // Bind the controller's actual history recipient before signing generation one.
     let material =
         arkret_crypto::identity_root::derive_identity_recovery_key_material(&[149; 32], 0).unwrap();
@@ -69,7 +69,7 @@ pub const STATION_AUTHORITY_SEED: [u8; 32] = [83; 32];
 pub fn device(index: u8) -> DeviceId {
     DeviceId::new(format!("ak:device:01904100-0000-7000-8000-{index:012}")).unwrap()
 }
-fn at() -> DateTime<Utc> {
+fn at() -> Timestamp {
     "2026-09-12T00:00:00Z".parse().unwrap()
 }
 /// The `did:web` Station DID a `did:web` core id was projected from.
@@ -89,8 +89,8 @@ pub struct DeviceAuthorizationSpec {
     pub signing_seed: [u8; 32],
     pub hpke_seed: [u8; 32],
     pub authorized_by: DeviceOrPrincipalRef,
-    pub not_before: DateTime<Utc>,
-    pub expires_at: Option<DateTime<Utc>>,
+    pub not_before: Timestamp,
+    pub expires_at: Option<Timestamp>,
     pub binding: DeviceAuthorizationBindingKind,
     pub authorized_generation_ref: u64,
     /// Present on exactly `applet_managed_delegation`
@@ -178,8 +178,8 @@ fn possession_with_authority(
                 not_before: spec.not_before,
                 expires_at: spec
                     .expires_at
-                    .unwrap_or(spec.not_before + chrono::Duration::days(90))
-                    .min(spec.not_before + chrono::Duration::days(90)),
+                    .unwrap_or(spec.not_before + jiff::SignedDuration::from_hours((90) * 24))
+                    .min(spec.not_before + jiff::SignedDuration::from_hours((90) * 24)),
                 candidate_pop_signature: b64(&[0; 64]),
                 issuer_signature: b64(&[0; 64]),
             };
@@ -253,9 +253,9 @@ pub struct DeviceHistoryFixtureOptions {
     pub founding_device_id: DeviceId,
     pub founding_device_signing_seed: [u8; 32],
     pub founding_device_hpke_seed: [u8; 32],
-    pub founding_not_before: DateTime<Utc>,
-    pub founding_expires_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
+    pub founding_not_before: Timestamp,
+    pub founding_expires_at: Option<Timestamp>,
+    pub created_at: Timestamp,
 }
 
 impl Default for DeviceHistoryFixtureOptions {
@@ -318,7 +318,7 @@ pub struct DeviceHistoryFixture {
     /// The founding device's verification method; every Event the fixture
     /// appends after the PCR create is signed with the founding device key.
     pub device_verification_method: DidUrl,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
 }
 impl DeviceHistoryFixture {
     // Real inception/root/device/producer signatures and a deterministic

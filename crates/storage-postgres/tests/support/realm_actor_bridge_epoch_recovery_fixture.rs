@@ -215,7 +215,7 @@ pub(super) async fn bridge_epoch_ack_loss_recovers_original(pool: PgPool) {
     child.issuer_authority_refs = vec![IssuerAuthorityRef::Grant {
         grant_id: parent.clone(),
     }];
-    child.issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    child.issued_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     for c in &mut child.constraints {
         if c.constraint_subkind == Some(GrantConstraintSubkind::AppletAuthority) {
             c.executed_by = Some(actor.actor_id.clone());

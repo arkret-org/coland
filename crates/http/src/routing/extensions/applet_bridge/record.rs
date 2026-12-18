@@ -180,7 +180,7 @@ pub(super) async fn fence_applet_record(
     state: &AppState,
     expected: &AppletRecord,
     replacement: &AppletRecord,
-    fenced_at: chrono::DateTime<chrono::Utc>,
+    fenced_at: arkret_canonical::Timestamp,
 ) -> Result<coland_storage::AppletInstallationFenceOutcome, AppError> {
     if expected.package.service_id != replacement.package.service_id
         || expected.applet_id != replacement.applet_id

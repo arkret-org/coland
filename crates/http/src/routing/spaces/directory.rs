@@ -4,12 +4,12 @@
 //! identity, membership, join, object-preview, handle, or private-contact
 //! authority.
 
+use arkret_canonical::Timestamp;
 use arkret_models_discovery::{
     DirectoryRealmSearchResponseBody, DirectoryResolveRealmRequestBody, DirectoryResourceKind,
     DirectorySearchRealmsRequestBody, PublicRealmDirectoryEntry, PublicRealmMetadata,
     ServiceDescribe, ServiceProtocolVersion,
 };
-use chrono::{DateTime, Utc};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use salvo::prelude::*;
@@ -24,7 +24,7 @@ use realm_resolution::{resolve_realm, search_realms};
 
 fn public_directory_entry(
     entry: &RealmDirectoryEntry,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> Option<PublicRealmDirectoryEntry> {
     let metadata = entry.public_metadata.as_ref()?;
     if !entry.public || metadata.expires_at <= at {
@@ -133,7 +133,7 @@ mod tests {
             coland_services::events::DirectoryProvenance::LocalOnly,
         );
         entry.public = true;
-        let at = Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         assert!(public_directory_entry(&entry, at).is_none());
 
         entry.public_metadata = Some(coland_services::events::PublicRealmMetadataRecord {
@@ -142,7 +142,7 @@ mod tests {
             public_locator: Some("https://realm.example".to_owned()),
             avatar_blob_ref: None,
             indexed_at: at,
-            expires_at: at + chrono::Duration::minutes(5),
+            expires_at: at + jiff::SignedDuration::from_mins(5),
         });
         let projected = public_directory_entry(&entry, at).expect("published entry");
         let value = serde_json::to_value(projected).expect("serialize public entry");

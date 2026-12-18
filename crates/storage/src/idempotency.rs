@@ -1,6 +1,6 @@
 pub const INTERNAL_IDEMPOTENCY_OPERATION: &str = "coland://internal/idempotency";
 
-use super::{PersistenceResult, Utc, Value, async_trait};
+use super::{PersistenceResult, Value, async_trait};
 /// A persisted generic `Idempotency-Key` mapping (api-conventions.md §6).
 ///
 /// One row per `(authenticated_actor, operation_id, idempotency_key)`: the first request under a
@@ -19,8 +19,8 @@ pub struct IdempotencyRecord {
     pub request_hash: String,
     pub response_status: i32,
     pub response_body: Value,
-    pub created_at: chrono::DateTime<Utc>,
-    pub expires_at: chrono::DateTime<Utc>,
+    pub created_at: arkret_canonical::Timestamp,
+    pub expires_at: arkret_canonical::Timestamp,
 }
 
 /// Durable `(authenticated actor, operation id, key) -> first response` table.
@@ -70,5 +70,5 @@ pub trait IdempotencyStore: Send + Sync {
         completed: &IdempotencyRecord,
         delivery: &crate::FederationOutboxRecord,
     ) -> PersistenceResult<bool>;
-    async fn prune_expired(&self, now: chrono::DateTime<Utc>) -> PersistenceResult<usize>;
+    async fn prune_expired(&self, now: arkret_canonical::Timestamp) -> PersistenceResult<usize>;
 }

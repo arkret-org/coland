@@ -224,7 +224,7 @@ async fn enforce_session_pop(state: &AppState, req: &mut Request) -> Result<(), 
         &body,
         &public_key,
         &policy,
-        chrono::Utc::now().timestamp(),
+        arkret_canonical::Timestamp::now().as_second(),
     )
     .map_err(coland_http::http_signature::transport_error)?;
 

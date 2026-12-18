@@ -442,14 +442,14 @@ async fn resolve_media_binding(
         return Ok(None);
     };
     let issuer = super::media_service_binding::resolve_issuer(state, value).await?;
-    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let outcome = MediaServiceBindingResponseBody {
         request_id: request.request_id.clone(),
         scope_ref: request.scope_ref.clone(),
         route: issuer.route,
         signing_keys: issuer.keys,
         observed_at: now,
-        expires_at: now + chrono::Duration::seconds(300),
+        expires_at: now + jiff::SignedDuration::from_secs(300),
     };
     outcome
         .validate_for_request(request, &value.service_id)

@@ -110,7 +110,7 @@ fn batch(
 
 fn signed_age(
     mut proof: coland_storage::EventApprovalCommit,
-    age: chrono::TimeDelta,
+    age: jiff::SignedDuration,
 ) -> coland_storage::EventApprovalCommit {
     for (method, seed) in proof.methods.iter_mut().zip([81, 82]) {
         method.signature.input.approved_at = proof.committed_at - age;
@@ -177,7 +177,7 @@ async fn message_create_approval_transaction(pool: PgPool, setup: Box<GrantSetup
     let mut head = setup.head;
     let realm = head.event.require_realm_id().expect("Realm fixture");
     let actor = head.event.actor_id.clone();
-    let at = setup.opened.committed_at() + chrono::TimeDelta::seconds(120);
+    let at = setup.opened.committed_at() + jiff::SignedDuration::from_secs(120);
     let target =
         arkret_wire::WireResourceSelector::strand(realm.clone(), setup.opened.strand_id.clone());
     let mut roster = Vec::new();
@@ -201,8 +201,8 @@ async fn message_create_approval_transaction(pool: PgPool, setup: Box<GrantSetup
             "constraints":[{"constraint_kind":"claim_based","constraint_subkind":"approval","effect":"require_review","approval_required":true,
                 "approval_mode":"before_commit","approval_principal_ids":roster,"approval_threshold":"majority","timeout_ms":60000},
                 {"constraint_kind":"temporal","effect":"allow","applies_to_actions":["ak.message.create"],"not_before":arkret_canonical::format_timestamp_canonical(at)},
-                {"constraint_kind":"temporal","effect":"allow","applies_to_actions":["ak.strand.move"],"not_before":arkret_canonical::format_timestamp_canonical(at + chrono::TimeDelta::hours(1))},
-                {"constraint_kind":"temporal","effect":"deny","applies_to_actions":["ak.message.create"],"not_before":arkret_canonical::format_timestamp_canonical(at + chrono::TimeDelta::hours(2))}],
+                {"constraint_kind":"temporal","effect":"allow","applies_to_actions":["ak.strand.move"],"not_before":arkret_canonical::format_timestamp_canonical(at + jiff::SignedDuration::from_hours(1))},
+                {"constraint_kind":"temporal","effect":"deny","applies_to_actions":["ak.message.create"],"not_before":arkret_canonical::format_timestamp_canonical(at + jiff::SignedDuration::from_hours(2))}],
             "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_id":setup.opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],
             "issued_at":arkret_canonical::format_timestamp_canonical(at)}}), at,
     ))).await;
@@ -399,7 +399,7 @@ async fn prepare_grant_setup(pool: &PgPool) -> GrantSetup {
         json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":realm,
         "issuer_id":actor,"subject":actor,"actions":["ak.strand.move"],"resources":[target],
         "constraints":[{"constraint_kind":"claim_based","constraint_subkind":"approval","effect":"require_review","approval_required":true,"approval_mode":"before_commit","approval_principal_ids":roster,"approval_threshold":"majority","timeout_ms":60000},
-            {"constraint_kind":"temporal","effect":"allow","not_before":arkret_canonical::format_timestamp_canonical(at+chrono::TimeDelta::seconds(10))}],
+            {"constraint_kind":"temporal","effect":"allow","not_before":arkret_canonical::format_timestamp_canonical(at+jiff::SignedDuration::from_secs(10))}],
         "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_id":opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],
         "issued_at":arkret_canonical::format_timestamp_canonical(at)}}),
         at,
@@ -432,7 +432,7 @@ async fn prepare_grant_setup(pool: &PgPool) -> GrantSetup {
         uow.commit_event(config.clone()).await.unwrap();
         head = config.authority_commit;
     }
-    let command_at = at + chrono::TimeDelta::seconds(120);
+    let command_at = at + jiff::SignedDuration::from_secs(120);
     let command = Box::pin(ordinary_realm::source_request(pool, next_request(
         &head,
         arkret_wire::EventKind::StrandMove,
@@ -473,7 +473,7 @@ async fn grant_approval_roster_transaction(pool: PgPool, setup: Box<GrantSetup>)
     let command = setup.command.clone();
     let realm = head.event.require_realm_id().expect("Realm fixture");
     let at = opened.head.authority_commit.commit.committed_at;
-    let command_at = at + chrono::TimeDelta::seconds(120);
+    let command_at = at + jiff::SignedDuration::from_secs(120);
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let before = (
         count(&pool, &realm, "canonical_events").await,
@@ -513,11 +513,11 @@ async fn grant_approval_roster_transaction(pool: PgPool, setup: Box<GrantSetup>)
         arkret_wire::EventKind::StrandMove,
         &founder(),
         json!({"board_space_id":board_id,"strand_id":opened.strand_id,"target_space_id":list_id,"rank":"a"}),
-        at + chrono::TimeDelta::seconds(30),
+        at + jiff::SignedDuration::from_secs(30),
     ))).await;
     for age in [
-        chrono::TimeDelta::seconds(31),
-        chrono::TimeDelta::seconds(25),
+        jiff::SignedDuration::from_secs(31),
+        jiff::SignedDuration::from_secs(25),
     ] {
         let proof = signed_age(proofs(&early, &grant_id, &[81, 82], false), age);
         let failure = uow
@@ -545,7 +545,7 @@ async fn grant_approval_roster_transaction(pool: PgPool, setup: Box<GrantSetup>)
     // consume either nonce. The same nonces can then bind fresh valid evidence.
     let expired = signed_age(
         proofs(&command, &grant_id, &[81, 82], false),
-        chrono::TimeDelta::seconds(61),
+        jiff::SignedDuration::from_secs(61),
     );
     assert_eq!(
         uow.commit_event_batch(batch(command.clone(), expired))
@@ -567,7 +567,7 @@ async fn grant_approval_roster_transaction(pool: PgPool, setup: Box<GrantSetup>)
     );
     let proof = signed_age(
         proofs(&command, &grant_id, &[81, 82], false),
-        chrono::TimeDelta::seconds(60),
+        jiff::SignedDuration::from_secs(60),
     );
     uow.commit_event_batch(batch(command.clone(), proof.clone()))
         .await
@@ -712,7 +712,7 @@ async fn ordinary_writer_approval_transaction(
     let mut head = message.authority_commit;
     let realm = head.event.require_realm_id().expect("Realm fixture");
     let actor = head.event.actor_id.clone();
-    let at = setup.opened.committed_at() + chrono::TimeDelta::seconds(120);
+    let at = setup.opened.committed_at() + jiff::SignedDuration::from_secs(120);
 
     let scoped = matches!(
         kind,
@@ -856,7 +856,7 @@ async fn ordinary_writer_approval_transaction(
             },
             &founder(),
             ordinary_command_payload(kind.clone(), &message_id, &realm, &setup.opened.strand_id),
-            at + chrono::TimeDelta::seconds(1),
+            at + jiff::SignedDuration::from_secs(1),
         ),
     ))
     .await;

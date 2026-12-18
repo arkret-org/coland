@@ -1,4 +1,5 @@
 //! Finite successor consent, sourced from the one native Human Device verifier.
+use arkret_canonical::Timestamp;
 use arkret_models_crypto::realm_owner_transfer::RealmOwnerTransferAcceptance;
 use arkret_models_crypto::{
     DeviceAuthorizationWindow, DeviceProjectionAttestationCore, DeviceStatus,
@@ -8,7 +9,6 @@ use arkret_models_kernel::events_payloads::device_identity::{
     DeviceAuthorizationBindingKind, DeviceAuthorizationScopes,
 };
 use arkret_wire::{ActorId, DidKey};
-use chrono::{DateTime, Utc};
 
 use super::*;
 
@@ -22,8 +22,8 @@ fn denied(detail: impl std::fmt::Display) -> PersistenceError {
         "device_unauthorized: owner-transfer successor {detail}"
     ))
 }
-fn now() -> DateTime<Utc> {
-    arkret_canonical::normalize_timestamp_canonical(Utc::now())
+fn now() -> Timestamp {
+    arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
 }
 
 fn permits(payload: &DeviceAuthorizePayload) -> bool {
@@ -58,7 +58,7 @@ async fn lifecycle(
     conn: &mut AsyncPgConnection,
     account: &AccountId,
     pcr: &arkret_wire::RealmId,
-) -> PersistenceResult<Option<DateTime<Utc>>> {
+) -> PersistenceResult<Option<Timestamp>> {
     sql_query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
         .bind::<Text, _>(format!("account-status:{}:{account}", account.station_id))
         .execute(&mut *conn)
@@ -144,8 +144,8 @@ async fn joined(
 async fn source(
     conn: &mut AsyncPgConnection,
     component: &RealmOwnerTransferAcceptance,
-    at: DateTime<Utc>,
-    lifecycle_deadline: Option<DateTime<Utc>>,
+    at: Timestamp,
+    lifecycle_deadline: Option<Timestamp>,
 ) -> PersistenceResult<(DeviceProjectionAttestationCore, CommittedEventRef)> {
     component
         .validate()
@@ -185,16 +185,16 @@ async fn source(
     )
     .map_err(|e| PersistenceError::Conflict(format!("signature_invalid: {e}")))?;
     let deadline = at
-        .checked_add_signed(chrono::Duration::seconds(30))
+        .checked_add(jiff::SignedDuration::from_secs(30))
         .ok_or_else(|| unavailable("deadline overflows"))?;
     let expires_at = deadline
         .min(
             payload
                 .expires_at
                 .flatten()
-                .unwrap_or(DateTime::<Utc>::MAX_UTC),
+                .unwrap_or(arkret_canonical::Timestamp::MAX),
         )
-        .min(lifecycle_deadline.unwrap_or(DateTime::<Utc>::MAX_UTC));
+        .min(lifecycle_deadline.unwrap_or(arkret_canonical::Timestamp::MAX));
     if expires_at <= at {
         return Err(denied("current source deadline elapsed"));
     }

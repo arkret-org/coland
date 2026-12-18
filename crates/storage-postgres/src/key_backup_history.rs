@@ -27,12 +27,12 @@ fn denied(detail: impl std::fmt::Display) -> PersistenceError {
 async fn current_reader(
     conn: &mut AsyncPgConnection,
     reader: &HumanPcrHistoryReader,
-) -> PersistenceResult<(arkret_wire::RealmId, chrono::DateTime<chrono::Utc>)> {
+) -> PersistenceResult<(arkret_wire::RealmId, arkret_canonical::Timestamp)> {
     let cut = crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
         conn,
         &reader.account_id,
         &reader.device_id,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await
     .map_err(crate::PgTransactionError::into_persistence)?
@@ -50,7 +50,7 @@ async fn current_reader(
 pub(crate) async fn recipient(
     conn: &mut AsyncPgConnection,
     backup: &KeyBackup,
-) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
+) -> PersistenceResult<arkret_canonical::Timestamp> {
     let account = backup
         .actor_id
         .as_account_id()
@@ -68,7 +68,7 @@ pub(crate) async fn recipient_for_policy(
     conn: &mut AsyncPgConnection,
     backup: &KeyBackup,
     current: &RecoveryPolicy,
-) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
+) -> PersistenceResult<arkret_canonical::Timestamp> {
     let account = backup
         .actor_id
         .as_account_id()
@@ -103,7 +103,7 @@ pub(crate) async fn recipient_for_policy(
         key_agreement_ref: key_ref,
         hpke_suite: backup.encryption.hpke_suite.as_deref(),
     }
-    .validate(current, chrono::Utc::now())
+    .validate(current, arkret_canonical::Timestamp::now())
     .map_err(denied)?;
     let key = |policy: &RecoveryPolicy| {
         policy
@@ -137,7 +137,7 @@ pub(crate) async fn qualify(
     reader: &HumanPcrHistoryReader,
     history: &ContentHistoryBackupAccess,
     backup_id: &arkret_wire::BackupId,
-) -> PersistenceResult<(KeyBackup, chrono::DateTime<chrono::Utc>)> {
+) -> PersistenceResult<(KeyBackup, arkret_canonical::Timestamp)> {
     if history.root_refs.is_empty() {
         return Err(denied("empty history selection"));
     }
@@ -277,7 +277,7 @@ pub(crate) async fn qualify(
     // rewrapped packet needs the confirmed series at this Device's current cut.
     if replacement {
         let active = crate::key_backup_current_states::confirmed_key_backup_pointer_for_active_device_in_connection(
-            conn, &reader.account_id, &reader.device_id, chrono::Utc::now(),
+            conn, &reader.account_id, &reader.device_id, arkret_canonical::Timestamp::now(),
         )
         .await
         .map_err(crate::PgTransactionError::into_persistence)?
@@ -289,7 +289,7 @@ pub(crate) async fn qualify(
     let until = expires
         .min(recipient(conn, &backup).await?)
         .min(backup.expires_at.flatten().unwrap_or(expires));
-    if until <= chrono::Utc::now() {
+    if until <= arkret_canonical::Timestamp::now() {
         return Err(denied("history packet expired"));
     }
     Ok((backup, until))
@@ -332,7 +332,7 @@ pub(crate) async fn verify_proof(
         || challenge.content_history != proof.content_history
         || proof.issued_at < challenge.issued_at
         || proof.issued_at >= challenge.expires_at
-        || proof.issued_at > chrono::Utc::now()
+        || proof.issued_at > arkret_canonical::Timestamp::now()
         || proof.expires_at != challenge.expires_at
     {
         return Err(denied("proof differs from exact server challenge"));
@@ -341,7 +341,7 @@ pub(crate) async fn verify_proof(
         conn,
         &reader.account_id,
         &reader.device_id,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await
     .map_err(crate::PgTransactionError::into_persistence)?
@@ -388,7 +388,7 @@ pub(crate) async fn qualify_request(
     reader: &HumanPcrHistoryReader,
     history: Option<&ContentHistoryBackupAccess>,
     id: &arkret_wire::BackupId,
-) -> PersistenceResult<(KeyBackup, chrono::DateTime<chrono::Utc>)> {
+) -> PersistenceResult<(KeyBackup, arkret_canonical::Timestamp)> {
     if let Some(history) = history {
         return qualify(conn, reader, history, id).await;
     }
@@ -418,7 +418,7 @@ pub(crate) async fn qualify_request(
         .await?
         .min(until)
         .min(backup.expires_at.flatten().unwrap_or(until));
-    if expires <= chrono::Utc::now() {
+    if expires <= arkret_canonical::Timestamp::now() {
         return Err(denied("private deposit expired"));
     }
     Ok((backup, expires))
@@ -497,8 +497,8 @@ pub(crate) async fn require_private_item_access(
 struct HistoryDelivery {
     signer: Option<arkret_models_applet::DepositSignerKey>,
     held: Box<DeliveryGuard>,
-    checked_at: chrono::DateTime<chrono::Utc>,
-    expires: chrono::DateTime<chrono::Utc>,
+    checked_at: arkret_canonical::Timestamp,
+    expires: arkret_canonical::Timestamp,
 }
 #[async_trait::async_trait]
 impl AccountContentDeliveryGuard for HistoryDelivery {
@@ -506,7 +506,7 @@ impl AccountContentDeliveryGuard for HistoryDelivery {
         self.signer.as_ref()
     }
     fn permits_handoff(&self) -> bool {
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         self.checked_at <= now && now < self.expires
     }
     async fn prepare_handoff(&mut self) -> bool {
@@ -560,7 +560,7 @@ pub(crate) async fn issue(
     let stored = crate::key_backup_unlock::issue_unlock_in_connection(
         held.connection(),
         serde_json::to_value(challenge).map_err(PersistenceError::database)?,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await
     .map_err(crate::PgTransactionError::into_persistence)?;
@@ -608,7 +608,7 @@ pub(crate) async fn delivery(
         Box::new(HistoryDelivery {
             signer,
             held,
-            checked_at: chrono::Utc::now(),
+            checked_at: arkret_canonical::Timestamp::now(),
             expires,
         }),
     ))

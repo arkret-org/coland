@@ -334,7 +334,8 @@ pub(crate) async fn prepare(
     conn.transaction::<_, PgTransactionError, _>(async |conn| {
         crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event_realm_id).await?;
         crate::managed_forward_source::lock_source(conn, event).await?;
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let producer =
             crate::account_device_signer_evidence::forward_source::prepare_context_in_connection(
                 conn, event, at,
@@ -364,8 +365,9 @@ pub(crate) async fn prepare(
             conn, event, &current, &endpoint, None,
         )
         .await?;
-        let attested_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-        let expires_at = (attested_at + chrono::Duration::seconds(300))
+        let attested_at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+        let expires_at = (attested_at + jiff::SignedDuration::from_secs(300))
             .min(producer.expires_at)
             .min(roots.source_valid_until);
         let proof = event

@@ -113,7 +113,9 @@ impl RootFixture {
         package.created_at = pcr.history.events[1].created_at;
         let now = package
             .created_at
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            .utc_datetime()
+            .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string();
         let policy_id =
             arkret_wire::PolicyId::new(format!("ak:policy:{}", uuid::Uuid::now_v7())).unwrap();
         package.recovery_policy_ref.as_mut().unwrap().policy_id = policy_id.clone();
@@ -135,8 +137,10 @@ impl RootFixture {
             .split('#')
             .next()
             .unwrap();
-        let expiry = (package.created_at + chrono::Duration::days(1000))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let expiry = (package.created_at + jiff::SignedDuration::from_hours((1000) * 24))
+            .utc_datetime()
+            .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string();
         let policy: RecoveryPolicy = serde_json::from_value(json!({
             "schema":"ak.schema.recovery_policy.v1","policy_id":policy_id,
             "account_id":pcr.history.account,"policy_revision":1,"supersedes_id":null,

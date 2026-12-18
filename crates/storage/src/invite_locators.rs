@@ -1,5 +1,5 @@
+use arkret_canonical::Timestamp;
 use arkret_models_kernel::governance::invite_addressing::PrincipalLocatorDisplayHint;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::{PersistenceResult, async_trait};
@@ -12,19 +12,19 @@ pub struct InviteLocatorRecord {
     pub recipient_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_resolution: Option<arkret_models_identity::ServiceResolutionCarrier>,
-    pub issued_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub issued_at: Timestamp,
+    pub expires_at: Timestamp,
     pub one_time_use: bool,
     pub display_hint: Option<PrincipalLocatorDisplayHint>,
-    pub revoked_at: Option<DateTime<Utc>>,
-    pub consumed_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<Timestamp>,
+    pub consumed_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InviteLocatorRotateMutation {
     pub locator_id: String,
     pub token_digest: String,
-    pub issued_at: DateTime<Utc>,
+    pub issued_at: Timestamp,
     pub ttl_ms: Option<u64>,
     pub one_time_use: Option<bool>,
     pub display_hint: Option<Option<PrincipalLocatorDisplayHint>>,
@@ -35,7 +35,7 @@ impl InviteLocatorRotateMutation {
         let granted_lifetime = old.expires_at - old.issued_at;
         let lifetime = self
             .ttl_ms
-            .map(|ms| chrono::Duration::milliseconds(i64::try_from(ms).unwrap_or(i64::MAX)))
+            .map(|ms| jiff::SignedDuration::from_millis(i64::try_from(ms).unwrap_or(i64::MAX)))
             .unwrap_or(granted_lifetime);
         InviteLocatorRecord {
             locator_id: self.locator_id.clone(),
@@ -91,12 +91,12 @@ pub trait InviteLocatorStore: Send + Sync {
         &self,
         record: &InviteLocatorRecord,
         active_limit: usize,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> PersistenceResult<InviteLocatorInsertOutcome>;
     async fn pending_resolution(
         &self,
         token_digest: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> PersistenceResult<Option<InviteLocatorRecord>>;
     /// Commit the digest of an already signed response and consume a single-use
     /// token only if the read snapshot is still live and unclaimed.
@@ -104,7 +104,7 @@ pub trait InviteLocatorStore: Send + Sync {
         &self,
         original: &InviteLocatorRecord,
         delivery_reference: &arkret_wire::Hash,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> PersistenceResult<bool>;
     /// Called only after authenticated transport and original Event verification.
     async fn bind_delivery(
@@ -113,21 +113,21 @@ pub trait InviteLocatorStore: Send + Sync {
         reference: &arkret_wire::Hash,
         intent: &arkret_wire::Hash,
         attempt: InviteTransportAttempt<'_>,
-        invite_expires: DateTime<Utc>,
-        now: DateTime<Utc>,
-    ) -> PersistenceResult<Option<DateTime<Utc>>>;
+        invite_expires: Timestamp,
+        now: Timestamp,
+    ) -> PersistenceResult<Option<Timestamp>>;
     async fn rotate(
         &self,
         account_id: &arkret_wire::AccountId,
         old_locator_id: &str,
         mutation: &InviteLocatorRotateMutation,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> PersistenceResult<Option<InviteLocatorRecord>>;
     async fn revoke(
         &self,
         account_id: &arkret_wire::AccountId,
         locator_id: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> PersistenceResult<Option<InviteLocatorRecord>>;
 }
 

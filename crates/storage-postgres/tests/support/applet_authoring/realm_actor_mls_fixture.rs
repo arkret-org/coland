@@ -52,7 +52,7 @@ pub(super) fn signed_event(
     grant: Option<&GrantId>,
     signer: &Ed25519PayloadSigner,
 ) -> Event {
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     signed_event_at(package, actor, scope, kind, payload, grant, signer, at)
 }
 
@@ -68,7 +68,7 @@ pub(super) fn signed_event_at(
     payload: Value,
     grant: Option<&GrantId>,
     signer: &Ed25519PayloadSigner,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Event {
     let mut event =
         arkret_wire::test_support::raw_event_for_actor_at(kind.as_str(), scope, actor, payload, at)
@@ -137,7 +137,7 @@ async fn read_service_grants(
         &["content-digest"],
         "sig1",
         package.webhook_signature_policy.key_ref.as_str(),
-        chrono::Utc::now().timestamp(),
+        arkret_canonical::Timestamp::now().as_second(),
         &applet_service_signing_key(&package.webhook_signature_policy.key_ref),
     )
     .unwrap();
@@ -235,7 +235,7 @@ async fn business_authority(
             authority_event_ref: fixture.authority_event_ref.clone().unwrap(),
             authority_generation: 0,
         }],
-        issued_at: chrono::Utc::now(),
+        issued_at: arkret_canonical::Timestamp::now(),
     };
     let event = fixture.admin_event(
         EventKind::CapabilityGrant,
@@ -303,7 +303,7 @@ async fn business_terminal_child(
     child.issuer_authority_refs = vec![IssuerAuthorityRef::Grant {
         grant_id: parent_id.clone(),
     }];
-    child.issued_at = chrono::Utc::now();
+    child.issued_at = arkret_canonical::Timestamp::now();
     for constraint in &mut child.constraints {
         if constraint.constraint_subkind == Some(GrantConstraintSubkind::AppletAuthority) {
             constraint.executed_by = Some(actor.clone());
@@ -372,7 +372,8 @@ async fn service_cannot_proxy_terminal_child_membership(
     let before =
         boxed_step(|| super::realm_native_fixture::native_business_footprint(fixture)).await;
     for membership in ["join", "leave"] {
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let mut event = arkret_wire::test_support::raw_event_for_actor_at(
             EventKind::MemberState.as_str(),
             ScopeRef::Realm {
@@ -554,7 +555,7 @@ async fn foreign_member(governor: &Fixture, member: &Fixture) {
                 },
                 &id,
                 "station",
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await
             .unwrap();
@@ -565,7 +566,7 @@ async fn foreign_member(governor: &Fixture, member: &Fixture) {
     let invite = governor.admin_event(EventKind::InviteCreate, scope.clone(), json!({
         "invitee_account_id":member.pcr.history.account,
         "introduction_evidence_digest":format!("sha256:{}", "c".repeat(64)),
-        "expires_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now()+chrono::Duration::hours(1))
+        "expires_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_hours(1))
     }));
     let (status, value) = governor
         .admin_post(
@@ -625,9 +626,9 @@ fn claim_request_with_lifetime(
     authority: &coland_storage::AppletManagedDeviceAuthority,
     target: &Fixture,
     keypackage: &str,
-    lifetime: chrono::Duration,
+    lifetime: jiff::SignedDuration,
 ) -> KeyPackagesClaimRequestBody {
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let method = DidUrl::new(format!("{}#{}", authority.native_did, authority.device_id)).unwrap();
     let scope = ScopeRef::Realm {
         realm_id: authority.realm_id.clone(),
@@ -709,7 +710,11 @@ pub(super) async fn run(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&candidate.actor_id, device, chrono::Utc::now())
+        .applet_managed_device_authority(
+            &candidate.actor_id,
+            device,
+            arkret_canonical::Timestamp::now(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -784,13 +789,12 @@ pub(super) async fn run(
     })
     .await;
     tokio::time::sleep(
-        (original_deadline - chrono::Utc::now())
-            .to_std()
+        std::time::Duration::try_from(original_deadline - arkret_canonical::Timestamp::now())
             .unwrap_or_default()
             + std::time::Duration::from_millis(40),
     )
     .await;
-    assert!(chrono::Utc::now() >= original_deadline);
+    assert!(arkret_canonical::Timestamp::now() >= original_deadline);
     let before_retry = boxed_step(|| obligation_mls_footprint(fixture)).await;
     let recipient_before_retry = boxed_step(|| obligation_mls_footprint(&recipient)).await;
     let (status, replay) = boxed_step(|| {
@@ -860,7 +864,7 @@ async fn genesis(
     let info = public_material_ref(&info);
     let tree = public_material_ref(&tree);
     eprintln!("native MLS: public material ready");
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let genesis = signed_event_at(
         package,
         candidate.actor_id.clone(),
@@ -963,8 +967,9 @@ pub(super) async fn publish_human_root(
     use arkret_event_draft::EventPayloadExt as _;
     use ed25519_dalek::Signer as _;
 
-    let expires = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
-        + chrono::Duration::days(1);
+    let expires =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
+            + jiff::SignedDuration::from_hours((1) * 24);
     let station_method = fixture
         .state
         .service_verification_method("station-signing")
@@ -1036,7 +1041,7 @@ pub(super) async fn publish_human_root(
             .unwrap(),
         actor_id: ActorId::account(fixture.pcr.history.account.clone()),
         created_at: arkret_canonical::normalize_timestamp_canonical(
-            chrono::Utc::now().max(head.committed_at),
+            arkret_canonical::Timestamp::now().max(head.committed_at),
         ),
         expires_at: Some(expires),
         author: arkret_crypto::content_history::ContentRootBackupAuthor::Device {
@@ -1492,7 +1497,7 @@ async fn claim_remote(
             fixture,
             recipient,
             authority,
-            chrono::Duration::seconds(60),
+            jiff::SignedDuration::from_secs(60),
             true,
         )
     })
@@ -1503,7 +1508,7 @@ async fn claim_remote_with_lifetime(
     fixture: &Fixture,
     recipient: &Fixture,
     authority: &coland_storage::AppletManagedDeviceAuthority,
-    lifetime: chrono::Duration,
+    lifetime: jiff::SignedDuration,
     exercise_writer_wait: bool,
 ) -> (arkret_mls::ArkretMlsIdentity, KeyPackagesClaimResponseBody) {
     eprintln!("native MLS: remote KeyPackage claim");
@@ -2016,7 +2021,7 @@ async fn receive_and_consume(
         mls_epoch: restored.epoch(),
         welcome_ref: queued.welcome_id.clone(),
         welcome_digest: queued.durable_receipt_digest().unwrap(),
-        durable_at: chrono::Utc::now(),
+        durable_at: arkret_canonical::Timestamp::now(),
         signature: KeyOperationSignature {
             kid: arkret_wire::NonEmptyString::new(
                 recipient.pcr.history.device_verification_method.to_string(),
@@ -2236,7 +2241,7 @@ async fn human_admits_runtime_in_authority(
     let material = arkret_wire::MlsGroupStateMaterial::from_bytes(&info, &tree);
     let info = public_material_ref(&info);
     let tree = public_material_ref(&tree);
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let raw = arkret_wire::test_support::raw_event_for_actor_at(EventKind::MlsGenesis.as_str(), scope.clone(), actor.clone(), json!({
         "cipher_suite":"MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519", "group_info_ref":info,"ratchet_tree_ref":tree,
         "creator_leaf_authority":{"leaf_signature_key_base64url":arkret_canonical::base64url_encode(key.verifying_key().as_bytes()),
@@ -2291,7 +2296,7 @@ async fn human_adds_runtime_to_group_in_authority(
         .unwrap()
         .event_id
         .clone();
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut claim = KeyPackagesClaimRequestBody {
         leaf_allocation: None,
         mls_join_admission_receipt: None,
@@ -2308,7 +2313,7 @@ async fn human_adds_runtime_to_group_in_authority(
         mls_group_id: scope.canonical_mls_group_id().unwrap(),
         claim_purpose: PeerKeyPackageClaimPurpose::RealmMembership,
         required_capabilities: vec![arkret_wire::NonEmptyString::new("ak.content.v1").unwrap()],
-        expires_at: at + chrono::Duration::minutes(4),
+        expires_at: at + jiff::SignedDuration::from_mins(4),
         target_device_ids: vec![device.device_id.clone()],
         target_keypackage_ref: None,
         target_agent_id: None,
@@ -2717,7 +2722,11 @@ pub(super) async fn run_admission(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&candidate.actor_id, device, chrono::Utc::now())
+        .applet_managed_device_authority(
+            &candidate.actor_id,
+            device,
+            arkret_canonical::Timestamp::now(),
+        )
         .await
         .unwrap()
         .unwrap();

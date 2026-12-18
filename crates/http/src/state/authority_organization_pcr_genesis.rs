@@ -54,7 +54,7 @@ pub(super) async fn native_history(
         return Ok((history, witness_records));
     }
     let previous = current.and_then(|record| record.key_log_head);
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let retained = coland_services::identity::DidDocumentState {
         did: document.id.to_string(),
         did_document: history.head_state.clone(),
@@ -72,7 +72,7 @@ pub(super) async fn native_history(
         // These are existing storage freshness hints, not witness observations
         // or proof that no unknown remote suffix exists.
         fetched_at: at,
-        expires_at: at + chrono::Duration::minutes(15),
+        expires_at: at + jiff::SignedDuration::from_mins(15),
         updated_at: at,
     };
     match state
@@ -166,7 +166,7 @@ pub(super) async fn producer_service_resolution(
                     serde_json::from_value(history.head_state).map_err(invalid)?,
                     history.raw_entries,
                     witnesses,
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .map_err(invalid)?,
             )
@@ -215,7 +215,7 @@ pub(super) async fn admit_forwarded(
     let (organization, organization_witness_records) = native_history(state, &initial.did).await?;
     let producer_service_resolution = producer_service_resolution(state, event).await?;
     let (method, signing_key) = governor_signer(state).await?;
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let (_, fact) =
         arkret_identity::organization_pcr_genesis::verify_organization_pcr_genesis_source(
             &request,

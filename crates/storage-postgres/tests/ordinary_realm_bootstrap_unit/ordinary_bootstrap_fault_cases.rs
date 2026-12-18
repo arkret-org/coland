@@ -314,7 +314,7 @@ async fn real_signed_bootstrap_approval_mismatches_are_zero_write_rejections() {
     ));
     let mut wrong = valid.clone();
     resign_approval(&mut wrong, 1, |vote| {
-        vote.input.approved_at += chrono::TimeDelta::days(1)
+        vote.input.approved_at += jiff::SignedDuration::from_hours((1) * 24)
     });
     cases.push(("future approval", wrong, "signature_invalid"));
     let mut wrong = valid.clone();

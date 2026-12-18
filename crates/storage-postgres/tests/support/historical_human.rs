@@ -37,11 +37,11 @@ impl HumanFixture {
         Box::pin(Self::build(pool, station, None)).await
     }
 
-    pub async fn new_at(pool: &PgPool, station: Did, at: chrono::DateTime<chrono::Utc>) -> Self {
+    pub async fn new_at(pool: &PgPool, station: Did, at: arkret_canonical::Timestamp) -> Self {
         Box::pin(Self::build(pool, station, Some(at))).await
     }
 
-    async fn build(pool: &PgPool, station: Did, at: Option<chrono::DateTime<chrono::Utc>>) -> Self {
+    async fn build(pool: &PgPool, station: Did, at: Option<arkret_canonical::Timestamp>) -> Self {
         let mut pcr = pcr_genesis::PcrGenesisFixture::new(station.clone());
         let mut previous = None;
         for (index, transaction) in pcr.unit.transactions.iter_mut().enumerate() {
@@ -61,7 +61,7 @@ impl HumanFixture {
             &format!("human-history-{}", uuid::Uuid::now_v7()),
             &pcr.history.account,
             &station,
-            at.unwrap_or_else(chrono::Utc::now),
+            at.unwrap_or_else(arkret_canonical::Timestamp::now),
         );
         let store = PgAuthorityCommitStore { pool: pool.clone() };
         let mut previous = None;
@@ -122,7 +122,7 @@ impl HumanFixture {
         previous: &AuthorityCommitTransaction,
         seed: [u8; 32],
     ) -> EventCommitRequest {
-        let at = previous.commit.committed_at + chrono::TimeDelta::seconds(1);
+        let at = previous.commit.committed_at + jiff::SignedDuration::from_secs(1);
         let unsigned = ordinary_realm::next_request_for_actor(
             previous,
             EventKind::RealmProfile,
@@ -204,7 +204,7 @@ pub fn request_for_event(
     fixture: &HumanFixture,
     previous: &AuthorityCommitTransaction,
     event: arkret_wire::Event,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> EventCommitRequest {
     let mut request = ordinary_realm::request_for_event(previous, event, at);
     let mut fact = fixture
@@ -236,7 +236,7 @@ pub fn signed_ordinary_event(
     previous: &AuthorityCommitTransaction,
     kind: arkret_wire::EventKind,
     payload: serde_json::Value,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
     let request = ordinary_realm::next_request_for_actor(
         previous,

@@ -95,7 +95,7 @@ async fn cut_counts(pool: &PgPool, realm_id: &arkret_wire::RealmId) -> [i64; 4] 
 fn payload(
     realm_id: &arkret_wire::RealmId,
     actor_id: &arkret_wire::ActorId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     kind: &str,
     title: &str,
     parent_id: Option<&arkret_wire::SpaceId>,

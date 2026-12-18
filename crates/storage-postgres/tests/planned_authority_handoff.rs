@@ -19,7 +19,7 @@ async fn request(
     kind: EventKind,
     payload: serde_json::Value,
 ) -> coland_storage::EventCommitRequest {
-    let at = previous.commit.committed_at + chrono::TimeDelta::seconds(1);
+    let at = previous.commit.committed_at + jiff::SignedDuration::from_secs(1);
     let raw = ordinary_realm::next_request_for_actor(
         previous,
         kind,
@@ -124,7 +124,7 @@ async fn every_stream_checks_genesis_successors_and_cross_stream_predecessors() 
         };
         let stream = arkret_wire::StreamRef::from_scope(&scope, None).unwrap();
         for offset in 0..2 {
-            let at = previous.commit.committed_at + chrono::TimeDelta::seconds(1);
+            let at = previous.commit.committed_at + jiff::SignedDuration::from_secs(1);
             let raw = ordinary_realm::event_for_actor(
                 EventKind::MessageCreate,
                 scope.clone(),
@@ -306,7 +306,7 @@ async fn call_empty_deadline_scenario() {
         .await
         .unwrap();
     let now = joined.authority_commit.commit.committed_at;
-    let later = now + chrono::TimeDelta::minutes(10);
+    let later = now + jiff::SignedDuration::from_mins(10);
     let issuer = &account.station_id;
     assert!(
         store
@@ -348,8 +348,8 @@ async fn call_empty_deadline_scenario() {
     Box::pin(isolated_commit(&pool, left.clone()))
         .await
         .unwrap();
-    let expected = left.authority_commit.commit.committed_at + chrono::TimeDelta::seconds(120);
-    let early = expected - chrono::TimeDelta::milliseconds(1);
+    let expected = left.authority_commit.commit.committed_at + jiff::SignedDuration::from_secs(120);
+    let early = expected - jiff::SignedDuration::from_millis(1);
     assert!(
         store
             .due_call_deadlines(issuer, early)
@@ -388,12 +388,13 @@ fn three_call_only_deadlines_write_terminal_originals() {
 }
 
 async fn call_deadline_terminals_scenario() {
+    use arkret_canonical::Timestamp;
     use arkret_models_collaboration::events_payloads::call::CallLifecycleState as State;
     use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact;
     use arkret_wire::{CallId, Did, StreamCommitId};
-    use chrono::{DateTime, TimeDelta, Utc};
     use diesel::sql_types::Text;
     use diesel_async::RunQueryDsl;
+    use jiff::SignedDuration;
     use serde_json::json;
 
     #[derive(diesel::QueryableByName)]
@@ -408,7 +409,7 @@ async fn call_deadline_terminals_scenario() {
         to: State,
         source_commit: StreamCommitId,
         roster_commit: Option<StreamCommitId>,
-        expires_at: DateTime<Utc>,
+        expires_at: Timestamp,
         failure_reason: Option<&'static str>,
     }
 
@@ -417,7 +418,7 @@ async fn call_deadline_terminals_scenario() {
     let station: Did = "did:web:call-terminal-deadlines.example".parse().unwrap();
     // Sign and admit the ordinary Realm and its Calls at genuine historical cuts.
     // No SQL timestamp edits, global clock changes or test-only production guard.
-    let past = Utc::now() - TimeDelta::minutes(5);
+    let past = arkret_canonical::Timestamp::now() - SignedDuration::from_mins(5);
     let fixture_pool = pool.clone();
     let fixture_station = station.clone();
     let fixture = tokio::spawn(async move {
@@ -463,7 +464,7 @@ async fn call_deadline_terminals_scenario() {
             to,
             source_commit: head.commit.commit_id.clone(),
             roster_commit: None,
-            expires_at: head.commit.committed_at + TimeDelta::seconds(timeout),
+            expires_at: head.commit.committed_at + SignedDuration::from_secs(timeout),
             failure_reason,
         });
     }
@@ -508,12 +509,12 @@ async fn call_deadline_terminals_scenario() {
         to: State::Ended,
         source_commit: activated.commit.commit_id,
         roster_commit: Some(left.commit.commit_id),
-        expires_at: left.commit.committed_at + TimeDelta::seconds(120),
+        expires_at: left.commit.committed_at + SignedDuration::from_secs(120),
         failure_reason: None,
     });
 
     for want in &expected {
-        let early = want.expires_at - TimeDelta::milliseconds(1);
+        let early = want.expires_at - SignedDuration::from_millis(1);
         assert!(
             store
                 .due_call_deadlines(station_id, early)
@@ -653,7 +654,7 @@ async fn call_deadline_terminals_scenario() {
     }
     assert!(
         store
-            .due_call_deadlines(station_id, Utc::now())
+            .due_call_deadlines(station_id, arkret_canonical::Timestamp::now())
             .await
             .unwrap()
             .is_empty()
@@ -702,7 +703,7 @@ async fn call_current_handoff_scenario() {
     let watcher = ActorId::account(fixture.pcr.history.account.clone());
     let mut strands = Vec::new();
     for label in ["Written Watch", "Never Written Watch"] {
-        let created_at = watch_tail.commit.committed_at + chrono::TimeDelta::seconds(1);
+        let created_at = watch_tail.commit.committed_at + jiff::SignedDuration::from_secs(1);
         eprintln!("[call-current-handoff] preparing Strand {label}");
         let create = Box::pin(isolated_request(
             &fixture,
@@ -773,7 +774,8 @@ async fn call_current_handoff_scenario() {
         .await
         .unwrap();
     let participant = format!("ak:rtc_participant:{}", uuid::Uuid::now_v7());
-    let expires_at = service.authority_commit.commit.committed_at + chrono::TimeDelta::minutes(10);
+    let expires_at =
+        service.authority_commit.commit.committed_at + jiff::SignedDuration::from_mins(10);
     let fields = arkret_signatures::media::ParticipantBindingContext {
         actor_id: &watcher,
         call_id: &call_id,
@@ -817,7 +819,7 @@ async fn call_current_handoff_scenario() {
     Box::pin(isolated_commit(&pool, joined.clone()))
         .await
         .unwrap();
-    let kick_at = joined.authority_commit.commit.committed_at + chrono::TimeDelta::seconds(1);
+    let kick_at = joined.authority_commit.commit.committed_at + jiff::SignedDuration::from_secs(1);
     let kicked = Box::pin(isolated_request(&fixture, &pool, &joined.authority_commit, EventKind::CallState,
         serde_json::json!({"call_id":call_id,"moderation_delta":{"operation":"remove_participant","removal":{
             "actor_id":watcher,"device_id":device,"action":"kick",
@@ -839,7 +841,7 @@ async fn call_current_handoff_scenario() {
         .unwrap();
     let ringing_id = arkret_wire::CallId::from_event_id(&ringing.authority_commit.event.event_id);
     let original_deadline =
-        ringing.authority_commit.commit.committed_at + chrono::TimeDelta::seconds(60);
+        ringing.authority_commit.commit.committed_at + jiff::SignedDuration::from_secs(60);
     let original = store
         .due_call_deadlines(&fixture.pcr.history.account.station_id, original_deadline)
         .await
@@ -858,7 +860,7 @@ async fn call_current_handoff_scenario() {
     let next: arkret_wire::DidCoreId = "ak:did_core:web:handoff-new.example".parse().unwrap();
     let key = ed25519_dalek::SigningKey::from_bytes(&[83; 32]);
     let successor_key = ed25519_dalek::SigningKey::from_bytes(&[84; 32]);
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let sign_old = |material: &coland_storage::RealmStateSnapshotMaterial| {
         coland_services::authority_commit::build_signed_realm_state_snapshot(
             material,
@@ -1019,7 +1021,7 @@ async fn call_current_handoff_scenario() {
     let installed = store.current_authority(&realm).await.unwrap().unwrap();
     assert_eq!(installed.generation, 1);
     assert_eq!(installed.service_id, next);
-    let before_deadline = original_deadline - chrono::TimeDelta::milliseconds(1);
+    let before_deadline = original_deadline - jiff::SignedDuration::from_millis(1);
     for (service, at) in [
         (&account.station_id, original_deadline),
         (&next, before_deadline),
@@ -1400,9 +1402,9 @@ async fn call_current_handoff_scenario() {
         [84; 32],
     );
     let worker = coland_http::state::spawn_call_deadline_worker(successor_state);
-    let remaining = (original_deadline - chrono::Utc::now())
-        .to_std()
-        .unwrap_or_default();
+    let remaining =
+        std::time::Duration::try_from(original_deadline - arkret_canonical::Timestamp::now())
+            .unwrap_or_default();
     let observed = tokio::time::timeout(remaining + std::time::Duration::from_secs(10), async {
         loop {
             let current = store

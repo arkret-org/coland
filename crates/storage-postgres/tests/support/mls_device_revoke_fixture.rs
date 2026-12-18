@@ -46,7 +46,7 @@ pub async fn accept_revoke(
         .unwrap()
         .unwrap();
     assert_eq!(prior.commit, *previous);
-    let at = previous.committed_at + chrono::TimeDelta::seconds(1);
+    let at = previous.committed_at + jiff::SignedDuration::from_secs(1);
     let device = arkret_wire::DeviceId::new(authorizer.authorization.device_id.clone()).unwrap();
     let mut event=arkret_wire::test_support::raw_event(EventKind::DeviceRevoke.as_str(),ScopeRef::Realm {realm_id:previous.require_realm_id().expect("Realm commit").clone().clone()},account.principal_id.clone(),account.station_id.clone(),
         serde_json::json!({"device_id":target.device_id,"revoked_by":device,"revoked_at":arkret_canonical::format_timestamp_canonical(at),"reason":"security_rotation"})).unwrap();
@@ -143,7 +143,7 @@ pub async fn accept_revoke(
         TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap(),
         account.clone(),
         device,
-        at + chrono::TimeDelta::hours(1),
+        at + jiff::SignedDuration::from_hours(1),
         unit(revoke.clone()),
         digest(b"future-rotated-secret"),
         vec![BackupRotationPlan {
@@ -201,7 +201,7 @@ pub async fn accept_revoke(
         })
         .await
         .unwrap();
-    let decided_at = at + chrono::TimeDelta::seconds(1);
+    let decided_at = at + jiff::SignedDuration::from_secs(1);
     proposed
         .rotation_mut()
         .unwrap()

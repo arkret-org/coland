@@ -130,7 +130,7 @@ pub(crate) async fn current_device_authorization(
         },
     )
     .is_err()
-        || !device_authorization_is_effective_at(&authorization, chrono::Utc::now())
+        || !device_authorization_is_effective_at(&authorization, arkret_canonical::Timestamp::now())
     {
         return Ok(None);
     }
@@ -139,7 +139,7 @@ pub(crate) async fn current_device_authorization(
 
 pub(crate) fn device_authorization_is_effective_at(
     authorization: &DeviceAuthorizePayload,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> bool {
     authorization.not_before <= at
         && authorization
@@ -188,7 +188,7 @@ pub(crate) async fn current_device_identity(
     }
     let admission = state
         .persistence()
-        .pcr_device_admission(&account, &device, chrono::Utc::now())
+        .pcr_device_admission(&account, &device, arkret_canonical::Timestamp::now())
         .await?;
     if admission != arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow {
         return Ok(None);
@@ -409,9 +409,9 @@ mod tests {
 
     #[test]
     fn device_authorization_time_window_has_exact_inclusive_start_and_exclusive_expiry() {
-        let start = chrono::DateTime::parse_from_rfc3339("2026-09-01T00:00:00.000Z")
-            .unwrap()
-            .to_utc();
+        let start = "2026-09-01T00:00:00.000Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let mut authorization: DeviceAuthorizePayload = serde_json::from_value(json!({
             "device_id": "ak:device:01904100-0000-7000-8000-a11ce0000001",
             "device_public_key_did": "did:key:z6MkFixture",
@@ -427,20 +427,20 @@ mod tests {
         .unwrap();
         assert!(!device_authorization_is_effective_at(
             &authorization,
-            start - chrono::Duration::milliseconds(1)
+            start - jiff::SignedDuration::from_millis(1)
         ));
         assert!(device_authorization_is_effective_at(&authorization, start));
         assert!(device_authorization_is_effective_at(
             &authorization,
-            start + chrono::Duration::days(1)
+            start + jiff::SignedDuration::from_hours((1) * 24)
         ));
         authorization.expires_at = Some(None);
         assert!(device_authorization_is_effective_at(&authorization, start));
-        let expiry = start + chrono::Duration::seconds(1);
+        let expiry = start + jiff::SignedDuration::from_secs(1);
         authorization.expires_at = Some(Some(expiry));
         assert!(device_authorization_is_effective_at(
             &authorization,
-            expiry - chrono::Duration::milliseconds(1)
+            expiry - jiff::SignedDuration::from_millis(1)
         ));
         assert!(!device_authorization_is_effective_at(
             &authorization,
@@ -448,7 +448,7 @@ mod tests {
         ));
         assert!(!device_authorization_is_effective_at(
             &authorization,
-            expiry + chrono::Duration::milliseconds(1)
+            expiry + jiff::SignedDuration::from_millis(1)
         ));
     }
 }

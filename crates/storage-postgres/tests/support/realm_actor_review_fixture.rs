@@ -9,7 +9,7 @@ fn realm_review_vote(
     action: arkret_wire::CapabilityActionId,
 ) -> arkret_wire::ApprovalSignature {
     use arkret_wire::*;
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let key = SigningKey::from_bytes(&[70; 32]);
     let multibase =
         arkret_canonical::ed25519_pubkey_to_did_key_multibase(key.verifying_key().as_bytes());
@@ -313,7 +313,7 @@ async fn realm_review_voter_permission(fixture: &Fixture) -> arkret_wire::GrantI
         "schema":"ak.schema.capability.v1","realm_id":fixture.realm,"issuer_actor_id":account,"subject":account,
         "actions":["ak.realm.admin","ak.message.create"],"resources":[{"kind":"realm","realm_id":fixture.realm}],"constraints":[],
         "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
-        "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
+        "issued_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())
     }}));
     let id = arkret_wire::GrantId::from_event_id(&event.event_id);
     boxed_step(|| realm_review_admin_event(fixture, event)).await;
@@ -355,7 +355,7 @@ async fn realm_review_policy(
     let account = ActorId::account(fixture.pcr.history.account.clone());
     let event = fixture.admin_event(EventKind::PolicySet, ScopeRef::Realm { realm_id:fixture.realm.clone() }, json!({
         "policy_id":id,"expected_commit_id":null,"value":{"schema":"ak.schema.policy.v1","id":id,"realm_id":fixture.realm,
-        "policy_kind":"applet","default_effect":"allow","created_by":account,"created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
+        "policy_kind":"applet","default_effect":"allow","created_by":account,"created_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),
         "rules":[{"rule_id":"current_realm_review","kind":"applet","effect":"require_review","applet_target":target,"applet_operations":operations,
             "review_requirement":{"approver_actor_ids":[account],"min_approver_count":1,"max_age_ms":3600000}}]}
     }));
@@ -412,7 +412,7 @@ async fn realm_review_creation_grant(
             .constraints
             .push(realm_review_required(&context.factory.fixture));
     }
-    payload.grant.issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    payload.grant.issued_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let event = context.factory.fixture.admin_event(
         EventKind::CapabilityGrant,
         original.scope_ref,
@@ -641,7 +641,7 @@ async fn realm_review_creation_case(pool: PgPool, bot: bool) {
     // candidate expire after registration and before final approval consumption.
     let (expires_at, event) = if let Some((mut short, signer)) = candidate {
         short.expires_at = arkret_canonical::normalize_timestamp_canonical(
-            chrono::Utc::now() + chrono::Duration::seconds(15),
+            arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(15),
         )
         .min(short.expires_at);
         short.control_signature = sign_detached_object(
@@ -671,10 +671,10 @@ async fn realm_review_creation_case(pool: PgPool, bot: bool) {
     })
     .await;
     if let Some(expires_at) = expires_at {
-        if let Ok(remaining) = (expires_at - chrono::Utc::now()).to_std() {
+        if let Ok(remaining) = std::time::Duration::try_from(expires_at - arkret_canonical::Timestamp::now()) {
             tokio::time::sleep(remaining).await;
         }
-        assert!(chrono::Utc::now() >= expires_at);
+        assert!(arkret_canonical::Timestamp::now() >= expires_at);
     }
     let grant_vote = realm_review_vote(
         fixture,
@@ -688,7 +688,7 @@ async fn realm_review_creation_case(pool: PgPool, bot: bool) {
         realm_review_vote(fixture, &event, ApprovalContext::RealmGovernance {}, action);
     let approved = boxed_step(|| realm_review_footprint(fixture)).await;
     let mut changed = event.clone();
-    changed.created_at += chrono::Duration::milliseconds(1);
+    changed.created_at += jiff::SignedDuration::from_millis(1);
     let changed = realm_review_resign_service_original(&context, changed);
     assert_ne!(changed.event_id, event.event_id);
     let changed_votes = vec![management.clone(), grant_vote.clone()];
@@ -1012,7 +1012,7 @@ fn realm_review_signed_event(
     payload: Value,
     grant: Option<&arkret_wire::GrantId>,
 ) -> Event {
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut event = arkret_wire::test_support::raw_event_for_actor_at(
         kind.as_str(),
         scope,
@@ -1087,7 +1087,7 @@ async fn realm_review_device_submit(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&candidate.actor_id, device, chrono::Utc::now())
+        .applet_managed_device_authority(&candidate.actor_id, device, arkret_canonical::Timestamp::now())
         .await
         .unwrap()
         .unwrap();
@@ -1572,7 +1572,7 @@ fn realm_review_service_event(
     payload: Value,
     grant: &arkret_wire::GrantId,
 ) -> Event {
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut event = arkret_wire::test_support::raw_event_for_actor_at(
         kind.as_str(),
         ScopeRef::Realm {
@@ -1645,7 +1645,7 @@ async fn realm_review_message_grants(
             authority_event_ref: fixture.authority_event_ref.clone().unwrap(),
             authority_generation: 0,
         }],
-        issued_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        issued_at: arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
     };
     let parent_event = fixture.admin_event(
         EventKind::CapabilityGrant,
@@ -1662,7 +1662,7 @@ async fn realm_review_message_grants(
     child.issuer_authority_refs = vec![IssuerAuthorityRef::Grant {
         grant_id: parent_id.clone(),
     }];
-    child.issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    child.issued_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     for constraint in &mut child.constraints {
         if constraint.constraint_subkind == Some(GrantConstraintSubkind::AppletAuthority) {
             constraint.executed_by = Some(candidate.actor_id.clone());
@@ -1747,7 +1747,7 @@ async fn realm_review_message_case(pool: PgPool) {
     let admin = ActorId::account(fixture.pcr.history.account.clone());
     let mut strand=fixture.admin_event(EventKind::StrandCreate,candidate.creation_scope.clone(),json!({"object":{
         "schema":"ak.schema.strand.v1","realm_id":fixture.realm,"tracks":{"discussion":{"primary":true,"profile":"discussion"}},
-        "metadata":{"title":"Independent current grant approvals"},"state":"active","created_by":admin,"created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
+        "metadata":{"title":"Independent current grant approvals"},"state":"active","created_by":admin,"created_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())
     }}));
     strand.payload.get_mut("object").unwrap()["created_at"] = json!(
         arkret_canonical::format_timestamp_canonical(strand.created_at)

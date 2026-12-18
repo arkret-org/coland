@@ -26,7 +26,7 @@ fn refused(detail: impl std::fmt::Display) -> PersistenceError {
 pub(crate) async fn require_install_policy(
     conn: &mut AsyncPgConnection,
     body: &AppletInstallRequestBody,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let basis = &body.authoring_request_basis;
     let scope = &basis.effective_scope;
@@ -80,7 +80,7 @@ struct AcceptedInstall {
     #[diesel(sql_type = Jsonb)]
     response_body: Value,
     #[diesel(sql_type = Timestamptz)]
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
 }
 
 #[derive(QueryableByName)]
@@ -100,7 +100,7 @@ impl CurrentConsent {
         &self,
         grants: &BTreeMap<GrantId, CapabilityGrant>,
         root: &crate::capability_grant_current_states::RealmAuthorityRootCurrent,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         let mut current = false;
         for id in &self.grant_ids {
@@ -124,7 +124,7 @@ pub(crate) async fn require_current_consent(
     registration: &AppletRegistrationPayload,
     installation: &Value,
     scope: &ScopeRef,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     crate::boxed_future(|| current_consent(conn, registration, installation, scope, at))
         .await
@@ -138,7 +138,7 @@ pub(crate) async fn current_consent(
     registration: &AppletRegistrationPayload,
     installation: &Value,
     scope: &ScopeRef,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<CurrentConsent> {
     let digest = installation
         .get("install_body_digest")

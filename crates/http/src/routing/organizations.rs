@@ -7,7 +7,6 @@
 use std::collections::BTreeSet;
 
 use arkret_wire::DidCoreId;
-use chrono::Utc;
 use coland_http::error::AppError;
 use coland_services::governance::OrganizationRecord;
 use salvo::extract::JsonBody;
@@ -135,7 +134,7 @@ async fn upsert_organization(
     // principals — not every authenticated user may mint organizations.
     ensure_organization_registry_admin(state, &session.actor)?;
     let body = body.into_inner();
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let organization_id = normalized_organization_id(body.organization_id.as_str())?;
     let display_name = body
         .display_name
@@ -255,7 +254,7 @@ pub(crate) async fn organization_policy_blocks_federation(
     };
     state
         .persistence()
-        .require_organization_moderation_authority(&realm_id, Utc::now())
+        .require_organization_moderation_authority(&realm_id, arkret_canonical::Timestamp::now())
         .await
         .is_err()
 }

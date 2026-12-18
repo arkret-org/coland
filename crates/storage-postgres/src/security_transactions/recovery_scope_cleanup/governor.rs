@@ -38,7 +38,7 @@ pub(super) fn conflict(error: horme::Error) -> PersistenceError {
 }
 
 fn check(source: &Source, caller: &DidCoreId, governor: &Governor<'_>) -> PersistenceResult<()> {
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     if now >= governor.assertion_expires_at {
         return Err(unavailable("governing authority expired"));
     }
@@ -163,7 +163,7 @@ pub(in super::super) async fn reconcile(
         };
         if let Ok(Response::Retired(retired)) = &result {
             let delivery = &retired.delivery_attestation;
-            if delivery.expires_at <= chrono::Utc::now()
+            if delivery.expires_at <= arkret_canonical::Timestamp::now()
                 || &delivery.governance_station_id != governor.service
                 || delivery.governance_generation != governor.generation
             {

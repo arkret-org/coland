@@ -254,7 +254,7 @@ pub(crate) async fn submit_recovery_policy(
         || core.session_grant_ref != metadata.grant_ref()
         || core.holder_jkt != metadata.cnf_jkt
         || core.expires_at > metadata.expires_at
-        || core.issued_at > chrono::Utc::now()
+        || core.issued_at > arkret_canonical::Timestamp::now()
         || core.target
             != RecoveryPolicyApprovalRequestBody::for_event(event)
                 .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?
@@ -275,7 +275,7 @@ pub(crate) async fn submit_recovery_policy(
     )
     .map_err(|error| ServiceError::protocol(ErrorCode::SignatureInvalid, error))?;
 
-    let committed_at = chrono::Utc::now();
+    let committed_at = arkret_canonical::Timestamp::now();
     let method = state
         .service_verification_method("station-signing")
         .map_err(ServiceError::Internal)?;

@@ -116,7 +116,7 @@ pub(super) async fn prepare_expiring_install(
     factory: &AppletAuthoringFactory,
     applet: &AppletId,
     scope_label: &str,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
 ) -> AppletInstallRequestBody {
     let expires_at = arkret_canonical::normalize_timestamp_canonical(expires_at);
     let unit = boxed_step(|| async { factory.prepare_install(applet, scope_label).await }).await;
@@ -161,7 +161,7 @@ pub(super) async fn install_admission_policy(
     let id = format!("ak:policy:{}", uuid::Uuid::now_v7());
     let event=fixture.admin_event(EventKind::PolicySet,scope,json!({"policy_id":id,"expected_commit_id":null,"value":{
         "schema":"ak.schema.policy.v1","id":id,"realm_id":fixture.realm,"policy_kind":"applet","default_effect":"allow","created_by":actor,
-        "created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
+        "created_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),
         "rules":[{"rule_id":"native_admission_current_policy","kind":"applet","effect":"deny","applet_target":target,"applet_operations":[operation]}]}}));
     let request = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
         arkret_wire::EventAdmissionSubmission::new(event.clone()),
@@ -800,11 +800,11 @@ pub(super) async fn policy_blocks_fresh_native_join(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&candidate.actor_id, &device, chrono::Utc::now())
+        .applet_managed_device_authority(&candidate.actor_id, &device, arkret_canonical::Timestamp::now())
         .await
         .unwrap()
         .unwrap();
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let draft = arkret_event_draft::TypedEventDraft::<arkret_wire::event_spec::MemberState>::new(
         scope.clone(),
         candidate.actor_id.clone(),
@@ -981,7 +981,7 @@ pub(super) async fn admission_native_endpoint(
             &accepted.commit,
             key_seed,
             arkret_canonical::normalize_timestamp_canonical(
-                chrono::Utc::now() + chrono::Duration::minutes(15),
+                arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(15),
             ),
         )
     })
@@ -990,11 +990,11 @@ pub(super) async fn admission_native_endpoint(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&candidate.actor_id, &device, chrono::Utc::now())
+        .applet_managed_device_authority(&candidate.actor_id, &device, arkret_canonical::Timestamp::now())
         .await
         .unwrap()
         .unwrap();
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let intent = arkret_event_draft::TypedEventDraft::<arkret_wire::event_spec::MemberState>::new(
         scope.clone(),
         candidate.actor_id.clone(),
@@ -1081,7 +1081,7 @@ pub(super) async fn admission_native_endpoint(
             .applet_managed_device_authority(
                 &candidate.actor_id,
                 &authority.device_id,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await
             .unwrap()

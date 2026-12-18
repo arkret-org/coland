@@ -76,7 +76,7 @@ async fn require_agent_membership_keypackage(
     pcr: &arkret_wire::RealmId,
     agent: &arkret_wire::AccountId,
     controller: &arkret_wire::AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let candidate = sql_query(
         "SELECT e.envelope,c.commit_json,kp.endpoint_verification_method AS verification_method \
@@ -104,7 +104,7 @@ async fn require_agent_membership_keypackage(
     .bind::<Text, _>(pcr.as_str())
     .bind::<Text, _>(agent.principal_id.as_str())
     .bind::<Text, _>(agent.station_id.as_str())
-    .bind::<diesel::sql_types::BigInt, _>(at.timestamp())
+    .bind::<diesel::sql_types::BigInt, _>(at.as_second())
     .bind::<Text, _>(realm.as_str())
     .bind::<Text, _>(controller.principal_id.as_str())
     .get_result::<AgentKeyPackageAuthorityRow>(&mut *conn)
@@ -447,7 +447,7 @@ pub(crate) async fn native_join_authority(
     conn: &mut AsyncPgConnection,
     agent: &arkret_wire::AccountId,
     controller: &arkret_wire::AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<arkret_wire::RealmId> {
     use arkret_models_collaboration::events_payloads::agent::AgentProvisioningValue;
     use arkret_models_kernel::governance::accountability::AccountabilityProjection;
@@ -560,7 +560,7 @@ pub(crate) async fn verify_forwarded_controller_target(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     author: &arkret_wire::AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let event_realm_id = event
         .require_realm_id()

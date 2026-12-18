@@ -25,7 +25,7 @@ async fn admitted(
         conn,
         account,
         &device,
-        Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await?;
     Ok(status.is_some_and(|s| {
@@ -143,7 +143,8 @@ impl Pending {
             "schema".into(),
             Value::String(arkret_wire::SchemaId::READ_CURSOR_UPDATE_V1.into()),
         );
-        let sent_at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+        let sent_at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let envelope = DeviceMessageEnvelope {
             device_message_id: arkret_identifiers::DeviceMessageId::new(
                 arkret_identifiers::new_prefixed_uuid7("ak:device_message:"),
@@ -161,7 +162,7 @@ impl Pending {
             recipient_device_id: DeviceId::new(binding.device_id.clone())
                 .map_err(PersistenceError::database)?,
             sent_at,
-            expires_at: sent_at + chrono::Duration::hours(1),
+            expires_at: sent_at + jiff::SignedDuration::from_hours(1),
             content,
             unsigned: None,
         };

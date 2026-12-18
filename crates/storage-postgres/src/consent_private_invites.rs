@@ -22,7 +22,7 @@ struct Cell {
     content: Value,
 }
 fn deferred(
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     disclosed_outcome: Option<DisclosedInviteDeliveryOutcome>,
 ) -> InviteDeliveryResponseBody {
     InviteDeliveryResponseBody {
@@ -46,7 +46,7 @@ async fn save(
     key: &str,
     previous: Option<Cell>,
     content: Value,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let expected = previous
         .as_ref()
@@ -85,7 +85,7 @@ pub(crate) async fn admit(
     body: &ConsentPrivateInviteDeliveryBody,
     prepared: &PreparedPrivateInviteDelivery,
     mode: DeliveryMode<'_>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Result<InviteDeliveryResponseBody, crate::PgTransactionError> {
     let delivery = &body.delivery;
     delivery.validate_minimal().map_err(invalid)?;
@@ -165,10 +165,10 @@ pub(crate) async fn admit(
     let expires = event_value["payload"]
         .get("expires_at")
         .map(|value| {
-            serde_json::from_value::<chrono::DateTime<chrono::Utc>>(value.clone()).map_err(invalid)
+            serde_json::from_value::<arkret_canonical::Timestamp>(value.clone()).map_err(invalid)
         })
         .transpose()?
-        .unwrap_or(created + chrono::Duration::days(7));
+        .unwrap_or(created + jiff::SignedDuration::from_hours((7) * 24));
     if expires <= at {
         return Ok(deferred(at, None));
     }
@@ -372,7 +372,7 @@ pub(crate) async fn admit(
             .map_err(invalid)?,
         },
         received_at: at,
-        expires_at: at + chrono::Duration::days(30),
+        expires_at: at + jiff::SignedDuration::from_hours((30) * 24),
     };
     value
         .quarantine_entries

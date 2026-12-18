@@ -46,7 +46,7 @@ async fn source(
         serde_json::from_value(inception.log_entry["state"].clone()).unwrap(),
         vec![inception.log_entry.clone()],
         vec![],
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .unwrap();
     let archive = PgAccountDeviceSignerEvidenceArchive::new(pool.clone());

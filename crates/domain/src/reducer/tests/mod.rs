@@ -112,10 +112,10 @@ pub(super) fn derived_event_id_for_actor(
     payload: &Value,
     actor_id: arkret_identifiers::DidCoreId,
 ) -> arkret_identifiers::EventId {
-    let created_at = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+    let created_at = "2026-01-01T00:00:00Z"
+        .parse::<arkret_canonical::Timestamp>()
         .unwrap()
-        .with_timezone(&chrono::Utc)
-        + chrono::Duration::milliseconds(
+        + jiff::SignedDuration::from_millis(
             i64::try_from(distinct_seq).expect("fixture distinguishing sequence fits in i64"),
         );
     arkret_wire::test_support::raw_event_at(

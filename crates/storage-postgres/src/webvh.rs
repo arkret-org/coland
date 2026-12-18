@@ -132,11 +132,11 @@ struct WebvhDocumentRow {
     #[diesel(sql_type = Jsonb)]
     method_evidence: Value,
     #[diesel(sql_type = Timestamptz)]
-    fetched_at: chrono::DateTime<chrono::Utc>,
+    fetched_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
 }
 impl From<WebvhDocumentRow> for WebvhDocumentRecord {
     fn from(row: WebvhDocumentRow) -> Self {
@@ -163,7 +163,7 @@ struct WebvhLogRow {
     #[diesel(sql_type = Jsonb)]
     operation: Value,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
 }
 #[derive(QueryableByName)]
 struct ServiceIdentityJsonRow {

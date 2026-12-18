@@ -250,7 +250,7 @@ pub(crate) async fn leg_current(
                     arkret_wire::CapabilityActionId::CALL_SIGNAL_SEND,
                 ],
                 &target,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             ))
         }
         _ => Ok(false),

@@ -152,7 +152,7 @@ async fn read_organizations(
 ) -> Result<RealmOrganizationRelationshipList, AppError> {
     state
         .persistence()
-        .accepted_realm_organization_read(realm_id, actor, chrono::Utc::now())
+        .accepted_realm_organization_read(realm_id, actor, arkret_canonical::Timestamp::now())
         .await
         .map_err(|error| AppError::internal(error.to_string()))?
         .ok_or_else(|| AppError::not_found("realm not found"))

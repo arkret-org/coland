@@ -1,4 +1,4 @@
-use super::{CursorRevocation, PersistenceResult, Utc, Value, async_trait};
+use super::{CursorRevocation, PersistenceResult, Value, async_trait};
 
 /// Private durable account summary read position; never a wire cursor.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -138,6 +138,6 @@ pub trait SyncCursorStore: Send + Sync {
     /// future. Used to hydrate the in-memory revocation cache at boot.
     async fn active_revocations(
         &self,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Vec<CursorRevocation>>;
 }

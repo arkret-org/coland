@@ -301,7 +301,7 @@ async fn prepare(
                     conn,
                     account,
                     device_id,
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .await
                 .map_err(PgTransactionError::into_persistence)?;
@@ -402,7 +402,7 @@ async fn prepare(
         };
         sets.push(set);
     }
-    if valid_until.is_some_and(|until| until <= chrono::Utc::now()) {
+    if valid_until.is_some_and(|until| until <= arkret_canonical::Timestamp::now()) {
         return Ok(false);
     }
     let inventory = ContentRecoveryInventory {

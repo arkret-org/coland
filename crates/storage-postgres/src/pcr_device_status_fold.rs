@@ -2,8 +2,8 @@
 //! verified same-snapshot input set; this module never reads an empty cache as
 //! evidence of no revocation.
 
+use arkret_canonical::Timestamp;
 use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
-use chrono::{DateTime, Utc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RevokeCommandDecision {
@@ -28,7 +28,7 @@ pub(crate) fn fold_confirmed_device_status(
     authorization: &DeviceAuthorizePayload,
     current_generation: u64,
     proposals: &[RevokeCommandDecision],
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> PcrDeviceLifecycle {
     if proposals.contains(&RevokeCommandDecision::Accepted) {
         return PcrDeviceLifecycle::Revoked;

@@ -40,10 +40,10 @@ fn event(kind: EventKind, payload: Value, position: u64) -> Event {
         "ak:did_core:web:controller.example".parse().unwrap(),
         "ak:did_core:web:station.example".parse().unwrap(),
         payload,
-        chrono::DateTime::parse_from_rfc3339("2026-10-05T12:00:00.000Z")
+        "2026-10-05T12:00:00.000Z"
+            .parse::<arkret_canonical::Timestamp>()
             .unwrap()
-            .with_timezone(&chrono::Utc)
-            + chrono::TimeDelta::seconds(position as i64),
+            + jiff::SignedDuration::from_secs(position as i64),
     )
     .unwrap()
 }
@@ -239,16 +239,16 @@ async fn governance_approval_reference_matching_distinguishes_absence_from_corru
         unreachable!()
     };
     document.not_before = Some(at);
-    document.expires_at = Some(at + chrono::TimeDelta::seconds(1));
+    document.expires_at = Some(at + jiff::SignedDuration::from_secs(1));
     let accepted = event(EventKind::PolicySet, json!(payload), 2);
     insert_history(&mut conn, &accepted, &commit(&accepted, 2)).await;
     commit_in_connection(&mut conn, &accepted, &commit(&accepted, 2))
         .await
         .unwrap();
     for (time, expected) in [
-        (at - chrono::TimeDelta::seconds(1), None),
+        (at - jiff::SignedDuration::from_secs(1), None),
         (at, Some(7)),
-        (at + chrono::TimeDelta::seconds(1), None),
+        (at + jiff::SignedDuration::from_secs(1), None),
     ] {
         assert_eq!(
             crate::policy_action_admission::current_quorum(
@@ -298,7 +298,7 @@ async fn governance_approval_reference_matching_distinguishes_absence_from_corru
             CapabilityActionId::MessageCreate,
             &target,
             &facts,
-            at + chrono::TimeDelta::seconds(1),
+            at + jiff::SignedDuration::from_secs(1),
         )
         .await
         .unwrap(),
@@ -588,7 +588,7 @@ async fn management_reader_waits_for_policy_writer_and_observes_committed_deny()
             actions: &["ak.message.create"],
             target: &target,
             facts: &facts,
-            at: chrono::Utc::now(),
+            at: arkret_canonical::Timestamp::now(),
         };
         let candidate = arkret_wire::test_support::raw_event_for_actor_at(
             "ak.message.create",
@@ -738,7 +738,7 @@ async fn exact_accepted_retry_does_not_recheck_the_later_current_revision() {
         .await
         .unwrap();
     let mut changed_event = accepted.clone();
-    changed_event.created_at += chrono::TimeDelta::milliseconds(1);
+    changed_event.created_at += jiff::SignedDuration::from_millis(1);
     assert!(
         check_policy_cas_in_connection(&mut conn, &changed_event, &basis, &first)
             .await
@@ -819,7 +819,7 @@ async fn management_authorization_uses_accepted_current_and_refuses_missing_proj
         &agent,
         &actions,
         &resources,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await
     .unwrap();
@@ -841,7 +841,7 @@ async fn management_authorization_uses_accepted_current_and_refuses_missing_proj
         &agent,
         &actions,
         &resources,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await
     .unwrap_err();
@@ -861,7 +861,7 @@ async fn management_authorization_uses_accepted_current_and_refuses_missing_proj
             &agent,
             &actions,
             &resources,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .is_err()
@@ -928,7 +928,7 @@ async fn join_only_current_preserves_scoped_authorization_and_missing_current_re
                     &agent,
                     &[action.to_owned()],
                     std::slice::from_ref(resource),
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .await
                 .unwrap();
@@ -947,7 +947,7 @@ async fn join_only_current_preserves_scoped_authorization_and_missing_current_re
             &agent,
             &["ak.message.create".to_owned()],
             &resources,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .is_err()
@@ -974,7 +974,7 @@ async fn management_join_rechecks_current_ban_and_explicit_lifting_without_membe
         "ak:did_core:web:agent.example".parse().unwrap(),
         controller.station_id.clone(),
     );
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let candidate = event(
         EventKind::MemberState,
         json!({"member_actor_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join","reason":"self"}),
@@ -1089,7 +1089,7 @@ async fn management_member_event_read_uses_current_and_never_assumes_missing_pro
         "ak:did_core:web:agent.example".parse().unwrap(),
         controller.station_id.clone(),
     );
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     crate::agent_management_admission::require_member_event_read_in_connection(
         &mut conn,
         &realm(),
@@ -1180,7 +1180,7 @@ async fn management_member_event_read_checks_accepted_policy_in_a_read_only_snap
         &realm(),
         &controller,
         &agent,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await
     .unwrap_err();
@@ -1231,9 +1231,9 @@ async fn management_writer_round_trips_all_operations_in_the_realm() {
             scope,
             arkret_wire::ActorId::account(controller.clone()),
             payload,
-            chrono::DateTime::parse_from_rfc3339("2026-10-05T12:00:02Z")
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            "2026-10-05T12:00:02Z"
+                .parse::<arkret_canonical::Timestamp>()
+                .unwrap(),
         )
         .unwrap();
         let basis = commit(&accepted, 1);
@@ -1310,9 +1310,9 @@ async fn management_support_rejects_raw_unsupported_configuration_without_effect
             scope,
             event(EventKind::RealmCreate, json!({}), 0).actor_id,
             json!(candidate),
-            chrono::DateTime::parse_from_rfc3339("2026-10-05T12:00:02Z")
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            "2026-10-05T12:00:02Z"
+                .parse::<arkret_canonical::Timestamp>()
+                .unwrap(),
         )
         .unwrap();
         let basis = commit(&original, 1);

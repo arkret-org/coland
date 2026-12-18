@@ -41,9 +41,9 @@ fn fixture() -> (AuthenticatedServiceResolution, DetachedObjectSignature) {
     };
     let signature = DetachedObjectSignature {
         verification_method: DidUrl::new(format!("{did}#{multibase}")).unwrap(),
-        created_at: chrono::DateTime::parse_from_rfc3339("2026-11-15T00:00:00.000Z")
-            .unwrap()
-            .to_utc(),
+        created_at: "2026-11-15T00:00:00.000Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap(),
         signature: Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
     };
     (resolution, signature)
@@ -62,7 +62,7 @@ fn archive_directory_pins_only_the_original_method_and_time() {
     assert!(
         keys.public_key_at(
             &signature.verification_method,
-            signature.created_at + chrono::Duration::milliseconds(1)
+            signature.created_at + jiff::SignedDuration::from_millis(1)
         )
         .is_none()
     );
@@ -198,7 +198,7 @@ fn archive_directory_uses_the_carrier_that_proves_the_method_at_the_original_tim
                 .verifying_key()
                 .as_bytes(),
         ),
-        version_created_at: at + chrono::Duration::seconds(1),
+        version_created_at: at + jiff::SignedDuration::from_secs(1),
     })
     .unwrap();
     let later = arkret_identity::build_authenticated_webvh_service_resolution(
@@ -207,11 +207,11 @@ fn archive_directory_uses_the_carrier_that_proves_the_method_at_the_original_tim
         serde_json::from_value(state).unwrap(),
         vec![inception.log_entry.clone(), rotated.log_entry],
         vec![],
-        at + chrono::Duration::seconds(2),
+        at + jiff::SignedDuration::from_secs(2),
     )
     .unwrap();
     signature.verification_method = method;
-    signature.created_at = at + chrono::Duration::seconds(2);
+    signature.created_at = at + jiff::SignedDuration::from_secs(2);
     let mut keys = RealmAuthorityKeyMap::new();
     assert!(
         insert_archive_signature_key(&mut keys, std::slice::from_ref(&earlier), &signature)

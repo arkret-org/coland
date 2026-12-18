@@ -151,7 +151,7 @@ pub(crate) async fn install_in_connection(
     actor: &ActorId,
     revision: &CurrentRevision,
     value: &Value,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let _: arkret_models_collaboration::strand_watch_operations::StrandWatchValue =
         serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
@@ -198,7 +198,7 @@ mod tests {
             &actor,
             &revision,
             &json!({"level":"all"}),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap();
@@ -209,7 +209,7 @@ mod tests {
             &actor,
             &revision,
             &json!({"level":"all"}),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap();
@@ -221,7 +221,7 @@ mod tests {
                 &actor,
                 &revision,
                 &json!({"level":"muted"}),
-                chrono::Utc::now()
+                arkret_canonical::Timestamp::now()
             )
             .await
             .is_err()

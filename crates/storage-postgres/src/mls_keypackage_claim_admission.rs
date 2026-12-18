@@ -381,7 +381,7 @@ pub(crate) async fn require_mimi_room(
     .await?;
     matches_scope(request, &scope)?;
     crate::mls_keypackage_publication::require_existing_group(conn, &scope).await?;
-    if Utc::now() >= request.expires_at {
+    if arkret_canonical::Timestamp::now() >= request.expires_at {
         return Err(denied("fresh MIMI claim expired"));
     }
     if request.claim_purpose == PeerKeyPackageClaimPurpose::RealmMembership {
@@ -419,7 +419,7 @@ pub(crate) async fn prepare_source(
     conn: &mut AsyncPgConnection,
     request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
     source: &AppletManagedDeviceScopeGuard,
-    deadline: chrono::DateTime<Utc>,
+    deadline: arkret_canonical::Timestamp,
 ) -> PersistenceResult<bool> {
     request.validate_shape().map_err(denied)?;
     matches_scope(request, &source.effective_scope)?;
@@ -511,18 +511,18 @@ pub(crate) async fn prepare_source(
             *signed_at,
         )
         .await?;
-        if Utc::now() >= deadline {
+        if arkret_canonical::Timestamp::now() >= deadline {
             return Err(denied("outbound recovery credential expired"));
         }
         return Ok(false);
     }
-    let at = Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     if request.service_binding.source_id != source.authority.governance_service_id
         || at >= deadline
         || at >= request.expires_at
-        || *signed_at > at + chrono::Duration::seconds(60)
+        || *signed_at > at + jiff::SignedDuration::from_secs(60)
         || request.expires_at <= *signed_at
-        || request.expires_at - *signed_at > chrono::Duration::minutes(5)
+        || request.expires_at - *signed_at > jiff::SignedDuration::from_mins(5)
     {
         return Err(denied(
             "fresh outbound claim has no current issuing tenure and time window",
@@ -679,7 +679,7 @@ fn require_reservation_window(
                 .as_ref()
                 .map(|grant| (grant.issued_at, grant.expires_at))
         });
-    let at = Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     match (admission.post_join.is_some(), window) {
         (false, None) => Ok(()),
         (true, Some((start, end))) if start <= at && at < end => Ok(()),
@@ -880,7 +880,7 @@ pub(crate) async fn require_admission(
             .leaf_allocation
             .as_ref()
             .map_or(request.expires_at, |g| g.expires_at.min(request.expires_at))
-            .timestamp_millis()
+            .as_millisecond()
             != attempt.claim_expires_at_unix_ms
         || arkret_canonical::canonical_sha256(request).map_err(denied)?
             != attempt.ledger.request_digest
@@ -940,7 +940,7 @@ pub(crate) async fn require_admission(
     }
     let scope = &endpoints[0].effective_scope;
     crate::mls_keypackage_publication::require_existing_group(conn, scope).await?;
-    let at = Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     if at >= request.expires_at {
         return Err(denied("new claim command expired"));
     }
@@ -965,9 +965,9 @@ pub(crate) async fn require_admission(
                     source.authority.native_did, source.authority.device_id
                 )
             || signature.kid.as_str() != verification_method.as_str()
-            || *signed_at > at + chrono::Duration::seconds(60)
+            || *signed_at > at + jiff::SignedDuration::from_secs(60)
             || request.expires_at <= *signed_at
-            || request.expires_at - *signed_at > chrono::Duration::minutes(5)
+            || request.expires_at - *signed_at > jiff::SignedDuration::from_mins(5)
             || at >= *deadline
         {
             return Err(denied(
@@ -1027,7 +1027,7 @@ pub(crate) async fn require_admission(
         member(conn, scope, &requester).await?;
         member(conn, scope, &target).await?;
     }
-    let final_at = Utc::now();
+    let final_at = arkret_canonical::Timestamp::now();
     if final_at >= request.expires_at
         || admission
             .requester
@@ -1049,7 +1049,7 @@ pub(crate) async fn require_target(
     conn: &mut AsyncPgConnection,
     row: &MlsKeyPackageRow,
     guard: &AppletManagedDeviceScopeGuard,
-    deadline: chrono::DateTime<Utc>,
+    deadline: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     if row.effective_scope.as_ref() != Some(&guard.effective_scope)
         || row.owner_actor_id != guard.authority.actor_id
@@ -1087,11 +1087,11 @@ pub(crate) async fn require_target(
     }
     arkret_mls::validate_keypackage_capability_binding(&row.key_package_bytes, &row.capabilities)
         .map_err(denied)?;
-    let at = Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     if at >= deadline
         || at >= guard.authority.expires_at
-        || at.timestamp() < row.lifetime_not_before
-        || at.timestamp() >= row.lifetime_not_after
+        || at.as_second() < row.lifetime_not_before
+        || at.as_second() >= row.lifetime_not_after
     {
         return Err(denied("native claim window expired"));
     }
@@ -1142,11 +1142,11 @@ fn outcome_matches_row(
         || claim.keypackage != arkret_canonical::base64url_encode(&row.key_package_bytes)
         || claim.capabilities != row.capabilities
         || claim.last_resort.unwrap_or(false) != row.last_resort
-        || claim.expires_at.timestamp_millis()
+        || claim.expires_at.as_millisecond()
             != if row.last_resort {
                 row.lifetime_not_after * 1000
             } else {
-                outcome.claim_receipt.expires_at.timestamp_millis()
+                outcome.claim_receipt.expires_at.as_millisecond()
             }
     {
         return Err(denied(
@@ -1179,15 +1179,16 @@ pub(crate) fn finalize_claim_ledger(
     let [record] = outcome.claims.as_mut_slice() else {
         return Err(denied("one selected package required"));
     };
-    let now = chrono::DateTime::from_timestamp_millis(claimed_at_ms)
+    let now = arkret_canonical::Timestamp::from_millisecond(claimed_at_ms)
+        .ok()
         .ok_or_else(|| denied("invalid claim issuance time"))?;
     let deadline = record
         .expires_at
         .min(outcome.claim_receipt.expires_at)
         .min(admission.request.expires_at);
     if now >= deadline
-        || now.timestamp() < row.lifetime_not_before
-        || now.timestamp() >= row.lifetime_not_after
+        || now.as_second() < row.lifetime_not_before
+        || now.as_second() >= row.lifetime_not_after
     {
         return Err(denied("claim expired before allocation"));
     }
@@ -1298,7 +1299,7 @@ pub(crate) async fn require_stored_outcome(
     outcome: &arkret_models_crypto::KeyPackagesClaimResponseBody,
     endpoints: &[AppletManagedDeviceScopeGuard],
     remote_devices: &[coland_storage::MlsClaimRemoteDeviceEvidence],
-) -> PersistenceResult<chrono::DateTime<Utc>> {
+) -> PersistenceResult<arkret_canonical::Timestamp> {
     use arkret_wire::ServiceOperationId;
     // Peer command/query recover the original signed result and its closed
     // ledger state after the original intent expires (section 9.2.3). Self
@@ -1367,8 +1368,9 @@ pub(crate) async fn require_stored_outcome(
         DeliveryLedger {
             payload: serde_json::to_value(&original).map_err(denied)?,
             state: state.into(),
-            expires_at: (stored.request.expires_at + chrono::Duration::minutes(10)).timestamp(),
-            claim_expires_at_unix_ms: Some(original.claim_receipt.expires_at.timestamp_millis()),
+            expires_at: (stored.request.expires_at + jiff::SignedDuration::from_mins(10))
+                .as_second(),
+            claim_expires_at_unix_ms: Some(original.claim_receipt.expires_at.as_millisecond()),
         }
     } else {
         sql_query("SELECT outcome AS payload,state,expires_at,claim_expires_at_unix_ms FROM peer_keypackage_claims WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3 FOR SHARE NOWAIT")
@@ -1382,14 +1384,14 @@ pub(crate) async fn require_stored_outcome(
     {
         return Err(denied("claim delivery differs from immutable ledger"));
     }
-    let mut deadline = chrono::DateTime::from_timestamp(ledger.expires_at, 0)
+    let mut deadline = arkret_canonical::Timestamp::from_parts(ledger.expires_at, 0)
         .ok_or_else(|| denied("claim retention window is invalid"))?;
     if material_read {
         match ledger.state.as_str() {
             "claimed" | "last_resort_claimed" => {
                 let claim_deadline = ledger
                     .claim_expires_at_unix_ms
-                    .and_then(chrono::DateTime::from_timestamp_millis)
+                    .and_then(|millis| arkret_canonical::Timestamp::from_millisecond(millis).ok())
                     .ok_or_else(|| denied("claim material window is unavailable"))?;
                 deadline = deadline.min(claim_deadline);
             }
@@ -1425,14 +1427,14 @@ pub(crate) async fn require_stored_outcome(
                     lifecycle.claim_state,
                     coland_storage::PersistedKeyPackageClaimState::Available
                 ) && !row.last_resort)
-                    || Utc::now().timestamp() < row.lifetime_not_before
+                    || arkret_canonical::Timestamp::now().as_second() < row.lifetime_not_before
                 {
                     return Err(denied(
                         "original native package is not available for delivery",
                     ));
                 }
                 deadline = deadline.min(
-                    chrono::DateTime::from_timestamp(row.lifetime_not_after, 0)
+                    arkret_canonical::Timestamp::from_parts(row.lifetime_not_after, 0)
                         .ok_or_else(|| denied("original package window is invalid"))?,
                 );
             }
@@ -1466,7 +1468,7 @@ pub(crate) async fn require_stored_outcome(
             ));
         }
     }
-    if Utc::now() >= deadline {
+    if arkret_canonical::Timestamp::now() >= deadline {
         return Err(denied("original claim material window ended"));
     }
     Ok(deadline)

@@ -2,12 +2,10 @@
 
 use std::sync::Arc;
 
-use arkret_wire::hlc_generator::{HlcError, HlcGenerator, HlcScope, Result};
-use arkret_identifiers::{
-    Hlc,
-    hlc::{HLC_MAX_LOGICAL, HLC_MAX_PHYSICAL_MS, parse_hlc},
-};
+use arkret_identifiers::Hlc;
+use arkret_identifiers::hlc::{HLC_MAX_LOGICAL, HLC_MAX_PHYSICAL_MS, parse_hlc};
 use arkret_keystore::{KeyBytes, KeyStore};
+use arkret_wire::hlc_generator::{HlcError, HlcGenerator, HlcScope, Result};
 use parking_lot::Mutex;
 
 const FLOOR_KEY: &str = "local-node-floor-v1";
@@ -69,7 +67,7 @@ impl ServerHlc {
         match self.inner.as_ref() {
             Clock::Fixture(clock) => Ok(clock.lock().generate()?.to_string()),
             Clock::Durable(clock) => {
-                let now = chrono::Utc::now().timestamp_millis();
+                let now = arkret_canonical::Timestamp::now().as_millisecond();
                 clock.advance(u64::try_from(now).unwrap_or(0))
             }
         }

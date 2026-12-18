@@ -5,7 +5,7 @@ use super::{
     DeviceInventoryRecord, DeviceMessageBatchCommitOutcome, DeviceMessageBatchInspection,
     DeviceMessageBatchRecord, DeviceMessageIntentRecord, DeviceMessageRecord,
     DeviceRevocationGateSelector, PersistenceResult, RecipientDeliveryRecord,
-    RecipientQueueSelector, Utc, Uuid, async_trait,
+    RecipientQueueSelector, Uuid, async_trait,
 };
 /// Local presentation/activity fields. Protocol authorization is deliberately
 /// absent: only authenticated history may install it.
@@ -14,9 +14,9 @@ pub struct DeviceInventoryMetadata {
     pub actor: String,
     pub device_id: String,
     pub display_name: Option<String>,
-    pub last_seen_at: Option<chrono::DateTime<Utc>>,
-    pub last_key_upload_at: Option<chrono::DateTime<Utc>>,
-    pub updated_at: chrono::DateTime<Utc>,
+    pub last_seen_at: Option<arkret_canonical::Timestamp>,
+    pub last_key_upload_at: Option<arkret_canonical::Timestamp>,
+    pub updated_at: arkret_canonical::Timestamp,
 }
 
 /// Trait for durable device inventory operations.
@@ -31,7 +31,7 @@ pub trait DeviceInventoryStore: Send + Sync {
     async fn revoke_account(
         &self,
         account: &arkret_wire::AccountId,
-        revoked_at: chrono::DateTime<Utc>,
+        revoked_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<usize>;
     /// Insert a placeholder only when the actor/device row does not exist.
     ///
@@ -51,7 +51,7 @@ pub struct AppletDeviceQueueRead<'a> {
     pub endpoint: &'a crate::AppletManagedDeviceScopeGuard,
     pub after: Option<&'a str>,
     pub limit: usize,
-    pub transport_expires_at: chrono::DateTime<Utc>,
+    pub transport_expires_at: arkret_canonical::Timestamp,
 }
 
 /// Pending private allocations and the current cut survive until publication.
@@ -65,7 +65,7 @@ pub struct AppletDeviceQueueAck<'a> {
     pub authority: &'a crate::AppletManagedDeviceAuthority,
     pub effective_scope: &'a arkret_wire::ScopeRef,
     pub body: &'a arkret_models_kernel::device_messages::DeviceMessagesAcknowledgementRequestBody,
-    pub transport_expires_at: chrono::DateTime<Utc>,
+    pub transport_expires_at: arkret_canonical::Timestamp,
 }
 
 /// To-device message queue + idempotency-key set.
@@ -154,8 +154,8 @@ pub struct DeviceMessageAckTokenRecord {
     pub recipient: String,
     pub device_id: String,
     pub queue_position: i64,
-    pub expires_at: chrono::DateTime<Utc>,
-    pub consumed_at: Option<chrono::DateTime<Utc>>,
+    pub expires_at: arkret_canonical::Timestamp,
+    pub consumed_at: Option<arkret_canonical::Timestamp>,
 }
 #[doc(hidden)]
 pub fn fresh_device_message_ack_token() -> String {

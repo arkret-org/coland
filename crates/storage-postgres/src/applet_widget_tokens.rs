@@ -1,6 +1,6 @@
 //! Host-local widget inventory, serialized with the exact installation fence.
+use arkret_canonical::Timestamp;
 use arkret_models_applet::AppletInstallRequestBody;
-use chrono::{DateTime, Utc};
 use coland_storage::{
     AppletWidgetInstallSelector, AppletWidgetTokenGateSelector, AppletWidgetTokenInvalidation,
     AppletWidgetTokenRecord, PersistenceError, PersistenceResult,
@@ -26,7 +26,7 @@ async fn current_permission(
     grant_id: &arkret_wire::GrantId,
     actions: &[String],
     resources: &[arkret_wire::WireResourceSelector],
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<()> {
     use crate::capability_grant_current_states::{
         CapabilityGrantCurrentStateReadRow, RealmAuthorityRootReadRow, decode_authority_root,
@@ -236,7 +236,7 @@ pub(crate) async fn issue(
 pub(crate) async fn inventory(
     conn: &mut AsyncPgConnection,
     install: &AppletWidgetInstallSelector,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<Vec<AppletWidgetTokenRecord>> {
     lock_install(conn, install, false).await?;
     let scope = coland_storage::applet_effective_scope_key(&install.effective_scope)?;
@@ -249,7 +249,7 @@ pub(crate) async fn inventory(
 pub(crate) async fn check(
     conn: &mut AsyncPgConnection,
     gate: &AppletWidgetTokenGateSelector,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<AppletWidgetTokenRecord> {
     let install = lock_install(conn, &gate.install, true).await?;
     if pending_revoke(&install) {
@@ -282,7 +282,7 @@ pub(crate) async fn check_event(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     gate: &AppletWidgetTokenGateSelector,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<()> {
     use arkret_wire::ResourceSelectorKind;
     gate.target.validate().map_err(PersistenceError::database)?;
@@ -326,7 +326,7 @@ pub(crate) async fn invalidate(
     conn: &mut AsyncPgConnection,
     install: &AppletWidgetInstallSelector,
     token_ref: &str,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<AppletWidgetTokenInvalidation> {
     lock_install(conn, install, false).await?;
     let row = sql_query("SELECT record FROM applet_widget_tokens WHERE token_ref=$1 FOR UPDATE")

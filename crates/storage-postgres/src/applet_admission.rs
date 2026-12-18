@@ -404,7 +404,8 @@ async fn admit_in_connection(
     }
     let installation_id = choose_installation_id(conn, input).await?;
     let mut current_input = input.clone();
-    current_input.accepted_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    current_input.accepted_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let input = &current_input;
     let validated = validate_candidate(input).await?;
     let admin_count = input.admin_producer_guards.len();
@@ -682,7 +683,7 @@ async fn verify_admin_producer(
     conn: &mut AsyncPgConnection,
     event: &Event,
     guard: &coland_storage::SelfProducerCommitGuard,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     if controller(
         &event

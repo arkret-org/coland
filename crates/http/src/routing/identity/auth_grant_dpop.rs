@@ -40,6 +40,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration as StdDuration, Instant};
 
+use arkret_canonical::Timestamp;
 use arkret_identifiers::{DeviceId, DidCoreId, SessionGrantSecret};
 use arkret_models_identity::session_credential::SessionGrantHolderBinding;
 use arkret_models_kernel::session_grants::{
@@ -48,11 +49,11 @@ use arkret_models_kernel::session_grants::{
 use arkret_wire::FreshnessState;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Duration, Utc};
 use coland_services::identity::{
     AgentSessionState as AgentSessionRecord, SessionEndpointState,
     SessionIdentityState as SessionRecord,
 };
+use jiff::SignedDuration;
 use parking_lot::Mutex;
 use salvo::http::StatusCode;
 use salvo::prelude::Request;
@@ -882,7 +883,7 @@ pub(crate) fn verify_grant_dpop_proof_at_base(
     grant_secret: &str,
     cnf_jkt: Option<&str>,
     public_base_url: &str,
-) -> Result<(String, DateTime<Utc>), AuthError> {
+) -> Result<(String, Timestamp), AuthError> {
     let dpop = dpop_header(req).ok_or_else(|| unauthenticated("missing DPoP proof"))?;
     let cnf_jkt = cnf_jkt.filter(|jkt| !jkt.is_empty()).ok_or_else(|| {
         unauthenticated("session grant introspection omitted cnf_jkt; cannot bind DPoP")
@@ -900,8 +901,8 @@ pub(crate) fn verify_grant_dpop_proof_at_base(
             htu: &expected_htu,
             access_token: Some(grant_secret),
             now,
-            max_age: Duration::seconds(DPOP_MAX_AGE_SECONDS),
-            max_future_skew: Duration::seconds(DPOP_MAX_FUTURE_SKEW_SECONDS),
+            max_age: SignedDuration::from_secs(DPOP_MAX_AGE_SECONDS),
+            max_future_skew: SignedDuration::from_secs(DPOP_MAX_FUTURE_SKEW_SECONDS),
             expected_nonce: None,
         },
     )
@@ -912,9 +913,9 @@ pub(crate) fn verify_grant_dpop_proof_at_base(
         ));
     }
 
-    let iat = DateTime::<Utc>::from_timestamp(verified.claims.iat, 0)
+    let iat = arkret_canonical::Timestamp::from_parts(verified.claims.iat, 0)
         .expect("SDK verifier accepts only representable DPoP timestamps");
-    let jti_expiry = now.max(iat) + Duration::seconds(DPOP_REPLAY_RETENTION_SECONDS);
+    let jti_expiry = now.max(iat) + SignedDuration::from_secs(DPOP_REPLAY_RETENTION_SECONDS);
     let replay_key = dpop_replay_key(cnf_jkt, &verified.claims.jti)?;
     Ok((replay_key, jti_expiry))
 }
@@ -1307,7 +1308,7 @@ pub(crate) mod tests {
         };
         let now = crate::wire::now();
         let replay_key = dpop_replay_key("test-jkt", "test-jti-unique-001").unwrap();
-        let expiry = now + Duration::seconds(DPOP_REPLAY_RETENTION_SECONDS);
+        let expiry = now + SignedDuration::from_secs(DPOP_REPLAY_RETENTION_SECONDS);
         assert!(
             sessions
                 .record_dpop_jti_replay(&replay_key, expiry)
@@ -1328,7 +1329,7 @@ pub(crate) mod tests {
         let expired_key = dpop_replay_key("test-jkt", "test-jti-expired-002").unwrap();
         assert!(
             sessions
-                .record_dpop_jti_replay(&expired_key, now - Duration::seconds(1))
+                .record_dpop_jti_replay(&expired_key, now - SignedDuration::from_secs(1))
                 .await
                 .unwrap()
         );
@@ -1623,10 +1624,12 @@ pub(crate) mod tests {
                     grant.metadata.issuer_id =
                         DidCoreId::new("ak:did_core:web:untrusted.example").unwrap()
                 }
-                "future" => grant.metadata.not_before = crate::wire::now() + Duration::minutes(1),
+                "future" => {
+                    grant.metadata.not_before = crate::wire::now() + SignedDuration::from_mins(1)
+                }
                 "expired" => {
-                    grant.metadata.not_before = crate::wire::now() - Duration::minutes(2);
-                    grant.metadata.expires_at = crate::wire::now() - Duration::minutes(1);
+                    grant.metadata.not_before = crate::wire::now() - SignedDuration::from_mins(2);
+                    grant.metadata.expires_at = crate::wire::now() - SignedDuration::from_mins(1);
                 }
                 _ => unreachable!(),
             }
@@ -2013,8 +2016,8 @@ pub(crate) mod tests {
                 device_id: Some(device_id.clone()),
                 audience_id: station,
                 scopes: vec!["ak.self.committed_event.read.scan.v1".to_owned()],
-                not_before: crate::wire::now() - Duration::seconds(1),
-                expires_at: crate::wire::now() + Duration::minutes(5),
+                not_before: crate::wire::now() - SignedDuration::from_secs(1),
+                expires_at: crate::wire::now() + SignedDuration::from_mins(5),
                 session_id: "fixture-session-1".to_owned(),
                 cnf_jkt: session_public_key.thumbprint_sha256().unwrap(),
                 session_public_key,

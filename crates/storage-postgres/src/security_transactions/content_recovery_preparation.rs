@@ -108,7 +108,7 @@ pub(super) async fn retain_endpoint(
 pub(super) struct QualifiedEpisode {
     pub(super) value: ContentRecoveryPreparation,
     pub(super) held: Box<DeliveryGuard>,
-    pub(super) expires_at: chrono::DateTime<chrono::Utc>,
+    pub(super) expires_at: arkret_canonical::Timestamp,
 }
 
 pub(super) enum EpisodeRead {
@@ -134,7 +134,7 @@ pub(super) async fn stage_agent_manifest(
         episode.value.replacement.endpoint,
         EndpointId::AgentRuntime { .. }
     ) || episode.value.state != ContentRecoveryPreparationState::Prepared
-        || episode.expires_at <= chrono::Utc::now()
+        || episode.expires_at <= arkret_canonical::Timestamp::now()
     {
         episode.held.finish().await?;
         return Ok(None);
@@ -193,7 +193,7 @@ pub(super) async fn qualify(
     authorization: &EventId,
 ) -> PersistenceResult<EpisodeRead> {
     let mut held = DeliveryGuard::begin(pool).await?;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let current = crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
         held.connection(),
         &reader.account_id,
@@ -292,7 +292,7 @@ pub(super) async fn qualify(
 
 pub(super) async fn read_bound(
     mut held: Box<DeliveryGuard>,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
     authorization: &EventId,
     endpoint: &ContentEndpoint,
     cut: &CommittedEventRef,

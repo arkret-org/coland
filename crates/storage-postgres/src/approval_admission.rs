@@ -369,7 +369,7 @@ pub(crate) async fn approver_qualifies(
     action: CapabilityActionId,
     target: &WireResourceSelector,
     facts: &OperationFacts,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     allow_owner: bool,
 ) -> PersistenceResult<Option<serde_json::Value>> {
     let principal = arkret_wire::project_did_to_core_id(&vote.input.approver_did)
@@ -398,7 +398,7 @@ pub(crate) async fn qualify_principal(
     action: CapabilityActionId,
     target: &WireResourceSelector,
     facts: &OperationFacts,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     allow_owner: bool,
 ) -> PersistenceResult<Option<serde_json::Value>> {
     let event_realm_id = event
@@ -426,7 +426,7 @@ pub(crate) async fn qualify_management_administrator(
     conn: &mut AsyncPgConnection,
     scope: &arkret_wire::ScopeRef,
     actor: &ActorId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     allow_owner: bool,
 ) -> PersistenceResult<Option<serde_json::Value>> {
     let target = match scope {
@@ -462,7 +462,7 @@ async fn qualify_principal_or_actor(
     action: CapabilityActionId,
     target: &WireResourceSelector,
     facts: &OperationFacts,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     allow_owner: bool,
     exact_actor: Option<&ActorId>,
 ) -> PersistenceResult<Option<serde_json::Value>> {

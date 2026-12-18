@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 use coland_storage::{CallDeadline, CallDeadlineProducer};
 
 use super::*;
@@ -90,7 +90,7 @@ struct DeadlineRow {
     #[diesel(sql_type=Text)]
     lifecycle: String,
     #[diesel(sql_type=Timestamptz)]
-    expires_at: DateTime<Utc>,
+    expires_at: Timestamp,
 }
 
 impl DeadlineRow {
@@ -119,7 +119,7 @@ impl DeadlineRow {
 pub(crate) async fn due_call_deadlines(
     conn: &mut AsyncPgConnection,
     issuer: &arkret_wire::DidCoreId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> PersistenceResult<Vec<CallDeadline>> {
     sql_query(format!(
         "SELECT * FROM ({DEADLINES}) deadlines WHERE expires_at<=$2
@@ -234,7 +234,7 @@ pub(crate) async fn commit(
     .map_err(PersistenceError::database)?
     .map(DeadlineRow::basis)
     .transpose()?;
-    if current.as_ref() != Some(basis) || Utc::now() < basis.expires_at {
+    if current.as_ref() != Some(basis) || arkret_canonical::Timestamp::now() < basis.expires_at {
         return Err(conflict(
             "Call deadline or current executor changed before acceptance",
         ));
@@ -258,7 +258,7 @@ struct PendingCapture {
 pub(crate) async fn due_capture_closures(
     conn: &mut AsyncPgConnection,
     issuer: &arkret_wire::DidCoreId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> PersistenceResult<Vec<coland_storage::CaptureClosure>> {
     let rows = sql_query(
         "SELECT r.source_stream_ref,r.call_id,r.selector->>'recording_id' AS recording_id
@@ -307,7 +307,7 @@ struct CaptureAxes {
     #[diesel(sql_type=Text)]
     phase_event: String,
     #[diesel(sql_type=Timestamptz)]
-    phase_time: DateTime<Utc>,
+    phase_time: Timestamp,
     #[diesel(sql_type=diesel::sql_types::Bool)]
     roster_changed: bool,
 }
@@ -321,7 +321,7 @@ pub(crate) async fn capture_closure(
     call: &CallId,
     segment: &CallRecordingId,
     issuer: &arkret_wire::DidCoreId,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<Option<coland_storage::CaptureClosure>> {
     use arkret_wire::EventId;
     let row=sql_query("SELECT CASE WHEN r.realm_id IS NULL THEN 0 ELSE a.generation END AS generation,
@@ -371,7 +371,7 @@ pub(crate) async fn capture_closure(
                 CallCaptureFailureReasonCode::new("policy_revoked")
                     .map_err(PersistenceError::database)?,
             );
-        } else if at.signed_duration_since(row.phase_time) >= chrono::Duration::seconds(120) {
+        } else if at.duration_since(row.phase_time) >= jiff::SignedDuration::from_secs(120) {
             timeout_basis = Some(CaptureTimeoutBasis {
                 stopped_state_commit_id: row
                     .state_commit_id

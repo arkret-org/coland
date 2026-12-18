@@ -165,7 +165,7 @@ async fn active_authorizer_cut(
     account: &AccountId,
     device_id: &DeviceId,
     realm_id: &RealmId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Result<ConfirmedPcrDeviceStatusCut, PgTransactionError> {
     let cut = confirmed_pcr_device_status_cut_in_connection(conn, account, device_id, at)
         .await?
@@ -522,11 +522,11 @@ pub(super) async fn commit_rotation_pointer_switch_in_connection(
         })
 }
 
+use arkret_canonical::Timestamp;
 use arkret_models_crypto::{
     SecurityRotationAaApproval, SecurityRotationContinuationBasis,
     SecurityTransactionCreateRequestBody,
 };
-use chrono::{DateTime, Utc};
 
 fn create_approval(
     record: &SecurityTransactionRecord,
@@ -557,7 +557,7 @@ async fn require_device_generation(
         &approval.account_id,
         &approval.authorizing_device_id,
         &realm,
-        Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await?;
     if cut.authority.current_generation != Some(approval.device_generation) {
@@ -574,7 +574,7 @@ pub(super) async fn require_first_approval(
 ) -> Result<(), PgTransactionError> {
     let approval = create_approval(record)?;
     let rotation = record.rotation()?;
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     if approval.issued_at > now
         || approval.expires_at <= now
         || rotation.expires_at <= now
@@ -594,12 +594,12 @@ pub(super) async fn require_first_approval(
 #[derive(QueryableByName)]
 struct WindowRow {
     #[diesel(sql_type=diesel::sql_types::Timestamptz)]
-    deadline: DateTime<Utc>,
+    deadline: Timestamp,
 }
 async fn window(
     conn: &mut AsyncPgConnection,
     record: &SecurityTransactionRecord,
-) -> Result<DateTime<Utc>, PgTransactionError> {
+) -> Result<Timestamp, PgTransactionError> {
     let r = record.rotation()?;
     Ok(sql_query("SELECT deadline FROM security_rotation_continuations WHERE transaction_id=$1 ORDER BY deadline DESC LIMIT 1").bind::<Text,_>(r.transaction_id.as_str()).get_result::<WindowRow>(conn).await.optional()?.map_or(r.expires_at,|row|row.deadline))
 }
@@ -609,7 +609,7 @@ pub(super) async fn require_window(
 ) -> Result<(), PgTransactionError> {
     let approval = create_approval(record)?;
     require_device_generation(conn, &approval).await?;
-    if window(conn, record).await? <= Utc::now() {
+    if window(conn, record).await? <= arkret_canonical::Timestamp::now() {
         return Err(rejected(
             ConflictCode::FailedPrecondition,
             "execution window expired",
@@ -628,7 +628,7 @@ pub(super) async fn attach_basis(
         return Ok(());
     }
     let previous_window_expires_at = window(conn, record).await?;
-    if previous_window_expires_at > Utc::now() {
+    if previous_window_expires_at > arkret_canonical::Timestamp::now() {
         return Ok(());
     }
     let progress =
@@ -682,7 +682,7 @@ pub(super) async fn commit_rotation_continuation_in_connection(
     let approval = &write.request.aa_rotation_approval;
     let original = create_approval(&existing)?;
     require_device_generation(conn, approval).await?;
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let deadline = approval.execution_window_expires_at.ok_or_else(|| {
         rejected(
             ConflictCode::FailedPrecondition,
@@ -783,7 +783,7 @@ pub(super) async fn apply_erase_progress(
     if r.terminal_outcome.is_some() || r.accepted_steps.len() != 3 {
         return Err(fail());
     }
-    let confirmed=crate::key_backup_current_states::confirmed_key_backup_pointer_for_active_device_in_connection(conn,&r.account_id,&r.authorizing_device_id,Utc::now()).await?.ok_or_else(fail)?;
+    let confirmed=crate::key_backup_current_states::confirmed_key_backup_pointer_for_active_device_in_connection(conn,&r.account_id,&r.authorizing_device_id,arkret_canonical::Timestamp::now()).await?.ok_or_else(fail)?;
     let request: coland_storage::BackupSeriesEraseWorkerRequest =
         serde_json::from_slice(&new.canonical_request).map_err(PersistenceError::database)?;
     if request.transaction_id != r.transaction_id
@@ -862,7 +862,7 @@ pub(super) async fn apply_erase_progress(
             }
             if !replacement {
                 crate::content_dependencies::guard_delete_in_connection(conn, &backup).await?;
-                if window(conn, &record).await? <= Utc::now() {
+                if window(conn, &record).await? <= arkret_canonical::Timestamp::now() {
                     return Err(fail());
                 }
                 if sql_query("DELETE FROM key_backups WHERE id=$1 AND payload=$2")

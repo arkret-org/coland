@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use arkret_canonical::Timestamp;
 use arkret_models_identity::{
     OrganizationRegistrationChallenge, OrganizationRegistrationChallengeRequestBody,
     OrganizationRegistrationResponseBody, OrganizationRegistrationScope,
@@ -7,7 +8,6 @@ use arkret_models_identity::{
     organization_registration_replay_outcome,
 };
 use arkret_wire::{Did, DidCoreId, Hash};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::{PersistenceError, PersistenceResult, async_trait};
@@ -32,7 +32,7 @@ pub struct OrganizationRegistrationChallengeRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub consumed_outcome_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub consumed_at: Option<DateTime<Utc>>,
+    pub consumed_at: Option<Timestamp>,
 }
 
 impl OrganizationRegistrationChallengeRecord {
@@ -58,8 +58,8 @@ pub struct OrganizationRegistrationGenerationRecord {
     pub current_outcome_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal_reason: Option<OrganizationRegistrationTerminalReason>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,7 +123,7 @@ pub struct OrganizationRegistrationEnsureCommit {
     /// signing and control-proof verification happen outside this storage
     /// owner; this layer validates only state bindings and immutability.
     pub new_outcome: Option<OrganizationRegistrationResponseBody>,
-    pub committed_at: DateTime<Utc>,
+    pub committed_at: Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -133,7 +133,7 @@ pub struct OrganizationRegistrationRefreshCommit {
     pub expected_current_generation: u64,
     pub expected_current_outcome_id: String,
     pub outcome: OrganizationRegistrationResponseBody,
-    pub committed_at: DateTime<Utc>,
+    pub committed_at: Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -143,7 +143,7 @@ pub struct OrganizationRegistrationLifecycleCommit {
     pub expected_current_outcome_id: String,
     pub outcome: OrganizationRegistrationResponseBody,
     pub reason: OrganizationRegistrationTerminalReason,
-    pub committed_at: DateTime<Utc>,
+    pub committed_at: Timestamp,
 }
 
 #[async_trait]
@@ -189,7 +189,7 @@ pub trait OrganizationRegistrationStore: Send + Sync {
         organization_id: &DidCoreId,
         expected_current_generation: u64,
         expected_current_outcome_id: &str,
-        changed_at: DateTime<Utc>,
+        changed_at: Timestamp,
     ) -> PersistenceResult<OrganizationRegistrationCurrent>;
 
     async fn revoke(
@@ -432,7 +432,7 @@ pub fn apply_organization_registration_stale(
     organization_id: &DidCoreId,
     expected_current_generation: u64,
     expected_current_outcome_id: &str,
-    changed_at: DateTime<Utc>,
+    changed_at: Timestamp,
 ) -> PersistenceResult<OrganizationRegistrationCurrent> {
     state.validate()?;
     if &state.organization_id != organization_id {
@@ -527,7 +527,7 @@ pub fn apply_organization_registration_lifecycle(
 
 fn validate_challenge_at(
     record: &OrganizationRegistrationChallengeRecord,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> PersistenceResult<()> {
     let request = OrganizationRegistrationChallengeRequestBody {
         organization_id: record.challenge.organization_id.clone(),
@@ -642,7 +642,7 @@ fn consume_challenge(
     challenge: &mut OrganizationRegistrationChallengeRecord,
     request_digest: Hash,
     outcome_id: &str,
-    consumed_at: DateTime<Utc>,
+    consumed_at: Timestamp,
 ) {
     challenge.consumed_request_digest = Some(request_digest);
     challenge.consumed_outcome_id = Some(outcome_id.to_owned());

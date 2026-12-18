@@ -46,7 +46,7 @@ pub(super) async fn prepare(
     conn: &mut diesel_async::AsyncPgConnection,
     station: &DidCoreId,
     endpoint: &AppletManagedDeviceScopeGuard,
-    expiry: chrono::DateTime<chrono::Utc>,
+    expiry: arkret_canonical::Timestamp,
     request: &Request,
     outcome: &Outcome,
 ) -> PersistenceResult<ReadProof> {

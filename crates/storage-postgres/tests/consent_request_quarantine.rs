@@ -15,7 +15,6 @@ use arkret_wire::{
     AccountDataKey, AccountId, ConsentProfile, ConsentRequestScope, DidCoreId,
     NewSourceQuotaConstraints,
 };
-use chrono::Utc;
 use coland_storage::{
     AccountDataStore, AccountPk, AccountRecord, AccountStore, ConsentRequestQuarantineInput,
     ConsentRequestQuarantineOutcome, ConsentRequestQuarantineStore, InviteReceivePolicyStore,
@@ -65,7 +64,7 @@ fn input(
         acceptor_service_id: holder.station_id.clone(),
         requester: requester.clone(),
         consent_scope: scope,
-        received_at: Utc::now(),
+        received_at: arkret_canonical::Timestamp::now(),
         quota_constraints: NewSourceQuotaConstraints {
             default_source_count_per_window: Some(1),
             max_source_count_per_window: Some(1),
@@ -104,7 +103,7 @@ async fn holder_fixture() -> (TestDatabase, PgPool, AccountId) {
             display_name: None,
             biography: None,
             avatar_blob_ref: None,
-            created_at: Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         })
         .await
         .unwrap();

@@ -21,7 +21,7 @@ fn record(
     revision: u64,
     value: serde_json::Value,
     tombstone: bool,
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
 ) -> AccountDataRecord {
     AccountDataRecord {
         actor: actor.to_owned(),
@@ -46,8 +46,8 @@ async fn station_cas_gc_preserves_current_private_rows_and_marks_old_cursors_unr
     let actor = format!("ak:did_core:station-cas-retention-{}", uuid::Uuid::now_v7());
     let invite_key = "ak.account.invite_delivery";
     let quarantine_key = "ak.account.holder_quarantine";
-    let now = chrono::Utc::now();
-    let old = now - chrono::Duration::days(100);
+    let now = arkret_canonical::Timestamp::now();
+    let old = now - jiff::SignedDuration::from_hours((100) * 24);
     let store = PgAccountDataStore { pool: pool.clone() };
 
     apply(
@@ -94,7 +94,7 @@ async fn station_cas_gc_preserves_current_private_rows_and_marks_old_cursors_unr
 
     assert_eq!(
         store
-            .prune_changes_before(now - chrono::Duration::days(90))
+            .prune_changes_before(now - jiff::SignedDuration::from_hours((90) * 24))
             .await
             .unwrap(),
         1

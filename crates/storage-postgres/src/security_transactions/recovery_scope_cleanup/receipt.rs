@@ -23,7 +23,7 @@ pub(super) async fn accept(
     source: &Source,
     delivery: &Delivery<'_>,
 ) -> PersistenceResult<Admission> {
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let account = inventory
         .actor_id
         .as_account_id()
@@ -151,7 +151,7 @@ pub(super) async fn accept(
 #[derive(serde::Serialize, serde::Deserialize)]
 struct HistoricalMethod {
     method: arkret_wire::DidUrl,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     key: arkret_signatures::PublicKeyMaterial,
 }
 
@@ -208,7 +208,7 @@ pub(in super::super) async fn verify_retained(
     #[derive(diesel::QueryableByName)]
     struct Receipt {
         #[diesel(sql_type=Timestamptz)]
-        accepted_at: chrono::DateTime<chrono::Utc>,
+        accepted_at: arkret_canonical::Timestamp,
         #[diesel(sql_type=Jsonb)]
         self_request: serde_json::Value,
         #[diesel(sql_type=Binary)]

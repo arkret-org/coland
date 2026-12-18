@@ -15,7 +15,7 @@ pub struct RecoveryUnitCommitWrite {
     pub verified_session: RecoverySessionRecord,
     pub predecessor: arkret_wire::CommitStreamHead,
     pub commits: [AuthorityCommitTransaction; 2],
-    pub queued_at: chrono::DateTime<chrono::Utc>,
+    pub queued_at: arkret_canonical::Timestamp,
 }
 
 /// One accepted SecurityRotation revoke proposal. The command result belongs
@@ -24,7 +24,7 @@ pub struct RecoveryUnitCommitWrite {
 pub struct RevokeProposalCommitWrite {
     pub transaction: SecurityTransactionRecord,
     pub commit: AuthorityCommitTransaction,
-    pub queued_at: chrono::DateTime<chrono::Utc>,
+    pub queued_at: arkret_canonical::Timestamp,
 }
 
 /// One immutable worker decision for the exact accepted revoke proposal.
@@ -150,7 +150,7 @@ pub struct RotationPointerSwitchWrite {
     pub transaction: SecurityTransactionRecord,
     pub step_outcome: SecurityTransactionStepOutcomeRecord,
     pub commit: AuthorityCommitTransaction,
-    pub queued_at: chrono::DateTime<chrono::Utc>,
+    pub queued_at: arkret_canonical::Timestamp,
 }
 
 /// A verified AA approval bound to one immutable registration and one
@@ -413,7 +413,7 @@ pub trait RecoveryPolicyStore: Send + Sync {
 #[derive(Clone, Debug)]
 pub struct RecoveryPolicyPublicationWrite {
     pub commit: AuthorityCommitTransaction,
-    pub queued_at: chrono::DateTime<chrono::Utc>,
+    pub queued_at: arkret_canonical::Timestamp,
     /// Self ingress supplies verified Authority evidence. Internal policy
     /// unit fixtures can exercise PCR validation independently.
     pub approval: Option<VerifiedRecoveryPolicyApproval>,
@@ -438,9 +438,9 @@ pub const RECOVERY_COMPLETION_RESERVE_MS: i64 = 60_000;
 
 /// Session creation and first publication share the same strict window.
 /// An accepted Event replay is resolved before applying this time-dependent gate.
-pub fn recovery_window_fits(cooldown_ms: Option<u64>, available: chrono::Duration) -> bool {
+pub fn recovery_window_fits(cooldown_ms: Option<u64>, available: jiff::SignedDuration) -> bool {
     i64::try_from(cooldown_ms.unwrap_or_default()).is_ok_and(|cooldown| {
-        available.num_milliseconds() > cooldown.saturating_add(RECOVERY_COMPLETION_RESERVE_MS)
+        available.as_millis() > i128::from(cooldown.saturating_add(RECOVERY_COMPLETION_RESERVE_MS))
     })
 }
 
@@ -506,7 +506,7 @@ pub struct RecoveryScopeCleanupGovernor<'a> {
     pub generation: u64,
     pub method: &'a arkret_wire::DidUrl,
     pub resolution: &'a arkret_models_identity::AuthenticatedServiceResolution,
-    pub assertion_expires_at: chrono::DateTime<chrono::Utc>,
+    pub assertion_expires_at: arkret_canonical::Timestamp,
     pub sign: &'a (dyn Fn(&[u8]) -> [u8; 64] + Send + Sync),
 }
 

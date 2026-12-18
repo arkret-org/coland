@@ -20,7 +20,8 @@ fn request(
     requester: arkret_wire::AccountId,
     target: arkret_wire::AccountId,
 ) -> KeyPackagesClaimRequestBody {
-    let signed_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let signed_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let method = format!(
         "did:{}#ak:device:01964137-0000-7000-8000-000000000002",
         requester
@@ -61,7 +62,7 @@ fn request(
         mls_group_id: scope.canonical_mls_group_id().unwrap(),
         claim_purpose: arkret_models_crypto::PeerKeyPackageClaimPurpose::RealmMembership,
         required_capabilities: vec![arkret_wire::NonEmptyString::new("ak.content.v1").unwrap()],
-        expires_at: signed_at + chrono::Duration::minutes(4),
+        expires_at: signed_at + jiff::SignedDuration::from_mins(4),
         target_device_ids: vec![
             arkret_wire::DeviceId::new("ak:device:01964137-0000-7000-8000-000000000001").unwrap(),
         ],
@@ -526,7 +527,8 @@ fn agent_request(
         arkret_canonical::sha256_bytes([index]),
     );
     let method = format!("did:web:{requester_agent}.example#runtime-{index}");
-    let signed_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let signed_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     body.requester_account_id = None;
     body.requester_authorization = PeerKeyPackageRequesterAuthorization::Agent {
         verification_method: arkret_wire::DidUrl::new(&method).unwrap(),
@@ -608,8 +610,8 @@ async fn database_clock_controls_attempt_window_and_expired_rows_are_pruned() {
     else {
         unreachable!()
     };
-    *signed_at -= chrono::Duration::seconds(61);
-    old_signed.expires_at = *signed_at + chrono::Duration::minutes(4);
+    *signed_at -= jiff::SignedDuration::from_secs(61);
+    old_signed.expires_at = *signed_at + jiff::SignedDuration::from_mins(4);
     resign(&mut old_signed, &SigningKey::from_bytes(&[171; 32]));
     assert_eq!(
         worker.record_peer_claim_attempt(&old_signed).await.unwrap(),
@@ -625,8 +627,8 @@ async fn database_clock_controls_attempt_window_and_expired_rows_are_pruned() {
     else {
         unreachable!()
     };
-    *signed_at -= chrono::Duration::minutes(5);
-    expired.expires_at = *signed_at + chrono::Duration::minutes(4);
+    *signed_at -= jiff::SignedDuration::from_mins(5);
+    expired.expires_at = *signed_at + jiff::SignedDuration::from_mins(4);
     resign(&mut expired, &SigningKey::from_bytes(&[171; 32]));
     assert_eq!(
         worker.record_peer_claim_attempt(&expired).await.unwrap(),

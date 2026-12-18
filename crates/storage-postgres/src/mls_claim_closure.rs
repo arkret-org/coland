@@ -213,10 +213,10 @@ pub(crate) async fn freeze(
 .get_result::<JsonPayloadRow>(&mut *conn).await?;
 let intent: arkret_models_crypto::KeyPackagesClaimRequestBody=serde_json::from_value(intent_row.payload).map_err(PersistenceError::database)?;
 batch.validate_for_request(&intent).map_err(PersistenceError::database)?;
-        let at=arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at=arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let original=&batch.claim_receipt;
         if original.source_id.as_str()!=source || original.claim_request_id.as_str()!=request || original.request_digest.as_str()!=digest
-            || at < original.expires_at+chrono::Duration::minutes(10) {return Ok(())}
+            || at < original.expires_at+jiff::SignedDuration::from_mins(10) {return Ok(())}
         if let Some(actor) = intent.target_actor_id.as_ref().and_then(arkret_wire::ActorId::as_realm_actor_id) {
             let authority = sql_query("SELECT to_jsonb(service_id) AS payload FROM realm_authorities WHERE realm_id=$1 FOR SHARE")
                 .bind::<Text,_>(actor.realm_id.as_str()).get_result::<JsonPayloadRow>(&mut *conn).await.optional()?;
@@ -262,7 +262,7 @@ batch.validate_for_request(&intent).map_err(PersistenceError::database)?;
         sql_query("UPDATE peer_keypackage_claims SET state=$4->>'terminal_state', terminal_receipt=$4,outcome=NULL,updated_at=$5
             WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3")
             .bind::<Text,_>(source).bind::<Text,_>(request).bind::<Text,_>(digest).bind::<Jsonb,_>(value)
-            .bind::<BigInt,_>(at.timestamp()).execute(&mut *conn).await?;
+            .bind::<BigInt,_>(at.as_second()).execute(&mut *conn).await?;
         if state==Terminal::UnacceptedExpired {
             sql_query("DELETE FROM mls_leaf_allocations WHERE source_id=$1 AND claim_request_id=$2")
                 .bind::<Text,_>(source).bind::<Text,_>(request).execute(conn).await?;

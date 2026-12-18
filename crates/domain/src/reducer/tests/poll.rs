@@ -8,7 +8,7 @@ const STRAND_A: &str = "ak:strand:ARkwFWDTPrObvpqVAL9kBsWkK8GrMr5FDO--3PcMFEwU";
 const STRAND_B: &str = "ak:strand:AUzgWk6FQOO5CNGEhXKtRw7FKYOAXGqzSVCLuwh5qmkk";
 
 fn seed_strand(state: &mut ProjectionState, strand_id: &str) {
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     state.strands.insert(
         strand_id.to_owned(),
         StrandProjection {

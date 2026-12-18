@@ -11,7 +11,7 @@ pub type ConsentCommitSigner<'a> = &'a (
     &Event,
     &CurrentRealmAuthority,
     &CommitStreamHead,
-    chrono::DateTime<chrono::Utc>,
+    arkret_canonical::Timestamp,
 ) -> PersistenceResult<StreamCommit>
             + Send
             + Sync
@@ -42,7 +42,7 @@ impl ConsentCurrentRecord {
         &self,
         peer: &arkret_wire::ActorId,
         scope: arkret_wire::ConsentScope,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> bool {
         self.peer.actor_id() == peer
             && self.value.validate().is_ok()
@@ -97,7 +97,7 @@ pub struct ConsentCurrentCut {
     pub service_id: arkret_wire::DidCoreId,
     pub head: arkret_wire::CommitStreamHead,
     pub records: Vec<ConsentCurrentRecord>,
-    pub evaluated_at: chrono::DateTime<chrono::Utc>,
+    pub evaluated_at: arkret_canonical::Timestamp,
     pub device_admitted: bool,
 }
 

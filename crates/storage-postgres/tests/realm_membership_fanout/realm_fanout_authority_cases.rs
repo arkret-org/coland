@@ -63,7 +63,7 @@ async fn withdrawn_terminal_case() {
     let basis = vec![witness(&joined)];
     let local = arkret_wire::DidCoreId::new(STATION).unwrap();
     let event = &terminal.authority_commit.event;
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     assert!(
         store
             .realm_fanout_still_owed(event, &local, &member_station(), &basis, at)

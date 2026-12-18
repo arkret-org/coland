@@ -15,7 +15,7 @@ pub(crate) async fn carrier(
     conn: &mut AsyncPgConnection,
     metadata: &RealmActorControlHttpMetadata,
     governor: &DidCoreId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<AppletControlCarrier> {
     metadata.validate().map_err(denied)?;
     let current = current_carrier(conn, &metadata.actor_id, governor, at).await?;
@@ -29,7 +29,7 @@ pub(crate) async fn current_carrier(
     conn: &mut AsyncPgConnection,
     actor: &arkret_wire::ActorId,
     governor: &DidCoreId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<AppletControlCarrier> {
     actor.validate().map_err(denied)?;
     let subject = actor
@@ -74,18 +74,18 @@ pub(crate) async fn recheck_current(
     conn: &mut AsyncPgConnection,
     expected: &AppletControlCarrier,
     metadata: &RealmActorControlHttpMetadata,
-    signature_expires_at: chrono::DateTime<chrono::Utc>,
+    signature_expires_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let maximum = arkret_signatures::http_signature::HTTP_SIGNATURE_MAX_LIFETIME_SECONDS
         + arkret_signatures::http_signature::HTTP_SIGNATURE_CREATED_SKEW_SECONDS;
     if signature_expires_at <= now
-        || signature_expires_at > now + chrono::Duration::seconds(maximum)
+        || signature_expires_at > now + jiff::SignedDuration::from_secs(maximum)
     {
         return Err(denied("control signature window is not current"));
     }
     let actual = carrier(conn, metadata, &expected.governance_service_id, now).await?;
-    if signature_expires_at <= chrono::Utc::now() {
+    if signature_expires_at <= arkret_canonical::Timestamp::now() {
         return Err(denied("control signature expired during recheck"));
     }
     if &actual != expected {

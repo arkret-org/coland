@@ -172,7 +172,7 @@ pub(crate) async fn prepare_peer_contact_carrier(
             &contact_address.service_resolution,
             contact_address.delivery_station_id(),
             "station",
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .map_err(|error| {
@@ -197,7 +197,7 @@ pub(crate) async fn prepare_peer_contact_carrier(
             coalescing_key: None,
             coalescing_position: None,
             realm_fanout: None,
-            created_at: now().timestamp(),
+            created_at: now().as_second(),
         },
     ))
 }
@@ -500,14 +500,14 @@ fn contact_round_id(contact_round: &ContactRound) -> Result<Hash, AppError> {
 
 fn advance_contact_revision(
     record: &mut ContactRecord,
-    expected_updated_at: chrono::DateTime<chrono::Utc>,
+    expected_updated_at: arkret_canonical::Timestamp,
 ) {
-    record.updated_at = now().max(expected_updated_at + chrono::Duration::microseconds(1));
+    record.updated_at = now().max(expected_updated_at + jiff::SignedDuration::from_micros(1));
 }
 
 async fn save_contact_cas(
     contacts: &coland_services::identity::ContactService,
-    expected_updated_at: chrono::DateTime<chrono::Utc>,
+    expected_updated_at: arkret_canonical::Timestamp,
     record: ContactRecord,
 ) -> Result<(), AppError> {
     let saved = contacts
@@ -642,7 +642,7 @@ fn carried_current(delivery: &PeerContactSubmitRequestBody) -> Option<&ContactCu
 pub(crate) async fn cache_assertion_at(
     state: &AppState,
     signature: &DetachedObjectSignature,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Result<(), AppError> {
     let did = arkret_identity::verification_method_did(signature.verification_method.as_str())
         .map_err(contact_error)?;
@@ -932,7 +932,7 @@ async fn sign_direction_proof(
         direction.scope_instances.clone(),
         direction.closed_round.clone().map(Box::new),
         at,
-        at + chrono::Duration::minutes(10),
+        at + jiff::SignedDuration::from_mins(10),
         |bytes| {
             Ok(DetachedObjectSignature {
                 verification_method: method,
@@ -1070,7 +1070,7 @@ fn frozen_control_record(
         response_status: 200,
         response_body: serde_json::to_value(outcome).map_err(contact_error)?,
         created_at: now(),
-        expires_at: chrono::DateTime::<chrono::Utc>::MAX_UTC,
+        expires_at: arkret_canonical::Timestamp::MAX,
     })
 }
 fn control_result_digest(

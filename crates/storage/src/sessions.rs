@@ -13,13 +13,13 @@ pub trait SessionStore: Send + Sync {
         &self,
         account: &arkret_wire::AccountId,
         device_id: Option<&str>,
-        revoked_at: chrono::DateTime<chrono::Utc>,
+        revoked_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<usize>;
     async fn cleanup_expired(&self) -> PersistenceResult<usize>;
     async fn record_dpop_jti_replay(
         &self,
         replay_key: &str,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool>;
     async fn snapshot_all(&self) -> PersistenceResult<Vec<SessionRecord>>;
 }
@@ -81,8 +81,8 @@ mod tests {
                 })).unwrap(),
                 freshness_state: FreshnessState::Fresh,
             }),
-            expires_at: chrono::Utc::now() + chrono::Duration::minutes(5),
-            created_at: chrono::Utc::now(),
+            expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(5),
+            created_at: arkret_canonical::Timestamp::now(),
             revoked_at: None,
         };
 

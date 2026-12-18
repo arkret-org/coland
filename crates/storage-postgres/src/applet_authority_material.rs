@@ -407,7 +407,7 @@ async fn current_binding(
         RealmAuthorityRootReadRow, accepted_grant_is_current, decode_authority_root,
     };
     let scope_key = coland_storage::applet_effective_scope_key(scope)?;
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let install = sql_query("SELECT record AS value FROM applet_installations WHERE applet_id=$1 AND effective_scope_key=$2 AND service_id=$3")
         .bind::<Text,_>(applet.as_str()).bind::<Text,_>(scope_key).bind::<Text,_>(service.as_str())
         .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
@@ -429,14 +429,14 @@ async fn current_binding(
         Some("revoking" | "rejected" | "revoked") => false,
         _ => return Err(unavailable()),
     };
-    let revoked_at: Option<chrono::DateTime<chrono::Utc>> = decode(install["revoked_at"].clone())?;
+    let revoked_at: Option<arkret_canonical::Timestamp> = decode(install["revoked_at"].clone())?;
     if package.service_id != *service || revoked_at.is_some() || !installed {
         return Ok(AppletInstallationCurrentBinding::Inactive);
     }
     let fence = sql_query("SELECT record AS value FROM applet_managed_identities WHERE applet_id=$1 AND target_station_id=$2")
         .bind::<Text,_>(applet.as_str()).bind::<Text,_>(install["target_station_id"].as_str().ok_or_else(unavailable)?)
         .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(unavailable)?;
-    let fenced_at: Option<chrono::DateTime<chrono::Utc>> =
+    let fenced_at: Option<arkret_canonical::Timestamp> =
         decode(fence.value["globally_fenced_at"].clone())?;
     if fenced_at.is_some() {
         return Ok(AppletInstallationCurrentBinding::Inactive);

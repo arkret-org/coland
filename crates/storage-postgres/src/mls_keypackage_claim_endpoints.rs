@@ -18,11 +18,11 @@ fn denied(detail: impl std::fmt::Display) -> PersistenceError {
 
 #[derive(Clone)]
 pub(crate) struct EndpointWindow {
-    not_before: Option<chrono::DateTime<Utc>>,
-    expires_at: Option<chrono::DateTime<Utc>>,
+    not_before: Option<arkret_canonical::Timestamp>,
+    expires_at: Option<arkret_canonical::Timestamp>,
 }
 impl EndpointWindow {
-    pub(crate) fn permits_at(&self, at: chrono::DateTime<Utc>) -> bool {
+    pub(crate) fn permits_at(&self, at: arkret_canonical::Timestamp) -> bool {
         self.not_before.is_none_or(|start| at >= start)
             && self.expires_at.is_none_or(|end| at < end)
     }
@@ -59,7 +59,7 @@ impl ClaimEndpoint {
         &self,
         conn: &mut AsyncPgConnection,
     ) -> PersistenceResult<()> {
-        let at = Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         if !self.window.permits_at(at) {
             return Err(denied("claim endpoint authorization window ended"));
         }
@@ -148,7 +148,7 @@ impl ClaimEndpoint {
                 .await?;
             }
         }
-        if !self.window.permits_at(Utc::now()) {
+        if !self.window.permits_at(arkret_canonical::Timestamp::now()) {
             return Err(denied("claim endpoint expired during current verification"));
         }
         Ok(())
@@ -254,7 +254,7 @@ pub(crate) async fn require_local_requester_signature(
                 conn,
                 actor,
                 requester_device_id,
-                Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await
             .map_err(crate::PgTransactionError::into_persistence)?
@@ -334,11 +334,15 @@ async fn realm_device(
     station: &DidCoreId,
     scope: &arkret_wire::ScopeRef,
 ) -> PersistenceResult<ClaimEndpoint> {
-    let authority =
-        crate::realm_actor_device_authority::current_in_connection(conn, actor, id, Utc::now())
-            .await
-            .map_err(crate::PgTransactionError::into_persistence)?
-            .ok_or_else(|| denied("Realm claim Device authority is unavailable"))?;
+    let authority = crate::realm_actor_device_authority::current_in_connection(
+        conn,
+        actor,
+        id,
+        arkret_canonical::Timestamp::now(),
+    )
+    .await
+    .map_err(crate::PgTransactionError::into_persistence)?
+    .ok_or_else(|| denied("Realm claim Device authority is unavailable"))?;
     if authority.authorization_ref.event_id != *event
         || authority.governance_service_id != *station
         || !authority.scopes.contains_scope(scope)
@@ -758,7 +762,7 @@ pub(crate) fn remote_device_window(
     arkret_signatures::device_projection::verify_device_projection_attestation(
         attestation,
         &key,
-        Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .map_err(denied)?;
     let device_key = arkret_canonical::decode_ed25519_multibase(
@@ -801,7 +805,7 @@ pub(crate) fn remote_device_window(
             ),
         ),
     };
-    if !window.permits_at(Utc::now()) {
+    if !window.permits_at(arkret_canonical::Timestamp::now()) {
         return Err(denied("remote claim device window ended"));
     }
     Ok(window)

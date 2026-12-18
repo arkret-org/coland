@@ -2731,7 +2731,7 @@ mod tests {
             &material,
             DidUrl::new("did:web:station.example#station-signing").unwrap(),
             &ed25519_dalek::SigningKey::from_bytes(&[0x73; 32]),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap()
     }
@@ -3312,7 +3312,7 @@ mod tests {
         // A private handoff-style row with no issuance is never exposed.
         let handoff = {
             let mut other = snapshot.clone();
-            other.created_at -= chrono::Duration::seconds(1);
+            other.created_at -= jiff::SignedDuration::from_secs(1);
             let material = coland_storage::RealmStateSnapshotMaterial {
                 purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
                 history_basis: None,

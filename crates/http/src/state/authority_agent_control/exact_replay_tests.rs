@@ -2,11 +2,11 @@
 //! The fixture accepts original controls through the native atomic stores;
 //! it never treats a staged candidate as an accepted original. Middleware/TCP
 //! authentication itself is outside this selector's proof scope.
+use arkret_canonical::Timestamp;
 use arkret_wire::{
     ActorId, AuthorityCommitStatus, AuthoritySubmitResponseBody, Did, DidUrl, Event,
     EventAdmissionSubmission, EventKind, ScopeRef, StreamCommit,
 };
-use chrono::{DateTime, Duration, Utc};
 use coland_services::authority_commit::AuthorityProtocolPort;
 use coland_services::identity::{SessionEndpointState, SessionIdentityState};
 use coland_storage::{
@@ -20,6 +20,7 @@ use coland_storage_postgres::{
 use coland_test_support::device_authorization_history::sign_event;
 use coland_test_support::pcr_genesis::PcrGenesisFixture;
 use ed25519_dalek::SigningKey;
+use jiff::SignedDuration;
 
 use crate::state::AppState;
 
@@ -130,11 +131,15 @@ impl Fixture {
                 display_name: None,
                 biography: None,
                 avatar_blob_ref: None,
-                created_at: Utc::now(),
+                created_at: arkret_canonical::Timestamp::now(),
             })
             .await
             .unwrap();
-        let at = DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap();
+        let at = arkret_canonical::Timestamp::from_millisecond(
+            arkret_canonical::Timestamp::now().as_millisecond(),
+        )
+        .ok()
+        .unwrap();
         let session = SessionIdentityState {
             token_hash: "native-replay-public-fixture".into(),
             account_pk: Some(account_pk),
@@ -145,7 +150,7 @@ impl Fixture {
             audience: controller.station_id.to_string(),
             session_public_key: None,
             session_grant: None,
-            expires_at: at + Duration::hours(1),
+            expires_at: at + SignedDuration::from_hours(1),
             created_at: at,
             revoked_at: None,
         };
@@ -336,7 +341,7 @@ impl Fixture {
                             expires_at: p.expires_at.flatten(),
                         },
                         attested_at: tx.commit.committed_at,
-                        expires_at: tx.commit.committed_at + Duration::minutes(5),
+                        expires_at: tx.commit.committed_at + SignedDuration::from_mins(5),
                         owner_transfer_acceptance_intent_digest: None,
                     },
                     self.method.clone(),
@@ -365,7 +370,11 @@ impl Fixture {
         .unwrap();
     }
     fn control(&self, kind: EventKind, payload: serde_json::Value) -> Event {
-        let at = DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap();
+        let at = arkret_canonical::Timestamp::from_millisecond(
+            arkret_canonical::Timestamp::now().as_millisecond(),
+        )
+        .ok()
+        .unwrap();
         let mut event = arkret_wire::test_support::raw_event_for_actor_at(
             kind.as_str(),
             ScopeRef::Realm {
@@ -386,7 +395,11 @@ impl Fixture {
         )
     }
     async fn accept(&mut self, event: Event) {
-        let at = DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap();
+        let at = arkret_canonical::Timestamp::from_millisecond(
+            arkret_canonical::Timestamp::now().as_millisecond(),
+        )
+        .ok()
+        .unwrap();
         let tx = self
             .state
             .authority_commits()
@@ -417,7 +430,7 @@ impl Fixture {
 #[tokio::test]
 async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and_pause() {
     let mut f = Fixture::new().await;
-    let at = Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let method = format!("{}#runtime-1", f.agent_did);
     let authorize=f.control(EventKind::AgentKeyAuthorize,serde_json::json!({
         "agent_id":f.agent.principal_id,"key_id":method,"verification_method":method,
@@ -502,7 +515,7 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
         EventKind::SelfAgentResume,
         serde_json::json!({
             "transition": "resume", "expected_status": "paused",
-            "status_changed_at": arkret_canonical::format_timestamp_canonical(Utc::now())
+            "status_changed_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())
         }),
     );
     let request = EventAdmissionSubmission::new(fresh.clone());
@@ -602,7 +615,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
             &f.state.service_core_id(),
             f.method.clone(),
             f.state.station_signing_key().as_ref(),
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap();
@@ -726,7 +739,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         .await
         .unwrap()
         .unwrap();
-    let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let snapshot = coland_services::authority_commit::build_signed_realm_state_snapshot(
         &material,
         f.method.clone(),
@@ -801,7 +814,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
     assert_eq!(complete_database_digest(&f.pool).await, before);
     // A refused transfer never freezes the real Agent. A subsequent native
     // controller lifecycle write and its immutable retry remain available.
-    let at = arkret_canonical::format_timestamp_canonical(Utc::now());
+    let at = arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now());
     let pause = f.control(
         EventKind::SelfAgentPause,
         serde_json::json!({"transition":"pause","expected_status":"active","status_changed_at":at}),
@@ -814,7 +827,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
             &f.state.service_core_id(),
             f.method.clone(),
             f.state.station_signing_key().as_ref(),
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap();
@@ -849,7 +862,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         }
         .admit_agent_control_event(AgentControlAdmissionWrite {
             commit: pause_transaction.clone(),
-            queued_at: Utc::now(),
+            queued_at: arkret_canonical::Timestamp::now(),
             agent_runtime_key_claim: None,
         })
         .await
@@ -925,7 +938,7 @@ async fn accepted_agent_rejects_private_proxy_and_effect_publication_without_eff
     assert_eq!(error.code, crate::error::ErrorCode::FailedPrecondition);
     assert!(error.to_string().contains("Agent PCR"), "{error}");
     assert_eq!(complete_database_digest(&f.pool).await, before);
-    let at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let publication = ConsentPrivateEffectsPublishRequestBody {
         holder_account_id: f.agent.clone(),
         realm_id: f.genesis.require_realm_id().unwrap().clone(),
@@ -933,7 +946,7 @@ async fn accepted_agent_rejects_private_proxy_and_effect_publication_without_eff
         nonce: arkret_canonical::base64url_encode([0xe9; 32]),
         effective_stream_head: head.clone(),
         evaluated_at: at,
-        expires_at: at + Duration::seconds(30),
+        expires_at: at + SignedDuration::from_secs(30),
         effects: ConsentPrivateEffects {
             holder_quarantine: None,
             invite_delivery: None,

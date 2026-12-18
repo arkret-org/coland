@@ -75,7 +75,9 @@ fn signed_status(
             status,
             reason_code: None,
             reason: None,
-            issued_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+            issued_at: arkret_canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::now(),
+            ),
             expires_at: None,
         },
         method,
@@ -119,7 +121,9 @@ fn signed_receipt(
             account_id: record.account_id.clone(),
             status_sequence: record.status_sequence,
             receiver_id: fixture.station.core.clone(),
-            accepted_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+            accepted_at: arkret_canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::now(),
+            ),
             verification_method: arkret_wire::DidUrl::new(format!(
                 "{}#authority",
                 fixture.station.did
@@ -142,7 +146,7 @@ fn signed_receipt(
 fn completion(
     fixture: &OwnedConsumerFixture,
     pending: &AccountErasureExecution,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<ErasureReceiptPackage> {
     let receipt_id = arkret_models_kernel::governance::erasure::account_erasure_receipt_id(
         &pending.triggering_status_record_id,
@@ -362,7 +366,7 @@ struct ScopeWriterBackend {
     #[diesel(sql_type = diesel::sql_types::Text)]
     database_name: String,
     #[diesel(sql_type = diesel::sql_types::Timestamptz)]
-    backend_start: chrono::DateTime<chrono::Utc>,
+    backend_start: arkret_canonical::Timestamp,
 }
 
 #[derive(diesel::QueryableByName)]

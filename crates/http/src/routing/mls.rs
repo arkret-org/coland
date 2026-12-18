@@ -28,6 +28,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use arkret_canonical::Timestamp;
 use arkret_identifiers::{Hash, RealmId};
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
 use arkret_models_crypto::{
@@ -43,7 +44,6 @@ use arkret_models_crypto::{
 };
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, TimeZone, Utc};
 use coland_domain::reducer::mls::KeyPackageTrustBinding;
 use coland_http::error::AppError;
 use coland_http::result::{GuardedJsonResult, JsonResult, guarded_json_ok, json_ok};
@@ -948,8 +948,8 @@ async fn upload_keypackage(
         {
             return Err(AppError::param_invalid(reason));
         }
-        let created_at = entry.created_at.timestamp();
-        let expires_at = entry.expires_at.timestamp();
+        let created_at = entry.created_at.as_second();
+        let expires_at = entry.expires_at.as_second();
         let last_resort = entry.last_resort.unwrap_or(false);
         if last_resort
             && expires_at.saturating_sub(created_at) > LAST_RESORT_KEYPACKAGE_MAX_LIFETIME_SECS
@@ -1144,7 +1144,7 @@ async fn claim_keypackage_at_destination(
     state: &AppState,
     body: &KeyPackagesClaimRequestBody,
     authorization: VerifiedClaimAuthorization,
-    native_requester: Option<&(coland_storage::AppletManagedDeviceScopeGuard, DateTime<Utc>)>,
+    native_requester: Option<&(coland_storage::AppletManagedDeviceScopeGuard, Timestamp)>,
 ) -> JsonResult<KeyPackagesClaimResponseBody> {
     claim_keypackage_at_destination_with_room(state, body, authorization, native_requester, None)
         .await
@@ -1154,7 +1154,7 @@ async fn claim_keypackage_at_destination_with_room(
     state: &AppState,
     body: &KeyPackagesClaimRequestBody,
     authorization: VerifiedClaimAuthorization,
-    native_requester: Option<&(coland_storage::AppletManagedDeviceScopeGuard, DateTime<Utc>)>,
+    native_requester: Option<&(coland_storage::AppletManagedDeviceScopeGuard, Timestamp)>,
     mimi_room: Option<&arkret_wire::MimiRoomUri>,
 ) -> JsonResult<KeyPackagesClaimResponseBody> {
     let ordinary_realm = match &body.intended_scope {
@@ -1188,7 +1188,7 @@ async fn claim_keypackage_at_destination_with_room(
         }
         if existing
             .claim_expires_at_unix_ms
-            .is_some_and(|end| now().timestamp_millis() >= end)
+            .is_some_and(|end| now().as_millisecond() >= end)
         {
             record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
             return Err(peer_claim_failed());
@@ -1319,7 +1319,7 @@ async fn claim_keypackage_at_destination_with_room(
         .await
         .map_err(|_| peer_claim_failed())?
     };
-    let now_unix_ms = now().timestamp_millis();
+    let now_unix_ms = now().as_millisecond();
     let now_secs = now_unix_ms.div_euclid(1000);
     let candidate_ids = {
         let keypackages = state
@@ -1353,7 +1353,7 @@ async fn claim_keypackage_at_destination_with_room(
             })
             .filter(|(_, keypackage)| {
                 keypackage.lifetime_not_after.saturating_mul(1000)
-                    >= allocation_deadline.timestamp_millis()
+                    >= allocation_deadline.as_millisecond()
             })
             .filter(|(_, keypackage)| {
                 keypackage_matches_claim(
@@ -1429,7 +1429,7 @@ async fn claim_keypackage_at_destination_with_room(
         if !is_last_resort {
             predicted.claimed_by_mls_group_id = Some(body.mls_group_id.as_str().to_owned());
             predicted.claimed_at = Some(now_secs);
-            predicted.claim_expires_at_unix_ms = Some(allocation_deadline.timestamp_millis());
+            predicted.claim_expires_at_unix_ms = Some(allocation_deadline.as_millisecond());
             predicted.consumed_at = None;
         }
         let draft =
@@ -1458,8 +1458,8 @@ async fn claim_keypackage_at_destination_with_room(
             consume_receipt: None,
             terminal_receipt: None,
             keypackage_id: Some(candidate_id.clone()),
-            claim_expires_at_unix_ms: Some(allocation_deadline.timestamp_millis()),
-            expires_at: (body.expires_at + chrono::Duration::minutes(10)).timestamp(),
+            claim_expires_at_unix_ms: Some(allocation_deadline.as_millisecond()),
+            expires_at: (body.expires_at + jiff::SignedDuration::from_mins(10)).as_second(),
             updated_at: now_secs,
         };
         let device_revocation_gate =
@@ -1503,7 +1503,7 @@ async fn claim_keypackage_at_destination_with_room(
                 agent_key_authorize_event_id: binding.agent_key_authorize_event_id.as_deref(),
                 device_revocation_gate: device_revocation_gate.as_ref(),
                 claimed_at_unix_ms: now_unix_ms,
-                claim_expires_at_unix_ms: allocation_deadline.timestamp_millis(),
+                claim_expires_at_unix_ms: allocation_deadline.as_millisecond(),
                 ledger: &ledger,
             })
             .await;
@@ -1522,8 +1522,8 @@ async fn claim_keypackage_at_destination_with_room(
                 consume_receipt: None,
                 terminal_receipt: None,
                 keypackage_id: None,
-                claim_expires_at_unix_ms: Some(allocation_deadline.timestamp_millis()),
-                expires_at: (body.expires_at + chrono::Duration::minutes(10)).timestamp(),
+                claim_expires_at_unix_ms: Some(allocation_deadline.as_millisecond()),
+                expires_at: (body.expires_at + jiff::SignedDuration::from_mins(10)).as_second(),
                 updated_at: now_secs,
             };
             state
@@ -1678,7 +1678,7 @@ async fn query_claim_ledger(
             record.state.as_str(),
             "claimed" | "consumed" | "revoked" | "expired"
         )
-        && now().timestamp() >= record.expires_at
+        && now().as_second() >= record.expires_at
     {
         let source = arkret_wire::DidCoreId::new(&source_id)
             .map_err(|e| AppError::internal(e.to_string()))?;
@@ -1715,7 +1715,7 @@ async fn query_claim_ledger(
     if record.state == "pending"
         && record
             .claim_expires_at_unix_ms
-            .is_some_and(|end| now().timestamp_millis() >= end)
+            .is_some_and(|end| now().as_millisecond() >= end)
     {
         let receipt = build_peer_claim_terminal_receipt(
             state,
@@ -1731,7 +1731,7 @@ async fn query_claim_ledger(
         record.state = "claim_failed".into();
         record.terminal_receipt =
             Some(serde_json::to_value(receipt).map_err(|e| AppError::internal(e.to_string()))?);
-        record.updated_at = now().timestamp();
+        record.updated_at = now().as_second();
         if let PeerKeyPackageClaimLedgerWriteResult::Existing(existing) = state
             .mls_key_packages()
             .store_peer_claim_terminal(&record)
@@ -1819,7 +1819,7 @@ async fn query_claim_ledger(
                 body.claim_request_id.as_str(),
                 body.request_digest.as_str(),
                 &receipt_value,
-                now().timestamp(),
+                now().as_second(),
             )
             .await
             .map_err(|error| AppError::internal(format!("terminal receipt persist: {error}")))?
@@ -2008,9 +2008,9 @@ fn validate_peer_claim_time_window(body: &KeyPackagesClaimRequestBody) -> Result
         | PeerKeyPackageRequesterAuthorization::Agent { signed_at, .. } => *signed_at,
     };
     let current = now();
-    if signed_at > current + chrono::Duration::seconds(60)
+    if signed_at > current + jiff::SignedDuration::from_secs(60)
         || body.expires_at <= signed_at
-        || body.expires_at.signed_duration_since(signed_at) > chrono::Duration::minutes(5)
+        || body.expires_at.duration_since(signed_at) > jiff::SignedDuration::from_mins(5)
         || body.expires_at <= current
     {
         return Err(peer_claim_schema_violation(
@@ -2400,7 +2400,7 @@ async fn prepare_peer_claim_outcome(
             .map_err(|error| AppError::internal(format!("service id invalid: {error}")))?,
         claim_authority_ref,
         claimed_at: unix_timestamp_datetime(
-            claimed.claimed_at.unwrap_or_else(|| now().timestamp()),
+            claimed.claimed_at.unwrap_or_else(|| now().as_second()),
         )?,
         expires_at: body
             .leaf_allocation
@@ -2464,7 +2464,7 @@ async fn record_peer_claim_failed(
     source_id: &str,
     request_digest: &str,
 ) -> Result<(), AppError> {
-    let timestamp = now().timestamp();
+    let timestamp = now().as_second();
     let terminal_receipt = build_peer_claim_terminal_receipt(
         state,
         body.claim_request_id.clone(),
@@ -2491,7 +2491,7 @@ async fn record_peer_claim_failed(
         })?),
         keypackage_id: None,
         claim_expires_at_unix_ms: None,
-        expires_at: (body.expires_at + chrono::Duration::minutes(10)).timestamp(),
+        expires_at: (body.expires_at + jiff::SignedDuration::from_mins(10)).as_second(),
         updated_at: timestamp,
     };
     match state
@@ -2518,7 +2518,7 @@ fn build_peer_claim_terminal_receipt(
     keypackage_refs: Option<Vec<String>>,
     source_id: arkret_wire::DidCoreId,
     destination_id: arkret_wire::DidCoreId,
-    terminal_at: DateTime<Utc>,
+    terminal_at: Timestamp,
 ) -> Result<KeyPackageClaimTerminalReceipt, AppError> {
     let verification_method = format!(
         "{}#station-signing",
@@ -2585,7 +2585,7 @@ fn replay_peer_claim(
 async fn revoke_expired_peer_claims(state: &AppState) -> Result<(), AppError> {
     let revoked = state
         .mls_key_packages()
-        .revoke_expired_peer_claims(now().timestamp_millis())
+        .revoke_expired_peer_claims(now().as_millisecond())
         .await
         .map_err(|error| AppError::internal(format!("peer claim expiry sweep: {error}")))?;
     if revoked.is_empty() {
@@ -3047,10 +3047,10 @@ async fn query_own_keypackage_claim(
         .peer_claim_by_claim_id(body.claim_id.as_str())
         .await
         .map_err(|error| AppError::internal(format!("claim read ledger: {error}")))?
-        .filter(|row| row.keypackage_id.is_some() && row.expires_at > now().timestamp())
+        .filter(|row| row.keypackage_id.is_some() && row.expires_at > now().as_second())
         .ok_or_else(keypackage_claim_unknown)?;
-    let retention_deadline =
-        DateTime::from_timestamp(row.expires_at, 0).ok_or_else(keypackage_claim_unknown)?;
+    let retention_deadline = arkret_canonical::Timestamp::from_parts(row.expires_at, 0)
+        .ok_or_else(keypackage_claim_unknown)?;
     let outcome = row
         .outcome
         .map(serde_json::from_value::<KeyPackagesClaimResponseBody>)
@@ -3291,9 +3291,9 @@ pub(crate) async fn capture_relayed_keypackage_claim_outcome(
         consume_receipt: None,
         terminal_receipt: None,
         keypackage_id: None,
-        claim_expires_at_unix_ms: Some(request.expires_at.timestamp_millis()),
-        expires_at: (request.expires_at + chrono::Duration::minutes(10)).timestamp(),
-        updated_at: now().timestamp(),
+        claim_expires_at_unix_ms: Some(request.expires_at.as_millisecond()),
+        expires_at: (request.expires_at + jiff::SignedDuration::from_mins(10)).as_second(),
+        updated_at: now().as_second(),
     };
     match state
         .mls_key_packages()
@@ -3487,7 +3487,7 @@ pub(crate) async fn capture_relayed_keypackage_claim_query(
                 &request_digest,
                 &outcome_value,
                 &consume_value,
-                consume.consumed_at.timestamp_millis(),
+                consume.consumed_at.as_millisecond(),
             )
             .await
             .map_err(|error| error.to_string())?;
@@ -3608,8 +3608,8 @@ pub(crate) async fn capture_relayed_keypackage_claim_query(
         })?;
         if !terminal_claim_coordinates_match(
             state_name,
-            request.expires_at.timestamp_millis(),
-            terminal.terminal_at.timestamp_millis(),
+            request.expires_at.as_millisecond(),
+            terminal.terminal_at.as_millisecond(),
             terminal_refs.iter().map(String::as_str),
             outcome_refs,
         ) {
@@ -3638,9 +3638,9 @@ pub(crate) async fn capture_relayed_keypackage_claim_query(
             .map_err(|error| error.to_string())?,
         terminal_receipt: Some(terminal_receipt_value.clone()),
         keypackage_id: None,
-        claim_expires_at_unix_ms: Some(request.expires_at.timestamp_millis()),
-        expires_at: (request.expires_at + chrono::Duration::minutes(10)).timestamp(),
-        updated_at: now().timestamp(),
+        claim_expires_at_unix_ms: Some(request.expires_at.as_millisecond()),
+        expires_at: (request.expires_at + jiff::SignedDuration::from_mins(10)).as_second(),
+        updated_at: now().as_second(),
     };
     if matches!(state_name, "expired" | "revoked") {
         let expected_outcome = record.outcome.as_ref().ok_or_else(|| {
@@ -3656,7 +3656,7 @@ pub(crate) async fn capture_relayed_keypackage_claim_query(
                     expected_outcome,
                     terminal_state: state_name,
                     terminal_receipt: &terminal_receipt_value,
-                    now_unix_ms: now().timestamp_millis(),
+                    now_unix_ms: now().as_millisecond(),
                 },
             )
             .await
@@ -3824,7 +3824,7 @@ async fn consume_keypackages(
         crate::routing::system::service_resolution::current_authenticated_service_resolution(state)
             .await?;
     let consumed_at_datetime = now();
-    let consumed_at_unix_ms = consumed_at_datetime.timestamp_millis();
+    let consumed_at_unix_ms = consumed_at_datetime.as_millisecond();
     let prepared_consume_receipt =
         build_keypackage_consume_receipt(state, &body, consumed_at_datetime)?;
     let Some(consumed) = state
@@ -4166,7 +4166,7 @@ fn build_keypackage_consume_response(
 fn build_keypackage_consume_receipt(
     state: &AppState,
     body: &RecipientMlsDurableReceipt,
-    consumed_at: DateTime<Utc>,
+    consumed_at: Timestamp,
 ) -> Result<KeyPackageConsumeReceipt, AppError> {
     let verification_method = format!(
         "{}#station-signing",
@@ -4740,8 +4740,8 @@ async fn current_agent_keypackage_trust_binding(
     let expired = payload
         .get("expires_at")
         .and_then(Value::as_str)
-        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-        .is_some_and(|expires_at| expires_at.with_timezone(&Utc) <= now());
+        .and_then(|value| value.parse::<arkret_canonical::Timestamp>().ok())
+        .is_some_and(|expires_at| expires_at <= now());
     if event.kind != arkret_wire::EventKind::AgentKeyAuthorize
         || event.actor_id.signing_principal_id().as_str() != principal.as_str()
         || payload.get("agent_id").and_then(Value::as_str) != Some(principal.as_str())
@@ -4934,7 +4934,7 @@ pub(crate) async fn has_claimable_realm_membership_keypackage(
     };
     let required_capabilities =
         BTreeSet::from(["ak.content.v1".to_owned(), "mimi.content.v1".to_owned()]);
-    let now_secs = now().timestamp();
+    let now_secs = now().as_second();
     state
         .projections()
         .mls_key_package_records()
@@ -5197,18 +5197,19 @@ async fn keypackage_claim_record(
     })
 }
 
-fn unix_timestamp_datetime(timestamp: i64) -> Result<DateTime<Utc>, AppError> {
-    Utc.timestamp_opt(timestamp, 0)
-        .single()
+fn unix_timestamp_datetime(timestamp: i64) -> Result<Timestamp, AppError> {
+    arkret_canonical::Timestamp::from_parts(timestamp, 0)
         .ok_or_else(|| AppError::internal(format!("invalid unix timestamp: {timestamp}")))
 }
 
-fn unix_millis_datetime(timestamp_millis: i64) -> Result<DateTime<Utc>, AppError> {
-    DateTime::from_timestamp_millis(timestamp_millis).ok_or_else(|| {
-        AppError::internal(format!(
-            "invalid unix millisecond timestamp: {timestamp_millis}"
-        ))
-    })
+fn unix_millis_datetime(timestamp_millis: i64) -> Result<Timestamp, AppError> {
+    arkret_canonical::Timestamp::from_millisecond(timestamp_millis)
+        .ok()
+        .ok_or_else(|| {
+            AppError::internal(format!(
+                "invalid unix millisecond timestamp: {timestamp_millis}"
+            ))
+        })
 }
 
 #[cfg(test)]
@@ -5265,7 +5266,7 @@ mod trust_binding_tests {
             "mls_group_id": scope.canonical_mls_group_id().unwrap(),
             "claim_kind": "realm_membership",
             "required_capabilities": ["ak.content.v1"],
-            "expires_at": arkret_canonical::format_timestamp_canonical(signed_at + chrono::Duration::minutes(4)),
+            "expires_at": arkret_canonical::format_timestamp_canonical(signed_at + jiff::SignedDuration::from_mins(4)),
             "service_binding": {"source_id": source, "destination_id": destination},
             "requester_authorization": {
                 "kind": "device",
@@ -5318,7 +5319,7 @@ mod trust_binding_tests {
                 .is_err()
         );
         tampered = body;
-        tampered.expires_at = now() - chrono::Duration::seconds(1);
+        tampered.expires_at = now() - jiff::SignedDuration::from_secs(1);
         let expired = VerifiedClaimAuthorization::for_verified_request(&tampered).unwrap();
         expired
             .validate_request(&arkret_canonical::canonical_sha256(&tampered).unwrap())
@@ -5654,7 +5655,7 @@ mod trust_binding_tests {
                 arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([17; 32]))
                     .unwrap(),
                 at,
-                at + chrono::Duration::minutes(2),
+                at + jiff::SignedDuration::from_mins(2),
                 "did:web:claim-read-station.example#authority",
                 &[19; 32],
             ),
@@ -5670,7 +5671,7 @@ mod trust_binding_tests {
             capabilities: Vec::new(),
             device_authorize_event_id: Some(authorization),
             agent_key_authorize_event_id: None,
-            expires_at: at + chrono::Duration::minutes(2),
+            expires_at: at + jiff::SignedDuration::from_mins(2),
             revocation_status: None,
             last_resort: None,
         };

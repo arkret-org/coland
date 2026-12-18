@@ -18,7 +18,7 @@ fn record() -> SignalRelayRecord {
         DidCoreId::new("ak:did_core:web:station.example").unwrap(),
     ));
     let device = DeviceId::new("ak:device:01904100-0000-7000-8000-000000002801").unwrap();
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let envelope = SignalEnvelope {
         scope_ref: ScopeRef::Realm { realm_id: realm },
         sender_actor_id: actor,
@@ -26,7 +26,7 @@ fn record() -> SignalRelayRecord {
         authority_commit_id: StreamCommitId::from_digest([32; 32]),
         signal_class: SignalClass::Session,
         sent_at: at,
-        expires_at: at + chrono::Duration::seconds(30),
+        expires_at: at + jiff::SignedDuration::from_secs(30),
         encrypted_payload: SignalEncryptedPayload {
             scheme: SIGNAL_AEAD_SCHEME.to_owned(),
             key_ref: SignalKeyRef {

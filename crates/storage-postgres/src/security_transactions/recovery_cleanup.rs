@@ -153,7 +153,7 @@ async fn roots(
             )
             .await
             .map_err(crate::PgTransactionError::into_persistence)?;
-            if until <= chrono::Utc::now() {
+            if until <= arkret_canonical::Timestamp::now() {
                 return Err(invalid("last sufficient root expired"));
             }
             found.insert(root.clone());
@@ -169,7 +169,7 @@ pub(super) async fn confirm(
     conn: &mut AsyncPgConnection,
     inv: &ContentRecoveryInventory,
     cleanup_reference: Option<&BlobRef>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let Some((cleanup, reference, _digest)) = publish(conn, inv).await? else {
         return Err(invalid("unsettled inventory"));

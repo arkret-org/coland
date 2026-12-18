@@ -75,7 +75,7 @@ pub(super) fn record(
         "admitted": decision.is_ok(),
         "call_invitation": decision.as_ref().is_ok_and(|authority| authority.call_invitation.is_some()),
         "error_code": decision.as_ref().err().map(|error| error.wire_code()),
-        "observed_at": arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
+        "observed_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),
     });
     // Do not add an asynchronous hop after the final admission decision.
     std::fs::write(path.with_extension("outcome.json"), observed.to_string())

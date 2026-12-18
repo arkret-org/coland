@@ -12,6 +12,7 @@
 #[allow(dead_code)]
 mod ordinary_realm;
 
+use arkret_canonical::Timestamp;
 use arkret_models_collaboration::contact_operations::{
     ContactPeer, ContactProducerSigner, ContactRound, GlareConcurrencyAttestation,
     OutgoingRequestState, OutgoingSlotAbsenceTranscript, RequestAcceptanceReceipt,
@@ -21,7 +22,6 @@ use arkret_models_collaboration::governance::peer_contact::{
 };
 use arkret_models_identity::ServiceResolutionCarrier;
 use arkret_wire::{DidUrl, EventId, EventKind, Hash};
-use chrono::{DateTime, Duration, Utc};
 use coland_storage::{
     AuthorityCommitStore, AuthorityCommitTransaction, ContactCompletionAction,
     ContactCompletionBinding, ContactCompletionDraft, ContactCompletionIntent,
@@ -34,6 +34,7 @@ use coland_storage_postgres::{
 };
 use diesel::sql_types::{BigInt, Text};
 use diesel_async::RunQueryDsl;
+use jiff::SignedDuration;
 
 #[derive(diesel::QueryableByName)]
 struct CountRow {
@@ -90,7 +91,7 @@ async fn contact_request(
     kind: EventKind,
     holder: &ContactPeer,
     payload: serde_json::Value,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> EventCommitRequest {
     let mut request = ordinary_realm::next_human_request_for_actor(
         previous,
@@ -120,7 +121,7 @@ fn intent(
     holder: &ContactPeer,
     peer: &ContactPeer,
     action: ContactCompletionAction,
-    accepted_at: DateTime<Utc>,
+    accepted_at: Timestamp,
 ) -> ContactCompletionIntent {
     let request = matches!(action, ContactCompletionAction::Request { .. });
     let mut intent = ContactCompletionDraft {
@@ -223,7 +224,7 @@ async fn requested(database: &TestDatabase) -> Requested {
         .commit
         .committed_at
         .max(requester_head.commit.committed_at)
-        + Duration::seconds(1);
+        + SignedDuration::from_secs(1);
     let accepted_at = arkret_canonical::normalize_timestamp_canonical(at);
     let mut request = contact_request(
         &pool,
@@ -308,7 +309,7 @@ async fn requested(database: &TestDatabase) -> Requested {
 
 fn sign_contact_fixture(
     bytes: &[u8],
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> arkret_wire::Result<arkret_wire::DetachedObjectSignature> {
     let key = ed25519_dalek::SigningKey::from_bytes(&[9_u8; 32]);
     Ok(arkret_wire::DetachedObjectSignature {
@@ -323,7 +324,7 @@ fn sign_contact_fixture(
 
 fn confirmed_request_receipt(
     intent: &ContactCompletionIntent,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> RequestAcceptanceReceipt {
     RequestAcceptanceReceipt::sign_with(intent.request_receipt_core().unwrap(), |bytes| {
         sign_contact_fixture(bytes, at)
@@ -338,7 +339,7 @@ async fn response(
     edit: impl FnOnce(&mut OutgoingSlotAbsenceTranscript),
 ) -> EventCommitRequest {
     let request_event = &requested.request.authority_commit.event;
-    let accepted_at = requested.row.updated_at + Duration::seconds(1);
+    let accepted_at = requested.row.updated_at + SignedDuration::from_secs(1);
     let receipt = confirmed_request_receipt(&requested.request_intent, accepted_at);
     let mut pair = [alice().contact_actor_id(), bob().contact_actor_id()];
     if arkret_canonical::canonical_json_bytes(&pair[0]).unwrap()
@@ -427,7 +428,7 @@ async fn response(
 
 /// Accept the opposite request through its own real PCR/Device and Realm cut.
 async fn reverse_request(requested: &mut Requested) -> ContactCompletionIntent {
-    let at = requested.row.updated_at + Duration::seconds(1);
+    let at = requested.row.updated_at + SignedDuration::from_secs(1);
     let mut unit = contact_request(
         &requested.pool,
         &requested.responder_guard,
@@ -491,7 +492,7 @@ async fn rejection(
 ) -> EventCommitRequest {
     let predecessor = requested.responder_head.event.event_id.clone();
     let at = arkret_canonical::normalize_timestamp_canonical(
-        requested.row.updated_at + Duration::seconds(1),
+        requested.row.updated_at + SignedDuration::from_secs(1),
     );
     let mut unit = contact_request(
         &requested.pool,
@@ -715,7 +716,7 @@ async fn wrong_revision_foreign_slot_and_lost_row_cas_refuse_with_zero_writes() 
     // The row moved after the plan read it: the planned revision is gone.
     let mut concurrent = response(&requested, |_| {}).await;
     let projection = concurrent.contact_projection.as_mut().unwrap();
-    projection.expected_updated_at = Some(requested.row.updated_at - Duration::seconds(1));
+    projection.expected_updated_at = Some(requested.row.updated_at - SignedDuration::from_secs(1));
     assert!(uow.commit_event(concurrent.clone()).await.is_err());
     assert_zero_writes(&requested, &concurrent).await;
 
@@ -739,7 +740,7 @@ async fn moved_contact_row_retries_the_frozen_event_but_consumed_slot_still_conf
         .contact_projection
         .as_mut()
         .unwrap()
-        .expected_updated_at = Some(requested.row.updated_at - Duration::microseconds(1));
+        .expected_updated_at = Some(requested.row.updated_at - SignedDuration::from_micros(1));
     let error = uow.commit_event(planned.clone()).await.unwrap_err();
     assert!(
         error.to_string().contains("temporarily_unavailable"),
@@ -752,7 +753,7 @@ async fn moved_contact_row_retries_the_frozen_event_but_consumed_slot_still_conf
         .contact_projection
         .as_mut()
         .unwrap()
-        .expected_updated_at = Some(requested.row.updated_at + Duration::microseconds(1));
+        .expected_updated_at = Some(requested.row.updated_at + SignedDuration::from_micros(1));
     let error = uow.commit_event(planned.clone()).await.unwrap_err();
     assert!(
         error.to_string().contains("contact_lineage_conflict"),
@@ -809,7 +810,7 @@ async fn glare_choice_refuses_stale_rejection_without_advancing_the_slot() {
         };
         let prior = requested.row.updated_at;
         requested.row.request_receipts = vec![incoming.clone(), outgoing.clone()];
-        requested.row.updated_at += Duration::microseconds(1);
+        requested.row.updated_at += SignedDuration::from_micros(1);
         assert!(
             contacts
                 .put_if_updated_at(prior, &requested.row)
@@ -902,7 +903,7 @@ async fn glare_choice_refuses_stale_rejection_without_advancing_the_slot() {
         // Even a refreshed private timestamp cannot reopen the consumed choice.
         let projection = planned.contact_projection.as_mut().unwrap();
         projection.expected_updated_at = Some(requested.row.updated_at);
-        projection.record.updated_at = requested.row.updated_at + Duration::microseconds(1);
+        projection.record.updated_at = requested.row.updated_at + SignedDuration::from_micros(1);
         assert_eq!(
             arkret_canonical::canonical_json_bytes(&planned.authority_commit.event).unwrap(),
             original
@@ -965,7 +966,7 @@ async fn current_contact_cas_and_frozen_response_rollback_together_on_conflictin
         .await
         .unwrap()
         .unwrap();
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let result = coland_storage::IdempotencyRecord {
         authenticated_actor: original.requester_id.clone(),
         operation_id: "ak.peer.contact.command.submit.v1".into(),
@@ -974,11 +975,11 @@ async fn current_contact_cas_and_frozen_response_rollback_together_on_conflictin
         response_status: 200,
         response_body: serde_json::json!({"frozen":"accepted-response"}),
         created_at: at,
-        expires_at: at + chrono::Duration::days(1),
+        expires_at: at + jiff::SignedDuration::from_hours((1) * 24),
     };
     keys.record(&result).await.unwrap();
     let mut candidate = original.clone();
-    candidate.updated_at += chrono::Duration::milliseconds(1);
+    candidate.updated_at += jiff::SignedDuration::from_millis(1);
     candidate.message = Some("result transaction".into());
     for wrong_body in [false, true] {
         let mut conflicting = result.clone();

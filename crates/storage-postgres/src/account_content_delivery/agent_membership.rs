@@ -3,7 +3,7 @@ use super::*;
 
 struct MembershipGuard {
     held: Box<DeliveryGuard>,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
     actor: ActorId,
     targets: Vec<arkret_wire::WireResourceSelector>,
     constraints: Vec<arkret_models_kernel::governance::grant_constraint::GrantConstraint>,
@@ -12,7 +12,7 @@ struct MembershipGuard {
 #[async_trait::async_trait]
 impl AccountContentDeliveryGuard for MembershipGuard {
     fn permits_handoff(&self) -> bool {
-        let at = chrono::Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         at < self.expires_at
             && self.targets.iter().all(|target| {
                 let op = coland_storage::AuthorizationOperation {
@@ -120,7 +120,7 @@ pub(super) async fn acquire(
             &endpoint.agent_id,
             &endpoint.authorization_ref,
             &endpoint.verification_method,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         ),
     )
     .await?;

@@ -79,7 +79,7 @@ async fn product(
             #[diesel(sql_type=diesel::sql_types::Bool)]
             local: bool,
             #[diesel(sql_type=Nullable<diesel::sql_types::Timestamptz>)]
-            deadline: Option<DateTime<Utc>>,
+            deadline: Option<Timestamp>,
         }
         let window=sql_query("SELECT a.service_id=$2 AS local,
             CASE WHEN h.evaluated_at<=$3 AND h.expires_at>$4 THEN LEAST(h.expires_at,h.evaluated_at+interval '60 seconds',

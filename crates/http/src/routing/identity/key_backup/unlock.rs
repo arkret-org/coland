@@ -235,7 +235,7 @@ pub(super) async fn verify_key_backup_unlock_proof(
     )?;
     let typed: AccountKeyBackupUnlockProof =
         serde_json::from_value(proof.clone()).map_err(|error| schema_error(error.to_string()))?;
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     if typed.service_id != state.service_core_id()
         || typed.audience.as_str() != unlock_audience(state)?
         || typed.issued_at > now
@@ -437,7 +437,7 @@ pub(super) async fn issue_key_backup_unlock_challenge(
         rand::rng().fill(bytes.as_mut_slice());
         arkret_wire::Base64UrlString::new(URL_SAFE_NO_PAD.encode(bytes)).expect("base64url")
     };
-    let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let request_id = request.request_id;
     let challenge = arkret_models_crypto::KeysBackupsUnlockChallenge {
         challenge_id: random(16),
@@ -459,7 +459,7 @@ pub(super) async fn issue_key_backup_unlock_challenge(
         request_id,
         content_history: request.content_history,
         issued_at: now,
-        expires_at: now + chrono::Duration::seconds(300),
+        expires_at: now + jiff::SignedDuration::from_secs(300),
     };
     challenge
         .validate_for_request(&challenge.request_body(), &challenge.backup_id)
@@ -537,7 +537,7 @@ pub(super) async fn unlock_active_basis(
         || typed
             .expires_at
             .flatten()
-            .is_some_and(|expires_at| expires_at <= Utc::now())
+            .is_some_and(|expires_at| expires_at <= arkret_canonical::Timestamp::now())
     {
         return Err(backup_revision_stale(
             "the envelope is not in the active series or has expired",

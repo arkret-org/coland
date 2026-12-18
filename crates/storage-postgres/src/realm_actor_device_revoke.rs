@@ -176,7 +176,7 @@ pub(crate) async fn read(
         || payload.device_id != *device_id
         || authorization.payload.get("device_id") != Some(&json!(device_id))
         || value.authorized_generation_ref != *authorized_generation_ref
-        || decode::<chrono::DateTime<chrono::Utc>>(row.value["accepted_at"].clone())?
+        || decode::<arkret_canonical::Timestamp>(row.value["accepted_at"].clone())?
             != commit.committed_at
         || decided_at.is_some_and(|at| at < commit.committed_at)
     {
@@ -236,7 +236,7 @@ pub(crate) async fn finish(
     };
     if *state == RealmActorDeviceRevocationState::Pending
         || decided_at.is_none()
-        || decided_at.is_some_and(|at| at > chrono::Utc::now())
+        || decided_at.is_some_and(|at| at > arkret_canonical::Timestamp::now())
     {
         return Err(invalid("real terminal decision time required").into());
     }
@@ -330,7 +330,7 @@ pub(crate) async fn sweep(
         }
         *state = RealmActorDeviceRevocationState::Accepted;
         *decided_at = Some(arkret_canonical::normalize_timestamp_canonical(
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         ));
         finish(conn, &actor, &authority, &terminal).await?;
         count += 1;

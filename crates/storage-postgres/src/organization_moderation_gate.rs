@@ -51,7 +51,7 @@ fn payload(event: &arkret_wire::Event) -> PersistenceResult<RealmOrganizationPay
 fn verify_proof(
     value: &RealmOrganizationPayload,
     realm: &arkret_wire::RealmId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     public_key: &[u8],
 ) -> PersistenceResult<()> {
     arkret_policy::verify_realm_organization_statement(
@@ -184,7 +184,7 @@ async fn relationships(
 pub(crate) async fn accepted_relationships_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<
     Vec<arkret_models_kernel::governance::realm_governance::RealmOrganizationRelationshipView>,
 > {
@@ -261,7 +261,7 @@ pub(crate) async fn require_organization_moderation_authority_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
     at_position: Option<u64>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
     let before = at_position

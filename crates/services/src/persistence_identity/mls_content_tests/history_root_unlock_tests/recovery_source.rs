@@ -78,7 +78,8 @@ pub(super) async fn exercise(
         .model_generation_ref = 1;
     assert!(store.human_content_recovery_source(&changed).await.is_err());
     changed = reader.clone();
-    changed.credential_expires_at = chrono::Utc::now() - chrono::Duration::seconds(1);
+    changed.credential_expires_at =
+        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1);
     assert!(store.human_content_recovery_source(&changed).await.is_err());
     changed = reader.clone();
     changed.account_id.station_id =

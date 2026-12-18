@@ -8,7 +8,7 @@ pub(in crate::routing) use ghost_provision::{applet_committed_ref, submit_applet
 #[cfg(test)]
 fn stamp_projection_operation_received_at(
     operation: &mut arkret_event_draft::ProjectedEventOperation,
-    received_at: chrono::DateTime<chrono::Utc>,
+    received_at: arkret_canonical::Timestamp,
 ) {
     if !matches!(&operation.event_kind, arkret_wire::EventKind::MemberState) {
         return;
@@ -626,7 +626,7 @@ pub(in crate::routing) async fn submit_peer_pcr_genesis(
             format!("PCR authority signing method is invalid: {error}"),
         )
     })?;
-    let queued_at = Utc::now();
+    let queued_at = arkret_canonical::Timestamp::now();
     let unit = state
         .authority_commits()
         .prepare_pcr_genesis_unit(

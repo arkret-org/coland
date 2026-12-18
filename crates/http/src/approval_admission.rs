@@ -7,7 +7,7 @@ use crate::state::AppState;
 pub(crate) async fn prepare_event_approvals(
     state: &AppState,
     submission: &arkret_wire::EventAdmissionSubmission,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> ServiceResult<Option<EventApprovalCommit>> {
     prepare_event_approvals_with_management_current(state, submission, at, None).await
 }
@@ -15,7 +15,7 @@ pub(crate) async fn prepare_event_approvals(
 pub(crate) async fn prepare_event_approvals_with_management_current(
     state: &AppState,
     submission: &arkret_wire::EventAdmissionSubmission,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     prepared_current: Option<&coland_storage::ManagementReviewCurrent>,
 ) -> ServiceResult<Option<EventApprovalCommit>> {
     let configuration_account = if submission.event.kind == arkret_wire::EventKind::RealmActorCreate
@@ -166,7 +166,7 @@ pub(crate) async fn observe_management_accounts(
 pub(crate) async fn prepare_approval_methods(
     state: &AppState,
     signatures: &[arkret_wire::ApprovalSignature],
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> ServiceResult<Vec<ApprovalHistoricalMethod>> {
     let mut methods = Vec::with_capacity(signatures.len());
     for signature in signatures {

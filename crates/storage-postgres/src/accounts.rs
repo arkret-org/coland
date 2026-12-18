@@ -17,7 +17,7 @@ pub struct PgAccountStore {
 pub(crate) async fn create_native_holder_account_in_connection(
     conn: &mut diesel_async::AsyncPgConnection,
     account: &arkret_wire::AccountId,
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let inserted = sql_query(
         "WITH account AS (INSERT INTO accounts(principal_id,station_id,payload,created_at,updated_at) \
@@ -594,7 +594,7 @@ impl AccountDataStore for PgAccountDataStore {
 
     async fn prune_changes_before(
         &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
+        cutoff: arkret_canonical::Timestamp,
     ) -> PersistenceResult<u64> {
         let mut conn = crate::pg_db(&self.pool);
         let row = sql_query(
@@ -642,7 +642,7 @@ struct AccountDataChangeRow {
     #[diesel(sql_type = Bool)]
     tombstone: bool,
     #[diesel(sql_type = Timestamptz)]
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
 }
 
 impl TryFrom<AccountDataChangeRow> for AccountDataChangeRecord {
@@ -689,7 +689,7 @@ struct AccountDataSnapshotRow {
     #[diesel(sql_type = Nullable<Bool>)]
     tombstone: Option<bool>,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    updated_at: Option<arkret_canonical::Timestamp>,
 }
 
 impl AccountDataSnapshotRow {
@@ -731,7 +731,7 @@ struct AccountRow {
     #[diesel(sql_type = Jsonb)]
     payload: Value,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
 }
 #[derive(QueryableByName)]
 struct AccountIdRow {
@@ -749,9 +749,9 @@ struct AccountLocalpartRow {
     #[diesel(sql_type = Bool)]
     is_primary: bool,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
 }
 #[derive(QueryableByName)]
 struct LocalpartOnlyRow {
@@ -776,7 +776,7 @@ struct AccountLifecycleRow {
     #[diesel(sql_type = Nullable<Jsonb>)]
     changed_by: Option<Value>,
     #[diesel(sql_type = Timestamptz)]
-    changed_at: chrono::DateTime<chrono::Utc>,
+    changed_at: arkret_canonical::Timestamp,
 }
 impl TryFrom<AccountLocalpartRow> for AccountLocalpartRecord {
     type Error = PersistenceError;
@@ -829,7 +829,7 @@ struct AccountDataStorageRow {
     #[diesel(sql_type = Bool)]
     tombstone: bool,
     #[diesel(sql_type = Timestamptz)]
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
 }
 impl From<AccountDataStorageRow> for AccountDataRecord {
     fn from(row: AccountDataStorageRow) -> Self {

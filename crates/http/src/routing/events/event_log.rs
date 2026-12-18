@@ -28,7 +28,6 @@ use arkret_wire::EventDisclosure;
 #[cfg(test)]
 use arkret_wire::EventDisclosureStatus;
 use arkret_wire::{CommittedEventFullView, CommittedEventView, Event};
-use chrono::Utc;
 #[cfg(test)]
 use coland_http::error::error_http_status;
 use coland_http::error::{AppError, ErrorCode};

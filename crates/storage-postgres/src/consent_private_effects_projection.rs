@@ -100,7 +100,7 @@ async fn project_cell(
     key: &str,
     revision: u64,
     content: Value,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<AccountDataRecord>> {
     let current=sql_query("SELECT revision,payload AS content,tombstone FROM account_datas WHERE actor_id=$1 AND account_data_key=$2 AND account_data_source_current(actor_id,account_data_key) FOR UPDATE")
         .bind::<Text,_>(actor).bind::<Text,_>(key).get_result::<Cell>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
@@ -142,7 +142,7 @@ pub(crate) async fn project(
     authority: &CurrentRealmAuthority,
     known_head: &CommitStreamHead,
 ) -> PersistenceResult<PrivateEffectsProjection> {
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     request
         .validate_for_authority(
             source,
@@ -204,7 +204,7 @@ pub(crate) async fn project(
         let actor=ActorId::account(request.holder_account_id.clone()).to_string();let mut updates=Vec::new();
         for (key,cell) in [(AccountDataKey::ACCOUNT_HOLDER_QUARANTINE,quarantine),(AccountDataKey::ACCOUNT_INVITE_DELIVERY,delivery)] {
             if let Some((revision,content))=cell {
-                let at=content.get("updated_at").cloned().map(serde_json::from_value::<chrono::DateTime<chrono::Utc>>).transpose().map_err(PersistenceError::database)?.unwrap_or(request.evaluated_at);
+                let at=content.get("updated_at").cloned().map(serde_json::from_value::<arkret_canonical::Timestamp>).transpose().map_err(PersistenceError::database)?.unwrap_or(request.evaluated_at);
                 let previous_key=if key==AccountDataKey::ACCOUNT_HOLDER_QUARANTINE {"holder_quarantine"} else {"invite_delivery"};
                 let published_revision=published.as_ref().and_then(|row|row.cell_revisions.get(previous_key)).and_then(|v|v.get("revision")).and_then(Value::as_u64);
                 if let Some(update)=project_cell(conn,&actor,key,revision,content.clone(),at).await? {updates.push(update);} else if published_revision.is_none_or(|old|old<revision) {

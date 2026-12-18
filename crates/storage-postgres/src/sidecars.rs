@@ -35,11 +35,11 @@ struct SidecarRow {
     #[diesel(sql_type = Text)]
     state: String,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    state_changed_at: Option<chrono::DateTime<chrono::Utc>>,
+    state_changed_at: Option<arkret_canonical::Timestamp>,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    updated_at: Option<arkret_canonical::Timestamp>,
 }
 
 impl TryFrom<SidecarRow> for SidecarRecord {
@@ -101,7 +101,7 @@ struct SidecarContextRow {
     #[diesel(sql_type = Binary)]
     attach_event_ref: Vec<u8>,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
 }
 
 impl From<SidecarContextRow> for SidecarContextRecord {

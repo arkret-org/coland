@@ -280,7 +280,7 @@ async fn snapshot_only_parent_cases() {
             .service_verification_method("station-signing")
             .unwrap(),
         &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .unwrap();
     Box::pin(

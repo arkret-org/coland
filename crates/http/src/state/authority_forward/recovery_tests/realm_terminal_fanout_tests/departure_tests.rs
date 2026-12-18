@@ -272,7 +272,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
         &departing.authority_commit,
         EventKind::RealmProfile,
         serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"departed writer"}),
-        arkret_canonical::normalize_timestamp_canonical(Utc::now()),
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
     );
     if let Some(other) = &other {
         let other_actor = ActorId::account(other.pcr.history.account.clone());
@@ -288,7 +288,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
             &departing.authority_commit,
             EventKind::RealmProfile,
             serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"live writer candidate"}),
-            arkret_canonical::normalize_timestamp_canonical(Utc::now()),
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
         );
         // This positive only asserts the origin live gate; governing capability
         // admission of this candidate is deliberately not claimed.

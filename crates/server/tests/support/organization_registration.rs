@@ -4,9 +4,9 @@ use arkret_models_identity::{
 };
 use arkret_signatures::{Ed25519DetachedJwsSigner, EventSigner};
 use arkret_wire::{PayloadProof, ProofContextId};
-use chrono::Duration;
 use coland_services::identity::{PinnedDidDocumentState, PinnedDidVersionStatus};
 use coland_services::organization_registration::OrganizationDidResolutionPort;
+use jiff::SignedDuration;
 use parking_lot::RwLock;
 
 pub struct StaticOrganizationResolver {
@@ -83,7 +83,7 @@ pub fn signed_control_proof(
     pinned: &PinnedDidDocumentState,
     signer: &Ed25519DetachedJwsSigner,
 ) -> OrganizationControlProof {
-    let created_at = challenge.created_at + Duration::seconds(1);
+    let created_at = challenge.created_at + SignedDuration::from_secs(1);
     let mut proof = PayloadProof {
         verification_method: arkret_wire::DidUrl::new(signer.verification_method().to_owned())
             .unwrap(),

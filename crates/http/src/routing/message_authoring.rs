@@ -217,7 +217,7 @@ mod tests {
             authorization_ref: None,
             applet_id: None,
             external_ref: None,
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
             semantic_refs: Vec::new(),
             payload: payload.into_iter().collect(),
             producer_proof: None,

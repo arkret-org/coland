@@ -70,9 +70,9 @@ static RATE_LIMITED_PROBLEM: LazyLock<String> = LazyLock::new(|| {
 });
 
 fn committed_replication_payload() -> String {
-    let created_at = chrono::DateTime::parse_from_rfc3339("2026-09-03T00:00:00.000Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
+    let created_at = "2026-09-03T00:00:00.000Z"
+        .parse::<arkret_canonical::Timestamp>()
+        .unwrap();
     let genesis = arkret_wire::EventId::from_digest(
         arkret_canonical::DigestSuite::Sha256,
         arkret_canonical::sha256_bytes(b"federation-outbox-realm-genesis"),
@@ -647,7 +647,7 @@ async fn retryable_5xx_keeps_the_same_transport_identity_and_backs_off() {
     .await
     .expect("enqueue");
 
-    let before = chrono::Utc::now().timestamp();
+    let before = arkret_canonical::Timestamp::now().as_second();
     FederationDispatcher::new(state.clone())
         .run_one_pass()
         .await
@@ -703,7 +703,7 @@ async fn peer_retry_after_is_a_floor_the_dispatcher_never_undercuts() {
     .await
     .expect("enqueue");
 
-    let before = chrono::Utc::now().timestamp();
+    let before = arkret_canonical::Timestamp::now().as_second();
     FederationDispatcher::new(state.clone())
         .run_one_pass()
         .await
@@ -1244,7 +1244,7 @@ async fn postgres_crash_before_recording_resends_the_same_transport_identity() {
         .test_persistence()
         .federation_outbox()
         .claim_due(&coland_storage::FederationOutboxClaim {
-            now_unix_secs: chrono::Utc::now().timestamp(),
+            now_unix_secs: arkret_canonical::Timestamp::now().as_second(),
             limit: 8,
             lease_owner: "crashed-worker".to_owned(),
             lease_token: "crashed-token".to_owned(),

@@ -69,7 +69,7 @@ async fn peer_material(
         state,
         &request.request,
         &request.requester_account_id,
-        chrono::Utc::now() + chrono::Duration::seconds(60),
+        arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(60),
     )
     .await
 }
@@ -188,7 +188,7 @@ pub(super) async fn read_account(req: &mut Request, depot: &mut Depot, res: &mut
                 &located.authority,
                 &resolution,
                 &located.keys,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .map_err(|error| {
                 tracing::warn!(%error, "Realm audit signed material validation failed");
@@ -197,7 +197,7 @@ pub(super) async fn read_account(req: &mut Request, depot: &mut Depot, res: &mut
             (verified, authority)
         };
         outcome
-            .validate_for_request(&request, &actor, chrono::Utc::now())
+            .validate_for_request(&request, &actor, arkret_canonical::Timestamp::now())
             .map_err(|_| unavailable())?;
         let token = coland_http::util::dpop_token(req);
         if crate::routing::identity::auth::revalidate_current_read_session(state, &session, token)
@@ -253,7 +253,7 @@ async fn supply(
     state: &AppState,
     request: &AccountRealmMaterialRequest,
     account: &arkret_wire::AccountId,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
 ) -> Result<AccountRealmMaterialResponseBody, AppError> {
     request.validate().map_err(|_| hidden())?;
     match request {

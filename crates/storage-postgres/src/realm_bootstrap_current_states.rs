@@ -755,7 +755,7 @@ mod tests {
                 arkret_wire::EventKind::RealmJoinRule,
                 founder,
                 serde_json::json!({"value":value}),
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             );
             uow.commit_event(request.clone()).await.unwrap();
             uow.commit_event(request.clone()).await.unwrap();
@@ -810,7 +810,7 @@ mod tests {
             arkret_wire::EventKind::RealmJoinRule,
             &outsider.principal_id,
             serde_json::json!({"value":"public"}),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         );
         let denied = Box::pin(ordinary_realm::source_request(&pool, denied)).await;
         let restricted = ordinary_realm::next_request(
@@ -818,7 +818,7 @@ mod tests {
             arkret_wire::EventKind::RealmJoinRule,
             founder,
             serde_json::json!({"value":"knock_restricted"}),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         );
         for (candidate, expected) in [
             (denied, coland_storage::ConflictCode::CapabilityDenied),
@@ -861,7 +861,7 @@ mod tests {
                 "gates":[{"gate_id":"claim","kind":"claim_required","auto_resolve":true,
                     "required_claims":["employee"],"trusted_issuer_ids":[ordinary_realm::station()]}],"combinator":"all"
             }}),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         );
         uow.commit_event(policy.clone()).await.unwrap();
         previous = policy.authority_commit;
@@ -870,7 +870,7 @@ mod tests {
             arkret_wire::EventKind::RealmJoinRule,
             founder,
             serde_json::json!({"value":"knock_restricted"}),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         );
         uow.commit_event(knock.clone()).await.unwrap();
         previous = knock.authority_commit;
@@ -879,7 +879,7 @@ mod tests {
             arkret_wire::EventKind::RealmPolicyBundle,
             founder,
             serde_json::json!({"policy_revision":3,"federation_policy":"closed"}),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         );
         let error = uow.commit_event(erase.clone()).await.unwrap_err();
         assert_eq!(
@@ -926,7 +926,7 @@ mod tests {
             arkret_wire::EventKind::RealmJoinRule,
             founder,
             serde_json::json!({"value":"public"}),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         );
         // This projection input is downstream of source Commit verification;
         // it exercises the replica fold, not a live signer or HTTP admission.
@@ -970,7 +970,7 @@ mod tests {
                 arkret_wire::EventKind::RealmPreviewPolicy,
                 founder,
                 serde_json::json!({"value":value,"reason":"not part of current"}),
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             );
             uow.commit_event(request.clone()).await.unwrap();
             if first.is_none() {
@@ -1028,7 +1028,7 @@ mod tests {
                     "fields": ["title"]
                 }
             }),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         );
         let legacy_error = uow.commit_event(legacy.clone()).await.unwrap_err();
         assert!(
@@ -1058,7 +1058,7 @@ mod tests {
             arkret_wire::EventKind::RealmPreviewPolicy,
             &outsider.principal_id,
             serde_json::json!({"value":{"preview_kind":"directory_card","audiences":["anonymous"],"fields":["title"]}}),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         );
         let denied = Box::pin(ordinary_realm::source_request(&pool, denied)).await;
         let denied_error = uow.commit_event(denied.clone()).await.unwrap_err();
@@ -1080,7 +1080,7 @@ mod tests {
             arkret_wire::EventKind::RealmPreviewPolicy,
             founder,
             serde_json::json!({"value":{"preview_kind":"directory_card","audiences":["invited"],"fields":["join_rule"]}}),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         );
         let mut conn = pool.get().await.unwrap();
         diesel::sql_query("CREATE FUNCTION preview_policy_current_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.state_family='realm_preview_policy' THEN RAISE EXCEPTION 'preview policy current fault'; END IF; RETURN NEW; END $$").execute(&mut *conn).await.unwrap();
@@ -1150,7 +1150,7 @@ mod tests {
                 arkret_wire::EventKind::RealmAssetPrivacyPolicy,
                 founder,
                 serde_json::json!({"value":value}),
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             );
             uow.commit_event(request.clone()).await.unwrap();
             if first.is_none() {
@@ -1223,7 +1223,7 @@ mod tests {
             arkret_wire::EventKind::RealmAssetPrivacyPolicy,
             &outsider.principal_id,
             serde_json::json!({"value":{"direct_download_allowed":true}}),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         );
         let denied = Box::pin(ordinary_realm::source_request(&pool, denied)).await;
         let denied_error = uow.commit_event(denied.clone()).await.unwrap_err();
@@ -1245,7 +1245,7 @@ mod tests {
             arkret_wire::EventKind::RealmAssetPrivacyPolicy,
             founder,
             serde_json::json!({"value":{"direct_download_allowed":false}}),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         );
         let mut conn = pool.get().await.unwrap();
         diesel::sql_query("CREATE FUNCTION asset_privacy_policy_current_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.state_family='realm_asset_privacy_policy' THEN RAISE EXCEPTION 'asset privacy policy current fault'; END IF; RETURN NEW; END $$").execute(&mut *conn).await.unwrap();
@@ -1330,7 +1330,7 @@ mod tests {
                 arkret_wire::EventKind::ScopeReadReceiptPolicy,
                 founder,
                 payload.clone(),
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             );
             uow.commit_event(request.clone()).await.unwrap();
             let mut conn = pool.get().await.unwrap();
@@ -1352,7 +1352,7 @@ mod tests {
             arkret_wire::EventKind::ScopeReadReceiptPolicy,
             &outsider,
             serde_json::json!({"disclosure":"disabled"}),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         );
         assert!(uow.commit_event(denied.clone()).await.is_err());
         let mut conn = pool.get().await.unwrap();

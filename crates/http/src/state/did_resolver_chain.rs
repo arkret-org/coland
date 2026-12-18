@@ -57,7 +57,7 @@ pub fn did_resolver_policy(config: &AppConfig) -> ResolverPolicy {
         allowed_methods: config.did_resolver_allow_methods.clone(),
         default_principal_method: Some("did:webvh:".to_owned()),
         trust_root_ids: Vec::new(),
-        ttl: Some(chrono::Duration::days(7)),
+        ttl: Some(jiff::SignedDuration::from_hours((7) * 24)),
         fail_mode: ResolverFailMode::FailClosed,
     }
 }
@@ -423,7 +423,7 @@ impl coland_services::identity::DidResolverPort for ColandDidResolver {
         did: &Did,
         service_kind: arkret_wire::ServiceKind,
         retained: Option<arkret_models_identity::AuthenticatedServiceResolution>,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> Result<
         arkret_models_identity::AuthenticatedServiceResolution,
         coland_services::identity::PinnedDidResolutionError,
@@ -584,7 +584,7 @@ impl coland_services::identity::DidResolverPort for ColandDidResolver {
     async fn resolve_external_webvh_state_at(
         &self,
         did: &Did,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> Result<
         coland_services::identity::PinnedDidDocumentState,
         coland_services::identity::PinnedDidResolutionError,
@@ -1008,10 +1008,10 @@ mod tests {
                     arkret_canonical::ed25519_pubkey_to_did_key_multibase(&[key_byte; 32]),
                 )]),
                 also_known_as: Vec::new(),
-                updated_at: Some(chrono::Utc::now()),
+                updated_at: Some(arkret_canonical::Timestamp::now()),
                 raw_properties: BTreeMap::new(),
             };
-            let now = chrono::Utc::now();
+            let now = arkret_canonical::Timestamp::now();
             DidDocumentState {
                 did: did.as_str().to_owned(),
                 did_document: serde_json::to_value(document).expect("document JSON"),
@@ -1053,7 +1053,7 @@ mod tests {
                 arkret_canonical::ed25519_pubkey_to_did_key_multibase(safe_key.as_bytes()),
             )]),
             also_known_as: Vec::new(),
-            updated_at: Some(chrono::Utc::now()),
+            updated_at: Some(arkret_canonical::Timestamp::now()),
             raw_properties: BTreeMap::new(),
         };
         let seed: [u8; 32] = std::array::from_fn(|index| index as u8);
@@ -1065,10 +1065,10 @@ mod tests {
                 arkret_canonical::ed25519_pubkey_to_did_key_multibase(published_key.as_bytes()),
             )]),
             also_known_as: Vec::new(),
-            updated_at: Some(chrono::Utc::now()),
+            updated_at: Some(arkret_canonical::Timestamp::now()),
             raw_properties: BTreeMap::new(),
         };
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
 
         resolver
             .cache_application_webvh_record(DidDocumentState {
@@ -1109,7 +1109,7 @@ mod tests {
     #[test]
     fn each_reserved_identifier_rule_blocks_snapshot_admission_independently() {
         let resolver = build_coland_did_resolver(&base_config());
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let cases = [
             (
                 Did::new("did:webvh:z6mkfixture123:real.company".to_owned()).unwrap(),
@@ -1159,7 +1159,7 @@ mod tests {
     fn resolver_snapshot_has_a_hard_capacity() {
         let config = base_config();
         let resolver = build_coland_did_resolver(&config);
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let public_key = arkret_canonical::ed25519_pubkey_to_did_key_multibase(&[7u8; 32]);
         for index in 0..=LOCAL_DID_SNAPSHOT_CAPACITY {
             let did = Did::new(format!("did:web:cache-{index}.example")).expect("valid DID");

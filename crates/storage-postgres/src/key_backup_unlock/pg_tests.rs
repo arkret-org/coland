@@ -21,7 +21,7 @@ struct Fixture {
     policy: Value,
     backup: Value,
     holder: String,
-    policy_expiry: chrono::DateTime<Utc>,
+    policy_expiry: arkret_canonical::Timestamp,
 }
 
 async fn insert_policy(pool: &crate::PgPool, policy: &Value) {
@@ -54,8 +54,12 @@ impl Fixture {
     async fn new() -> Self {
         let database = crate::test_database::TestDatabase::lease().await;
         let pool = database.pool();
-        let now = chrono::DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap();
-        let policy_expiry = now + chrono::Duration::minutes(10);
+        let now = arkret_canonical::Timestamp::from_millisecond(
+            arkret_canonical::Timestamp::now().as_millisecond(),
+        )
+        .ok()
+        .unwrap();
+        let policy_expiry = now + jiff::SignedDuration::from_mins(10);
         let account = json!({"principal_id":PRINCIPAL,"station_id":STATION});
         let signature = arkret_canonical::base64url_encode([7u8; 64]);
         let policy = json!({
@@ -63,8 +67,8 @@ impl Fixture {
             "policy_id":"ak:policy:01904100-0000-7000-8000-000000000001",
             "account_id":account,"policy_revision":1,"supersedes_id":null,
             "trust_domain":"ak:trust_domain:station.example","methods":[{"kind":"did_root"}],
-            "issued_at":(now-chrono::Duration::minutes(1)).to_rfc3339_opts(chrono::SecondsFormat::Millis,true),
-            "expires_at":policy_expiry.to_rfc3339_opts(chrono::SecondsFormat::Millis,true),
+            "issued_at":(now-jiff::SignedDuration::from_mins(1)).utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+            "expires_at":policy_expiry.utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
             "signature_proof":{"verification_method":"did:web:unlock-test.example#root","signature_algorithm":"Ed25519","signature":signature}
         });
         let typed_policy: arkret_models_crypto::RecoveryPolicy =
@@ -294,7 +298,7 @@ impl Fixture {
             }),
             transaction_id: None,
             rejection_reason_code: None,
-            expires_at: now + chrono::Duration::minutes(15),
+            expires_at: now + jiff::SignedDuration::from_mins(15),
             created_at: now,
             updated_at: now,
         };
@@ -414,7 +418,7 @@ impl Fixture {
         let (digest, charge) = object_charge(&backup).unwrap();
         sql_query("INSERT INTO key_backup_unlock_authorities(authority_id,identity_key,account_id,device_id,kind,challenge,expires_at,remaining_bytes,verified_at,rate_per_minute) VALUES($1,$1,$2,'ak:device:01904100-0000-7000-8000-000000000023','recovery_session','{}',$3,$4,$5,4)")
             .bind::<Text,_>(SESSION).bind::<Text,_>(arkret_canonical::canonical_json_string(&account).unwrap())
-            .bind::<Timestamptz,_>(now+chrono::Duration::hours(1)).bind::<BigInt,_>(charge).bind::<Timestamptz,_>(now).execute(&mut *conn).await.unwrap();
+            .bind::<Timestamptz,_>(now+jiff::SignedDuration::from_hours(1)).bind::<BigInt,_>(charge).bind::<Timestamptz,_>(now).execute(&mut *conn).await.unwrap();
         sql_query("INSERT INTO key_backup_unlock_entries(authority_id,backup_id,object_digest,charge) VALUES($1,$2,$3,$4)")
             .bind::<Text,_>(SESSION).bind::<Text,_>(BACKUP).bind::<Text,_>(digest).bind::<BigInt,_>(charge).execute(&mut *conn).await.unwrap();
         drop(conn);
@@ -442,7 +446,7 @@ impl Fixture {
         insert_policy(&self.store.pool, &policy).await;
     }
 
-    async fn consume(&self, now: chrono::DateTime<Utc>) -> PersistenceResult<Value> {
+    async fn consume(&self, now: arkret_canonical::Timestamp) -> PersistenceResult<Value> {
         self.store
             .consume_unlock_entry(coland_storage::KeyBackupUnlockCommand {
                 basis: &coland_storage::KeyBackupUnlockBasis::RecoverySession,
@@ -477,7 +481,7 @@ async fn recovery_unlock_rechecks_the_declared_did_root_algorithm_before_consump
             .execute(&mut *conn).await.unwrap();
         assert_eq!(changed, 1);
         drop(conn);
-        let result = fixture.consume(Utc::now()).await;
+        let result = fixture.consume(arkret_canonical::Timestamp::now()).await;
         if algorithm == "ML-DSA-65" {
             let error = result.unwrap_err();
             assert!(matches!(error, PersistenceError::Database(_)), "{error}");
@@ -504,7 +508,10 @@ async fn recovery_unlock_rejects_another_original_writer_without_charging() {
         .bind::<Text,_>(other_did)
         .execute(&mut *conn).await.unwrap();
     drop(conn);
-    let error = fixture.consume(Utc::now()).await.unwrap_err();
+    let error = fixture
+        .consume(arkret_canonical::Timestamp::now())
+        .await
+        .unwrap_err();
     assert_eq!(
         error.conflict_code(),
         Some(coland_storage::ConflictCode::SignatureInvalid)
@@ -529,7 +536,12 @@ async fn recovery_unlock_pg_requires_complete_issuer_bound_canonical_holder() {
     for invalid in [foreign, legacy] {
         let error = fixture
             .store
-            .reserve_recovery_attempt(SESSION, &invalid, REQUEST, Utc::now())
+            .reserve_recovery_attempt(
+                SESSION,
+                &invalid,
+                REQUEST,
+                arkret_canonical::Timestamp::now(),
+            )
             .await
             .unwrap_err();
         assert!(
@@ -537,7 +549,10 @@ async fn recovery_unlock_pg_requires_complete_issuer_bound_canonical_holder() {
             "{error}"
         );
         fixture.holder = invalid;
-        let error = fixture.consume(Utc::now()).await.unwrap_err();
+        let error = fixture
+            .consume(arkret_canonical::Timestamp::now())
+            .await
+            .unwrap_err();
         assert!(
             error.to_string().contains("recovery holder changed"),
             "{error}"
@@ -548,13 +563,30 @@ async fn recovery_unlock_pg_requires_complete_issuer_bound_canonical_holder() {
     assert!(
         fixture
             .store
-            .reserve_recovery_attempt(SESSION, &fixture.holder, REQUEST, Utc::now())
+            .reserve_recovery_attempt(
+                SESSION,
+                &fixture.holder,
+                REQUEST,
+                arkret_canonical::Timestamp::now()
+            )
             .await
             .unwrap()
     );
-    assert_eq!(fixture.consume(Utc::now()).await.unwrap(), fixture.backup);
+    assert_eq!(
+        fixture
+            .consume(arkret_canonical::Timestamp::now())
+            .await
+            .unwrap(),
+        fixture.backup
+    );
     let consumed = fixture.ledger().await;
-    assert_eq!(fixture.consume(Utc::now()).await.unwrap(), fixture.backup);
+    assert_eq!(
+        fixture
+            .consume(arkret_canonical::Timestamp::now())
+            .await
+            .unwrap(),
+        fixture.backup
+    );
     assert_eq!(fixture.ledger().await, consumed);
 }
 
@@ -562,12 +594,24 @@ async fn recovery_unlock_pg_requires_complete_issuer_bound_canonical_holder() {
 async fn recovery_unlock_pg_rotation_preserves_frozen_authority_and_exact_retry() {
     let fixture = Fixture::new().await;
     fixture.add_policy(2, false).await;
-    assert_eq!(fixture.consume(Utc::now()).await.unwrap(), fixture.backup);
+    assert_eq!(
+        fixture
+            .consume(arkret_canonical::Timestamp::now())
+            .await
+            .unwrap(),
+        fixture.backup
+    );
     let consumed = fixture.ledger().await;
     assert_eq!(consumed["remaining"], 0);
     assert_eq!(consumed["request"], REQUEST);
     assert_eq!(consumed["holder"], fixture.holder);
-    assert_eq!(fixture.consume(Utc::now()).await.unwrap(), fixture.backup);
+    assert_eq!(
+        fixture
+            .consume(arkret_canonical::Timestamp::now())
+            .await
+            .unwrap(),
+        fixture.backup
+    );
     assert_eq!(
         fixture.ledger().await,
         consumed,
@@ -582,7 +626,10 @@ async fn recovery_unlock_pg_revoke_then_reenable_rejects_first_consumption() {
     fixture.add_policy(3, false).await;
     let before = fixture.ledger().await;
     assert_eq!(before["session_state"], "verified");
-    let error = fixture.consume(Utc::now()).await.unwrap_err();
+    let error = fixture
+        .consume(arkret_canonical::Timestamp::now())
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("revoked"), "{error}");
     assert_eq!(
         fixture.ledger().await,
@@ -594,11 +641,17 @@ async fn recovery_unlock_pg_revoke_then_reenable_rejects_first_consumption() {
 #[tokio::test]
 async fn recovery_unlock_pg_exact_retry_rechecks_historical_policy_revocation() {
     let fixture = Fixture::new().await;
-    fixture.consume(Utc::now()).await.unwrap();
+    fixture
+        .consume(arkret_canonical::Timestamp::now())
+        .await
+        .unwrap();
     let before = fixture.ledger().await;
     fixture.add_policy(2, true).await;
     fixture.add_policy(3, false).await;
-    let error = fixture.consume(Utc::now()).await.unwrap_err();
+    let error = fixture
+        .consume(arkret_canonical::Timestamp::now())
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("revoked"), "{error}");
     assert_eq!(
         fixture.ledger().await,
@@ -610,12 +663,15 @@ async fn recovery_unlock_pg_exact_retry_rechecks_historical_policy_revocation() 
 #[tokio::test]
 async fn recovery_unlock_pg_exact_retry_rechecks_frozen_policy_expiry() {
     let fixture = Fixture::new().await;
-    fixture.consume(Utc::now()).await.unwrap();
+    fixture
+        .consume(arkret_canonical::Timestamp::now())
+        .await
+        .unwrap();
     let before = fixture.ledger().await;
     // Advance the production API's evaluation instant, not wall-clock sleeping.
     // The session/allowance lasts an hour; only the frozen policy expires here.
     let error = fixture
-        .consume(fixture.policy_expiry + chrono::Duration::seconds(1))
+        .consume(fixture.policy_expiry + jiff::SignedDuration::from_secs(1))
         .await
         .unwrap_err();
     assert!(error.to_string().contains("expired"), "{error}");

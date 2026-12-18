@@ -3,7 +3,6 @@ use arkret_models_collaboration::agent_operations::{
     AgentLifecycleState, AgentProvisionCompleteStatus, AgentProvisionResponseBody,
 };
 use arkret_wire::ActorId;
-use chrono::{Duration, Utc};
 use coland_storage::{
     AgentPrincipalRecord, AgentStore, IdempotencyRecord, IdentityStoreRegistry as _,
 };
@@ -12,6 +11,7 @@ use coland_test_support::agent_origin::OriginFixture;
 use diesel::sql_query;
 use diesel::sql_types::Text;
 use horme::RunQueryDsl;
+use jiff::SignedDuration;
 
 async fn fixture() -> OriginFixture {
     let fixture = Box::pin(OriginFixture::new()).await;
@@ -39,7 +39,7 @@ async fn fixture() -> OriginFixture {
 }
 
 fn candidate(fixture: &OriginFixture, label: &str) -> (AgentPrincipalRecord, IdempotencyRecord) {
-    let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
 
     let principal = AgentPrincipalRecord::new(
         fixture.agent.principal_id.to_string(),
@@ -79,7 +79,7 @@ fn candidate(fixture: &OriginFixture, label: &str) -> (AgentPrincipalRecord, Ide
         response_status: 200,
         response_body: serde_json::to_value(outcome).unwrap(),
         created_at: now,
-        expires_at: now + Duration::days(30),
+        expires_at: now + jiff::SignedDuration::from_hours((30) * 24),
     };
     (principal, record)
 }

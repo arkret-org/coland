@@ -142,7 +142,7 @@ pub(crate) async fn current_authenticated_agent_signer_evidence_for_record(
         || key.verification_method != *verification_method
         || key
             .expires_at
-            .is_some_and(|expiry| expiry <= chrono::Utc::now())
+            .is_some_and(|expiry| expiry <= arkret_canonical::Timestamp::now())
         || agent.authorized_public_key_digest.as_deref() != Some(key.public_key_digest.as_str())
     {
         return Err(AgentEvidenceAcquisitionFailure::AgentAuthorizationInactive);

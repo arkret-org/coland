@@ -7,6 +7,7 @@
 //! passed explicitly. The forwarding Station signs and retains evidence from
 //! an accepted PCR genesis.
 
+use arkret_canonical::Timestamp;
 use arkret_models_crypto::{
     DeviceAuthorizationWindow, DeviceStatus, ForwardDeviceProjectionAttestation,
     ForwardDeviceProjectionAttestationCore,
@@ -24,7 +25,6 @@ use arkret_wire::{
     DidKey, DidUrl, Event, EventAdmissionSubmission, EventId, EventKind, NonEmptyString,
     ProtocolSignature, RealmId, ScopeRef, ServiceKind,
 };
-use chrono::{DateTime, Duration, Utc};
 use coland_http::state::AppState;
 use coland_services::ServiceError;
 use coland_services::authority_commit::AuthenticatedPeerContext;
@@ -33,6 +33,7 @@ use coland_test_support::AppStateTestExt as _;
 use coland_test_support::device_authorization_history::sign_event;
 use coland_test_support::pcr_genesis::PcrGenesisFixture;
 use ed25519_dalek::SigningKey;
+use jiff::SignedDuration;
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::SeedableRng;
 
@@ -51,8 +52,12 @@ fn runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-fn now() -> DateTime<Utc> {
-    DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap()
+fn now() -> Timestamp {
+    arkret_canonical::Timestamp::from_millisecond(
+        arkret_canonical::Timestamp::now().as_millisecond(),
+    )
+    .ok()
+    .unwrap()
 }
 
 /// A registered Station that is *not* the governance Station: its WebVH
@@ -62,11 +67,11 @@ struct Station {
     method: DidUrl,
     signing_key: SigningKey,
     log_entry: serde_json::Value,
-    registered_at: DateTime<Utc>,
+    registered_at: Timestamp,
 }
 
 impl Station {
-    fn new(seed: u8, host: &str, registered_at: DateTime<Utc>) -> Self {
+    fn new(seed: u8, host: &str, registered_at: Timestamp) -> Self {
         let mut rng = ChaCha20Rng::from_seed([seed; 32]);
         let registration = ServiceRegistrationKey::new(
             ServiceKind::Station,
@@ -94,7 +99,7 @@ impl Station {
         }
     }
 
-    fn resolution(&self, at: DateTime<Utc>) -> AuthenticatedServiceResolution {
+    fn resolution(&self, at: Timestamp) -> AuthenticatedServiceResolution {
         arkret_identity::build_authenticated_webvh_service_resolution(
             self.service_id.clone(),
             "station".into(),
@@ -124,8 +129,8 @@ fn device_key_did(seed: [u8; 32]) -> DidKey {
 }
 
 /// The attestation core a healthy forwarding Station signs at `now`.
-fn core(station: &Station, now: DateTime<Utc>) -> ForwardDeviceProjectionAttestationCore {
-    let attested_at = now - Duration::seconds(30);
+fn core(station: &Station, now: Timestamp) -> ForwardDeviceProjectionAttestationCore {
+    let attested_at = now - SignedDuration::from_secs(30);
     ForwardDeviceProjectionAttestationCore {
         endpoint_auth_bundle_id: None,
         account_id: station.account(),
@@ -162,16 +167,16 @@ fn core(station: &Station, now: DateTime<Utc>) -> ForwardDeviceProjectionAttesta
                 stream_position: 1,
             },
             governance_generation: 0,
-            accepted_at: now - Duration::days(1),
+            accepted_at: now - jiff::SignedDuration::from_hours((1) * 24),
         },
         authorized_generation_ref: 1,
         device_status: DeviceStatus::Active,
         authorization_window: DeviceAuthorizationWindow {
-            not_before: now - Duration::days(30),
+            not_before: now - jiff::SignedDuration::from_hours((30) * 24),
             expires_at: None,
         },
         attested_at,
-        expires_at: attested_at + Duration::minutes(5),
+        expires_at: attested_at + SignedDuration::from_mins(5),
     }
 }
 
@@ -205,7 +210,7 @@ type FixtureEvidence = (
 fn evidence(
     station: &Station,
     core: ForwardDeviceProjectionAttestationCore,
-    resolved_at: DateTime<Utc>,
+    resolved_at: Timestamp,
 ) -> FixtureEvidence {
     (
         ForwardAccountDeviceSignerEvidence {
@@ -222,7 +227,7 @@ fn producer_event(
     station: &Station,
     realm_id: &RealmId,
     fragment: &str,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
     name: &str,
 ) -> Event {
     let account = station.account();
@@ -373,9 +378,9 @@ fn governance_station_refuses_every_evidence_negative_with_zero_writes() {
     runtime().block_on(async {
         let (state, realm_id) = governance_station().await;
         let at = now();
-        let a = Station::new(0x61, "forwarder.example", at - Duration::hours(1));
-        let c = Station::new(0x62, "elsewhere.example", at - Duration::hours(1));
-        let created_at = at - Duration::seconds(60);
+        let a = Station::new(0x61, "forwarder.example", at - SignedDuration::from_hours(1));
+        let c = Station::new(0x62, "elsewhere.example", at - SignedDuration::from_hours(1));
+        let created_at = at - SignedDuration::from_secs(60);
         let human = |name: &str| producer_event(&a, &realm_id, DEVICE, created_at, name);
         let source = peer(&a.service_id);
 
@@ -384,7 +389,7 @@ fn governance_station_refuses_every_evidence_negative_with_zero_writes() {
             Event,
             Option<FixtureEvidence>,
             AuthenticatedPeerContext,
-            DateTime<Utc>,
+            Timestamp,
             &'a str,
         );
         let cases: Vec<RejectionCase<'_>> = vec![
@@ -433,8 +438,8 @@ fn governance_station_refuses_every_evidence_negative_with_zero_writes() {
                 Some(evidence(
                     &a,
                     ForwardDeviceProjectionAttestationCore {
-                        attested_at: a.registered_at - Duration::minutes(10),
-                        expires_at: at + Duration::minutes(1),
+                        attested_at: a.registered_at - SignedDuration::from_mins(10),
+                        expires_at: at + SignedDuration::from_mins(1),
                         ..core(&a, at)
                     },
                     at,
@@ -488,7 +493,7 @@ fn governance_station_refuses_every_evidence_negative_with_zero_writes() {
                     &a,
                     ForwardDeviceProjectionAttestationCore {
                         authorization_window: DeviceAuthorizationWindow {
-                            not_before: created_at + Duration::seconds(1),
+                            not_before: created_at + SignedDuration::from_secs(1),
                             expires_at: None,
                         },
                         ..core(&a, at)
@@ -506,8 +511,8 @@ fn governance_station_refuses_every_evidence_negative_with_zero_writes() {
                     &a,
                     ForwardDeviceProjectionAttestationCore {
                         authorization_window: DeviceAuthorizationWindow {
-                            not_before: at - Duration::days(30),
-                            expires_at: Some(at - Duration::seconds(1)),
+                            not_before: at - jiff::SignedDuration::from_hours((30) * 24),
+                            expires_at: Some(at - SignedDuration::from_secs(1)),
                         },
                         ..core(&a, at)
                     },
@@ -575,7 +580,7 @@ fn exact_replay_returns_the_original_outcome_before_evidence_freshness() {
         let event = accepted.event.clone();
         let commit = accepted.commit.clone();
         let at = commit.committed_at;
-        let a = Station::new(0x63, "replayer.example", at - Duration::hours(1));
+        let a = Station::new(0x63, "replayer.example", at - SignedDuration::from_hours(1));
         let store = state.test_persistence();
         let stream_ref = commit.stream_ref.clone();
         let original = AuthoritySubmitResponseBody::Accepted {
@@ -587,7 +592,7 @@ fn exact_replay_returns_the_original_outcome_before_evidence_freshness() {
         // Replay is checked before evidence or current-source admission; the
         // attached signed negative-test claim is deliberately not a new
         // authorizing source for this already accepted Event.
-        let late = at + Duration::hours(1);
+        let late = at + SignedDuration::from_hours(1);
         let replay = coland_http::test_admit_authority_forward(
             &state,
             &peer(&a.service_id),
@@ -652,7 +657,7 @@ fn forwarding_station_signs_fresh_retained_evidence_the_governance_station_verif
                 account.principal_id.clone(),
                 account.station_id.clone(),
                 arkret_models_kernel::events_payloads::realm::RealmProfile::new(name).unwrap().to_value().unwrap(),
-                now() - Duration::seconds(1),
+                now() - SignedDuration::from_secs(1),
             )
             .unwrap();
             sign_event(event, method, fixture.history.founding_device_signing_seed)
@@ -764,7 +769,7 @@ fn forwarding_device_refusal_precedes_the_local_queue_write() {
             .unwrap()
             .to_value()
             .unwrap(),
-            now() - Duration::seconds(1),
+            now() - SignedDuration::from_secs(1),
         )
         .unwrap();
         let event = sign_event(
@@ -797,7 +802,7 @@ fn forwarding_device_refusal_precedes_the_local_queue_write() {
 fn genesis_event(
     station: &Station,
     realm_id: &RealmId,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
     group_info: &[u8],
     tree: &[u8],
 ) -> Event {
@@ -865,8 +870,12 @@ fn forwarded_mls_public_material_is_checked_before_any_write() {
     runtime().block_on(async {
         let (state, realm_id) = governance_station().await;
         let at = now();
-        let a = Station::new(0x64, "genesis-forwarder.example", at - Duration::hours(1));
-        let created_at = at - Duration::seconds(60);
+        let a = Station::new(
+            0x64,
+            "genesis-forwarder.example",
+            at - SignedDuration::from_hours(1),
+        );
+        let created_at = at - SignedDuration::from_secs(60);
         let source = peer(&a.service_id);
         let group_info = b"forwarded GroupInfo".to_vec();
         let tree = b"forwarded ratchet tree".to_vec();
@@ -1014,7 +1023,8 @@ async fn serve_controller_gate_stub(
     } else if let Some(status) = status_override {
         (status, "{}".to_owned())
     } else {
-        let issued_at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+        let issued_at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let principal_id = if wrong_binding {
             DidCoreId::new("ak:did_core:web:wrong-controller.example").unwrap()
         } else {
@@ -1040,7 +1050,7 @@ async fn serve_controller_gate_stub(
             authority_id: station_id,
             verification_method: DidUrl::new(format!("{station_did}#account-authority")).unwrap(),
             issued_at,
-            expires_at: issued_at + Duration::minutes(5),
+            expires_at: issued_at + SignedDuration::from_mins(5),
             proof: AgentDetachedJws {
                 jws: NonEmptyString::new("pending".to_owned()).unwrap(),
             },
@@ -1141,7 +1151,7 @@ async fn setup_agent_origin_with_gate() -> (
     .await
     .unwrap();
     fixture.authorize().await;
-    let at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let event = arkret_wire::test_support::raw_event_for_actor_at(
         EventKind::RealmProfile.as_str(),
         ScopeRef::Realm {
@@ -1226,7 +1236,8 @@ fn origin_fresh_producer_agent_evidence_gate_state_machine_and_same_cut_persiste
             evidence.controller_account_gate_attestation.principal_id,
             fixture.controller.history.account.principal_id
         );
-        let at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         arkret_identity::agent_authority_evidence::verify_forwarded_agent_producer(
             &event,
             &evidence,
@@ -1313,7 +1324,7 @@ fn governance_admit_authority_forward_verifies_producer_agent_evidence_before_re
             .unwrap()
             .controller_account_gate_attestation
             .principal_id = governance.service_core_id();
-        let at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+        let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let rejected = Box::pin(coland_http::test_admit_authority_forward(
             &governance,
             &peer,

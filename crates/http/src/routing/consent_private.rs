@@ -120,7 +120,8 @@ pub(in crate::routing) async fn request(
             {
                 return json_ok(accepted);
             }
-            let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+            let now =
+                arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
             store
                 .record_idempotency(&IdempotencyRecord {
                     authenticated_actor: ledger_actor.clone(),
@@ -130,7 +131,7 @@ pub(in crate::routing) async fn request(
                     response_status: 202,
                     response_body: serde_json::to_value(accepted).map_err(invalid)?,
                     created_at: now,
-                    expires_at: now + chrono::Duration::days(1),
+                    expires_at: now + jiff::SignedDuration::from_hours((1) * 24),
                 })
                 .await
                 .map_err(unavailable)?;
@@ -244,7 +245,7 @@ async fn peer_proxy(
     }
     let request: ConsentPrivateProxyRequestBody = serde_json::from_slice(bytes).map_err(invalid)?;
     request
-        .validate_at(&peer.source_service_id, chrono::Utc::now())
+        .validate_at(&peer.source_service_id, arkret_canonical::Timestamp::now())
         .map_err(invalid)?;
     let key = if matches!(request.command, ConsentPrivateCommand::InviteDelivery(_)) {
         Some(request_key(req)?)
@@ -354,7 +355,7 @@ pub(super) async fn execute_until(
     command: ConsentPrivateCommand,
     key: Option<&str>,
     retry: Option<(&IdempotencyRecord, &IdempotencyRecord)>,
-    deadline: Option<chrono::DateTime<chrono::Utc>>,
+    deadline: Option<arkret_canonical::Timestamp>,
 ) -> Result<ConsentPrivateCommandResponseBody, AppError> {
     if holder.station_id != state.service_core_id() {
         return Err(invalid(
@@ -391,8 +392,9 @@ pub(super) async fn execute_until(
     let (realm, service) = super::call_admission::holder_location(state, holder).await?;
     let located =
         super::realm_join::resolve_verified_authority_of_service(state, &realm, &service).await?;
-    let expires = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
-        + chrono::Duration::seconds(30);
+    let expires =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
+            + jiff::SignedDuration::from_secs(30);
     let request = ConsentPrivateProxyRequestBody {
         holder_account_id: holder.clone(),
         realm_id: realm.clone(),
@@ -403,7 +405,7 @@ pub(super) async fn execute_until(
         command,
     };
     request
-        .validate_at(&state.service_core_id(), chrono::Utc::now())
+        .validate_at(&state.service_core_id(), arkret_canonical::Timestamp::now())
         .map_err(invalid)?;
     let outcome = if service == state.service_core_id() {
         execute_at_authority(state, &request, &state.service_core_id(), key).await?
@@ -443,7 +445,7 @@ pub(super) async fn execute_until(
             .map_err(unavailable)?
     };
     outcome
-        .validate_for_request(&request, chrono::Utc::now())
+        .validate_for_request(&request, arkret_canonical::Timestamp::now())
         .map_err(unavailable)?;
     let current =
         super::realm_join::resolve_verified_authority_of_service(state, &realm, &service).await?;

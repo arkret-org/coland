@@ -13,7 +13,7 @@ impl ProjectionState {
     pub(crate) fn apply_strand_create(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Some(object) = operation.payload.get("object").and_then(|v| v.as_object()) else {
             return ProjectionEffect::Rejected {
@@ -146,7 +146,7 @@ impl ProjectionState {
     pub(crate) fn apply_strand_update(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Some(strand_id) = strand_id_from_payload(&operation.payload).map(ToOwned::to_owned)
         else {
@@ -228,7 +228,7 @@ impl ProjectionState {
     pub(crate) fn apply_strand_lifecycle(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
         transition: ObjectLifecycleTransition,
     ) -> ProjectionEffect {
         let Some(strand_id) = operation
@@ -315,7 +315,7 @@ impl ProjectionState {
     pub(crate) fn apply_strand_position_touch(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Ok(operation_realm) = operation.require_realm_id() else {
             return ProjectionEffect::Rejected {
@@ -380,7 +380,7 @@ impl ProjectionState {
     pub(crate) fn apply_strand_track_touch(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Some(strand_id) = operation
             .payload
@@ -447,7 +447,7 @@ impl ProjectionState {
     pub(crate) fn apply_strand_stage_set(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Ok(payload) = operation.typed_payload::<arkret_wire::event_spec::StrandStageSet>()
         else {

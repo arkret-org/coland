@@ -50,11 +50,12 @@ const DEVICE_MESSAGE_MAX_ENQUEUE_TTL_HOURS: i64 = 24;
 /// `sent_at < expires_at <= sent_at + max TTL`. An `expires_at` at or before
 /// the queue-materialized `sent_at` is already expired.
 fn device_message_expiry_admissible(
-    sent_at: chrono::DateTime<chrono::Utc>,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    sent_at: arkret_canonical::Timestamp,
+    expires_at: arkret_canonical::Timestamp,
 ) -> bool {
     expires_at > sent_at
-        && expires_at <= sent_at + chrono::Duration::hours(DEVICE_MESSAGE_MAX_ENQUEUE_TTL_HOURS)
+        && expires_at
+            <= sent_at + jiff::SignedDuration::from_hours(DEVICE_MESSAGE_MAX_ENQUEUE_TTL_HOURS)
 }
 
 pub(crate) fn recipient_queue_selector(
@@ -115,13 +116,13 @@ pub(crate) struct ActorPrivateAccountDataUpdate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<Value>,
     #[serde(with = "arkret_wire::serde_helpers::canonical_timestamp")]
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: arkret_canonical::Timestamp,
 }
 
 pub(crate) struct ActorPrivateDeviceUpdate {
     pub sender: DeviceMessageSender,
     pub content: ActorPrivateAccountDataUpdate,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
 }
 
 /// Build the only service sender accepted by the internal actor-private
@@ -157,7 +158,7 @@ struct DeviceMessageIntentPreimage<'a> {
     sender: &'a DeviceMessageSender,
     recipient_account_id: &'a arkret_wire::AccountId,
     recipient_device_id: &'a arkret_wire::DeviceId,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
     content: &'a BTreeMap<String, Value>,
 }
 
@@ -500,14 +501,15 @@ async fn send_device_messages(
         batch_items.push(DeviceMessageBatchItemRecord {
             message_key: prepared.message_key.clone(),
             intent_digest: prepared.intent_digest.clone(),
-            idempotency_expires_at: prepared.target.expires_at + chrono::Duration::hours(1),
+            idempotency_expires_at: prepared.target.expires_at
+                + jiff::SignedDuration::from_hours(1),
             message,
         });
     }
     let idempotency_expires_at = batch_items
         .iter()
         .map(|item| item.idempotency_expires_at)
-        .fold(sent_at + chrono::Duration::hours(1), std::cmp::max);
+        .fold(sent_at + jiff::SignedDuration::from_hours(1), std::cmp::max);
     let batch_outcome = state
         .deliveries()
         .commit_device_message_batch(DeviceMessageBatchRecord {
@@ -793,7 +795,7 @@ pub(crate) async fn fanout_actor_private_update(
             recipient_device_id: arkret_identifiers::DeviceId::new(device.device_id.clone())
                 .expect("persisted active device has a typed device id"),
             sent_at: created_at,
-            expires_at: created_at + chrono::Duration::hours(1),
+            expires_at: created_at + jiff::SignedDuration::from_hours(1),
             content: content.clone(),
             unsigned: None,
         };
@@ -880,7 +882,7 @@ async fn get_device_messages(
             &cursor,
             state,
             &session,
-            chrono::Utc::now().timestamp_millis(),
+            arkret_canonical::Timestamp::now().as_millisecond(),
         )
         .await
         {

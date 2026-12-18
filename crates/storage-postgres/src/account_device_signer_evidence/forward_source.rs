@@ -8,8 +8,8 @@ use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePaylo
 
 use super::*;
 
-pub(super) fn now() -> chrono::DateTime<chrono::Utc> {
-    arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
+pub(super) fn now() -> arkret_canonical::Timestamp {
+    arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
 }
 
 fn denied(detail: &str) -> PersistenceError {
@@ -22,8 +22,8 @@ pub(crate) struct PreparedForwardDeviceSource {
     pub payload: DeviceAuthorizePayload,
     pub authorization_event_id: arkret_wire::EventId,
     pub fact: arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
-    pub attested_at: chrono::DateTime<chrono::Utc>,
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub attested_at: arkret_canonical::Timestamp,
+    pub expires_at: arkret_canonical::Timestamp,
 }
 
 pub(crate) async fn current_cut(
@@ -32,8 +32,20 @@ pub(crate) async fn current_cut(
     device: &arkret_wire::DeviceId,
 ) -> Result<Option<crate::pcr_device_status_reader::ConfirmedPcrDeviceStatusCut>, PgTransactionError>
 {
-    confirmed_pcr_device_status_cut_in_connection(conn, account, device, chrono::Utc::now()).await.map_err(|error| match error {
-        PgTransactionError::Storage(PersistenceError::SchemaViolation(detail)) => PersistenceError::Conflict(format!("temporarily_unavailable: forward current Device material is incomplete: {detail}")).into(),
+    confirmed_pcr_device_status_cut_in_connection(
+        conn,
+        account,
+        device,
+        arkret_canonical::Timestamp::now(),
+    )
+    .await
+    .map_err(|error| match error {
+        PgTransactionError::Storage(PersistenceError::SchemaViolation(detail)) => {
+            PersistenceError::Conflict(format!(
+                "temporarily_unavailable: forward current Device material is incomplete: {detail}"
+            ))
+            .into()
+        }
         other => other,
     })
 }
@@ -43,7 +55,7 @@ pub(crate) async fn current_cut(
 pub(crate) async fn prepare_context_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    attested_at: chrono::DateTime<chrono::Utc>,
+    attested_at: arkret_canonical::Timestamp,
 ) -> Result<Option<PreparedForwardDeviceSource>, PgTransactionError> {
     let producer = event
         .account_device_producer()
@@ -113,13 +125,13 @@ pub(crate) async fn prepare_context_in_connection(
     {
         return Err(denied("forward source differs from its exact native revision").into());
     }
-    let expires_at = (attested_at + chrono::Duration::minutes(5)).min(
+    let expires_at = (attested_at + jiff::SignedDuration::from_mins(5)).min(
         payload
             .expires_at
             .flatten()
-            .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC),
+            .unwrap_or(arkret_canonical::Timestamp::MAX),
     );
-    if expires_at <= chrono::Utc::now() {
+    if expires_at <= arkret_canonical::Timestamp::now() {
         return Err(denied("forward source deadline elapsed").into());
     }
     Ok(Some(PreparedForwardDeviceSource {
@@ -182,7 +194,7 @@ pub(crate) async fn prepare_in_connection(
     event: &arkret_wire::Event,
     destination: &arkret_wire::DidCoreId,
     body_digest: &arkret_wire::Hash,
-    attested_at: chrono::DateTime<chrono::Utc>,
+    attested_at: arkret_canonical::Timestamp,
 ) -> Result<Option<ForwardDeviceProjectionAttestationCore>, PgTransactionError> {
     prepare_context_in_connection(conn, event, attested_at)
         .await?

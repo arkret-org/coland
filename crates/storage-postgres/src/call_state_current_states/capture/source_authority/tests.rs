@@ -19,7 +19,7 @@ fn fixture(constraints: Value) -> (Event, StreamCommit, ActorRealmAuthorization)
         kat["receipt"]["recovery_unit"]["events"][0]["event"]["scope_ref"]["realm_id"].clone(),
     )
     .unwrap();
-    let at: DateTime<Utc> = "2026-11-14T12:00:00.000Z".parse().unwrap();
+    let at: Timestamp = "2026-11-14T12:00:00.000Z".parse().unwrap();
     let event_id = |value| {
         arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [value; 32])
     };
@@ -66,7 +66,7 @@ fn fixture(constraints: Value) -> (Event, StreamCommit, ActorRealmAuthorization)
     .unwrap();
     validate_original(&start, &start, &commit, at).unwrap();
     let root = json!({"kind":"realm_root","realm_id":start.require_realm_id().unwrap(),"authority_event_id":event_id(0x90),"authority_generation":"0"});
-    let grant:CapabilityGrant = serde_json::from_value(json!({"id":cited,"schema":"ak.schema.capability.v1","realm_id":start.require_realm_id().unwrap(),"issuer_actor_id":actor,"subject":actor,"actions":["ak.call.record"],"resources":[{"kind":"realm","realm_id":start.require_realm_id().unwrap()}],"constraints":constraints,"issuer_authority_refs":[root],"authority_depth":1,"authority_root_ref":root,"issued_at":arkret_canonical::format_timestamp_canonical(at-chrono::Duration::days(1)),"status":"active"})).unwrap();
+    let grant:CapabilityGrant = serde_json::from_value(json!({"id":cited,"schema":"ak.schema.capability.v1","realm_id":start.require_realm_id().unwrap(),"issuer_actor_id":actor,"subject":actor,"actions":["ak.call.record"],"resources":[{"kind":"realm","realm_id":start.require_realm_id().unwrap()}],"constraints":constraints,"issuer_authority_refs":[root],"authority_depth":1,"authority_root_ref":root,"issued_at":arkret_canonical::format_timestamp_canonical(at-jiff::SignedDuration::from_hours((1) * 24)),"status":"active"})).unwrap();
     let grant_id = grant.id.clone();
     let sources = coland_storage::GrantAuthorityCut::new(
         start.require_realm_id().unwrap().clone(),
@@ -91,7 +91,7 @@ fn fixture(constraints: Value) -> (Event, StreamCommit, ActorRealmAuthorization)
     .unwrap();
     let auth = ActorRealmAuthorization::from_source_cut(
         start.actor_id.clone(),
-        at + chrono::Duration::hours(1),
+        at + jiff::SignedDuration::from_hours(1),
         std::sync::Arc::new(sources),
         vec![grant_id],
         None,
@@ -133,7 +133,7 @@ async fn store_approval(
             realm_id: start.require_realm_id().unwrap().clone(),
             initiating_actor_id: start.actor_id.clone(),
             approver_did: "did:web:reviewer.example".parse().unwrap(),
-            approved_at: commit.committed_at - chrono::Duration::seconds(30),
+            approved_at: commit.committed_at - jiff::SignedDuration::from_secs(30),
             nonce: "capture-approval-private-adapter-1".into(),
         },
         proof: arkret_wire::ApprovalSignatureProof {

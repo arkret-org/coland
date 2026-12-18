@@ -21,7 +21,7 @@ pub(super) async fn search_realms(
         return Err(AppError::not_found("directory cursor is not available"));
     }
     let query = body.query.as_deref().map(str::to_lowercase);
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let mut results = {
         let realms = state.realm_directory().snapshot();
         realms
@@ -84,7 +84,7 @@ pub(super) async fn resolve_realm(
     };
     let resolved = entry
         .as_ref()
-        .and_then(|entry| public_directory_entry(entry, Utc::now()))
+        .and_then(|entry| public_directory_entry(entry, arkret_canonical::Timestamp::now()))
         .ok_or_else(|| AppError::not_found("not found"))?;
     json_ok(resolved)
 }

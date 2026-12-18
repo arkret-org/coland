@@ -469,7 +469,7 @@ impl PgAuthorityCommitStore {
             };
             let digest = arkret_models_kernel::authority_commit::authority_forward_body_digest(&draft).map_err(invalid)?;
             let destination = event.as_realm_create().map_err(invalid)?.object.governance_station_id;
-            let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+            let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
             let device = crate::account_device_signer_evidence::forward_source::prepare_in_connection(conn, event, &destination, &digest, at).await?
                 .ok_or_else(|| invalid("real locked H Device source unavailable"))?;
             Ok(Some(coland_storage::PreparedAccountDeviceForwardSource { device }))
@@ -509,7 +509,7 @@ impl PgAuthorityCommitStore {
                     return Err(invalid("fresh Device source changed before the first durable transport").into());
                 }
             }
-            let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+            let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
             arkret_identity::organization_pcr_genesis::verify_organization_pcr_genesis_source(request, hosting, entries, witnesses, producer, at).map_err(invalid)?;
             crate::organization_pcr_genesis::lock_current_native_sources(conn, entries, producer).await?;
             if let Some(row) = intent(conn, &request.event_submission, account).await? {
@@ -591,7 +591,7 @@ impl PgAuthorityCommitStore {
                 fact_for_commit_in_connection(conn, event, commit).await?.ok_or_else(|| invalid("accepted source missing"))?;
                 return Ok(original);
             }
-            let fresh = arkret_identity::RealmAuthorityFreshness::new(chrono::Utc::now(), freshness.expected_nonce.clone());
+            let fresh = arkret_identity::RealmAuthorityFreshness::new(arkret_canonical::Timestamp::now(), freshness.expected_nonce.clone());
             let verified = arkret_identity::verify_realm_authority_bundle(bundle, &fresh, keys).map_err(invalid)?;
             verified.verify_commit(commit, keys).map_err(invalid)?;
             let (authority_ref, last_handoff_ref) = bundle.authority_transitions.last().map_or_else(
@@ -601,7 +601,7 @@ impl PgAuthorityCommitStore {
             let authority = CurrentRealmAuthority { realm_id: event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?, generation: verified.current_generation(), service_id: verified.current_service_id().clone(), authority_ref, last_handoff_ref };
             crate::authority_commit::replica::record_remote_authority_in_connection(conn, &authority, hosting).await?;
             let key = crate::authority_commit::stream_key(&commit.stream_ref)?;
-            crate::authority_commit::replica::store_replica_rows(conn, event, commit, &key, chrono::Utc::now()).await?;
+            crate::authority_commit::replica::store_replica_rows(conn, event, commit, &key, arkret_canonical::Timestamp::now()).await?;
             let verification_method = event.producer_proof.as_ref().ok_or_else(|| invalid("producer proof absent"))?.verification_method.clone();
             let committed_event_ref = arkret_models_identity::HistoricalTargetRef { event_id: event.event_id.clone(), commit_id: commit.commit_id.clone(), stream_position: commit.stream_position };
             let sender = if let Some(producer) = event.account_device_producer().map_err(invalid)? {

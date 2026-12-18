@@ -172,7 +172,7 @@ async fn source_from_public_replica(
             .try_into()
             .unwrap();
     let mut bad_strategy = evidence.clone();
-    bad_strategy.realm_declaration.created_at += chrono::Duration::seconds(1);
+    bad_strategy.realm_declaration.created_at += jiff::SignedDuration::from_secs(1);
     for stale in [bad_authority, bad_cut] {
         let pending = store
             .prepare_content_backup_source(event, issuer, governor, method, Some(&stale))
@@ -403,8 +403,8 @@ async fn foreign_original_requires_signed_native_custody_without_copying_foreign
     let mut bad_destination = draft.clone();
     bad_destination.destination_service_id = issuer.clone();
     let mut expired = draft.clone();
-    expired.attested_at -= chrono::Duration::seconds(600);
-    expired.expires_at = expired.attested_at + chrono::Duration::seconds(60);
+    expired.attested_at -= jiff::SignedDuration::from_secs(600);
+    expired.expires_at = expired.attested_at + jiff::SignedDuration::from_secs(60);
     let mut bad_signature = source.clone();
     bad_signature.source.attestation.signature.signature =
         arkret_canonical::base64url_encode([0; 64])
@@ -516,7 +516,7 @@ async fn foreign_original_requires_signed_native_custody_without_copying_foreign
             json!({"expected_governance_generation":"0",
                 "expected_realm_stream_commit_id":request.authority_commit.commit.commit_id,
                 "new_governance_station_id":next_station}),
-            request.authority_commit.commit.committed_at + chrono::Duration::milliseconds(1),
+            request.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1),
         ),
     ))
     .await;

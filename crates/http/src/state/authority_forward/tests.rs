@@ -14,9 +14,9 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
     };
     use arkret_wire::{DeviceId, Did, DidKey, DidUrl, EventId, ServiceKind};
 
-    let at = chrono::DateTime::parse_from_rfc3339("2026-09-25T09:59:00.000Z")
-        .unwrap()
-        .with_timezone(&Utc);
+    let at = "2026-09-25T09:59:00.000Z"
+        .parse::<arkret_canonical::Timestamp>()
+        .unwrap();
     let registration = ServiceRegistrationKey::new(
         ServiceKind::Station,
         CanonicalServiceUrl::new("https://relay-forwarder.example/").unwrap(),
@@ -28,7 +28,7 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
             provider_endpoint: &"https://identity.example/".parse().unwrap(),
             registration_key: &registration,
             also_known_as: &[],
-            version_created_at: at - chrono::Duration::days(1),
+            version_created_at: at - jiff::SignedDuration::from_hours((1) * 24),
             did_key_fragment: None,
         },
     )
@@ -54,8 +54,8 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
         coland_test_support::device_authorization_history::DeviceHistoryFixtureOptions {
             founding_device_id: device.clone(),
             founding_device_signing_seed: [0x71; 32],
-            created_at: at - chrono::Duration::days(1),
-            founding_not_before: at - chrono::Duration::days(1),
+            created_at: at - jiff::SignedDuration::from_hours((1) * 24),
+            founding_not_before: at - jiff::SignedDuration::from_hours((1) * 24),
             ..Default::default()
         },
     );
@@ -111,11 +111,11 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
         authorized_generation_ref: 1,
         device_status: DeviceStatus::Active,
         authorization_window: DeviceAuthorizationWindow {
-            not_before: at - chrono::Duration::days(1),
+            not_before: at - jiff::SignedDuration::from_hours((1) * 24),
             expires_at: None,
         },
         attested_at: at,
-        expires_at: at + chrono::Duration::minutes(5),
+        expires_at: at + jiff::SignedDuration::from_mins(5),
         event_authorization: AccountDeviceEventAuthorization {
             event_id: event.event_id.clone(),
             verification_method: event
@@ -355,7 +355,7 @@ fn forwarded_mls_publication_matches_signed_genesis_and_commit_references() {
             .unwrap();
     assert_eq!(leaves.len(), 1);
     assert_eq!(leaves[0].actor_id, creator);
-    let at = Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let payload = arkret_models_kernel::events_payloads::mls::MlsGenesisPayload {
         cipher_suite: arkret_wire::NonEmptyString::new(
             "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",

@@ -21,7 +21,7 @@ async fn insert_event(
     let mut id = vec![1];
     id.extend([seed; 32]);
     let digest = vec![seed; 32];
-    let committed_at = (state == "committed").then(chrono::Utc::now);
+    let committed_at = (state == "committed").then(arkret_canonical::Timestamp::now);
     let rejection_reason = (state == "rejected").then_some("test_rejection");
     sql_query(
         "INSERT INTO canonical_events \

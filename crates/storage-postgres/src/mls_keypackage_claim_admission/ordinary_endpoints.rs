@@ -93,7 +93,7 @@ pub(super) async fn require_current(
         crate::mls_keypackage_claim_endpoints::require_local_requester_signature(conn, request)
             .await?;
     }
-    if chrono::Utc::now() >= request.expires_at {
+    if arkret_canonical::Timestamp::now() >= request.expires_at {
         return Err(super::denied("claim command expired before allocation"));
     }
     Ok(())

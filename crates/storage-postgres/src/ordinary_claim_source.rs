@@ -16,19 +16,19 @@ fn denied(detail: impl std::fmt::Display) -> PersistenceError {
 
 fn require_window(
     request: &KeyPackagesClaimRequestBody,
-    transport_expires_at: chrono::DateTime<chrono::Utc>,
+    transport_expires_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let signed_at = match &request.requester_authorization {
         PeerKeyPackageRequesterAuthorization::Device { signed_at, .. }
         | PeerKeyPackageRequesterAuthorization::Agent { signed_at, .. } => *signed_at,
         _ => return Err(denied("does not accept a Realm requester")),
     };
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     if now >= transport_expires_at
         || now >= request.expires_at
-        || signed_at > now + chrono::Duration::seconds(60)
+        || signed_at > now + jiff::SignedDuration::from_secs(60)
         || request.expires_at <= signed_at
-        || request.expires_at - signed_at > chrono::Duration::seconds(300)
+        || request.expires_at - signed_at > jiff::SignedDuration::from_secs(300)
     {
         return Err(denied("request or transport window ended"));
     }
@@ -113,7 +113,9 @@ async fn require_slot_retry(
             .ok_or_else(|| denied("missing terminal timestamp"))?;
         let wait = 60_i64.saturating_mul(1_i64 << failures.saturating_sub(1).min(56));
         // The ledger timestamp is stored in whole seconds. Round upward to avoid early dispatch.
-        if chrono::Utc::now().timestamp() < closed.saturating_add(1).saturating_add(wait) {
+        if arkret_canonical::Timestamp::now().as_second()
+            < closed.saturating_add(1).saturating_add(wait)
+        {
             return Err(denied("original reservation is in backoff"));
         }
     }
@@ -126,7 +128,7 @@ async fn require_slot_retry(
 pub(crate) async fn prepare(
     pool: &PgPool,
     request: &KeyPackagesClaimRequestBody,
-    transport_expires_at: chrono::DateTime<chrono::Utc>,
+    transport_expires_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<bool> {
     let request_realm_id = request
         .intended_scope
@@ -134,7 +136,7 @@ pub(crate) async fn prepare(
         .map_err(coland_storage::PersistenceError::wire_validation)?
         .clone();
     request.validate_shape().map_err(denied)?;
-    if chrono::Utc::now() >= transport_expires_at {
+    if arkret_canonical::Timestamp::now() >= transport_expires_at {
         return Err(denied("transport window ended"));
     }
     let mut conn = pg_conn(pool).await?;
@@ -178,7 +180,7 @@ pub(crate) async fn prepare(
             {
                 return Err(PersistenceError::Conflict("duplicate_conflict: ordinary claim source identity already has another intent".into()).into());
             }
-            if chrono::Utc::now() >= transport_expires_at {
+            if arkret_canonical::Timestamp::now() >= transport_expires_at {
                 return Err(denied("transport window ended").into());
             }
             return Ok(false);

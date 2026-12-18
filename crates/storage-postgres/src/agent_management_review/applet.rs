@@ -62,7 +62,7 @@ pub(super) fn event_target(request: &ManagementReviewRequestBody) -> Persistence
 pub(super) async fn event_pins(
     conn: &mut AsyncPgConnection,
     request: &ManagementReviewRequestBody,
-    at: DateTime<Utc>,
+    at: Timestamp,
     current: &ManagementReviewCurrent,
 ) -> PersistenceResult<(Value, Vec<ManagementReviewRequirement>)> {
     let event = event_target(request)?;
@@ -272,7 +272,7 @@ pub(super) async fn require_creation_original(
 pub(crate) async fn require_creation_preview(
     conn: &mut AsyncPgConnection,
     candidate: &RealmActorCreatePayload,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<()> {
     let invalid_preview = || {
         refused(
@@ -315,7 +315,7 @@ pub(crate) async fn require_creation_preview(
 pub(super) async fn require_fresh_creation_preview(
     conn: &mut AsyncPgConnection,
     request: &ManagementReviewRequestBody,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<()> {
     let (event, candidate) = creation_target(request)?;
     require_creation_original(conn, event, &candidate).await?;
@@ -349,7 +349,7 @@ pub(super) async fn lock(
 pub(super) async fn pins(
     conn: &mut AsyncPgConnection,
     request: &ManagementReviewRequestBody,
-    at: DateTime<Utc>,
+    at: Timestamp,
     current: &ManagementReviewCurrent,
 ) -> PersistenceResult<(Value, Vec<ManagementReviewRequirement>)> {
     let event = event_target(request)?;
@@ -463,7 +463,7 @@ pub(super) async fn pins(
 pub(super) async fn select_current_creation(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<(
     Vec<Policy>,
     arkret_policy::applet_management::AppletManagementDecision,

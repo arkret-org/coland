@@ -85,12 +85,15 @@ async fn replacement(
         || backup.signature_proof.device_id.is_none()
         || backup.series_id.as_str() != series
         || backup.contents.as_slice() != std::slice::from_ref(item)
-        || backup.expires_at.flatten().is_some_and(|t| t <= Utc::now())
+        || backup
+            .expires_at
+            .flatten()
+            .is_some_and(|t| t <= arkret_canonical::Timestamp::now())
     {
         return Ok(None);
     }
     match crate::key_backup_history::recipient(conn, &backup).await {
-        Ok(t) if t > Utc::now() => Ok(Some(id)),
+        Ok(t) if t > arkret_canonical::Timestamp::now() => Ok(Some(id)),
         Ok(_) | Err(PersistenceError::Conflict(_)) => Ok(None),
         Err(e) => Err(e),
     }

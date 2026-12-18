@@ -45,7 +45,7 @@ async fn blob_encryption_survives_reconnect_and_sql_rejects_private_descriptors(
             redacted: false,
             visibility: BlobVisibility::ActorPrivate,
             uploaded_by: "ak:did_core:web:blob-owner.example".to_owned(),
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         };
         store.put(&blob_ref, &record).await.unwrap();
         let reopened_pool = Db::connect(Some(&url), Default::default())

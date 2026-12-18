@@ -38,7 +38,7 @@ pub(super) async fn get_agent_participation(
     crate::routing::identity::agent_pcr::validate_agent_controller_binding(
         state,
         &record,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await?;
     json_ok(load_agent_participation_outcome(state, &agent_id).await?)

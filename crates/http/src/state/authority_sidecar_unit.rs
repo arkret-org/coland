@@ -29,7 +29,7 @@ pub(crate) async fn commit_sidecar_ensure_unit(
             [create, attach],
             method,
             state.station_signing_key().as_ref(),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
 }

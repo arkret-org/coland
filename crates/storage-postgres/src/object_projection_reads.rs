@@ -491,7 +491,7 @@ pub(crate) async fn lists_for_actor_in_connection(
             .await?;
     if cut.has_sensitive_read_rules() {
         let auth = cut
-            .bounded_actor_authorization_in_connection(conn, chrono::Utc::now())
+            .bounded_actor_authorization_in_connection(conn, arkret_canonical::Timestamp::now())
             .await?;
         for row in &mut spaces {
             let target =
@@ -1032,7 +1032,7 @@ mod tests {
         let source_json = serde_json::to_value(&source).unwrap();
         let commit = StreamCommitId::from_digest([25; 32]);
         let key = crate::authority_commit::stream_key(&source).unwrap();
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let mut conn = pool.get().await.unwrap();
         // Imported accepted-history fixture exercises the durable reader cut,
         // not producer signatures or full HTTP admission.
@@ -1192,16 +1192,20 @@ mod tests {
         diesel::sql_query("INSERT INTO strand_current_states(realm_id,strand_id,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6)")
             .bind::<Text,_>(realm.as_str()).bind::<Text,_>(id.as_str())
             .bind::<Text,_>(revision.commit_id.as_str()).bind::<BigInt,_>(revision.stream_position as i64)
-            .bind::<Jsonb,_>(&value).bind::<Timestamptz,_>(chrono::Utc::now())
+            .bind::<Jsonb,_>(&value).bind::<Timestamptz,_>(arkret_canonical::Timestamp::now())
             .execute(&mut *conn).await.unwrap();
         let store = PgObjectCurrentSnapshotStore { pool: pool.clone() };
         assert!(
             store.snapshot().await.is_err(),
             "a row alone is not verified provenance"
         );
-        crate::replica_authorization::install_verified_head(&mut conn, &head, chrono::Utc::now())
-            .await
-            .unwrap();
+        crate::replica_authorization::install_verified_head(
+            &mut conn,
+            &head,
+            arkret_canonical::Timestamp::now(),
+        )
+        .await
+        .unwrap();
         assert!(
             store.snapshot().await.is_err(),
             "a head alone does not prove the current value"
@@ -1213,9 +1217,14 @@ mod tests {
             revision: revision.clone(),
             value: value.clone(),
         };
-        crate::replica_authorization::save_row(&mut conn, &realm, &entry, chrono::Utc::now())
-            .await
-            .unwrap();
+        crate::replica_authorization::save_row(
+            &mut conn,
+            &realm,
+            &entry,
+            arkret_canonical::Timestamp::now(),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             store.snapshot().await.unwrap().strands[0].id.as_ref(),
             Some(&id)
@@ -1268,13 +1277,13 @@ mod tests {
             .bind::<Text,_>(opening_id.as_str()).bind::<Text,_>(realm.as_str())
             .bind::<Text,_>(&key).bind::<Jsonb,_>(&source)
             .bind::<Jsonb,_>(serde_json::json!({"stream_ref":source}))
-            .bind::<Timestamptz,_>(chrono::Utc::now())
+            .bind::<Timestamptz,_>(arkret_canonical::Timestamp::now())
             .execute(&mut *conn).await.unwrap();
         diesel::sql_query("INSERT INTO replica_stream_anchors(stream_key,realm_id,join_commit_id,member_account_id,anchor_commit_id,anchor_stream_position,anchored_at) VALUES($1,$2,$3,'{}'::jsonb,$4,$5,$6)")
             .bind::<Text,_>(&key).bind::<Text,_>(realm.as_str())
             .bind::<Text,_>(opening_id.as_str()).bind::<Text,_>(head.commit_id.as_str())
             .bind::<BigInt,_>(head.stream_position as i64)
-            .bind::<Timestamptz,_>(chrono::Utc::now())
+            .bind::<Timestamptz,_>(arkret_canonical::Timestamp::now())
             .execute(&mut *conn).await.unwrap();
         assert_eq!(
             store.snapshot().await.unwrap().strands[0].id.as_ref(),
@@ -1372,7 +1381,7 @@ pub(crate) async fn realm_link_list_in_connection(
     }
     crate::realm_authorization_cut::RealmAuthorizationCut::read_accepted(conn, realm, actor)
         .await?
-        .require_realm_projection_read(chrono::Utc::now())?;
+        .require_realm_projection_read(arkret_canonical::Timestamp::now())?;
     let rows = diesel::sql_query(
         "SELECT l.realm_id,l.target_realm_id,l.link_kind,l.status,l.value,e.envelope,c.commit_json \
          FROM realm_link_current_states l \
@@ -1476,7 +1485,7 @@ pub(crate) async fn realm_link_list_in_connection(
                 conn,
                 &full,
                 actor,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await?
         {
@@ -1512,7 +1521,7 @@ pub(crate) async fn realm_organization_read(
     pool: &PgPool,
     realm: &RealmId,
     caller: &ActorId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<
     Option<arkret_models_kernel::governance::realm_governance::RealmOrganizationRelationshipList>,
 > {

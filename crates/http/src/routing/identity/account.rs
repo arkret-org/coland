@@ -96,7 +96,7 @@ pub(crate) async fn record_handle_release(
     state: &AppState,
     localpart: &str,
 ) -> coland_services::ServiceResult<()> {
-    let released_at = chrono::Utc::now();
+    let released_at = arkret_canonical::Timestamp::now();
     state
         .identities()
         .record_handle_release(localpart, released_at)
@@ -2240,8 +2240,8 @@ async fn account_device_summary(
         .payload
         .get("expires_at")
         .and_then(Value::as_str)
-        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-        .is_some_and(|value| value.with_timezone(&chrono::Utc) <= now());
+        .and_then(|value| value.parse::<arkret_canonical::Timestamp>().ok())
+        .is_some_and(|value| value <= now());
     // Coland does not read the `device_revocation_proposals` keyed set here
     // yet, so that input is false rather than derived from gate rows.
     let status = fold_device_summary_status(DeviceStatusFoldInputs {
@@ -2446,7 +2446,7 @@ mod tests {
 
     #[test]
     fn agent_direct_basis_uses_provisioning_and_runtime_key_facts() {
-        let created_at = chrono::Utc::now();
+        let created_at = arkret_canonical::Timestamp::now();
         let mut record = AgentPairingState::new(
             "did:web:agents.example:assistant".to_owned(),
             "did:web:alice.example".to_owned(),

@@ -23,7 +23,7 @@ struct PolicyDocumentRow {
     #[diesel(sql_type = Bool)]
     active: bool,
     #[diesel(sql_type = Timestamptz)]
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
 }
 impl From<PolicyDocumentRow> for PolicyDocumentRecord {
     fn from(row: PolicyDocumentRow) -> Self {

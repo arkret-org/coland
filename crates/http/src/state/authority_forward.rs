@@ -15,6 +15,7 @@
 //! with the complete evidence retained in the Event's Commit transaction.
 //! Every refusal writes nothing.
 
+use arkret_canonical::Timestamp;
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::authority_commit::{
     PeerAuthoritySubmitRequestBody, PeerAuthoritySubmitResponseBody,
@@ -28,7 +29,6 @@ use arkret_wire::{
     AuthoritySubmitResponseBody, DidCoreId, ErrorCode, Event, EventAdmissionSubmission,
     MlsCommitSubmission,
 };
-use chrono::{DateTime, Utc};
 use coland_services::authority_commit::AuthenticatedPeerContext;
 use coland_services::{ServiceError, ServiceResult};
 use coland_storage::{ConflictCode, ForwardAttemptStatus, ForwardedProducerDeviceEvidence};
@@ -66,7 +66,7 @@ pub(super) fn verify_forwarded_producer(
     service_resolutions: &[arkret_models_identity::AuthenticatedServiceResolution],
     bundles: &[arkret_wire::EndpointAuthBundleEntry],
     body_digest: &arkret_wire::Hash,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> ServiceResult<Option<ForwardedProducerDeviceEvidence>> {
     arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
@@ -157,7 +157,7 @@ pub(super) async fn resolve_forwarded_producer(
     bundles: &[arkret_wire::EndpointAuthBundleEntry],
     agent: Option<&arkret_models_identity::AgentProducerEvidence>,
     body_digest: &arkret_wire::Hash,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> ServiceResult<(
     super::authority_self_event_unit::AdmittedProducer,
     arkret_signatures::PublicKeyMaterial,
@@ -370,7 +370,7 @@ pub(crate) async fn admit_forwarded_event(
     state: &AppState,
     peer: &AuthenticatedPeerContext,
     request: PeerAuthorityForwardEventRequestBody,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
     let event = &request.event_submission.event;
     super::authority_agent_pcr_genesis::refuse_standalone_birth(event)?;
@@ -497,7 +497,7 @@ pub(crate) async fn admit_forwarded_mls(
     state: &AppState,
     peer: &AuthenticatedPeerContext,
     request: PeerAuthorityForwardMlsRequestBody,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
     let event = &request.mls_submission.commit_event;
     require_native_origin(state, peer, event).await?;
@@ -1097,7 +1097,7 @@ pub(crate) async fn fresh_producer_agent_evidence(
             .map_err(|_| temporarily_unavailable("Agent state issuer method is unavailable"))?,
         state_digest: state_digest.clone(),
         issued_at,
-        expires_at: issued_at + chrono::Duration::seconds(300),
+        expires_at: issued_at + jiff::SignedDuration::from_secs(300),
         proof: AgentDetachedJws {
             jws: arkret_wire::NonEmptyString::new("pending").map_err(temporarily_unavailable)?,
         },

@@ -103,7 +103,7 @@ async fn consume(
             request_digest: &digest,
             holder: "authenticated-session:jkt",
             ip: "127.0.0.241",
-            now: chrono::Utc::now(),
+            now: arkret_canonical::Timestamp::now(),
             // Historical reads are not subject to the ordinary object/day bucket.
             daily_limit: 0,
         })
@@ -123,7 +123,7 @@ pub(super) async fn exercise(
     let persistence = PgPersistenceStore::new(pool.clone());
     let store = persistence.key_backups();
     recovery_source::refuse_ordinary(pool, &reader).await;
-    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let challenge = KeysBackupsUnlockChallenge {
         challenge_id: random(),
         challenge: random(),
@@ -139,7 +139,7 @@ pub(super) async fn exercise(
         request_id: arkret_wire::RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7()))
             .unwrap(),
         issued_at: now,
-        expires_at: now + chrono::Duration::seconds(300),
+        expires_at: now + jiff::SignedDuration::from_secs(300),
         content_history: Some(ContentHistoryBackupAccess {
             source: CommittedEventRef {
                 event_id: original.event.event_id.clone(),
@@ -238,7 +238,7 @@ pub(super) async fn exercise(
         .authorization_event_id = original.event.event_id.clone();
     assert!(consume(pool, &rebound, &valid, package).await.is_err());
     let mut expired = reader.clone();
-    expired.credential_expires_at = now - chrono::Duration::seconds(1);
+    expired.credential_expires_at = now - jiff::SignedDuration::from_secs(1);
     assert!(consume(pool, &expired, &valid, package).await.is_err());
     assert_eq!(
         consume(pool, &reader, &valid, package).await.unwrap(),
@@ -322,8 +322,9 @@ pub(super) async fn exercise(
 
         fresh.request_id =
             arkret_wire::RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7())).unwrap();
-        fresh.issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-        fresh.expires_at = fresh.issued_at + chrono::Duration::seconds(300);
+        fresh.issued_at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+        fresh.expires_at = fresh.issued_at + jiff::SignedDuration::from_secs(300);
         let issued = store
             .issue_human_pcr_history_unlock_challenge(&new_reader, &fresh)
             .await
@@ -473,9 +474,9 @@ pub(super) async fn exercise(
     replacement_challenge.challenge = random();
 
     replacement_challenge.issued_at =
-        arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     replacement_challenge.expires_at =
-        replacement_challenge.issued_at + chrono::Duration::seconds(300);
+        replacement_challenge.issued_at + jiff::SignedDuration::from_secs(300);
     let replacement_challenge = store
         .issue_human_pcr_history_unlock_challenge(&replacement_reader, &replacement_challenge)
         .await

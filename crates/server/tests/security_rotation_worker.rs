@@ -51,7 +51,7 @@ fn backup_value(
         "backup_id": backup_id,
         "actor_id": ActorId::account(fixture.history.account.clone()),
         "backup_version": "kb_1",
-        "created_at": arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
+        "created_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),
         "series_id": series_id,
         "series_sequence": 0,
         "encryption": {
@@ -118,7 +118,7 @@ async fn erase_fixture() -> EraseFixture {
         1,
         vec![previous_series.clone()],
         fixture.history.commits.last().unwrap().commit_id.clone(),
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
         fixture.history.device_verification_method.clone(),
         ControllerBackupTrustAnchor {
             authorize_event_id: authorize_event_id.clone(),
@@ -193,8 +193,8 @@ async fn erase_fixture() -> EraseFixture {
         json!({
             "device_id": target,
             "revoked_by": fixture.history.founding_device_id,
-            "revoked_at": chrono::Utc::now()
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "revoked_at": arkret_canonical::Timestamp::now()
+                .utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
             "reason": "security_rotation"
         }),
     );
@@ -216,7 +216,7 @@ async fn erase_fixture() -> EraseFixture {
         TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap(),
         account,
         fixture.history.founding_device_id.clone(),
-        chrono::Utc::now() + chrono::TimeDelta::hours(1),
+        arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_hours(1),
         PreparedEventUnit::new(
             arkret_canonical::DigestSuite::Sha256,
             arkret_wire::EventAdmissionSubmission::new(revoke.clone()),
@@ -237,12 +237,12 @@ async fn erase_fixture() -> EraseFixture {
     let (resource, canonical_request) = SecurityTransactionCreateRequestBody::SecurityRotation(
         coland_test_support::approve_test_rotation(create),
     )
-    .into_rotation_resource(chrono::Utc::now())
+    .into_rotation_resource(arkret_canonical::Timestamp::now())
     .unwrap();
     let SecurityTransaction::SecurityRotation(mut resource) = resource else {
         panic!("Rotation create returned a Recovery completion")
     };
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     resource.revoke_proposal = Some(SecurityRotationRevokeProposal {
         proposal_event_id: revoke.event_id.clone(),
         covering_commit_id: pointer_commit.commit_id.clone(),
@@ -258,7 +258,7 @@ async fn erase_fixture() -> EraseFixture {
             acceptor: SecurityTransactionAcceptor::Principal {
                 principal_id: state.service_core_id(),
             },
-            accepted_at: now + chrono::TimeDelta::milliseconds(offset),
+            accepted_at: now + jiff::SignedDuration::from_millis(offset),
         })
         .collect();
     resource.validate_structural().unwrap();
@@ -310,8 +310,8 @@ async fn propose_authorizer_revocation(fixture: &mut EraseFixture) -> SecurityTr
             json!({
                 "device_id": authorizer,
                 "revoked_by": fixture.revoker_id,
-                "revoked_at": chrono::Utc::now()
-                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                "revoked_at": arkret_canonical::Timestamp::now()
+                    .utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
                 "reason": "security_rotation"
             }),
             &fixture.pcr.history.events[0].require_realm_id().unwrap(),
@@ -379,7 +379,7 @@ async fn propose_authorizer_revocation(fixture: &mut EraseFixture) -> SecurityTr
         TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap(),
         account,
         fixture.revoker_id.clone(),
-        covering.committed_at + chrono::TimeDelta::hours(1),
+        covering.committed_at + jiff::SignedDuration::from_hours(1),
         PreparedEventUnit::new(
             arkret_canonical::DigestSuite::Sha256,
             arkret_wire::EventAdmissionSubmission::new(revoke.clone()),
@@ -469,7 +469,7 @@ async fn accept_authorizer_revocation(
         .as_ref()
         .unwrap()
         .clone();
-    let decided_at = chrono::Utc::now();
+    let decided_at = arkret_canonical::Timestamp::now();
     let transaction_id = accepted.resource.transaction_id().clone();
     accepted
         .rotation_mut()

@@ -1,6 +1,6 @@
 //! Internal historical approval authority; the wire evidence is SDK-owned.
+use arkret_canonical::Timestamp;
 use arkret_wire::{ApprovalSignature, EventId};
-use chrono::{DateTime, Utc};
 
 /// Method-native history resolved by the service at the evidence signing time.
 #[derive(Clone, Debug)]
@@ -17,7 +17,7 @@ pub struct ApprovalHistoricalMethod {
 pub struct EventApprovalCommit {
     pub event_id: EventId,
     pub event_digest: String,
-    pub committed_at: DateTime<Utc>,
+    pub committed_at: Timestamp,
     pub methods: Vec<ApprovalHistoricalMethod>,
     /// Only management reviews require these process-local current AA observations.
     /// They are not approval signatures or reusable lifecycle credentials.

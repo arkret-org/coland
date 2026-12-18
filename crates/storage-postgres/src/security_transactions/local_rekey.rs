@@ -151,7 +151,7 @@ pub(super) async fn replacement_inventory(
                     conn,
                     account,
                     device_id,
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .await
                 .map_err(crate::PgTransactionError::into_persistence)?

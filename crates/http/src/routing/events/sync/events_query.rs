@@ -141,7 +141,7 @@ pub(crate) async fn authorize_actor_only_selectors(
         crate::routing::identity::agent_pcr::validate_agent_controller_binding(
             state,
             &agent,
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .map_err(|_| unauthorized())?;
@@ -156,7 +156,7 @@ pub(crate) fn reject_subscribe_reconnect(
 ) -> bool {
     let retry_after_ms = state
         .sync()
-        .subscribe_retry_after_ms(subscribe_scope_key, Utc::now());
+        .subscribe_retry_after_ms(subscribe_scope_key, arkret_canonical::Timestamp::now());
     if let Some(retry_after_ms) = retry_after_ms {
         render_subscribe_rate_limited(res, retry_after_ms);
         return true;
@@ -171,7 +171,7 @@ pub(crate) fn arm_subscribe_reconnect(
 ) {
     state.sync().arm_subscribe_reconnect(
         subscribe_scope_key.to_owned(),
-        Utc::now(),
+        arkret_canonical::Timestamp::now(),
         reconnect_after_ms,
     );
 }

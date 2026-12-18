@@ -97,7 +97,8 @@ impl Fixture {
         arkret_identity::RealmAuthorityFreshness,
         arkret_identity::RealmAuthorityKeyMap,
     ) {
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let governor = project_did_to_core_id(&self.native.governor.did.parse().unwrap()).unwrap();
         let route = arkret_identity::build_authenticated_webvh_service_resolution(
             governor.clone(),
@@ -354,7 +355,7 @@ async fn stranger_g_certificate_and_second_account_inception_cannot_create_h_hos
         &fixture.native.write.organization_log_entries,
         &fixture.native.write.organization_witness_records,
         fixture.native.write.producer_service_resolution.as_ref(),
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .unwrap();
     assert!(
@@ -387,7 +388,7 @@ async fn accepted_terminal_record_before_h_account_exists_blocks_late_g_install_
     let outcome = fixture.admit_g().await;
     let event = &fixture.native.write.request.event_submission.event;
     let holder = event.actor_id.as_account_id().unwrap();
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let signing = ed25519_dalek::SigningKey::from_bytes(&fixture.native.producer.did_key_seed);
     let method = DidUrl::new(&fixture.native.producer.did_key_id).unwrap();
     let record = arkret_signatures::account_status::sign_account_status_record(
@@ -489,7 +490,7 @@ impl DeviceFixture {
     async fn new() -> Self {
         let mut base = Fixture::new().await;
         let at = arkret_canonical::normalize_timestamp_canonical(
-            chrono::Utc::now() - chrono::Duration::seconds(2),
+            arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(2),
         );
         let mut pcr = pcr_genesis::PcrGenesisFixture::new_with(
             base.native.producer.did.parse().unwrap(),
@@ -537,7 +538,7 @@ impl DeviceFixture {
             .unwrap();
         base.native.write.request.event_submission.event.created_at =
             pcr.unit.transactions.last().unwrap().commit.committed_at
-                + chrono::Duration::milliseconds(1);
+                + jiff::SignedDuration::from_millis(1);
         base.native.write.request.event_submission.event.executed_by =
             Some(ActorId::account(pcr.history.account.clone()));
         let mut result = Self {
@@ -549,7 +550,7 @@ impl DeviceFixture {
         result
     }
 
-    fn resign_device(&mut self, proof_at: Option<chrono::DateTime<chrono::Utc>>) {
+    fn resign_device(&mut self, proof_at: Option<arkret_canonical::Timestamp>) {
         let mut event = self
             .base
             .native
@@ -588,7 +589,7 @@ impl DeviceFixture {
             vote.input.realm_id = original.event.require_realm_id().expect("Realm fixture");
             vote.input.initiating_actor_id = original.event.actor_id.clone();
             vote.input.approved_at =
-                arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+                arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
             vote.input.nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 32]>());
             let seed = if vote
                 .proof
@@ -624,7 +625,7 @@ impl DeviceFixture {
             original,
             &self.base.native.write.organization_log_entries,
             &self.base.native.write.organization_witness_records,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap();
     }
@@ -671,7 +672,8 @@ impl DeviceFixture {
                 vec![self.service_resolution.clone()],
             )
             .unwrap();
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let (_, fact) =
             arkret_identity::organization_pcr_genesis::verify_organization_pcr_genesis_source(
                 &request,
@@ -765,7 +767,7 @@ async fn same_id_different_proof_or_exact_approval_vector_never_matches_h_origin
         let original = fixture.prepare().await;
         if change == "producer_proof" {
             let at = original.event.producer_proof.as_ref().unwrap().created_at
-                + chrono::Duration::milliseconds(1);
+                + jiff::SignedDuration::from_millis(1);
             fixture.resign_device(Some(at));
         } else {
             fixture.reapprove();
@@ -950,7 +952,7 @@ fn device_erasure_package(
     pending: &AccountErasureExecution,
     signing_key: &ed25519_dalek::SigningKey,
     method: &arkret_wire::DidUrl,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<ErasureReceiptPackage> {
     let receipt_id = arkret_models_kernel::governance::erasure::account_erasure_receipt_id(
         &pending.triggering_status_record_id,
@@ -1022,7 +1024,8 @@ fn device_erasure_package(
 
 impl DeviceFixture {
     async fn erase(&self, account: &AccountId, realm: &RealmId) -> AccountErasureExecution {
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let method = DidUrl::new(&self.base.native.producer.did_key_id).unwrap();
         let key = ed25519_dalek::SigningKey::from_bytes(&self.base.native.producer.did_key_seed);
         let record = arkret_signatures::account_status::sign_account_status_record(

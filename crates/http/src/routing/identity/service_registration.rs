@@ -42,7 +42,7 @@ pub(crate) async fn ensure(
         .map_err(|error| AppError::internal(error.to_string()))?;
     validate_signed_inception(&request, &operation)?;
 
-    let issued_at = chrono::Utc::now();
+    let issued_at = arkret_canonical::Timestamp::now();
     let receipt = sign_registration_receipt(state, &key, &request, issued_at).await?;
     let outcome = ServiceRegistrationResponseBody {
         did_document: request.inception_operation.state.clone(),
@@ -181,7 +181,7 @@ async fn sign_registration_receipt(
     state: &AppState,
     key: &ServiceRegistrationKey,
     request: &ServiceRegistrationEnsureRequestBody,
-    issued_at: chrono::DateTime<chrono::Utc>,
+    issued_at: arkret_canonical::Timestamp,
 ) -> Result<ServiceRegistrationReceipt, AppError> {
     let issued_at = arkret_canonical::normalize_timestamp_canonical(issued_at);
     let provider_id = DidCoreId::new(state.service_id().clone())

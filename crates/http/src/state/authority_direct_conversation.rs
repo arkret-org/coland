@@ -15,7 +15,6 @@ use arkret_models_kernel::authority_commit::{
     DirectConversationFoundingUnitSubmission,
 };
 use arkret_wire::{AuthorityRejectionStatus, AuthoritySubmitResponseBody, Event};
-use chrono::Utc;
 use coland_services::identity::SessionIdentityState;
 use coland_services::projection::StagedRealmBootstrap;
 use coland_services::{ServiceError, ServiceResult};
@@ -250,7 +249,7 @@ async fn commit(
         ),
     )
     .map_err(|error| ServiceError::Internal(error.to_string()))?;
-    let committed_at = Utc::now();
+    let committed_at = arkret_canonical::Timestamp::now();
     let unit = state
         .authority_commits()
         .prepare_direct_conversation_founding_unit(

@@ -887,7 +887,7 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
                 | arkret_wire::EventKind::RealmActorControlReset
         ) || event.actor_id != arkret_wire::ActorId::service(service.service_id.clone())
             || event.executed_by.is_some()
-            || service.expires_at <= chrono::Utc::now()
+            || service.expires_at <= arkret_canonical::Timestamp::now()
         {
             return Err(ServiceError::Conflict(
                 "capability_denied: creation does not match its authenticated Service".into(),
@@ -940,7 +940,8 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
                 capture_host: None,
                 service_did_document: current.service_did_document,
             };
-            let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+            let at =
+                arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
             let approvals =
                 crate::approval_admission::prepare_event_approvals(state, submission, at).await?;
             let method = arkret_wire::DidUrl::new(
@@ -1045,7 +1046,7 @@ async fn submit_applet_control(
             ));
         };
         if control.operation != arkret_wire::ServiceOperationId::SelfEventsCommandSubmitV1
-            || control.expires_at <= chrono::Utc::now()
+            || control.expires_at <= arkret_canonical::Timestamp::now()
             || submission.event.actor_id != source.actor_id
             || !matches!(
                 submission.event.kind,
@@ -1093,7 +1094,8 @@ async fn submit_applet_control(
             submission.event.kind,
             arkret_wire::EventKind::ProfileCreate | arkret_wire::EventKind::ProfileUpdate
         ) {
-            let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+            let at =
+                arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
             let prepared =
                 crate::approval_admission::prepare_event_approvals(app_state, submission, at)
                     .await?;
@@ -1156,7 +1158,8 @@ async fn submit_applet_control(
             } else {
                 None
             };
-            let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+            let at =
+                arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
             let (manager, prepared) = if submission.event.kind
                 == arkret_wire::EventKind::RealmActorManagerChange
             {
@@ -1978,7 +1981,7 @@ async fn peer_scan_stream(req: &mut Request, depot: &mut Depot, res: &mut Respon
                 request_nonce: query.request_nonce.clone(),
                 destination_station_id: destination.clone(),
                 evaluated_at,
-                expires_at: evaluated_at + chrono::Duration::seconds(60),
+                expires_at: evaluated_at + jiff::SignedDuration::from_secs(60),
                 heads,
             };
             let method = match arkret_wire::DidUrl::new(
@@ -2126,7 +2129,7 @@ async fn authority_bundle(req: &mut Request, depot: &Depot, res: &mut Response) 
         .await
         .and_then(|outcome| {
             outcome
-                .validate_for_request(&request, chrono::Utc::now())
+                .validate_for_request(&request, arkret_canonical::Timestamp::now())
                 .map_err(invalid_application_output)?;
             match arkret_wire::GenesisGovernance::from_genesis(&outcome.genesis_event) {
                 Ok(governance) if !governance.is_human() => Ok(outcome),
@@ -2716,7 +2719,7 @@ mod tests {
                 ],
                 "sig1",
                 method.as_str(),
-                chrono::Utc::now().timestamp(),
+                arkret_canonical::Timestamp::now().as_second(),
                 signing_key.as_ref(),
             )
             .unwrap();

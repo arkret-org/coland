@@ -3,7 +3,7 @@ async fn admission_authorize_recipient(
     fixture: &Fixture,
     candidate: &RealmActorCreatePayload,
     key_seed: u8,
-    deadline: chrono::DateTime<chrono::Utc>,
+    deadline: arkret_canonical::Timestamp,
 ) -> coland_storage::AppletManagedDeviceAuthority {
     let deadline = arkret_canonical::normalize_timestamp_canonical(deadline);
     let accepted = fixture
@@ -30,7 +30,7 @@ async fn admission_authorize_recipient(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&candidate.actor_id, &device, chrono::Utc::now())
+        .applet_managed_device_authority(&candidate.actor_id, &device, arkret_canonical::Timestamp::now())
         .await
         .unwrap()
         .unwrap()
@@ -49,7 +49,7 @@ async fn admission_add_boundary_recipient(
     group: &mut arkret_mls::ArkretMlsGroup,
     recipient: &coland_storage::AppletManagedDeviceAuthority,
     seed: &[u8; 32],
-    lifetime: chrono::Duration,
+    lifetime: jiff::SignedDuration,
 ) -> (
     arkret_mls::ArkretMlsIdentity,
     arkret_wire::MlsWelcomeDelivery,
@@ -72,7 +72,7 @@ async fn admission_add_boundary_recipient(
         false,
     );
     request.expires_at =
-        arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now() + lifetime);
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now() + lifetime);
     let input = keypackage_claim_authorization_signing_bytes(
         &request.unsigned_request(),
         &request.service_binding,
@@ -251,7 +251,7 @@ async fn admission_prepared_queue_boundaries(
             fixture,
             candidate,
             94,
-            chrono::Utc::now() + chrono::Duration::minutes(15),
+            arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(15),
         )
     })
     .await;
@@ -265,7 +265,7 @@ async fn admission_prepared_queue_boundaries(
             group,
             &authority,
             &[94; 32],
-            chrono::Duration::seconds(60),
+            jiff::SignedDuration::from_secs(60),
         )
     })
     .await;
@@ -305,12 +305,12 @@ async fn admission_native_mls_writer_expiry(
         #[diesel(sql_type=diesel::sql_types::Text)]
         nonce: String,
         #[diesel(sql_type=diesel::sql_types::Timestamptz)]
-        consumed_at: chrono::DateTime<chrono::Utc>,
+        consumed_at: arkret_canonical::Timestamp,
     }
     // Reach device expiry before the pool’s 5 s lock_timeout. The observer
     // below still requires authentication and a blocked writer before expiry.
     let deadline = arkret_canonical::normalize_timestamp_canonical(
-        chrono::Utc::now() + chrono::Duration::seconds(4),
+        arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(4),
     );
     let authority =
         boxed_step(|| admission_authorize_recipient(fixture, candidate, 97, deadline)).await;
@@ -324,11 +324,11 @@ async fn admission_native_mls_writer_expiry(
             group,
             &authority,
             &[97; 32],
-            chrono::Duration::minutes(4),
+            jiff::SignedDuration::from_mins(4),
         )
     })
     .await;
-    assert!(claim.claim_receipt.expires_at > deadline + chrono::Duration::minutes(2));
+    assert!(claim.claim_receipt.expires_at > deadline + jiff::SignedDuration::from_mins(2));
     let mut joined = Box::new(
         arkret_mls::ArkretMlsGroup::join_from_verified_welcome_delivery(
             identity, &welcome, &original,
@@ -427,7 +427,7 @@ async fn admission_native_mls_writer_expiry(
             if row.waiting {
                 break true;
             }
-            if std::time::Instant::now() >= until || chrono::Utc::now() >= deadline {
+            if std::time::Instant::now() >= until || arkret_canonical::Timestamp::now() >= deadline {
                 break false;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -440,13 +440,13 @@ async fn admission_native_mls_writer_expiry(
             .filter(|n| !prior.iter().any(|p| p.nonce == n.nonce))
             .collect::<Vec<_>>();
         let authenticated = observed
-            && chrono::Utc::now() < deadline
+            && arkret_canonical::Timestamp::now() < deadline
             && fresh.len() == 1
             && fresh[0].consumed_at < deadline;
         drop(observer);
         if observed {
             tokio::time::sleep(
-                (deadline - chrono::Utc::now()).to_std().unwrap_or_default()
+                std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now()).unwrap_or_default()
                     + std::time::Duration::from_millis(80),
             )
             .await;

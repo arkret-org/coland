@@ -40,7 +40,7 @@ fn actor(reader: &RealmActorBackupReader) -> ActorId {
     }
 }
 
-fn expiry(reader: &RealmActorBackupReader) -> chrono::DateTime<chrono::Utc> {
+fn expiry(reader: &RealmActorBackupReader) -> arkret_canonical::Timestamp {
     match reader {
         RealmActorBackupReader::Device(context) => context
             .credential_expires_at
@@ -161,7 +161,7 @@ pub(crate) async fn issue_native_unlock(
             .get_result::<ChallengeRow>(&mut *conn).await.optional()?;
         if let Some(existing)=existing {
             let issued:RealmActorBackupUnlockChallenge=serde_json::from_value(existing.challenge).map_err(unavailable)?;
-            issued.validate_at(chrono::Utc::now()).map_err(unavailable)?;
+            issued.validate_at(arkret_canonical::Timestamp::now()).map_err(unavailable)?;
             let original_request=RealmActorBackupIssueUnlockChallengeRequestBody{
                 request_id:issued.request_id.clone(),
                 kind:issued.kind.clone(),purpose:issued.purpose.clone(),realm_actor_id:issued.realm_actor_id.clone(),
@@ -170,12 +170,12 @@ pub(crate) async fn issue_native_unlock(
             if arkret_canonical::canonical_sha256(&original_request).map_err(unavailable)?!=full_request {
                 return Err(PersistenceError::Conflict("duplicate_conflict: native unlock request identity is immutable".into()).into());
             }
-            if existing.fixed_reply.is_some() || issued.expires_at<=chrono::Utc::now()||issued.manager_ref!=manager_ref||issued.recovery_ref!=recovery_ref {
+            if existing.fixed_reply.is_some() || issued.expires_at<=arkret_canonical::Timestamp::now()||issued.manager_ref!=manager_ref||issued.recovery_ref!=recovery_ref {
                 return Err(unavailable("native unlock challenge is no longer current").into());
             }
             return Ok(issued);
         }
-        let now=arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let now=arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let random=||arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(rand::random::<[u8;32]>())).map_err(unavailable);
         let (requesting_device_id,device_authorize_event_id,device_generation)=match reader {
             RealmActorBackupReader::Device(context)=>(Some(context.endpoint.authority.device_id.clone()),Some(context.endpoint.authority.authorization_ref.event_id.clone()),Some(context.endpoint.authority.current_device_generation_ref)),
@@ -184,7 +184,7 @@ pub(crate) async fn issue_native_unlock(
         let challenge=RealmActorBackupUnlockChallenge{
             challenge_id:random()?,challenge:random()?,operation:arkret_models_crypto::RealmActorBackupUnlockChallengeOperation::Value,
             backup_id:id.clone(),audience:arkret_wire::NonEmptyString::new(audience.to_owned()).map_err(unavailable)?,service_id:service_id.clone(),
-            request_id:request.request_id.clone(),issued_at:now,expires_at:now+chrono::Duration::seconds(300),
+            request_id:request.request_id.clone(),issued_at:now,expires_at:now+jiff::SignedDuration::from_secs(300),
             series_id:backup.series_id,ciphertext_digest:backup.ciphertext_digest,kind:request.kind.clone(),purpose:request.purpose.clone(),
             realm_actor_id:request.realm_actor_id.clone(),effective_scope:request.effective_scope.clone(),manager_ref,recovery_ref,
             recipient_ref:source.admission.recipient_ref,requesting_device_id,device_authorize_event_id,device_generation,envelope_digest:request.envelope_digest.clone(),
@@ -196,7 +196,7 @@ pub(crate) async fn issue_native_unlock(
             .bind::<Jsonb,_>(json!(request.effective_scope)).bind::<Jsonb,_>(requester(reader)).bind::<Jsonb,_>(json!(challenge))
             .bind::<diesel::sql_types::Uuid,_>(crate::ids::typed_uuid_part_expect_internal(id.as_str())).bind::<Text,_>(request.envelope_digest.as_str())
             .bind::<diesel::sql_types::Timestamptz,_>(challenge.expires_at).execute(&mut *conn).await?;
-        if chrono::Utc::now()>=expiry(reader){return Err(unavailable("native challenge requester transport expired").into());}
+        if arkret_canonical::Timestamp::now()>=expiry(reader){return Err(unavailable("native challenge requester transport expired").into());}
         Ok(challenge)
     }).await.map_err(PgTransactionError::into_persistence)
 }
@@ -339,11 +339,11 @@ async fn consume_in_connection(
     let challenge: RealmActorBackupUnlockChallenge =
         serde_json::from_value(row.challenge).map_err(unavailable)?;
     challenge
-        .validate_at(chrono::Utc::now())
+        .validate_at(arkret_canonical::Timestamp::now())
         .map_err(unavailable)?;
-    if challenge.expires_at <= chrono::Utc::now()
-        || challenge.issued_at > chrono::Utc::now()
-        || expiry(reader) <= chrono::Utc::now()
+    if challenge.expires_at <= arkret_canonical::Timestamp::now()
+        || challenge.issued_at > arkret_canonical::Timestamp::now()
+        || expiry(reader) <= arkret_canonical::Timestamp::now()
     {
         return Err(unavailable("native unlock challenge or transport expired"));
     }
@@ -390,7 +390,7 @@ async fn consume_in_connection(
     }
     sql_query("UPDATE realm_actor_backup_unlocks SET request_digest=$2,fixed_reply=$3,consumed_at=$4 WHERE challenge_id=$1 AND consumed_at IS NULL")
         .bind::<Text,_>(challenge_id.as_str()).bind::<Text,_>(&digest).bind::<Jsonb,_>(json!(response))
-        .bind::<diesel::sql_types::Timestamptz,_>(chrono::Utc::now()).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        .bind::<diesel::sql_types::Timestamptz,_>(arkret_canonical::Timestamp::now()).execute(&mut *conn).await.map_err(PersistenceError::database)?;
     Ok(response)
 }
 

@@ -44,7 +44,7 @@ struct ChallengeRow {
     #[diesel(sql_type = Nullable<Text>)]
     consumed_outcome_id: Option<String>,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    consumed_at: Option<chrono::DateTime<chrono::Utc>>,
+    consumed_at: Option<arkret_canonical::Timestamp>,
 }
 
 impl TryFrom<ChallengeRow> for OrganizationRegistrationChallengeRecord {
@@ -292,7 +292,7 @@ impl OrganizationRegistrationStore for PgOrganizationRegistrationStore {
         organization_id: &DidCoreId,
         expected_current_generation: u64,
         expected_current_outcome_id: &str,
-        changed_at: chrono::DateTime<chrono::Utc>,
+        changed_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<OrganizationRegistrationCurrent> {
         let organization_id = organization_id.clone();
         let expected_current_outcome_id = expected_current_outcome_id.to_owned();
@@ -524,7 +524,7 @@ async fn persist_state(
 async fn persist_outcomes(
     conn: &mut diesel_async::AsyncPgConnection,
     outcomes: &BTreeMap<String, OrganizationRegistrationResponseBody>,
-    committed_at: chrono::DateTime<chrono::Utc>,
+    committed_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     for (outcome_id, outcome) in outcomes {
         let value = serde_json::to_value(outcome)
@@ -574,15 +574,13 @@ mod tests {
         OrganizationRegistrationChallenge, OrganizationRegistrationScope,
     };
     use arkret_wire::{Did, DidCoreId, ProofContextId, TrustDomainId, WebOrigin};
-    use chrono::{Duration, TimeZone, Utc};
+    use jiff::SignedDuration;
 
     use super::{ChallengeRow, OrganizationRegistrationChallengeRecord, PersistenceError};
 
     #[test]
     fn challenge_row_rejects_embedded_did_and_stable_id_mismatch() {
-        let created_at = Utc
-            .with_ymd_and_hms(2026, 8, 29, 0, 0, 0)
-            .single()
+        let created_at = arkret_canonical::Timestamp::from_utc_calendar(2026, 8, 29, 0, 0, 0)
             .expect("valid fixture timestamp");
         let organization_id = DidCoreId::new("ak:did_core:webvh:zDifferentOrganization").unwrap();
         let challenge = OrganizationRegistrationChallenge {
@@ -597,7 +595,7 @@ mod tests {
             trust_domain: TrustDomainId::new("ak:trust_domain:service.example").unwrap(),
             local_admin_subject_id: DidCoreId::new("ak:did_core:webvh:zAdmin").unwrap(),
             requested_scopes: vec![OrganizationRegistrationScope::OrganizationProfileManage],
-            expires_at: created_at + Duration::seconds(300),
+            expires_at: created_at + SignedDuration::from_secs(300),
             created_at,
         };
         let record = OrganizationRegistrationChallengeRecord::prepared(challenge);

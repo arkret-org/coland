@@ -6,7 +6,6 @@
 //! result together. Other delegated self Event kinds keep their own gates.
 
 use arkret_wire::{AuthorityCommitStatus, AuthoritySubmitResponseBody, EventAdmissionSubmission};
-use chrono::Utc;
 use coland_services::identity::SessionIdentityState;
 use coland_services::{ServiceError, ServiceResult};
 use coland_storage::{AgentControlAdmissionOutcome, AgentControlAdmissionWrite};
@@ -78,7 +77,7 @@ pub(super) async fn submit_self_agent_controller_event(
         return Ok(original);
     }
     let origin_source = super::authority_forward::prepare_control_source(state, event).await?;
-    let committed_at = Utc::now();
+    let committed_at = arkret_canonical::Timestamp::now();
     let method = arkret_wire::DidUrl::new(
         crate::routing::federation::federation_service_signature_key_id(
             state.service_did().as_str(),

@@ -17,7 +17,9 @@ fn profile(station: &str, localpart: &str) -> AccountRecord {
         display_name: Some("private profile".into()),
         biography: Some("private biography".into()),
         avatar_blob_ref: None,
-        created_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        created_at: arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now(),
+        ),
     }
 }
 
@@ -77,7 +79,7 @@ async fn late_profile_or_alias_write_cannot_recreate_terminal_account_private_ke
                     state: state.into(),
                     reason: Some("late callback".into()),
                     changed_by: None,
-                    changed_at: home.created_at + chrono::Duration::seconds(1),
+                    changed_at: home.created_at + jiff::SignedDuration::from_secs(1),
                 },
             )
             .await

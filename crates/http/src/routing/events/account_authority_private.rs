@@ -43,7 +43,7 @@ pub(super) async fn read_agent_session_authority(
             .map_err(AppError::internal)?,
         Ok(None) => state
             .persistence()
-            .agent_session_authority(&request, chrono::Utc::now())
+            .agent_session_authority(&request, arkret_canonical::Timestamp::now())
             .await
             .map_err(|e| AppError::internal(e.to_string()))?,
         Err(e) if e.conflict_code() == Some(coland_storage::ConflictCode::CapabilityDenied) => {
@@ -110,7 +110,7 @@ pub(super) async fn read_agent_participation(
     crate::routing::identity::agent_pcr::validate_agent_controller_binding(
         state,
         &record,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await?;
     json_ok(
@@ -186,7 +186,7 @@ pub(super) async fn admit_event(
                 &state.service_core_id(),
                 verification_method,
                 state.station_signing_key().as_ref(),
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await,
     );

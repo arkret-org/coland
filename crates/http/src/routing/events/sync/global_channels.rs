@@ -100,7 +100,7 @@ pub(crate) async fn read(
             .map_err(|error| error.to_string())?,
             snapshot_watermark: initial_snapshot.map_or(watermark, |(cut, _)| cut),
             snapshot_expires_at_ms: initial_snapshot.map_or_else(
-                || chrono::Utc::now().timestamp_millis() + 3_600_000,
+                || arkret_canonical::Timestamp::now().as_millisecond() + 3_600_000,
                 |(_, deadline)| deadline,
             ),
             offsets: BTreeMap::new(),
@@ -109,7 +109,7 @@ pub(crate) async fn read(
         }
     };
     if !global_baseline_complete(&progress)
-        && progress.snapshot_expires_at_ms <= chrono::Utc::now().timestamp_millis()
+        && progress.snapshot_expires_at_ms <= arkret_canonical::Timestamp::now().as_millisecond()
     {
         return Err(GlobalReadError::ResyncRequired);
     }

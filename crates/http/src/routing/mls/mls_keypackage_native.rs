@@ -4,7 +4,7 @@ use coland_storage::AppletManagedDeviceScopeGuard;
 use super::*;
 use crate::routing::identity::applet_managed_device::{self, VerifiedAppletManagedDevice};
 
-type NativeRequester = (AppletManagedDeviceScopeGuard, DateTime<Utc>);
+type NativeRequester = (AppletManagedDeviceScopeGuard, Timestamp);
 
 pub(super) async fn requester(
     state: &AppState,
@@ -125,10 +125,9 @@ pub(super) async fn claim(
         .map_err(claim_error)?
         && let Some(result) = record.result
         && !(result.state == PeerKeyPackagesClaimQueryState::Claimed
-            && result
-                .claim_outcome
-                .as_ref()
-                .is_some_and(|outcome| outcome.claim_receipt.expires_at <= Utc::now()))
+            && result.claim_outcome.as_ref().is_some_and(|outcome| {
+                outcome.claim_receipt.expires_at <= arkret_canonical::Timestamp::now()
+            }))
     {
         return replay_source_result(result);
     }
@@ -167,7 +166,7 @@ pub(super) async fn claim(
             // unknown original command under a different source/destination.
             if body.service_binding.source_id != state.service_core_id()
                 || body.service_binding.destination_id != destination
-                || body.expires_at <= Utc::now()
+                || body.expires_at <= arkret_canonical::Timestamp::now()
             {
                 return Err(keypackage_claim_unknown());
             }
@@ -342,14 +341,8 @@ pub(super) async fn verify_ordinary_target(
     state: &AppState,
     request: &KeyPackagesClaimRequestBody,
     outcome: &KeyPackagesClaimResponseBody,
-    deadline: DateTime<Utc>,
-) -> Result<
-    (
-        DateTime<Utc>,
-        Vec<coland_storage::MlsClaimRemoteDeviceEvidence>,
-    ),
-    AppError,
-> {
+    deadline: Timestamp,
+) -> Result<(Timestamp, Vec<coland_storage::MlsClaimRemoteDeviceEvidence>), AppError> {
     let Some(account) = &request.target_account_id else {
         return Ok((deadline, Vec::new()));
     };
@@ -404,7 +397,7 @@ pub(super) async fn verify_ordinary_target(
         }
         evidence.push(original);
     }
-    if deadline <= Utc::now() {
+    if deadline <= arkret_canonical::Timestamp::now() {
         return Err(peer_claim_failed());
     }
     Ok((deadline, evidence))
@@ -478,7 +471,7 @@ async fn target(
 ) -> Result<Option<AppletManagedDeviceScopeGuard>, AppError> {
     let Some(authority) = state
         .persistence()
-        .applet_managed_device_authority(actor, device, Utc::now())
+        .applet_managed_device_authority(actor, device, arkret_canonical::Timestamp::now())
         .await
         .map_err(claim_error)?
     else {
@@ -546,7 +539,7 @@ pub(super) async fn delivery_guard(
     operation: arkret_wire::ServiceOperationId,
     outcome: &KeyPackagesClaimResponseBody,
     source: Option<&NativeRequester>,
-    credential_deadline: DateTime<Utc>,
+    credential_deadline: Timestamp,
     command: Option<&KeyPackagesClaimRequestBody>,
     remote_devices: Vec<coland_storage::MlsClaimRemoteDeviceEvidence>,
 ) -> Result<Option<Box<dyn coland_storage::AccountContentDeliveryGuard>>, AppError> {
@@ -644,10 +637,10 @@ pub(super) fn claim_error(error: coland_services::ServiceError) -> AppError {
     }
 }
 
-pub(super) fn peer_deadline(req: &Request) -> Result<DateTime<Utc>, AppError> {
+pub(super) fn peer_deadline(req: &Request) -> Result<Timestamp, AppError> {
     let signature = coland_http::http_signature::parse_signature_input_header(req)
         .map_err(|_| peer_claim_failed())?;
-    DateTime::from_timestamp(signature.expires, 0).ok_or_else(peer_claim_failed)
+    arkret_canonical::Timestamp::from_parts(signature.expires, 0).ok_or_else(peer_claim_failed)
 }
 
 pub(super) async fn consume(

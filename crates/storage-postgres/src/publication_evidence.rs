@@ -15,7 +15,7 @@ struct PublicationEvidenceRow {
     #[diesel(sql_type = Jsonb)]
     committed_ref: Value,
     #[diesel(sql_type = super::Timestamptz)]
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
 }
 
 impl TryFrom<PublicationEvidenceRow> for PublicationEvidenceRecord {

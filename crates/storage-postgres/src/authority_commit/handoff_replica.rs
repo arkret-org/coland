@@ -30,7 +30,7 @@ pub(super) fn retain_outgoing_cut<'a>(
         {
             return Ok(());
         }
-        let at = chrono::Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         let public_rows = snapshot
             .current_state_entries
             .iter()

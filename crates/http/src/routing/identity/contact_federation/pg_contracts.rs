@@ -49,7 +49,7 @@ pub(crate) async fn fixture_and_state() -> (OriginFixture, AppState) {
             display_name: None,
             biography: None,
             avatar_blob_ref: None,
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         })
         .await
         .unwrap();

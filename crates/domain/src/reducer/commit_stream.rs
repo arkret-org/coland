@@ -136,7 +136,6 @@ mod tests {
         Base64UrlString, DetachedObjectSignature, DidCoreId, DidUrl, EventKind, RealmId, ScopeRef,
         StreamCommit, StreamCommitAuthorityRef, StreamCommitId, test_support,
     };
-    use chrono::{TimeZone, Utc};
     use serde_json::json;
 
     use super::*;
@@ -148,7 +147,7 @@ mod tests {
     fn signature() -> DetachedObjectSignature {
         DetachedObjectSignature {
             verification_method: DidUrl::new("did:web:station.example#key-1").unwrap(),
-            created_at: Utc.timestamp_opt(1_800_000_000, 0).unwrap(),
+            created_at: arkret_canonical::Timestamp::from_parts(1_800_000_000, 0).unwrap(),
             signature: Base64UrlString::new("AQ").unwrap(),
         }
     }
@@ -164,8 +163,7 @@ mod tests {
             DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
             DidCoreId::new("ak:did_core:web:station.example").unwrap(),
             json!({}),
-            Utc.timestamp_opt(1_800_000_000 + position as i64, 0)
-                .unwrap(),
+            arkret_canonical::Timestamp::from_parts(1_800_000_000 + position as i64, 0).unwrap(),
         )
         .unwrap();
         CommittedEventFullView {
@@ -185,9 +183,11 @@ mod tests {
                 authority_ref: StreamCommitAuthorityRef::GenesisOrChangeEvent(
                     EventId::from_digest(DigestSuite::Sha256, [0x55; 32]),
                 ),
-                committed_at: Utc
-                    .timestamp_opt(1_800_000_100 + position as i64, 0)
-                    .unwrap(),
+                committed_at: arkret_canonical::Timestamp::from_parts(
+                    1_800_000_100 + position as i64,
+                    0,
+                )
+                .unwrap(),
                 signature: signature(),
             },
             event,

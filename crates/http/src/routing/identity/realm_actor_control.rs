@@ -12,7 +12,7 @@ use crate::state::AppState;
 pub(crate) struct VerifiedRealmActorControl {
     pub carrier: coland_storage::AppletControlCarrier,
     pub operation: ServiceOperationId,
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: arkret_canonical::Timestamp,
 }
 
 fn refused(detail: impl std::fmt::Display) -> AppError {
@@ -128,7 +128,7 @@ pub(crate) async fn verify(
         &verified.signature_input,
     )
     .await?;
-    let expires_at = chrono::DateTime::from_timestamp(verified.signature_input.expires, 0)
+    let expires_at = arkret_canonical::Timestamp::from_parts(verified.signature_input.expires, 0)
         .ok_or_else(|| refused("invalid signature expiry"))?;
     state
         .authority_commits()

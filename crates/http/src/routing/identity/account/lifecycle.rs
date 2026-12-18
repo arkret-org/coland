@@ -25,7 +25,7 @@ pub struct AccountLifecycleChange {
     pub changed_by: arkret_wire::DidCoreId,
     pub reason: Option<String>,
     #[serde(serialize_with = "arkret_canonical::serde_helpers::serialize_canonical_timestamp")]
-    pub changed_at: chrono::DateTime<chrono::Utc>,
+    pub changed_at: arkret_canonical::Timestamp,
     pub sessions_revoked: usize,
     pub devices_revoked: usize,
     pub keypackages_retired: usize,
@@ -231,7 +231,7 @@ async fn retire_owner_account_keypackages(
 ) -> Result<usize, AppError> {
     state
         .mls_key_packages()
-        .retire_owner_account_keypackages(owner_account_id, now().timestamp())
+        .retire_owner_account_keypackages(owner_account_id, now().as_second())
         .await
         .map_err(|error| AppError::internal(format!("mls keypackage retirement failed: {error}")))
 }
@@ -244,7 +244,7 @@ async fn append_account_state_change_audit(
     previous_state: &str,
     next_state: &str,
     reason: Option<String>,
-    changed_at: chrono::DateTime<chrono::Utc>,
+    changed_at: arkret_canonical::Timestamp,
     sessions_revoked: usize,
     devices_revoked: usize,
     keypackages_retired: usize,
@@ -493,7 +493,7 @@ pub(crate) fn account_status_erasure_package(
     state: &AppState,
     account_id: &arkret_wire::AccountId,
     triggering_status_record_id: &arkret_wire::AccountStatusRecordId,
-    completed_at: chrono::DateTime<chrono::Utc>,
+    completed_at: arkret_canonical::Timestamp,
 ) -> Result<ErasureReceiptPackage, AppError> {
     let actor = account_id.principal_id.as_str();
     let package = build_erasure_receipt_package(
@@ -595,7 +595,7 @@ fn build_erasure_receipt_package(
     subject: ErasureSubject,
     scope: ErasureScope,
     erased_classes: Vec<ErasedClass>,
-    completed_at: chrono::DateTime<chrono::Utc>,
+    completed_at: arkret_canonical::Timestamp,
 ) -> Result<ErasureReceiptPackage, AppError> {
     let issuer = arkret_identifiers::DidCoreId::new(state.service_id().clone())
         .map_err(|error| AppError::internal(format!("service DID is invalid: {error}")))?;

@@ -144,7 +144,7 @@ pub(super) async fn submit_signal(
 
     coland_http::result::json_ok(SignalBatchSubmitResponseBody {
         results: outcomes,
-        server_received_at: chrono::Utc::now(),
+        server_received_at: arkret_canonical::Timestamp::now(),
     })
 }
 
@@ -155,7 +155,7 @@ pub(crate) async fn submit_applet_signal(
     envelope: &SignalEnvelope,
 ) -> Result<(), AppError> {
     envelope.validate_structural().map_err(structural_error)?;
-    if envelope.expires_at <= chrono::Utc::now() {
+    if envelope.expires_at <= arkret_canonical::Timestamp::now() {
         return Err(signal_invalid("signal envelope is already expired"));
     }
     let actor = &envelope.sender_actor_id;
@@ -256,7 +256,7 @@ async fn publish_admitted_signal(
         envelope_digest: arkret_wire::Hash::new(envelope_digest)
             .map_err(|error| signal_invalid(format!("signal envelope digest: {error}")))?,
         dispatched_recipient_count,
-        server_received_at: Some(chrono::Utc::now()),
+        server_received_at: Some(arkret_canonical::Timestamp::now()),
     })
 }
 
@@ -328,7 +328,7 @@ pub(crate) async fn admit_signal(
     if let Some(realm) = envelope.scope_ref.realm_id() {
         require_signal_content_mapping(state, session, realm).await?;
     }
-    if envelope.expires_at <= chrono::Utc::now() {
+    if envelope.expires_at <= arkret_canonical::Timestamp::now() {
         return Err(signal_invalid("signal envelope is already expired"));
     }
 
@@ -412,7 +412,7 @@ async fn verify_signal_scope_authority_with_product(
             sender: actor,
             signal_class: envelope.signal_class,
             sent_at: envelope.sent_at,
-            at: chrono::Utc::now(),
+            at: arkret_canonical::Timestamp::now(),
         })
         .await
         .map_err(|error| {
@@ -710,7 +710,7 @@ async fn verify_signal_agent_current_authority(
     crate::routing::identity::agent_pcr::validate_agent_controller_binding(
         state,
         &agent_record,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await?;
     let controller_account =
@@ -999,7 +999,7 @@ fn validate_signal_outer<'a>(
     } else if envelope.proof.jws.is_none() {
         return Err(signal_proof_invalid("missing signal producer proof"));
     }
-    if envelope.expires_at <= chrono::Utc::now() {
+    if envelope.expires_at <= arkret_canonical::Timestamp::now() {
         return Err(signal_invalid("signal envelope is already expired"));
     }
     let sender_actor = &envelope.sender_actor_id;
@@ -1293,7 +1293,7 @@ pub(super) fn signal_candidates(
                         break;
                     }
                     for frame in Box::pin(live_call_leases(&state,&session)).await {
-                        if matches!(&frame,SignalStreamFrame::CallMediaLease{authority_valid_until,..} if *authority_valid_until>chrono::Utc::now()){
+                        if matches!(&frame,SignalStreamFrame::CallMediaLease{authority_valid_until,..} if *authority_valid_until>arkret_canonical::Timestamp::now()){
                             yield SignalCandidate::Control(frame);
                         }
                     }
@@ -1354,7 +1354,7 @@ pub(crate) async fn admitted_signal_frame(
         let request = SignerKeysQueryRequestBody {
             known_endpoint_bundle_ids: Vec::new(),
             request_id: arkret_wire::RequestId::new_v7_at(
-                chrono::Utc::now().timestamp_millis() as u64
+                arkret_canonical::Timestamp::now().as_millisecond() as u64,
             ),
             stream_ref: arkret_wire::StreamRef::from_scope(&envelope.scope_ref, None)
                 .map_err(structural_error)?,
@@ -1469,7 +1469,7 @@ pub(crate) async fn admitted_signal_frame(
             ));
         }
         let key = key?;
-        if envelope.expires_at <= chrono::Utc::now() {
+        if envelope.expires_at <= arkret_canonical::Timestamp::now() {
             return Err(signal_invalid("Signal expired before emission"));
         }
         let call_invitation = if let Some(device) = session.human_device_id() {
@@ -1502,7 +1502,7 @@ pub(crate) async fn admitted_signal_frame(
     tracing::debug!(
         envelope_digest = ?envelope.envelope_digest(),
         admission_ms = admission_started.elapsed().as_millis() as u64,
-        envelope_age_ms = chrono::Utc::now().signed_duration_since(envelope.sent_at).num_milliseconds(),
+        envelope_age_ms = arkret_canonical::Timestamp::now().duration_since(envelope.sent_at).as_millis(),
         "Signal physical delivery admitted"
     );
     Ok(SignalStreamFrame::signal(envelope, authority))
@@ -1731,7 +1731,7 @@ pub(crate) async fn pending_signals_for_subscriber(
     session: &SessionIdentityState,
     live_starts: &mut BTreeMap<String, u64>,
 ) -> Vec<SignalEnvelope> {
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let mut delivered = Vec::new();
     let Ok(actor) =
         crate::routing::identity::session_actor::session_actor_from_credential(state, session)

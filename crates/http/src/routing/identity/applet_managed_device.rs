@@ -17,7 +17,7 @@ pub(crate) struct VerifiedAppletManagedDevice {
     pub metadata: AppletManagedDeviceMetadata,
     pub authority: coland_storage::AppletManagedDeviceAuthority,
     pub operation: ServiceOperationId,
-    pub transport_expires_at: chrono::DateTime<chrono::Utc>,
+    pub transport_expires_at: arkret_canonical::Timestamp,
 }
 
 fn refused(detail: impl std::fmt::Display) -> AppError {
@@ -132,7 +132,7 @@ pub(crate) async fn verify(
             state.persistence(),
             &metadata.actor_id,
             &metadata.device_id,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
     } else {
@@ -140,7 +140,7 @@ pub(crate) async fn verify(
             state.persistence(),
             &metadata.actor_id,
             &metadata.device_id,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
     }
@@ -208,7 +208,7 @@ pub(crate) async fn verify(
     )
     .await?;
     let signature_expires_at =
-        chrono::DateTime::from_timestamp(verified.signature_input.expires, 0)
+        arkret_canonical::Timestamp::from_parts(verified.signature_input.expires, 0)
             .ok_or_else(|| refused("signature expiry cannot be represented"))?;
     let authority = if put_outcome {
         coland_storage::DeviceRevocationStore::recheck_native_backup_put_device(

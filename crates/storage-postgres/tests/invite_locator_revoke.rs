@@ -1,19 +1,19 @@
 //! Owned-locator revocation across expiry, concurrency and adapter recreation.
 use arkret_wire::{AccountId, DidCoreId};
-use chrono::{Duration, Utc};
 use coland_storage::{InviteLocatorRecord, InviteLocatorStore};
 use coland_storage_postgres::PgInviteLocatorStore;
 use coland_storage_postgres::test_database::TestDatabase;
 use diesel::sql_query;
 use diesel::sql_types::Text;
 use horme::RunQueryDsl;
+use jiff::SignedDuration;
 
 #[tokio::test]
 async fn invite_revoke_is_owner_bound_idempotent_after_ttl_and_restart() {
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let store = PgInviteLocatorStore { pool: pool.clone() };
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let owner = account("home");
     let foreign = account("foreign");
     seed_private_owner(&database, &owner).await;
@@ -25,7 +25,7 @@ async fn invite_revoke_is_owner_bound_idempotent_after_ttl_and_restart() {
         recipient_id: owner.station_id.to_string(),
         service_resolution: None,
         issued_at: now,
-        expires_at: now + Duration::seconds(60),
+        expires_at: now + SignedDuration::from_secs(60),
         one_time_use: false,
         display_hint: None,
         revoked_at: None,
@@ -48,7 +48,11 @@ async fn invite_revoke_is_owner_bound_idempotent_after_ttl_and_restart() {
     );
     let (one, two) = tokio::join!(
         store.revoke(&owner, &record.locator_id, now),
-        store.revoke(&owner, &record.locator_id, now + Duration::seconds(1))
+        store.revoke(
+            &owner,
+            &record.locator_id,
+            now + SignedDuration::from_secs(1)
+        )
     );
     let first = one.unwrap().unwrap().revoked_at.unwrap();
     assert_eq!(two.unwrap().unwrap().revoked_at, Some(first));
@@ -65,7 +69,11 @@ async fn invite_revoke_is_owner_bound_idempotent_after_ttl_and_restart() {
     };
     assert_eq!(
         restarted
-            .revoke(&owner, &record.locator_id, now + Duration::hours(1))
+            .revoke(
+                &owner,
+                &record.locator_id,
+                now + SignedDuration::from_hours(1)
+            )
             .await
             .unwrap()
             .unwrap()
@@ -126,7 +134,11 @@ async fn invite_revoke_is_owner_bound_idempotent_after_ttl_and_restart() {
     restarted.insert(&expired, 16, now).await.unwrap();
     assert!(
         restarted
-            .revoke(&owner, &expired.locator_id, now + Duration::hours(1))
+            .revoke(
+                &owner,
+                &expired.locator_id,
+                now + SignedDuration::from_hours(1)
+            )
             .await
             .unwrap()
             .unwrap()
@@ -163,7 +175,7 @@ async fn locator_full_account_quota_and_late_terminal_writes_are_isolated() {
     let foreign = account("foreign");
     seed_private_owner(&database, &home).await;
     seed_private_owner(&database, &foreign).await;
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let make_record = |owner: &AccountId, label: &str| InviteLocatorRecord {
         locator_id: format!("ak:invite_locator:{}", uuid::Uuid::now_v7()),
         token_digest: format!("sha256:{label}"),
@@ -171,7 +183,7 @@ async fn locator_full_account_quota_and_late_terminal_writes_are_isolated() {
         recipient_id: owner.station_id.to_string(),
         service_resolution: None,
         issued_at: now,
-        expires_at: now + Duration::minutes(10),
+        expires_at: now + SignedDuration::from_mins(10),
         one_time_use: false,
         display_hint: Some(
             arkret_models_kernel::governance::invite_addressing::PrincipalLocatorDisplayHint {
@@ -245,14 +257,14 @@ async fn only_the_winning_signed_locator_and_one_delivery_survive_concurrent_cla
     let owner = account("home");
     seed_private_owner(&db, &owner).await;
     let store = PgInviteLocatorStore { pool: db.pool() };
-    let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let make = |code: &str| InviteLocatorRecord {
         locator_id: format!("ak:invite_locator:{}", uuid::Uuid::now_v7()),
         token_digest: digest(code).to_string(),
         subject_id: owner.principal_id.to_string(),
         recipient_id: owner.station_id.to_string(),
         issued_at: now,
-        expires_at: now + Duration::minutes(5),
+        expires_at: now + SignedDuration::from_mins(5),
         service_resolution: None,
         one_time_use: true,
         display_hint: None,
@@ -348,14 +360,14 @@ async fn issuance_replays_only_while_the_exact_credential_is_live() {
     let owner = account("home");
     seed_private_owner(&db, &owner).await;
     let store = PgInviteLocatorStore { pool: db.pool() };
-    let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let proposal = |label: &str| InviteLocatorRecord {
         locator_id: format!("ak:invite_locator:{}", uuid::Uuid::now_v7()),
         token_digest: digest(label).to_string(),
         subject_id: owner.principal_id.to_string(),
         recipient_id: owner.station_id.to_string(),
         issued_at: now,
-        expires_at: now + Duration::minutes(5),
+        expires_at: now + SignedDuration::from_mins(5),
         service_resolution: None,
         one_time_use: true,
         display_hint: None,

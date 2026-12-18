@@ -1,6 +1,7 @@
 //! Pure host-cut integration; no native PostgreSQL/HTTP verification is claimed.
 use std::sync::Arc;
 
+use arkret_canonical::Timestamp;
 use arkret_models_kernel::governance::grant_constraint::{
     AuthorityRootRef, CapabilityGrant, GrantConstraint, GrantConstraintEffect, GrantConstraintKind,
     GrantConstraintScope, GrantConstraintSubkind, IssuerAuthorityRef,
@@ -8,18 +9,18 @@ use arkret_models_kernel::governance::grant_constraint::{
 use arkret_wire::{
     ActorId, CapabilityActionId, CurrentRevision, EventId, GrantId, RealmId, WireResourceSelector,
 };
-use chrono::{DateTime, TimeDelta, Utc};
+use jiff::SignedDuration;
 
 use super::*;
 
 const A: &str = CapabilityActionId::MESSAGE_CREATE;
 const B: &str = CapabilityActionId::TYPING_BROADCAST;
 
-fn at(minute: i64) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339("2026-11-01T00:00:00.000Z")
+fn at(minute: i64) -> Timestamp {
+    "2026-11-01T00:00:00.000Z"
+        .parse::<arkret_canonical::Timestamp>()
         .unwrap()
-        .with_timezone(&Utc)
-        + TimeDelta::minutes(minute)
+        + SignedDuration::from_mins(minute)
 }
 fn actor(name: &str) -> ActorId {
     ActorId::account(arkret_wire::AccountId::new(
@@ -736,7 +737,7 @@ fn native_source_layer_does_not_pretend_to_discharge_real_management_policy() {
 
 #[test]
 fn ordinary_and_owned_current_windows_match_the_real_sdk_local_temporal_boundaries() {
-    let skew = TimeDelta::milliseconds(
+    let skew = SignedDuration::from_millis(
         arkret_identifiers::protocol_time_tolerance_scenario_descriptor(
             arkret_identifiers::ProtocolTimeToleranceScenario::TemporalConstraint,
         )
@@ -752,14 +753,14 @@ fn ordinary_and_owned_current_windows_match_the_real_sdk_local_temporal_boundari
             (
                 Some(60),
                 None,
-                at(60) - skew - TimeDelta::milliseconds(1),
+                at(60) - skew - SignedDuration::from_millis(1),
                 false,
             ),
             (None, Some(60), at(60) + skew, true),
             (
                 None,
                 Some(60),
-                at(60) + skew + TimeDelta::milliseconds(1),
+                at(60) + skew + SignedDuration::from_millis(1),
                 false,
             ),
         ] {

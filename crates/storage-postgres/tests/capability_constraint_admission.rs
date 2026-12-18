@@ -470,11 +470,13 @@ async fn a_deny_constraint_of_any_grant_refuses_and_recurrence_bounds_a_grant() 
     .await;
     uow.commit_event(bob_join.clone()).await.unwrap();
     let committed_at = bob_join.authority_commit.commit.committed_at;
-    let closed_hour = (committed_at + chrono::TimeDelta::hours(12))
-        .format("%H:00")
+    let closed_hour = (committed_at + jiff::SignedDuration::from_hours(12))
+        .utc_datetime()
+        .strftime("%H:00")
         .to_string();
-    let closed_end = (committed_at + chrono::TimeDelta::hours(13))
-        .format("%H:00")
+    let closed_end = (committed_at + jiff::SignedDuration::from_hours(13))
+        .utc_datetime()
+        .strftime("%H:00")
         .to_string();
     let windowed = grant(
         &pool,
@@ -922,7 +924,8 @@ async fn grant_budget_uses_original_acceptance_across_reopened_store_and_exact_d
         ordinary_realm::request_for_event(
             &discussion.head.authority_commit,
             grant.authority_commit.event,
-            discussion.head.authority_commit.commit.committed_at + chrono::TimeDelta::minutes(30),
+            discussion.head.authority_commit.commit.committed_at
+                + jiff::SignedDuration::from_mins(30),
         ),
     )
     .await;
@@ -935,7 +938,7 @@ async fn grant_budget_uses_original_acceptance_across_reopened_store_and_exact_d
             arkret_wire::EventKind::MessageCreate,
             actor.clone(),
             message_payload(&discussion.strand_id, "budgeted"),
-            start + chrono::TimeDelta::minutes(45),
+            start + jiff::SignedDuration::from_mins(45),
         ),
     )
     .await;
@@ -952,7 +955,7 @@ async fn grant_budget_uses_original_acceptance_across_reopened_store_and_exact_d
             arkret_wire::EventKind::MessageCreate,
             actor,
             message_payload(&discussion.strand_id, "expired"),
-            start + chrono::TimeDelta::hours(1),
+            start + jiff::SignedDuration::from_hours(1),
         ),
     )
     .await;
@@ -1038,13 +1041,13 @@ async fn unproved_parent_session_budget_cannot_authorize_an_unbounded_child() {
                 operation: Box::new(operation),
                 started_at: start,
                 checked_at: request.authority_commit.commit.committed_at,
-                expires_at: start + chrono::TimeDelta::hours(3),
+                expires_at: start + jiff::SignedDuration::from_hours(3),
             })),
         }
     };
     let mut bounded = child.authority_commit.event.payload["grant"].clone();
     bounded["constraints"].as_array_mut().unwrap().push(serde_json::json!({
-        "constraint_kind":"temporal","effect":"allow","expires_at":arkret_canonical::format_timestamp_canonical(start+chrono::TimeDelta::minutes(30))
+        "constraint_kind":"temporal","effect":"allow","expires_at":arkret_canonical::format_timestamp_canonical(start+jiff::SignedDuration::from_mins(30))
     }));
     let child = by(
         &pool,
@@ -1097,7 +1100,7 @@ async fn issuer_session_budget_is_bound_to_one_message_and_its_durable_outcome()
             arkret_wire::EventKind::MessageCreate,
             actor.clone(),
             message_payload(&discussion.strand_id, text),
-            start + chrono::TimeDelta::minutes(minutes),
+            start + jiff::SignedDuration::from_mins(minutes),
         )
     };
     let mut first =
@@ -1136,7 +1139,7 @@ async fn issuer_session_budget_is_bound_to_one_message_and_its_durable_outcome()
             operation: Box::new(operation.clone()),
             started_at: start,
             checked_at: request.authority_commit.commit.committed_at,
-            expires_at: start + chrono::TimeDelta::hours(3),
+            expires_at: start + jiff::SignedDuration::from_hours(3),
         }));
         SessionBudgetAdmission {
             operation,

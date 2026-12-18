@@ -27,7 +27,8 @@ impl Fixture {
                 actions: vec!["ak.message.create".into(), "ak.strand.create".into()],
                 resources: vec![arkret_wire::WireResourceSelector::realm(self.realm.clone())],
                 realm_ids: Some(vec![self.realm.clone()]),
-                expires_at: chrono::Utc::now() + chrono::Duration::minutes(30),
+                expires_at: arkret_canonical::Timestamp::now()
+                    + jiff::SignedDuration::from_mins(30),
                 max_ttl_ms: Some(600_000),
                 extra: Default::default(),
             },
@@ -97,7 +98,7 @@ impl Fixture {
             "install_actor_id": ActorId::account(self.pcr.history.account.clone()),
             "applet_id":package.applet_id,"service_id":package.service_id,"package_digest":package.package_digest,
             "expected_commit_id": null, "expected_registration_epoch": package.registration_epoch,
-            "issued_at": arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
+            "issued_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),
             "authority_ref":authority_ref,"capability_grants":grants,
             "effective_scope":{"kind":"realm","realm_id":self.realm},"approval_request":{"approve_actions":actions,
                 "ghost_actor_mode":if ghost {"policy_declared"} else {"disallowed"},"delegated_native_actors_allowed":false,"e2ee_join_allowed":false,"widget_allowed":true},
@@ -157,7 +158,7 @@ async fn widget_native_grant(fixture: &Fixture) -> arkret_wire::GrantId {
                     authority_event_ref: fixture.authority_event_ref.clone().unwrap(),
                     authority_generation: 0,
                 }],
-                issued_at: chrono::Utc::now(),
+                issued_at: arkret_canonical::Timestamp::now(),
             },
         })
         .unwrap(),
@@ -184,10 +185,11 @@ pub(super) async fn run_widget_inventory() {
             registration_event_ref: install.outcome.registration_event_ref.clone(),
             registration_epoch: install.package.registration_epoch.clone(),
         };
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let actor = ActorId::account(fixture.pcr.history.account.clone());
         let mut token_scope = install.package.widget.as_ref().unwrap().token_scope.clone();
-        token_scope.expires_at = at + chrono::Duration::minutes(5);
+        token_scope.expires_at = at + jiff::SignedDuration::from_mins(5);
         let record = AppletWidgetTokenRecord {
             token_ref: format!("ak:widget_token:{}", uuid::Uuid::now_v7()),
             install: selector.clone(),
@@ -344,14 +346,14 @@ pub(super) async fn run_widget_inventory() {
         );
         assert!(
             store
-                .check_widget_token(&gate, chrono::Utc::now())
+                .check_widget_token(&gate, arkret_canonical::Timestamp::now())
                 .await
                 .is_err()
         );
         if mode == arkret_wire::AppletRevokeMode::RevokeRuntimeOnly {
             assert_eq!(
                 store
-                    .widget_tokens(&selector, chrono::Utc::now())
+                    .widget_tokens(&selector, arkret_canonical::Timestamp::now())
                     .await
                     .unwrap()
                     .len(),
@@ -360,14 +362,18 @@ pub(super) async fn run_widget_inventory() {
         } else {
             assert!(
                 store
-                    .widget_tokens(&selector, chrono::Utc::now())
+                    .widget_tokens(&selector, arkret_canonical::Timestamp::now())
                     .await
                     .unwrap()
                     .is_empty()
             );
             assert_eq!(
                 store
-                    .invalidate_widget_token(&selector, &record.token_ref, chrono::Utc::now())
+                    .invalidate_widget_token(
+                        &selector,
+                        &record.token_ref,
+                        arkret_canonical::Timestamp::now()
+                    )
                     .await
                     .unwrap(),
                 coland_storage::AppletWidgetTokenInvalidation::AlreadyInvalidated

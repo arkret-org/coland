@@ -28,7 +28,7 @@ pub(crate) async fn put_native(
         }
         let revision = super::lock_namespace(conn,actor).await?;
         super::reading::require_authority_cut(conn,&context.authority).await?;
-        let accepted_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let accepted_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         if context.credential_expires_at <= accepted_at
             || context.authority.realm_id() != &endpoint.authority.realm_id
             || context.authority.current_service_id() != &endpoint.authority.governance_service_id
@@ -109,11 +109,11 @@ pub(crate) async fn put_native(
             .bind::<Text,_>(&context.idempotency_key).bind::<Jsonb,_>(json!(source)).bind::<Jsonb,_>(json!(reply)).bind::<diesel::sql_types::Timestamptz,_>(accepted_at)
             .execute(&mut *conn).await?;
         require_storage_budget(conn,actor,&current.realm_id,context.max_actor_bytes,context.max_realm_bytes).await?;
-        let final_at=chrono::Utc::now();
+        let final_at=arkret_canonical::Timestamp::now();
         let (registration,installation)=crate::applet_device_admission::installation_for_device(conn,&current,scope,&endpoint.service_did_document,&[action],final_at,true).await?;
         crate::applet_e2ee::require_current_consent(conn,&registration,&installation,scope,final_at).await?;
         require_publication_policy(conn,&registration,actor,scope,action,arkret_models_kernel::governance::operation_wire::AppletPolicyOperation::Execute,final_at).await?;
-        if chrono::Utc::now()>=context.credential_expires_at || chrono::Utc::now()>=current.expires_at {
+        if arkret_canonical::Timestamp::now()>=context.credential_expires_at || arkret_canonical::Timestamp::now()>=current.expires_at {
             return Err(super::unavailable("native publisher credential expired before durable admission").into());
         }
         super::advance_revision(conn,actor,revision).await?;
@@ -128,7 +128,7 @@ pub(super) async fn require_publication_policy(
     scope: &ScopeRef,
     action: arkret_wire::CapabilityActionId,
     operation: arkret_models_kernel::governance::operation_wire::AppletPolicyOperation,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     use arkret_models_kernel::governance::operation_wire::{
         PolicyResourceKind, PolicyResourceSelector,
@@ -230,7 +230,7 @@ pub(crate) async fn recover_put(
     backup: &KeyBackup,
     credential: &AppletManagedDeviceAuthority,
     effective_scope: &ScopeRef,
-    credential_expires_at: chrono::DateTime<chrono::Utc>,
+    credential_expires_at: arkret_canonical::Timestamp,
     idempotency_key: &str,
 ) -> PersistenceResult<Option<RealmActorBackupPutResponseBody>> {
     let mut conn = pg_conn(pool).await?;
@@ -257,10 +257,10 @@ pub(super) async fn recover_in_connection(
     backup: &KeyBackup,
     credential: &AppletManagedDeviceAuthority,
     effective_scope: &ScopeRef,
-    credential_expires_at: chrono::DateTime<chrono::Utc>,
+    credential_expires_at: arkret_canonical::Timestamp,
     idempotency_key: &str,
 ) -> PersistenceResult<Option<RealmActorBackupPutResponseBody>> {
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let action = arkret_wire::CapabilityActionId::from_wire(
         arkret_wire::ServiceOperationId::SELF_KEYS_BACKUPS_RESOURCE_REPLACE_V1,
     )

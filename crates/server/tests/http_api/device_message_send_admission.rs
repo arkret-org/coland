@@ -45,7 +45,7 @@ async fn accepted_sender() -> Sender {
     }
 }
 
-fn target(device_message_id: &str, expires_at: chrono::DateTime<chrono::Utc>) -> Value {
+fn target(device_message_id: &str, expires_at: arkret_canonical::Timestamp) -> Value {
     serde_json::json!({
         "device_message_id": device_message_id,
         "kind": APPLICATION_KIND,
@@ -98,13 +98,16 @@ fn device_message_outside_the_enqueue_window_is_refused_with_zero_writes() {
 
 async fn device_message_outside_the_enqueue_window_is_refused_with_zero_writes_body() {
     let sender = accepted_sender().await;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let admitted_id = "ak:device_message:0196419b-0000-7000-8000-0000000e0001";
     let refused = [
-        ("already-expired", Some(now - chrono::Duration::minutes(1))),
+        (
+            "already-expired",
+            Some(now - jiff::SignedDuration::from_mins(1)),
+        ),
         (
             "beyond-default-ttl",
-            Some(now + chrono::Duration::hours(24) + chrono::Duration::minutes(5)),
+            Some(now + jiff::SignedDuration::from_hours(24) + jiff::SignedDuration::from_mins(5)),
         ),
         ("missing", None),
     ];
@@ -141,7 +144,7 @@ async fn device_message_outside_the_enqueue_window_is_refused_with_zero_writes_b
     let body = serde_json::json!({
         "messages": {
             sender.principal_id.as_str(): {
-                sender.device_id.as_str(): target(admitted_id, now + chrono::Duration::minutes(10)),
+                sender.device_id.as_str(): target(admitted_id, now + jiff::SignedDuration::from_mins(10)),
             },
         },
     });
@@ -169,17 +172,20 @@ fn one_invalid_expires_at_rejects_the_whole_mixed_batch() {
 
 async fn one_invalid_expires_at_rejects_the_whole_mixed_batch_body() {
     let sender = accepted_sender().await;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let admitted_id = "ak:device_message:0196419b-0000-7000-8000-0000000e0101";
     let refused_id = "ak:device_message:0196419b-0000-7000-8000-0000000e0102";
     let other_device = "ak:device:01904100-0000-7000-8000-0000000e0102";
-    let valid = target(admitted_id, now + chrono::Duration::minutes(10));
+    let valid = target(admitted_id, now + jiff::SignedDuration::from_mins(10));
     let variants = [
-        ("expired", Some(now - chrono::Duration::seconds(1))),
-        ("before-sent-at", Some(now - chrono::Duration::hours(1))),
+        ("expired", Some(now - jiff::SignedDuration::from_secs(1))),
+        (
+            "before-sent-at",
+            Some(now - jiff::SignedDuration::from_hours(1)),
+        ),
         (
             "over-limit",
-            Some(now + chrono::Duration::hours(24) + chrono::Duration::minutes(5)),
+            Some(now + jiff::SignedDuration::from_hours(24) + jiff::SignedDuration::from_mins(5)),
         ),
         ("missing", None),
     ];
@@ -248,7 +254,7 @@ fn exact_retry_after_expires_at_returns_the_original_result() {
 async fn exact_retry_after_expires_at_returns_the_original_result_body() {
     let sender = accepted_sender().await;
     let delivered_id = "ak:device_message:0196419b-0000-7000-8000-0000000e0201";
-    let expires_at = chrono::Utc::now() + chrono::Duration::milliseconds(1_500);
+    let expires_at = arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_millis(1_500);
     let body = serde_json::json!({
         "messages": {
             sender.principal_id.as_str(): {
@@ -264,9 +270,10 @@ async fn exact_retry_after_expires_at_returns_the_original_result_body() {
         "{original}"
     );
 
-    let wait = (expires_at - chrono::Utc::now()) + chrono::Duration::milliseconds(50);
-    tokio::time::sleep(wait.to_std().unwrap_or_default()).await;
-    assert!(chrono::Utc::now() > expires_at);
+    let wait =
+        (expires_at - arkret_canonical::Timestamp::now()) + jiff::SignedDuration::from_millis(50);
+    tokio::time::sleep(std::time::Duration::try_from(wait).unwrap_or_default()).await;
+    assert!(arkret_canonical::Timestamp::now() > expires_at);
 
     // The same HTTP request and the same logical message under a new
     // Idempotency-Key both replay the original result without re-judging
@@ -292,7 +299,7 @@ fn undeliverable_recipients_are_indistinguishable_unknown_rows() {
 
 async fn undeliverable_recipients_are_indistinguishable_unknown_rows_body() {
     let sender = accepted_sender().await;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let unknown_id = "ak:device_message:0196419b-0000-7000-8000-0000000e0301";
     let foreign_id = "ak:device_message:0196419b-0000-7000-8000-0000000e0302";
     let unknown_device = "ak:device:01904100-0000-7000-8000-0000000e0301";
@@ -301,10 +308,10 @@ async fn undeliverable_recipients_are_indistinguishable_unknown_rows_body() {
     let body = serde_json::json!({
         "messages": {
             sender.principal_id.as_str(): {
-                unknown_device: target(unknown_id, now + chrono::Duration::minutes(10)),
+                unknown_device: target(unknown_id, now + jiff::SignedDuration::from_mins(10)),
             },
             foreign_principal: {
-                foreign_device: target(foreign_id, now + chrono::Duration::minutes(10)),
+                foreign_device: target(foreign_id, now + jiff::SignedDuration::from_mins(10)),
             },
         },
     });

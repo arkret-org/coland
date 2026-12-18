@@ -1104,7 +1104,7 @@ async fn validate_control<'a>(
     position: &PrivatePosition,
     sidecar: &arkret_models_collaboration::sidecar::Sidecar,
     cut: &'a arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut,
-    checked_at: chrono::DateTime<chrono::Utc>,
+    checked_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<&'a [arkret_models_collaboration::sidecar::SidecarParticipantAuthorityAgent]>
 {
     use arkret_models_kernel::sidecar_types::SidecarEncryptionMode;
@@ -1294,7 +1294,7 @@ async fn require_plaintext(
 async fn require_plain_audience(
     conn: &mut AsyncPgConnection,
     cut: &arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut,
-    checked_at: chrono::DateTime<chrono::Utc>,
+    checked_at: arkret_canonical::Timestamp,
     digest: Option<&arkret_wire::Hash>,
     revision: Option<u64>,
 ) -> PersistenceResult<()> {

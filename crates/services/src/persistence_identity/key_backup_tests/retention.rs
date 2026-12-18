@@ -57,7 +57,7 @@ async fn pcr_profile_blob_dependency_is_atomic_and_cannot_be_purged_or_rebound()
         arkret_wire::EventKind::ProfileCreate,
         serde_json::to_value(payload).unwrap(),
     );
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let fact = authority
         .prepare_account_device_signer_fact(&event, at)
         .await
@@ -408,7 +408,7 @@ async fn a_revoked_recipient_copy_is_not_a_sufficient_retention_substitute() {
 fn unlock_issuance(
     fixture: &RootFixture,
     package: &KeyBackup,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     history: Option<arkret_models_crypto::ContentHistoryBackupAccess>,
 ) -> Value {
     let random = || {
@@ -432,7 +432,7 @@ fn unlock_issuance(
         request_id: arkret_wire::RequestId::new("ak:request:01964137-0000-7000-8000-000000000001")
             .unwrap(),
         issued_at: at,
-        expires_at: at + chrono::Duration::seconds(300),
+        expires_at: at + jiff::SignedDuration::from_secs(300),
         content_history: history,
     };
     challenge
@@ -464,7 +464,7 @@ async fn unlock_issuance_freezes_complete_request_across_retry_and_reopen() {
     let store = service(database.pool());
     let package = sealed(fixture.package.clone());
     put(&store, &package).await.unwrap();
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let history = history_selection(&fixture, &package);
     let first = unlock_issuance(&fixture, &package, at, Some(history.clone()));
     assert_eq!(
@@ -520,14 +520,14 @@ async fn unlock_issuance_cannot_rebind_history_after_old_challenge_expires() {
     let store = service(database.pool());
     let package = sealed(fixture.package.clone());
     put(&store, &package).await.unwrap();
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let history = history_selection(&fixture, &package);
     let first = unlock_issuance(&fixture, &package, at, Some(history.clone()));
     store
         .issue_unlock_challenge(first.clone(), at)
         .await
         .unwrap();
-    let later = at + chrono::Duration::seconds(301);
+    let later = at + jiff::SignedDuration::from_secs(301);
     let changed = unlock_issuance(&fixture, &package, later, None);
     let error = store
         .issue_unlock_challenge(changed, later)

@@ -102,7 +102,7 @@ pub(super) async fn run_webvh_resolution_checks(
     // Take updateKeys from the selected, fully verified native entry.
     let current = state
         .dids()
-        .resolve_webvh_state_at(&did, chrono::Utc::now())
+        .resolve_webvh_state_at(&did, arkret_canonical::Timestamp::now())
         .await
         .map_err(|error| {
             crate::app_error!(

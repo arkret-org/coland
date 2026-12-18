@@ -1088,7 +1088,7 @@ async fn qualified_pcr_genesis(
                 conn,
                 agent,
                 controller,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
                 true,
             )
             .await?
@@ -1111,7 +1111,7 @@ async fn qualified_pcr_genesis(
                 controller,
                 &device.device_id,
                 &controller_pcr,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
                 event
                     .require_realm_id()
                     .map_err(coland_storage::PersistenceError::wire_validation)?
@@ -1239,7 +1239,7 @@ pub(crate) async fn queue_replicated_welcomes_in_connection(
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
     welcomes: &[coland_storage::VerifiedMlsWelcome],
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     if welcomes.is_empty() {
         return Ok(());
@@ -1299,7 +1299,7 @@ async fn queue_one_replicated_welcome(
     commit: &arkret_wire::StreamCommit,
     event_pk: i64,
     welcome: &coland_storage::VerifiedMlsWelcome,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let event_realm_id = event
         .require_realm_id()
@@ -1755,7 +1755,7 @@ pub(crate) async fn require_native_welcome_target(
         .ok_or_else(|| failed_precondition("Welcome original package disappeared"))?;
     let deadline = package
         .claim_expires_at_unix_ms
-        .and_then(chrono::DateTime::from_timestamp_millis)
+        .and_then(|millis| arkret_canonical::Timestamp::from_millisecond(millis).ok())
         .ok_or_else(|| failed_precondition("native Welcome has no original claim expiry"))?
         .min(guard.authority.expires_at);
     crate::boxed_future(|| {
@@ -1767,12 +1767,12 @@ pub(crate) async fn require_native_welcome_target(
 #[derive(QueryableByName)]
 struct PhysicalClock {
     #[diesel(sql_type = Timestamptz)]
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 }
 
 async fn physical_clock(
     conn: &mut AsyncPgConnection,
-) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
+) -> PersistenceResult<arkret_canonical::Timestamp> {
     Ok(sql_query("SELECT clock_timestamp() AS at")
         .get_result::<PhysicalClock>(conn)
         .await
@@ -1786,7 +1786,7 @@ async fn physical_clock(
 pub(crate) async fn fresh_claim_deadlines_in_connection(
     conn: &mut AsyncPgConnection,
     transaction: &AuthorityCommitTransaction,
-) -> PersistenceResult<Vec<chrono::DateTime<chrono::Utc>>> {
+) -> PersistenceResult<Vec<arkret_canonical::Timestamp>> {
     let mut deadlines = Vec::new();
     if transaction.event.kind != EventKind::MlsCommit {
         return Ok(deadlines);
@@ -1817,7 +1817,7 @@ pub(crate) async fn fresh_claim_deadlines_in_connection(
 /// earlier reservation alive by delaying its own verification or row lock.
 pub(crate) async fn require_live_claim_deadlines(
     conn: &mut AsyncPgConnection,
-    deadlines: &[chrono::DateTime<chrono::Utc>],
+    deadlines: &[arkret_canonical::Timestamp],
 ) -> PersistenceResult<()> {
     if !deadlines.is_empty() {
         let at = physical_clock(conn).await?;
@@ -1834,7 +1834,7 @@ async fn require_realm_source_claim(
     conn: &mut AsyncPgConnection,
     transaction: &AuthorityCommitTransaction,
     welcome: &coland_storage::VerifiedMlsWelcome,
-) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
+) -> PersistenceResult<arkret_canonical::Timestamp> {
     #[derive(QueryableByName)]
     struct Source {
         #[diesel(sql_type = Text)]
@@ -1910,7 +1910,7 @@ async fn checked_claim_deadline(
     welcome: &coland_storage::VerifiedMlsWelcome,
     request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
     outcome: &arkret_models_crypto::KeyPackagesClaimResponseBody,
-) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
+) -> PersistenceResult<arkret_canonical::Timestamp> {
     let delivery = &welcome.delivery;
     let mut claims = outcome
         .claims
@@ -1984,9 +1984,9 @@ async fn checked_claim_deadline(
 async fn require_live_claim(
     conn: &mut AsyncPgConnection,
     claim: &coland_storage::MlsWelcomeClaimLedgerKey,
-    historical_at: Option<chrono::DateTime<chrono::Utc>>,
+    historical_at: Option<arkret_canonical::Timestamp>,
     superseded: bool,
-) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
+) -> PersistenceResult<arkret_canonical::Timestamp> {
     let row = sql_query(
         "SELECT request_digest,state,claim_expires_at_unix_ms FROM peer_keypackage_claims \
          WHERE source_id=$1 AND claim_request_id=$2 FOR UPDATE",
@@ -2009,14 +2009,14 @@ async fn require_live_claim(
             || (superseded && historical_at.is_some() && row.state == "revoked"))
         || row
             .claim_expires_at_unix_ms
-            .is_none_or(|expires| expires <= at.timestamp_millis())
+            .is_none_or(|expires| expires <= at.as_millisecond())
     {
         return Err(failed_precondition(
             "the Welcome's KeyPackage claim is no longer live",
         ));
     }
     row.claim_expires_at_unix_ms
-        .and_then(chrono::DateTime::from_timestamp_millis)
+        .and_then(|millis| arkret_canonical::Timestamp::from_millisecond(millis).ok())
         .ok_or_else(|| failed_precondition("the Welcome's original claim deadline is invalid"))
 }
 
@@ -2342,8 +2342,8 @@ mod tests {
         ))
     }
 
-    fn at() -> chrono::DateTime<chrono::Utc> {
-        chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap()
+    fn at() -> arkret_canonical::Timestamp {
+        arkret_canonical::Timestamp::from_parts(1_800_000_000, 0).unwrap()
     }
 
     fn event(kind: EventKind) -> arkret_wire::Event {
@@ -2525,7 +2525,7 @@ mod typed_application_envelope_tests {
             arkret_wire::ScopeRef::Realm { realm_id: realm },
             actor,
             serde_json::json!({"object": object}),
-            chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
+            arkret_canonical::Timestamp::from_parts(1_800_000_000, 0).unwrap(),
         )
         .unwrap()
     }

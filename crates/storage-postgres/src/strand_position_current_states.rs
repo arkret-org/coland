@@ -415,7 +415,7 @@ pub(crate) async fn install_in_connection(
     strand_id: &StrandId,
     revision: &CurrentRevision,
     current: &Option<StrandPositionCurrent>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let position = i64::try_from(revision.stream_position).map_err(|_| {
         PersistenceError::SchemaViolation("position revision exceeds BIGINT".to_owned())

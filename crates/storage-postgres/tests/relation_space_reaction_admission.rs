@@ -372,7 +372,7 @@ async fn replacement_updates_tuple_and_from_domains_once_at_the_covering_commit(
 
 fn board(
     realm_id: &arkret_wire::RealmId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     kind: &str,
     parent: Option<&arkret_wire::SpaceId>,
 ) -> Value {
@@ -401,7 +401,7 @@ async fn space_archive_and_restore_move_only_the_lifecycle_members() {
 struct SpaceLifecycleBasis {
     pool: PgPool,
     realm_id: arkret_wire::RealmId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     root: coland_storage::EventCommitRequest,
     root_id: arkret_wire::SpaceId,
     created: Value,
@@ -648,7 +648,7 @@ async fn space_terminal_cases(
             arkret_wire::EventKind::SpaceRestore,
             &founder(),
             json!({"space_id": root_id}),
-            at + chrono::TimeDelta::seconds(1),
+            at + jiff::SignedDuration::from_secs(1),
         ),
     ))
     .await;
@@ -806,7 +806,7 @@ async fn reactions_keep_only_active_sources_and_empty_rows_at_the_accepting_revi
             arkret_wire::EventKind::ReactionRemove,
             &founder(),
             json!({"target_ref": message_id, "key": "+1"}),
-            at + chrono::Duration::milliseconds(1),
+            at + jiff::SignedDuration::from_millis(1),
         ),
     ))
     .await;
@@ -855,7 +855,7 @@ async fn reactions_keep_only_active_sources_and_empty_rows_at_the_accepting_revi
             arkret_wire::EventKind::MessageRedact,
             &founder(),
             json!({"message_id": message_id}),
-            at + chrono::Duration::milliseconds(2),
+            at + jiff::SignedDuration::from_millis(2),
         ),
     ))
     .await;
@@ -884,7 +884,7 @@ async fn reactions_keep_only_active_sources_and_empty_rows_at_the_accepting_revi
             arkret_wire::EventKind::ReactionAdd,
             &founder(),
             json!({"target_ref": message_id, "key":"hidden"}),
-            at + chrono::Duration::milliseconds(3),
+            at + jiff::SignedDuration::from_millis(3),
         ),
     ))
     .await;

@@ -36,7 +36,7 @@ pub struct AppletIdentityRecord {
         default,
         with = "arkret_canonical::serde_helpers::optional_canonical_timestamp"
     )]
-    pub globally_fenced_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub globally_fenced_at: Option<arkret_canonical::Timestamp>,
 }
 
 #[derive(Clone, Debug)]
@@ -50,8 +50,8 @@ pub struct AppletRecord {
     pub package: AppletPackage,
     pub ghost_actors_allowed: bool,
     pub status: String,
-    pub registered_at: chrono::DateTime<chrono::Utc>,
-    pub revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub registered_at: arkret_canonical::Timestamp,
+    pub revoked_at: Option<arkret_canonical::Timestamp>,
     pub idempotency_key: String,
     pub install_body_digest: Hash,
     pub install_id: String,
@@ -80,12 +80,12 @@ pub(super) struct AppletInstallationRecord {
     pub ghost_actors_allowed: bool,
     pub status: String,
     #[serde(with = "arkret_canonical::serde_helpers::canonical_timestamp")]
-    pub registered_at: chrono::DateTime<chrono::Utc>,
+    pub registered_at: arkret_canonical::Timestamp,
     #[serde(
         default,
         with = "arkret_canonical::serde_helpers::optional_canonical_timestamp"
     )]
-    pub revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub revoked_at: Option<arkret_canonical::Timestamp>,
     pub idempotency_key: String,
     pub install_body_digest: Hash,
     pub install_id: String,
@@ -210,7 +210,7 @@ fn validate_stored_event(event: &Event, label: &str) -> Result<(), String> {
 // signed projection without inventing approvals or re-resolving live authority.
 #[derive(Default)]
 struct InstallGrantProjection {
-    common: Option<(chrono::DateTime<chrono::Utc>, IssuerAuthorityRef)>,
+    common: Option<(arkret_canonical::Timestamp, IssuerAuthorityRef)>,
     payloads: BTreeSet<Vec<u8>>,
     actions: BTreeSet<String>,
 }
@@ -220,7 +220,7 @@ impl InstallGrantProjection {
         &mut self,
         realm: &RealmId,
         sources: &[IssuerAuthorityRef],
-        issued_at: chrono::DateTime<chrono::Utc>,
+        issued_at: arkret_canonical::Timestamp,
         actions: &[String],
         payload: Vec<u8>,
     ) -> Result<(), String> {
@@ -541,7 +541,7 @@ mod tests {
         let admin = |n| IssuerAuthorityRef::Grant {
             grant_id: GrantId::from_event_id(&event(n)),
         };
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let plain = ["ak.realm.read".to_owned()];
         let mut projection = InstallGrantProjection::default();
         projection
@@ -567,7 +567,7 @@ mod tests {
                 .observe(
                     &realm,
                     std::slice::from_ref(&root),
-                    now + chrono::Duration::seconds(1),
+                    now + jiff::SignedDuration::from_secs(1),
                     &plain,
                     vec![2]
                 )
@@ -616,7 +616,7 @@ mod tests {
         let admin = [IssuerAuthorityRef::Grant {
             grant_id: GrantId::from_event_id(&id),
         }];
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let actions = ["ak.realm.read".to_owned()];
         let mut projection = InstallGrantProjection::default();
         let payload = |n| {

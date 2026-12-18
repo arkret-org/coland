@@ -224,7 +224,7 @@ async fn install_opening_anchor(
             .service_verification_method("station-signing")
             .unwrap(),
         &ed25519_dalek::SigningKey::from_bytes(&historical_human::station_authority_seed()),
-        Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .unwrap();
     arkret_signatures::detached_object::verify_detached_object_signature(
@@ -269,8 +269,9 @@ fn owner_candidate(
     kind: EventKind,
     mut payload: serde_json::Value,
 ) -> coland_storage::EventCommitRequest {
-    let at = (previous.commit.committed_at + Duration::seconds(1))
-        .max(arkret_canonical::normalize_timestamp_canonical(Utc::now()));
+    let at = (previous.commit.committed_at + jiff::SignedDuration::from_secs(1)).max(
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
+    );
     if kind == EventKind::StrandCreate {
         payload["object"]["created_at"] =
             serde_json::json!(arkret_canonical::format_timestamp_canonical(at));
@@ -412,7 +413,8 @@ async fn dispatch_due(
 ) {
     let snapshot = terminal_persistent_rows(&source.pool).await;
     let row = fanout_row(&snapshot, commit);
-    let wait = row["next_attempt_at"].as_i64().unwrap() - Utc::now().timestamp();
+    let wait =
+        row["next_attempt_at"].as_i64().unwrap() - arkret_canonical::Timestamp::now().as_second();
     // Fixture Commits can be slightly ahead of wall time. Do not bypass the
     // production claim schedule or mistake an unclaimed intent for a retry.
     assert!(wait <= 30, "unexpected fixture schedule: {row}");

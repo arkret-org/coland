@@ -58,7 +58,7 @@ async fn poll_close_by_another_joined_human_has_zero_durable_effect() {
         "poll-close-other-human",
     ))
     .await;
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let join = ordinary_realm::next_request(
         &discussion.head.authority_commit,
@@ -141,7 +141,7 @@ async fn votes_keep_canonical_history_without_message_rows_and_commit_position_w
         .signing_principal_id()
         .clone();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let at = discussion.committed_at() + chrono::Duration::seconds(30);
+    let at = discussion.committed_at() + jiff::SignedDuration::from_secs(30);
     let poll = ordinary_realm::next_request(
         &discussion.head.authority_commit,
         arkret_wire::EventKind::MessageCreate,
@@ -156,7 +156,7 @@ async fn votes_keep_canonical_history_without_message_rows_and_commit_position_w
         arkret_wire::EventKind::MessageCreate,
         &actor,
         response(&discussion, &poll, json!(["a"])),
-        at + chrono::Duration::seconds(2),
+        at + jiff::SignedDuration::from_secs(2),
     );
     let first = ordinary_realm::source_request(&pool, first).await;
     uow.commit_event(first.clone()).await.unwrap();
@@ -169,13 +169,13 @@ async fn votes_keep_canonical_history_without_message_rows_and_commit_position_w
         &actor,
         &ordinary_realm::station(),
         payload,
-        at - chrono::Duration::seconds(1),
+        at - jiff::SignedDuration::from_secs(1),
     );
     ordinary_realm::reseal(&mut second_event);
     let second = ordinary_realm::request_for_event(
         &first.authority_commit,
         second_event,
-        at + chrono::Duration::seconds(3),
+        at + jiff::SignedDuration::from_secs(3),
     );
     // `reseal` updates the content address using a structural proof. Restore
     // the accepted device signature only after the final signed body is set.
@@ -221,7 +221,7 @@ async fn semantic_refusals_and_poll_projection_fault_roll_back_the_whole_commit(
         .signing_principal_id()
         .clone();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let at = discussion.committed_at() + chrono::Duration::seconds(30);
+    let at = discussion.committed_at() + jiff::SignedDuration::from_secs(30);
     let poll = ordinary_realm::next_request(
         &discussion.head.authority_commit,
         arkret_wire::EventKind::MessageCreate,
@@ -250,7 +250,7 @@ async fn semantic_refusals_and_poll_projection_fault_roll_back_the_whole_commit(
             arkret_wire::EventKind::MessageCreate,
             &actor,
             payload,
-            at + chrono::Duration::seconds(1),
+            at + jiff::SignedDuration::from_secs(1),
         );
         let request = ordinary_realm::source_request(&pool, request).await;
         let error = uow.commit_event(request).await.unwrap_err();
@@ -272,7 +272,7 @@ async fn semantic_refusals_and_poll_projection_fault_roll_back_the_whole_commit(
         arkret_wire::EventKind::MessageCreate,
         &actor,
         response(&discussion, &poll, json!(["a"])),
-        at + chrono::Duration::seconds(2),
+        at + jiff::SignedDuration::from_secs(2),
     );
     let request = ordinary_realm::source_request(&pool, request).await;
     let result = uow.commit_event(request.clone()).await;

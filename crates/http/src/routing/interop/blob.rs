@@ -640,7 +640,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             &wait.0,
             state,
             session,
-            chrono::Utc::now().timestamp_millis(),
+            arkret_canonical::Timestamp::now().as_millisecond(),
         )
         .await
         {
@@ -660,7 +660,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             &wait.0,
             state,
             session,
-            chrono::Utc::now().timestamp_millis(),
+            arkret_canonical::Timestamp::now().as_millisecond(),
         )
         .await
         {
@@ -1564,7 +1564,7 @@ async fn blob_presign(
     }
     let ttl_ms = body.max_age_ms.unwrap_or(300_000).clamp(1_000, 300_000);
     let issued_at = now();
-    let expires_at = issued_at + chrono::Duration::milliseconds(ttl_ms as i64);
+    let expires_at = issued_at + jiff::SignedDuration::from_millis(ttl_ms as i64);
     let presign = issue_presign_grant(
         state,
         blob_ref,
@@ -1605,8 +1605,8 @@ pub(super) async fn issue_presign_grant(
     blob_ref: &str,
     scope_ref: Option<&arkret_wire::ScopeRef>,
     purpose: &str,
-    issued_at: chrono::DateTime<chrono::Utc>,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    issued_at: arkret_canonical::Timestamp,
+    expires_at: arkret_canonical::Timestamp,
 ) -> Result<String, AppError> {
     let blob_ref = BlobRef::new(blob_ref.to_owned())
         .map_err(|error| AppError::internal(format!("blob_ref is invalid: {error}")))?;
@@ -1633,7 +1633,7 @@ pub(super) async fn issue_presign_grant(
             "invalid presign purpose or lifetime",
         ));
     }
-    let purge_after = expires_at + chrono::Duration::seconds(BLOB_PRESIGN_CLOCK_SKEW_SECONDS);
+    let purge_after = expires_at + jiff::SignedDuration::from_secs(BLOB_PRESIGN_CLOCK_SKEW_SECONDS);
     state
         .authority_commits()
         .store_blob_presign_grant(&canonical::sha256_bytes(token), &grant, purge_after)
@@ -1707,13 +1707,13 @@ async fn validate_presign_query(
     Ok(payload)
 }
 
-fn presign_is_current(payload: &BlobPresignGrant, at: chrono::DateTime<chrono::Utc>) -> bool {
-    let skew = chrono::Duration::seconds(BLOB_PRESIGN_CLOCK_SKEW_SECONDS);
+fn presign_is_current(payload: &BlobPresignGrant, at: arkret_canonical::Timestamp) -> bool {
+    let skew = jiff::SignedDuration::from_secs(BLOB_PRESIGN_CLOCK_SKEW_SECONDS);
     payload.expires_at > payload.issued_at
         && payload.issued_at <= at + skew
         && payload.expires_at >= at - skew
         && payload.expires_at - payload.issued_at
-            <= chrono::Duration::seconds(BLOB_PRESIGN_MAX_TTL_SECONDS)
+            <= jiff::SignedDuration::from_secs(BLOB_PRESIGN_MAX_TTL_SECONDS)
 }
 
 /// The deployment-public branch is explicit and exact, never inferred from
@@ -2580,7 +2580,7 @@ mod tests {
             audience: state.service_id().clone(),
             session_public_key: None,
             session_grant: None,
-            expires_at: now() + chrono::Duration::minutes(5),
+            expires_at: now() + jiff::SignedDuration::from_mins(5),
             created_at: now(),
             revoked_at: None,
         };
@@ -2612,7 +2612,7 @@ mod tests {
             audience: "ak:did_core:web:other-station.example".to_owned(),
             session_public_key: None,
             session_grant: None,
-            expires_at: now() + chrono::Duration::minutes(5),
+            expires_at: now() + jiff::SignedDuration::from_mins(5),
             created_at: now(),
             revoked_at: None,
         };
@@ -2660,7 +2660,7 @@ mod tests {
             audience: state.service_id().to_string(),
             session_public_key: None,
             session_grant: None,
-            expires_at: now() + chrono::Duration::minutes(5),
+            expires_at: now() + jiff::SignedDuration::from_mins(5),
             created_at: now(),
             revoked_at: None,
         };

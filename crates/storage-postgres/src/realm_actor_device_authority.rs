@@ -38,7 +38,7 @@ fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, PgTransacti
 pub(crate) async fn for_event(
     pool: &PgPool,
     event: &Event,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<AppletManagedDeviceAuthority>> {
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_, PgTransactionError, _>(async |conn| {
@@ -56,7 +56,7 @@ pub(crate) async fn for_event(
 pub(crate) async fn for_event_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> Result<Option<AppletManagedDeviceAuthority>, PgTransactionError> {
     let event_realm_id = event
         .require_realm_id()
@@ -121,7 +121,7 @@ pub(crate) async fn current(
     pool: &PgPool,
     actor: &ActorId,
     device: &DeviceId,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<AppletManagedDeviceAuthority>> {
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_, PgTransactionError, _>(async |conn| {
@@ -139,7 +139,7 @@ pub(crate) fn current_in_connection<'a>(
     conn: &'a mut AsyncPgConnection,
     actor: &'a ActorId,
     device: &'a DeviceId,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> impl std::future::Future<Output = Result<Option<AppletManagedDeviceAuthority>, PgTransactionError>>
 + Send
 + 'a {
@@ -156,7 +156,7 @@ pub(crate) fn backup_put_credential_in_connection<'a>(
     conn: &'a mut AsyncPgConnection,
     actor: &'a ActorId,
     device: &'a DeviceId,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> impl std::future::Future<Output = Result<Option<AppletManagedDeviceAuthority>, PgTransactionError>>
 + Send
 + 'a {
@@ -173,7 +173,7 @@ pub(crate) async fn backup_put_credential(
     pool: &PgPool,
     actor: &ActorId,
     device: &DeviceId,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<AppletManagedDeviceAuthority>> {
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_, PgTransactionError, _>(async |conn| {
@@ -190,7 +190,7 @@ async fn current_with_gate_in_connection(
     conn: &mut AsyncPgConnection,
     actor: &ActorId,
     device: &DeviceId,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
     gate: DeviceCredentialGate,
 ) -> Result<Option<AppletManagedDeviceAuthority>, PgTransactionError> {
     let Some(subject) = actor.as_realm_actor_id() else {
@@ -361,7 +361,7 @@ pub(crate) async fn recheck_current(
     pool: &PgPool,
     expected: &AppletManagedDeviceAuthority,
     metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
-    signature_expires_at: chrono::DateTime<chrono::Utc>,
+    signature_expires_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<AppletManagedDeviceAuthority> {
     recheck_with_gate(
         pool,
@@ -377,7 +377,7 @@ pub(crate) async fn recheck_backup_put(
     pool: &PgPool,
     expected: &AppletManagedDeviceAuthority,
     metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
-    signature_expires_at: chrono::DateTime<chrono::Utc>,
+    signature_expires_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<AppletManagedDeviceAuthority> {
     recheck_with_gate(
         pool,
@@ -393,7 +393,7 @@ async fn recheck_with_gate(
     pool: &PgPool,
     expected: &AppletManagedDeviceAuthority,
     metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
-    signature_expires_at: chrono::DateTime<chrono::Utc>,
+    signature_expires_at: arkret_canonical::Timestamp,
     gate: DeviceCredentialGate,
 ) -> PersistenceResult<AppletManagedDeviceAuthority> {
     metadata
@@ -413,11 +413,11 @@ async fn recheck_with_gate(
         if locked.is_none() {
             return Err(denied("Realm authority unavailable"));
         }
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let maximum = arkret_signatures::http_signature::HTTP_SIGNATURE_MAX_LIFETIME_SECONDS
             + arkret_signatures::http_signature::HTTP_SIGNATURE_CREATED_SKEW_SECONDS;
         if signature_expires_at <= now
-            || signature_expires_at > now + chrono::Duration::seconds(maximum)
+            || signature_expires_at > now + jiff::SignedDuration::from_secs(maximum)
         {
             return Err(denied("Device signature window is not current"));
         }
@@ -439,7 +439,7 @@ async fn recheck_with_gate(
         {
             return Err(denied("Realm Device current differs from signed metadata"));
         }
-        if signature_expires_at <= chrono::Utc::now() {
+        if signature_expires_at <= arkret_canonical::Timestamp::now() {
             return Err(denied("Device signature expired during recheck"));
         }
         Ok(current)
@@ -452,7 +452,7 @@ async fn recheck_with_gate(
 pub(crate) async fn signer_fact(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Result<
     arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFact,
     PgTransactionError,

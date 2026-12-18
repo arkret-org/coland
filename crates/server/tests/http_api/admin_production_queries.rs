@@ -574,7 +574,7 @@ async fn admin_capabilities_accepted_rows_preserve_complete_subjects_and_revisio
             .bind::<Text,_>(realm.as_str()).bind::<Text,_>(grant.as_str())
             .bind::<Text,_>(status).bind::<Text,_>(event.as_str()).bind::<Text,_>(commit.as_str())
             .bind::<Jsonb,_>(&stream).bind::<BigInt,_>(41_i64).bind::<Jsonb,_>(&value)
-            .bind::<Timestamptz,_>(chrono::Utc::now()).execute(&mut *conn).await.unwrap();
+            .bind::<Timestamptz,_>(arkret_canonical::Timestamp::now()).execute(&mut *conn).await.unwrap();
     }
     drop(conn);
     let base = format!("http://server/_coland/admin/capabilities?filter[realm_id]={realm}");

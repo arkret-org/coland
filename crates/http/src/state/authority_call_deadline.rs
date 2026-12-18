@@ -18,7 +18,7 @@ pub fn spawn_call_deadline_worker(state: AppState) -> tokio::task::JoinHandle<()
         loop {
             interval.tick().await;
             let issuer = state.service_core_id();
-            let now = chrono::Utc::now();
+            let now = arkret_canonical::Timestamp::now();
             if state.is_draining() {
                 break;
             }
@@ -131,7 +131,9 @@ fn sign(
         authorization_ref: None,
         applet_id: None,
         external_ref: None,
-        created_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        created_at: arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now(),
+        ),
         semantic_refs: Vec::new(),
         payload: payload.into_iter().collect(),
         producer_proof: None,
@@ -208,7 +210,7 @@ async fn submit_signed(
                 guard,
                 method,
                 state.station_signing_key().as_ref(),
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await?;
     } else {

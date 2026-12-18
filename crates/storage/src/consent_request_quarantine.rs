@@ -1,8 +1,8 @@
 //! Private Consent-request admission cut shared by the three first-contact
 //! surfaces. This is a backend-neutral internal port, not a wire operation.
 
+use arkret_canonical::Timestamp;
 use arkret_wire::{AccountId, ConsentRequestScope, NewSourceQuotaConstraints};
-use chrono::{DateTime, Utc};
 
 use crate::{AccountDataRecord, PersistenceResult, async_trait};
 
@@ -11,7 +11,7 @@ pub struct ConsentRequestQuarantineInput {
     pub acceptor_service_id: arkret_wire::DidCoreId,
     pub requester: AccountId,
     pub consent_scope: ConsentRequestScope,
-    pub received_at: DateTime<Utc>,
+    pub received_at: Timestamp,
     pub quota_constraints: NewSourceQuotaConstraints,
 }
 

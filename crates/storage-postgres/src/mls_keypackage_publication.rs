@@ -25,7 +25,7 @@ async fn require_current(
     conn: &mut AsyncPgConnection,
     record: &MlsKeyPackageRow,
     guard: &AppletManagedDeviceScopeGuard,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
     publication: Option<&arkret_models_crypto::KeyPackagesUploadRequestBody>,
 ) -> PersistenceResult<()> {
     if record.effective_scope.as_ref() != Some(&guard.effective_scope)
@@ -67,7 +67,7 @@ async fn require_current(
             ));
         }
     }
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     if at >= expires_at {
         return Err(denied("KeyPackage request authority expired"));
     }
@@ -189,10 +189,10 @@ async fn require_current(
         &record.capabilities,
     )
     .map_err(denied)?;
-    if at.timestamp() < record.lifetime_not_before
-        || at.timestamp() >= record.lifetime_not_after
-        || chrono::Utc::now() >= expires_at
-        || chrono::Utc::now() >= current.expires_at
+    if at.as_second() < record.lifetime_not_before
+        || at.as_second() >= record.lifetime_not_after
+        || arkret_canonical::Timestamp::now() >= expires_at
+        || arkret_canonical::Timestamp::now() >= current.expires_at
     {
         return Err(denied("KeyPackage publication window expired"));
     }
@@ -205,7 +205,7 @@ pub(crate) async fn require_native(
     conn: &mut AsyncPgConnection,
     record: &MlsKeyPackageRow,
     guard: &AppletManagedDeviceScopeGuard,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     crate::mls_keypackage_claim_admission::require_target(conn, record, guard, expires_at).await
 }
@@ -214,7 +214,7 @@ pub(crate) async fn require_native_publication(
     conn: &mut AsyncPgConnection,
     record: &MlsKeyPackageRow,
     guard: &AppletManagedDeviceScopeGuard,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
     body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
 ) -> PersistenceResult<()> {
     body.validate_shape().map_err(denied)?;
@@ -222,7 +222,9 @@ pub(crate) async fn require_native_publication(
         || body.device_id.as_ref().map(|value| value.as_str()) != record.device_id.as_deref()
         || body.agent_verification_method.is_some()
         || body.agent_key_authorize_event_id.is_some()
-        || body.expires_at.is_some_and(|end| chrono::Utc::now() >= end)
+        || body
+            .expires_at
+            .is_some_and(|end| arkret_canonical::Timestamp::now() >= end)
     {
         return Err(denied(
             "publication differs from its signed owner or request window",
@@ -237,9 +239,9 @@ pub(crate) async fn require_native_publication(
         || arkret_canonical::base64url_decode(entry.keypackage.as_bytes()).map_err(denied)?
             != record.key_package_bytes
         || entry.capabilities != record.capabilities
-        || entry.created_at.timestamp() != record.created_at
-        || entry.created_at.timestamp() != record.lifetime_not_before
-        || entry.expires_at.timestamp() != record.lifetime_not_after
+        || entry.created_at.as_second() != record.created_at
+        || entry.created_at.as_second() != record.lifetime_not_before
+        || entry.expires_at.as_second() != record.lifetime_not_after
         || entry.last_resort.unwrap_or(false) != record.last_resort
     {
         return Err(denied("publication differs from the original signed entry"));
@@ -288,10 +290,10 @@ pub(crate) async fn require_native_publication(
             ));
         }
     }
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     if at >= expires_at
         || at >= guard.authority.expires_at
-        || at.timestamp() >= record.lifetime_not_after
+        || at.as_second() >= record.lifetime_not_after
         || body.expires_at.is_some_and(|end| at >= end)
     {
         return Err(denied("original publication request expired"));

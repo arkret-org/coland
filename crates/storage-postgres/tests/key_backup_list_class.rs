@@ -48,9 +48,9 @@ fn random_digest() -> [u8; 32] {
 }
 
 fn commit(event: &Event, realm_id: &RealmId) -> StreamCommit {
-    let now = chrono::DateTime::parse_from_rfc3339("2026-09-24T00:00:00Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
+    let now = "2026-09-24T00:00:00Z"
+        .parse::<arkret_canonical::Timestamp>()
+        .unwrap();
     StreamCommit {
         producer_signer_fact_digest: None,
         commit_id: arkret_wire::StreamCommitId::from_digest(random_digest()),

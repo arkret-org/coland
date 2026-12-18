@@ -1,4 +1,5 @@
 //! Native Agent uploads for its PCR and the separately authorized private Sidecar.
+use arkret_canonical::Timestamp;
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::events_payloads::agent::{
     AgentKeyAuthorizePayload, AgentKeyScopeResourceKind,
@@ -9,7 +10,6 @@ use arkret_models_crypto::{
     SidecarBackupSeriesContextResponseBody,
 };
 use arkret_wire::{ActorId, RealmId, ScopeRef, ServiceOperationId};
-use chrono::{DateTime, Utc};
 use coland_storage::{
     AccountContentDeliveryGuard, AccountContentDeliveryInput, IdempotencyRecord, PersistenceError,
     PersistenceResult,
@@ -37,13 +37,13 @@ struct WriterCut {
     actor: ActorId,
     custodian: ActorId,
     public_key: [u8; 32],
-    valid_from: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
+    valid_from: Timestamp,
+    valid_until: Timestamp,
 }
 
 pub(crate) fn active_recipient(
     policy: &RecoveryPolicy,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Option<&arkret_models_crypto::RecoveryKeyEntry> {
     if policy.validate_shape().is_err()
         || policy.issued_at > now
@@ -82,7 +82,7 @@ async fn current(
         Option<&arkret_models_crypto::SecretStorageContentIndex>,
     )>,
 ) -> PersistenceResult<WriterCut> {
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let endpoint = input.agent_endpoint.as_ref().ok_or_else(denied)?;
     let evidence = input
         .qualified_agent_scope_evidence
@@ -501,7 +501,10 @@ async fn covered_root(
         if backup.actor_id != cut.custodian
             || item.root_context.as_ref() != Some(context)
             || backup.recovery_policy_ref.as_ref() != Some(&cut.policy_ref)
-            || backup.expires_at.flatten().is_some_and(|t| t <= Utc::now())
+            || backup
+                .expires_at
+                .flatten()
+                .is_some_and(|t| t <= arkret_canonical::Timestamp::now())
         {
             continue;
         }
@@ -519,9 +522,13 @@ async fn covered_root(
         {
             continue;
         }
-        crate::key_backup_authority::verify_current_backup_recipient(conn, &backup, Utc::now())
-            .await
-            .map_err(PgTransactionError::into_persistence)?;
+        crate::key_backup_authority::verify_current_backup_recipient(
+            conn,
+            &backup,
+            arkret_canonical::Timestamp::now(),
+        )
+        .await
+        .map_err(PgTransactionError::into_persistence)?;
         return Ok(Some(
             arkret_models_crypto::SidecarCurrentEpochCoveredBackup {
                 backup_id: backup.backup_id,
@@ -536,7 +543,7 @@ async fn current_prepare(
     conn: &mut AsyncPgConnection,
     input: &AccountContentDeliveryInput,
     sidecar: &RealmId,
-) -> PersistenceResult<(SidecarBackupSeriesContextResponseBody, DateTime<Utc>)> {
+) -> PersistenceResult<(SidecarBackupSeriesContextResponseBody, Timestamp)> {
     let cut = current(conn, input, Some(sidecar), None).await?;
     let root_context = sidecar_context(conn, sidecar).await?;
     let (series_sequence, supersedes_id, supersedes_digest) = next_sequence(conn, &cut).await?;
@@ -568,7 +575,7 @@ async fn require_current_reply(
     actions: &[String],
     details: &arkret_models_identity::SessionGrantScope,
     ceilings: [&arkret_models_collaboration::events_payloads::agent::AgentKeyScope; 2],
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> PersistenceResult<()> {
     if !crate::sidecar_access::has_context(conn, controller, realm, sidecar).await? {
         return Err(denied());
@@ -596,13 +603,13 @@ struct PreparedDelivery {
     held: Box<DeliveryGuard>,
     input: AccountContentDeliveryInput,
     expected: SidecarBackupSeriesContextResponseBody,
-    expires: DateTime<Utc>,
+    expires: Timestamp,
 }
 
 #[async_trait::async_trait]
 impl AccountContentDeliveryGuard for PreparedDelivery {
     fn permits_handoff(&self) -> bool {
-        Utc::now() < self.expires
+        arkret_canonical::Timestamp::now() < self.expires
     }
     async fn prepare_handoff(&mut self) -> bool {
         self.permits_handoff()
@@ -691,7 +698,7 @@ pub(crate) async fn put(
         }
         cut
     };
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     if token.is_empty()
         || token.len() > 128
         || backup.created_at < cut.valid_from
@@ -727,7 +734,7 @@ async fn store_verified(
     token: &str,
     admission: crate::key_backup_authority::BackupWriterAdmission,
     caller: ActorId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> PersistenceResult<KeysBackupsReplaceResponseBody> {
     let response = KeysBackupsReplaceResponseBody {
         status: KeyBackupPutStatus::Accepted,
@@ -743,7 +750,7 @@ async fn store_verified(
         response_body: serde_json::to_value(&response).map_err(PersistenceError::database)?,
         response_status: 200,
         created_at: now,
-        expires_at: now + chrono::Duration::hours(24),
+        expires_at: now + jiff::SignedDuration::from_hours(24),
     };
     crate::key_backup::put_key_backup_in_connection(
         held.connection(),

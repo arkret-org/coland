@@ -343,7 +343,7 @@ pub(crate) fn decode_row(
     )
 }
 
-fn global_not_before(grant: &CapabilityGrant) -> Option<chrono::DateTime<chrono::Utc>> {
+fn global_not_before(grant: &CapabilityGrant) -> Option<arkret_canonical::Timestamp> {
     grant
         .constraints
         .iter()
@@ -363,7 +363,7 @@ fn global_not_before(grant: &CapabilityGrant) -> Option<chrono::DateTime<chrono:
 /// Use the same global-window predicate as the SDK's canonical expiry helper.
 pub(crate) fn grant_is_active_at(
     grant: &CapabilityGrant,
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
 ) -> bool {
     grant.status == CapabilityGrantStatus::Active
         && global_not_before(grant).is_none_or(|value| value <= accepted_at)
@@ -379,7 +379,7 @@ pub(crate) fn accepted_grant_is_current(
     rows: &BTreeMap<GrantId, CapabilityGrant>,
     root: &RealmAuthorityRootCurrent,
     realm_id: &RealmId,
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<bool> {
     let expected_root = AuthorityRootRef::RealmRoot {
         realm_id: root.realm_id.clone(),
@@ -396,7 +396,7 @@ pub(crate) fn accepted_grant_root_is_current(
     rows: &BTreeMap<GrantId, CapabilityGrant>,
     expected_root: &AuthorityRootRef,
     realm_id: &RealmId,
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<bool> {
     let AuthorityRootRef::RealmRoot {
         realm_id: root_realm,
@@ -472,7 +472,7 @@ pub(crate) fn require_current_grant_lineage(
     rows: &BTreeMap<GrantId, CapabilityGrant>,
     root: &RealmAuthorityRootCurrent,
     realm_id: &RealmId,
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     if accepted_grant_is_current(grant_id, rows, root, realm_id, accepted_at)? {
         Ok(())
@@ -557,7 +557,7 @@ fn mutation_for_event(
 
 fn finite_global_expiry(
     constraints: &[arkret_models_kernel::governance::grant_constraint::GrantConstraint],
-) -> Option<chrono::DateTime<chrono::Utc>> {
+) -> Option<arkret_canonical::Timestamp> {
     arkret_policy::grant_evaluation::capability_constraints_expires_at(constraints)
 }
 
@@ -703,7 +703,7 @@ pub(crate) async fn managed_subject_role(
     event: &arkret_wire::Event,
     subject: &CapabilitySubject,
     issuer: &ActorId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<arkret_models_kernel::governance::grant_constraint::ManagedActorRole>>
 {
     let CapabilitySubject::Actor(subject) = subject else {
@@ -1013,7 +1013,7 @@ async fn require_direct_agent_grant_scope(
     account: &arkret_wire::AccountId,
     controller_hint: Option<&arkret_wire::AccountId>,
     body: &arkret_models_kernel::events_payloads::capability::CapabilityGrantCreateBody,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     #[derive(QueryableByName)]
     struct DirectAgentPrincipalRow {
@@ -1166,7 +1166,7 @@ pub(crate) async fn require_home_owned_grant(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     evidence: Option<&coland_storage::VerifiedAgentScopeEvidence>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let Some(CapabilityGrantCurrentMutation::Create { body, .. }) = mutation_for_event(event)?
     else {
@@ -2001,7 +2001,7 @@ impl CapabilityGrantCurrentStateStore for PgCapabilityGrantCurrentStateStore {
         &self,
         realm_id: &RealmId,
         actor: &ActorId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<ActorRealmAuthorization> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<ActorRealmAuthorization, PgTransactionError, _>(async |conn| {
@@ -2037,7 +2037,7 @@ impl CapabilityGrantCurrentStateStore for PgCapabilityGrantCurrentStateStore {
             Ok(crate::agent_session_authority::home_content_queries(
                 conn,
                 request,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await?)
         })
@@ -2069,7 +2069,7 @@ impl CapabilityGrantCurrentStateStore for PgCapabilityGrantCurrentStateStore {
     async fn agent_session_authority(
         &self,
         request: &coland_storage::AgentSessionAuthorityRequest,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::AgentSessionAuthorityView> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
@@ -2158,7 +2158,7 @@ impl CapabilityGrantCurrentStateStore for PgCapabilityGrantCurrentStateStore {
                 authority_event_ref: root.authority_event_ref,
                 authority_generation: root.authority_generation,
             },
-            issued_at: chrono::Utc::now(),
+            issued_at: arkret_canonical::Timestamp::now(),
             status: CapabilityGrantStatus::Active,
             updated_by: None,
             updated_at: None,

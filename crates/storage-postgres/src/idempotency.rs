@@ -1,7 +1,7 @@
 use super::{
     IdempotencyRecord, IdempotencyStore, Integer, Jsonb, OptionalExtension, PersistenceError,
-    PersistenceResult, PgPool, QueryableByName, RunQueryDsl, Text, Timestamptz, Utc, Value,
-    async_trait, pg_conn, sql_query,
+    PersistenceResult, PgPool, QueryableByName, RunQueryDsl, Text, Timestamptz, Value, async_trait,
+    pg_conn, sql_query,
 };
 pub struct PgIdempotencyStore {
     pub pool: PgPool,
@@ -178,9 +178,9 @@ struct IdempotencyRow {
     #[diesel(sql_type = Jsonb)]
     response_body: Value,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<Utc>,
+    created_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
-    expires_at: chrono::DateTime<Utc>,
+    expires_at: arkret_canonical::Timestamp,
 }
 
 impl TryFrom<IdempotencyRow> for IdempotencyRecord {
@@ -439,7 +439,7 @@ impl IdempotencyStore for PgIdempotencyStore {
         .await
         .map_err(PgTransactionError::into_persistence)
     }
-    async fn prune_expired(&self, now: chrono::DateTime<Utc>) -> PersistenceResult<usize> {
+    async fn prune_expired(&self, now: arkret_canonical::Timestamp) -> PersistenceResult<usize> {
         let mut conn = crate::pg_db(&self.pool);
         // Strip expired replay bytes even when no second request arrives.
         for statement in [

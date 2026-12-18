@@ -305,7 +305,7 @@ mod tests {
             std::slice::from_ref(&previous),
             &rows,
             Some(&cut),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap();

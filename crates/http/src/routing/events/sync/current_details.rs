@@ -439,7 +439,7 @@ async fn freeze(
         .account_sync_watermarks()
         .await
         .map_err(|error| error.to_string())?;
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     let window_cursor =
         arkret_wire::Cursor::new(format!("ak:cursor:{}", uuid::Uuid::now_v7().as_simple()))
             .map_err(|error| error.to_string())?;
@@ -608,7 +608,7 @@ pub(super) async fn frame(
         .max_window_event_count
         .unwrap_or(ACCOUNT_SYNC_DEFAULT_MAX_WINDOW_EVENT_COUNT);
     let report_unavailable = after.detail_turn || body.after.is_none();
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     let mut positions = after.detail_positions.clone();
     if let Some(account) = &account
         && has_sidecar
@@ -1155,13 +1155,13 @@ mod tests {
                 "ak:did_core:web:station.example".to_owned(),
             )
             .unwrap(),
-            issued_at: chrono::Utc::now(),
+            issued_at: arkret_canonical::Timestamp::now(),
         };
         let cut = coland_storage::SidecarAudienceCut::from(&current);
         assert!(audience_changed(None, Some(&current)));
         assert!(audience_changed(Some(&cut), None));
         assert!(!audience_changed(None, None));
-        current.issued_at += chrono::Duration::seconds(1);
+        current.issued_at += jiff::SignedDuration::from_secs(1);
         assert!(!audience_changed(Some(&cut), Some(&current)));
         for changed in [
             SidecarAudienceUnsigned {

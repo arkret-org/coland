@@ -39,7 +39,7 @@ fn agent() -> AccountId {
     account(AGENT)
 }
 
-fn base_time() -> chrono::DateTime<chrono::Utc> {
+fn base_time() -> arkret_canonical::Timestamp {
     "2026-09-26T00:00:00.000Z".parse().unwrap()
 }
 
@@ -53,7 +53,7 @@ fn signed(kind: EventKind, actor: &AccountId, payload: serde_json::Value, offset
         arkret_wire::ScopeRef::Realm { realm_id },
         ActorId::account(actor.clone()),
         payload,
-        base_time() + chrono::Duration::milliseconds(offset_ms),
+        base_time() + jiff::SignedDuration::from_millis(offset_ms),
     )
 }
 
@@ -296,7 +296,7 @@ fn action_request(
     expires_in_ms: i64,
     offset_ms: i64,
 ) -> ActorPrivateEventSubmission {
-    let created_at = base_time() + chrono::Duration::milliseconds(offset_ms);
+    let created_at = base_time() + jiff::SignedDuration::from_millis(offset_ms);
     let payload = json!({
         "request_id": request_id,
         "agent_id": AGENT,
@@ -305,7 +305,7 @@ fn action_request(
         "target": {"kind": "realm", "realm_id": "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb"},
         "request_canonical_digest": format!("sha256:{}", "1".repeat(64)),
         "expires_at": arkret_canonical::format_timestamp_canonical(
-            created_at + chrono::Duration::milliseconds(expires_in_ms)
+            created_at + jiff::SignedDuration::from_millis(expires_in_ms)
         ),
         "created_at": arkret_canonical::format_timestamp_canonical(created_at),
     });
@@ -328,7 +328,7 @@ fn reject(rejection_id: &str, request_id: &str, offset_ms: i64) -> ActorPrivateE
         "request_id": request_id,
         "agent_id": AGENT,
         "rejected_at": arkret_canonical::format_timestamp_canonical(
-            base_time() + chrono::Duration::milliseconds(offset_ms)
+            base_time() + jiff::SignedDuration::from_millis(offset_ms)
         ),
     });
     let event = signed(
@@ -529,7 +529,7 @@ async fn action_request_and_rejection_are_create_once_and_the_target_state_is_te
     // An expired request is refused before any write.
     let expired = action_request("request-2", 1, 4);
     let mut expired = expired;
-    expired.accepted_at += chrono::Duration::seconds(1);
+    expired.accepted_at += jiff::SignedDuration::from_secs(1);
     assert!(matches!(
         refused(store.submit(&expired).await.unwrap()),
         ActorPrivateEventRefusal::FailedPrecondition(_)

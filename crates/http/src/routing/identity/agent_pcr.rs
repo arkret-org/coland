@@ -1,9 +1,9 @@
+use arkret_canonical::Timestamp;
 use arkret_identifiers::{Did, Hash, RealmId};
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
 use arkret_models_collaboration::agent_scope::agent_requested_scope_digest;
 use arkret_models_collaboration::events_payloads::agent::AgentKeyScope;
 use arkret_wire::{AccountId, ActorId, DidCoreId};
-use chrono::{DateTime, Utc};
 use coland_http::error::AppError;
 use coland_services::identity::AgentPairingState as AgentPrincipalRecord;
 use serde_json::Value;
@@ -351,7 +351,7 @@ pub(crate) fn validate_agent_binding_history_at(
     principal_control_realm_id: &RealmId,
     authorization_ref: &arkret_wire::DidUrl,
     requested_scope_digest: &Hash,
-    accepted_at: DateTime<Utc>,
+    accepted_at: Timestamp,
 ) -> Result<(), AppError> {
     use coland_services::identity::{select_did_webvh_state_at, select_pinned_did_webvh_state};
     let controller = managed_controller_core_id(controller_principal_id)?;
@@ -518,7 +518,7 @@ pub(crate) async fn agent_pcr_genesis_accepted_at(
     state: &AppState,
     agent_id: &str,
     pcr_id: &str,
-) -> Result<Option<DateTime<Utc>>, AppError> {
+) -> Result<Option<Timestamp>, AppError> {
     let record = agent_record(state, agent_id).await?;
     let account = agent_controller_account(state, &record).await?;
     let actor = agent_actor_for_account(&record, &account)?;
@@ -554,7 +554,7 @@ pub(crate) async fn agent_pcr_genesis_accepted_at(
 pub(crate) async fn validate_agent_controller_binding(
     state: &AppState,
     agent_record: &AgentPrincipalRecord,
-    accepted_at: DateTime<Utc>,
+    accepted_at: Timestamp,
 ) -> Result<(), AppError> {
     validate_agent_requested_scope_binding_at(
         state,
@@ -574,7 +574,7 @@ pub(crate) async fn validate_agent_requested_scope_binding_at(
     state: &AppState,
     record: &AgentPrincipalRecord,
     requested_scope_digest: &Hash,
-    accepted_at: DateTime<Utc>,
+    accepted_at: Timestamp,
 ) -> Result<(), AppError> {
     qualified_agent_scope_binding_at(state, record, requested_scope_digest, accepted_at)
         .await
@@ -585,7 +585,7 @@ pub(crate) async fn qualified_agent_scope_binding_at(
     state: &AppState,
     record: &AgentPrincipalRecord,
     requested_scope_digest: &Hash,
-    accepted_at: DateTime<Utc>,
+    accepted_at: Timestamp,
 ) -> Result<coland_storage::AgentScopeAcceptedBinding, AppError> {
     let controller = agent_controller_account(state, record).await?;
     let actor = agent_actor_for_account(record, &controller)?;
@@ -743,7 +743,7 @@ pub(crate) async fn validate_effective_agent_realm_membership(
     state: &AppState,
     agent_record: &AgentPrincipalRecord,
     realm_id: &str,
-    accepted_at: DateTime<Utc>,
+    accepted_at: Timestamp,
 ) -> Result<(), AppError> {
     if agent_record.state != AgentLifecycleState::Active {
         return Err(failed_precondition(
@@ -799,7 +799,7 @@ pub(crate) fn agent_initial_resolution_for_record(
 async fn validate_active_agent_accountability(
     state: &AppState,
     agent_record: &AgentPrincipalRecord,
-    accepted_at: DateTime<Utc>,
+    accepted_at: Timestamp,
 ) -> Result<(), AppError> {
     let controller_account_id = agent_controller_account(state, agent_record).await?;
     let agent_id = DidCoreId::new(agent_record.id.clone())
@@ -1030,7 +1030,7 @@ mod tests {
                 control_key_ref: DidCoreIdentityKeyRef::new("fixture:coland:webvh-control-key")
                     .unwrap(),
                 version_id: fixture.inception_log["versionId"].as_str().unwrap().into(),
-                last_verified_at: chrono::Utc::now(),
+                last_verified_at: arkret_canonical::Timestamp::now(),
             },
         };
         let commitment = arkret_models_identity::ResolutionCommitment {
@@ -1066,7 +1066,7 @@ mod tests {
                 display_name: None,
                 biography: None,
                 avatar_blob_ref: None,
-                created_at: chrono::Utc::now(),
+                created_at: arkret_canonical::Timestamp::now(),
             })
             .await
             .unwrap();
@@ -1087,7 +1087,7 @@ mod tests {
                 .expect("Realm fixture")
                 .to_string(),
             super::AgentLifecycleState::Active,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         );
         let mut unsupported = record.clone();
         unsupported.id = AGENT.into();

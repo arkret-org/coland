@@ -1,4 +1,5 @@
 //! The private, event-derived Ghost identity has no independent principal.
+use arkret_canonical::Timestamp;
 use arkret_models_applet::{
     RealmActorMaterialCurrentEntry, RealmActorMaterialPurpose, RealmGhostMaterial,
     RealmGhostMaterialRequestBody, RealmGhostMaterialResponseBody,
@@ -12,7 +13,6 @@ use arkret_wire::{
     CurrentState, DidCoreId, Event, EventKind, Hash, RealmGhostId, ScopeRef, StreamCommit,
     StreamRef, WireResourceSelector,
 };
-use chrono::{DateTime, Utc};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::{Jsonb, Text};
@@ -119,7 +119,7 @@ pub(crate) async fn resolve(
     service: &DidCoreId,
     document: &arkret_identity::W3cDidDocument,
     method: &arkret_wire::DidUrl,
-    expires_at: DateTime<Utc>,
+    expires_at: Timestamp,
     governor: &DidCoreId,
 ) -> PersistenceResult<arkret_models_applet::AppletGhostLookupResponseBody> {
     use arkret_models_applet::{AppletGhostLookupResponseBody, AppletRegistrationPayload};
@@ -224,7 +224,7 @@ pub(crate) async fn resolve(
             hidden()
         })
     };
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     authorize(now)?;
     if crate::policy_action_admission::current_operation_quorum(
         conn,
@@ -294,7 +294,7 @@ pub(crate) async fn resolve(
         _ => return Err(unavailable("nonunique Ghost mapping")),
     };
     response.validate_for_query(query).map_err(unavailable)?;
-    authorize(Utc::now())?;
+    authorize(arkret_canonical::Timestamp::now())?;
     Ok(response)
 }
 
@@ -302,8 +302,8 @@ pub(crate) async fn require_account_audit(
     conn: &mut AsyncPgConnection,
     ghost: &RealmGhostId,
     requester: &ActorId,
-    at: DateTime<Utc>,
-) -> PersistenceResult<DateTime<Utc>> {
+    at: Timestamp,
+) -> PersistenceResult<Timestamp> {
     if requester.as_account_id().is_none() {
         return Err(hidden());
     }
@@ -353,7 +353,7 @@ pub(crate) async fn read(
     conn: &mut AsyncPgConnection,
     request: &RealmGhostMaterialRequestBody,
     account: &AccountId,
-    credential_expiry: DateTime<Utc>,
+    credential_expiry: Timestamp,
     governor: &DidCoreId,
     sign: coland_storage::RealmGhostMaterialSigner<'_>,
 ) -> PersistenceResult<RealmGhostMaterialResponseBody> {
@@ -372,7 +372,7 @@ pub(crate) async fn read(
     if authority.value["service_id"] != json!(governor) {
         return Err(unavailable("Realm is governed elsewhere"));
     }
-    let at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let requester = ActorId::account(account.clone());
     let expires_at =
         credential_expiry.min(require_account_audit(conn, ghost, &requester, at).await?);

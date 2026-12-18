@@ -14,7 +14,7 @@ fn encrypted_payload() -> Value {
 }
 
 fn seed_pin_target(state: &mut ProjectionState, hlc: &ServerHlc) {
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     state.realm_states.insert(
         REALM_ID.to_owned(),
         ColandRealmState {

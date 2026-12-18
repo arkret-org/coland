@@ -67,7 +67,7 @@ pub(crate) async fn save_row(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     entry: &CurrentState,
-    installed_at: chrono::DateTime<chrono::Utc>,
+    installed_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let CurrentState::Value {
         selector,
@@ -125,7 +125,7 @@ pub(crate) fn intact_chain(
     grants: &BTreeMap<GrantId, CapabilityGrant>,
     realm: &RealmId,
     generation: u64,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> bool {
     let Some(grant) = grants.get(id) else {
         return false;
@@ -457,7 +457,7 @@ mod direct_evidence_tests {
             commit_id: commit.clone(),
             stream_position: 0,
         };
-        let at = chrono::Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         // This is a storage read fixture, not a signed MLS/product fixture.
         diesel::sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,0,0,'{}',$5)")
             .bind::<Text,_>(commit.as_str()).bind::<Text,_>(realm.as_str()).bind::<Text,_>(&key)
@@ -717,7 +717,7 @@ pub(crate) async fn snapshot_current_evidence(
 pub(crate) async fn install_verified_head(
     conn: &mut AsyncPgConnection,
     head: &arkret_wire::CommitStreamHead,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     if let Some(previous) = verified_head(conn, &head.stream_ref).await?
         && (previous.stream_position > head.stream_position
@@ -793,7 +793,11 @@ mod snapshot_evidence_tests {
         let event =
             arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [64; 32]);
         let link = arkret_wire::RealmInviteLinkId::from_event_id(&event);
-        let at = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp(), 0).unwrap();
+        let at = arkret_canonical::Timestamp::from_parts(
+            arkret_canonical::Timestamp::now().as_second(),
+            0,
+        )
+        .unwrap();
         // Trusted-row storage fixture, not a claim of signed Event admission.
         diesel::sql_query("INSERT INTO realm_authorities(realm_id,generation,service_id,authority_ref) VALUES($1,0,$2,$3)")
             .bind::<Text,_>(realm.as_str()).bind::<Text,_>(source.as_str())
@@ -823,7 +827,7 @@ mod snapshot_evidence_tests {
                 },
                 serde_json::to_value(arkret_models_kernel::governance::realm_invite_link::RealmInviteLinkDefinitionValue {
                     public_key,
-                    expires_at: at + chrono::Duration::hours(1),
+                    expires_at: at + jiff::SignedDuration::from_hours(1),
                     max_use_count: 2,
                     create_event_id: event.clone(),
                     creator_actor_id: creator,

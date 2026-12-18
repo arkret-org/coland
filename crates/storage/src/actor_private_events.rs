@@ -4,13 +4,13 @@
 //! account-private store in one private transaction. No StreamCommit covers
 //! them and nothing here reads or writes a Realm stream.
 
+use arkret_canonical::Timestamp;
 use arkret_models_collaboration::events_payloads::agent::{
     AgentActionRejectPayload, AgentActionRequestPayload, AgentParticipationSetPayload,
 };
 use arkret_models_identity::device_push_route::DevicePushRoutePayload;
 use arkret_wire::{AccountId, ActorPrivateEventSubmitResponseBody, Event};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 
 use crate::{PersistenceResult, SelfProducerCommitGuard};
 
@@ -52,7 +52,7 @@ pub struct ActorPrivateEventSubmission {
     /// it.
     pub producer_guard: Option<SelfProducerCommitGuard>,
     /// Station protocol time of this admission; expiry is judged against it.
-    pub accepted_at: DateTime<Utc>,
+    pub accepted_at: Timestamp,
 }
 
 /// The first saved outcome of a submission, or why it wrote nothing.

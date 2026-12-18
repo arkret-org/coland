@@ -14,8 +14,8 @@ pub(crate) fn accepted_member_state_reducer_operation(operation: &Operation) -> 
         .payload
         .get("event_received_at")
         .and_then(Value::as_str)
-        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-        .map(|value| value.with_timezone(&chrono::Utc));
+        .and_then(|value| value.parse::<arkret_canonical::Timestamp>().ok())
+        .map(|value| value);
     if let Some(payload) = contextual.payload.as_object_mut() {
         payload.remove("event_received_at");
     }
@@ -49,7 +49,7 @@ mod tests {
         assert!(operation.payload.get("event_received_at").is_some());
         assert_ne!(contextual.created_at, original_time);
         assert_eq!(
-            contextual.created_at.to_rfc3339(),
+            contextual.created_at.format_rfc3339(false),
             "2026-09-23T00:00:02+00:00"
         );
     }

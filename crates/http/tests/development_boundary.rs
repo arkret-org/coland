@@ -80,7 +80,7 @@ async fn stored_local_session_cannot_gain_synthetic_admin_scopes_in_a_normal_art
         .await
         .expect("accepted real PCR founding device");
     let store = state.test_persistence();
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let account_pk = store
         .accounts()
         .put(&coland_storage::AccountRecord {
@@ -118,7 +118,7 @@ async fn stored_local_session_cannot_gain_synthetic_admin_scopes_in_a_normal_art
             audience: state.service_id().clone(),
             session_public_key: None,
             agent_session: None,
-            expires_at: now + chrono::Duration::hours(1),
+            expires_at: now + jiff::SignedDuration::from_hours(1),
             created_at: now,
             revoked_at: None,
         })

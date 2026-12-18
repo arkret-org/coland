@@ -1,6 +1,7 @@
 //! Real signed Organization/Service native inputs; construction alone is not acceptance.
 #![allow(dead_code)]
 
+use arkret_canonical::Timestamp;
 use arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody;
 use arkret_models_kernel::events_payloads::realm::{RealmGenesis, RealmPurpose};
 use arkret_signatures::webvh::{
@@ -8,11 +9,11 @@ use arkret_signatures::webvh::{
 };
 use arkret_signatures::{Ed25519DetachedJwsSigner, SignEventOptions};
 use arkret_wire::*;
-use chrono::{DateTime, Duration, Utc};
 use coland_storage::{
     AuthorityCommitTransaction, CurrentRealmAuthority, OrganizationPcrGenesisAdmissionWrite,
 };
 use ed25519_dalek::SigningKey;
+use jiff::SignedDuration;
 use rand_chacha::rand_core::SeedableRng as _;
 use serde_json::json;
 
@@ -23,12 +24,12 @@ fn public(seed: u8) -> String {
             .as_bytes(),
     )
 }
-fn service(seed: u8, at: DateTime<Utc>) -> arkret_signatures::webvh::PreparedInception {
+fn service(seed: u8, at: Timestamp) -> arkret_signatures::webvh::PreparedInception {
     service_at(seed, at, &format!("https://service-{seed}.example/"))
 }
 fn service_at(
     seed: u8,
-    at: DateTime<Utc>,
+    at: Timestamp,
     endpoint: &str,
 ) -> arkret_signatures::webvh::PreparedInception {
     let mut rng = rand_chacha::ChaCha20Rng::from_seed([seed; 32]);
@@ -74,12 +75,13 @@ impl OrganizationFixture {
         organization_origin: &str,
         service_origin: Option<&str>,
     ) -> Self {
-        let at =
-            arkret_canonical::normalize_timestamp_canonical(Utc::now() - Duration::seconds(10));
-        let governor = service(61, at - Duration::seconds(1));
+        let at = arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now() - SignedDuration::from_secs(10),
+        );
+        let governor = service(61, at - SignedDuration::from_secs(1));
         let producer = service_origin.map_or_else(
-            || service(62, at - Duration::seconds(1)),
-            |origin| service_at(62, at - Duration::seconds(1), origin),
+            || service(62, at - SignedDuration::from_secs(1)),
+            |origin| service_at(62, at - SignedDuration::from_secs(1), origin),
         );
         let org =
             arkret_signatures::webvh::prepare_organization_inception(&OrganizationInceptionInput {
@@ -115,7 +117,7 @@ impl OrganizationFixture {
                 governance["delegations"] = json!([{"service_id":executor,
                     "purposes":["principal_control_realm_bootstrap"],
                     "not_before":arkret_canonical::format_timestamp_canonical(at),
-                    "expires_at":arkret_canonical::format_timestamp_canonical(at+Duration::days(1))}]);
+                    "expires_at":arkret_canonical::format_timestamp_canonical(at+jiff::SignedDuration::from_hours((1) * 24))}]);
             }
             state["arkret_governance"] = governance;
             let successor =
@@ -123,7 +125,7 @@ impl OrganizationFixture {
                     did: &org.did,
                     local_id: &org.local_id,
                     previous_entries: &entries,
-                    version_created_at: at + Duration::seconds(1),
+                    version_created_at: at + SignedDuration::from_secs(1),
                     current_root_seed: &[32; 32],
                     next_root_public_key_multibase: &public(35),
                     state: &state,
@@ -158,7 +160,7 @@ impl OrganizationFixture {
             ScopeRef::RealmGenesis,
             ActorId::account(holder),
             json!({"object":object}),
-            at + Duration::seconds(2),
+            at + SignedDuration::from_secs(2),
         )
         .unwrap();
         event.executed_by = Some(ActorId::service(executor));
@@ -171,19 +173,19 @@ impl OrganizationFixture {
             serde_json::from_value(producer.log_entry["state"].clone()).unwrap(),
             vec![producer.log_entry.clone()],
             vec![],
-            at + Duration::seconds(3),
+            at + SignedDuration::from_secs(3),
         )
         .unwrap();
         let organization_next_root_seed = if entries.len() == 1 { 32 } else { 35 };
         let mut fixture=Self {write:OrganizationPcrGenesisAdmissionWrite {
-            transaction:transaction(&event,&governor,at+Duration::seconds(4)),
+            transaction:transaction(&event,&governor,at+SignedDuration::from_secs(4)),
             request:PeerAuthorityForwardEventRequestBody {
             endpoint_auth_bundles:Vec::new(),
             service_resolutions:Vec::new(),branch:arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 event_submission:EventAdmissionSubmission::new(event),mls_group_state_material:None,
                 content_backup_sources:None,producer_device_evidence:None,producer_agent_evidence:None,successor_device_evidence:None,
             },source_service_id:station,organization_log_entries:entries,organization_witness_records:vec![],
-            producer_service_resolution:Some(service_resolution),queued_at:at+Duration::seconds(4),
+            producer_service_resolution:Some(service_resolution),queued_at:at+SignedDuration::from_secs(4),
         },organization_did,control_seeds,producer,
             governor_method: DidUrl::new(&governor.did_key_id).unwrap(),
             governor_seed: governor.did_key_seed, governor, organization_next_root_seed};
@@ -194,7 +196,7 @@ impl OrganizationFixture {
     /// Publish a genuine native successor without resigning the already
     /// authored Event or its finite approvals. The caller controls the native
     /// state change and its actual historical instant.
-    pub fn append_organization_state(&mut self, state: serde_json::Value, at: DateTime<Utc>) {
+    pub fn append_organization_state(&mut self, state: serde_json::Value, at: Timestamp) {
         let current_seed = self.organization_next_root_seed;
         let next_seed = if current_seed < 36 {
             36
@@ -236,7 +238,7 @@ impl OrganizationFixture {
         method
     }
 
-    pub fn add_approval(&mut self, seed: u8, method: DidUrl, at: DateTime<Utc>) {
+    pub fn add_approval(&mut self, seed: u8, method: DidUrl, at: Timestamp) {
         let event = &self.write.request.event_submission.event;
         let signer = Ed25519DetachedJwsSigner::from_seed([seed; 32], method.as_str());
         let mut vote = ApprovalSignature {
@@ -280,7 +282,7 @@ impl OrganizationFixture {
         &mut self,
         method: &DidUrl,
         seed: u8,
-        approved_at: DateTime<Utc>,
+        approved_at: Timestamp,
     ) {
         let mut event = self.write.request.event_submission.event.clone();
         event.authorization_ref = Some(serde_json::from_value(json!(method)).unwrap());
@@ -294,7 +296,8 @@ impl OrganizationFixture {
                 self.producer.did_key_seed,
                 &self.producer.did_key_id,
             ),
-            SignEventOptions::new().with_created_at(self.write.queued_at - Duration::seconds(2)),
+            SignEventOptions::new()
+                .with_created_at(self.write.queued_at - SignedDuration::from_secs(2)),
         )
         .unwrap();
         let event = authored.into_event();
@@ -324,7 +327,7 @@ impl OrganizationFixture {
                 state: &state,
                 current_update_seed: &self.producer.next_update_key_seed,
                 next_update_public_key_multibase: &public(92),
-                version_created_at: self.write.queued_at - Duration::milliseconds(500),
+                version_created_at: self.write.queued_at - SignedDuration::from_millis(500),
             },
         )
         .unwrap();
@@ -488,7 +491,8 @@ impl OrganizationFixture {
                 self.producer.did_key_seed,
                 &self.producer.did_key_id,
             ),
-            SignEventOptions::new().with_created_at(self.write.queued_at - Duration::seconds(2)),
+            SignEventOptions::new()
+                .with_created_at(self.write.queued_at - SignedDuration::from_secs(2)),
         )
         .unwrap();
         let event = authored.into_event();
@@ -502,7 +506,7 @@ impl OrganizationFixture {
                 request_canonical_digest:Hash::new(arkret_canonical::canonical_sha256(&event).unwrap()).unwrap(),
                 operation:ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1.to_owned(),action:CapabilityActionId::RealmCreate,
                 realm_id:event.require_realm_id().expect("Realm fixture"),initiating_actor_id:event.actor_id.clone(),approver_did:self.organization_did.clone(),
-                approved_at:self.write.queued_at-Duration::seconds(1),nonce:arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
+                approved_at:self.write.queued_at-SignedDuration::from_secs(1),nonce:arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
             },proof:ApprovalSignatureProof {verification_method:method,signature:String::new()}};
             approval.proof.signature=signer.sign_raw_base64url(&arkret_signatures::approval_signature::approval_signature_signing_bytes(&approval).unwrap());
             approval
@@ -550,7 +554,7 @@ impl OrganizationFixture {
 fn transaction(
     event: &Event,
     governor: &arkret_signatures::webvh::PreparedInception,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> AuthorityCommitTransaction {
     signed_transaction(
         event,
@@ -564,7 +568,7 @@ fn signed_transaction(
     event: &Event,
     method: DidUrl,
     seed: [u8; 32],
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> AuthorityCommitTransaction {
     let authority_ref = StreamCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone());
     let key = SigningKey::from_bytes(&seed);
@@ -628,7 +632,7 @@ pub fn history_document(
     entries: &[serde_json::Value],
     witnesses: &[serde_json::Value],
 ) -> coland_storage::WebvhDocumentRecord {
-    let at = Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let last = entries.last().unwrap();
     let did: Did = last["state"]["id"].as_str().unwrap().parse().unwrap();
     let bytes = entries
@@ -662,7 +666,7 @@ pub fn history_document(
         )
         .unwrap(),
         fetched_at: at,
-        expires_at: at + Duration::minutes(15),
+        expires_at: at + SignedDuration::from_mins(15),
         updated_at: at,
     }
 }

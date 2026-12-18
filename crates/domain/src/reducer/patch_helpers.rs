@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use arkret_event_draft::ProjectedEventOperation as Operation;
 use serde_json::Value;
 
-pub(crate) fn utc_timestamp_z(now: chrono::DateTime<chrono::Utc>) -> String {
+pub(crate) fn utc_timestamp_z(now: arkret_canonical::Timestamp) -> String {
     arkret_canonical::format_timestamp_canonical(now)
 }
 

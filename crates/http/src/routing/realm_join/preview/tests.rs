@@ -13,8 +13,12 @@ use salvo::test::{ResponseExt as _, TestClient};
 
 use super::*;
 
-fn at() -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap()
+fn at() -> arkret_canonical::Timestamp {
+    arkret_canonical::Timestamp::from_millisecond(
+        arkret_canonical::Timestamp::now().as_millisecond(),
+    )
+    .ok()
+    .unwrap()
 }
 
 fn account(name: &str, station: &DidCoreId) -> AccountId {
@@ -32,7 +36,7 @@ fn fixture_event(
     actor: &AccountId,
     producer_method: &arkret_wire::DidUrl,
     payload: serde_json::Value,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Event {
     let event = arkret_wire::test_support::raw_event_for_actor_at(
         kind.as_str(),
@@ -51,7 +55,7 @@ fn fixture_event(
 
 fn commit_signature(
     method: &arkret_wire::DidUrl,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> arkret_wire::DetachedObjectSignature {
     arkret_wire::DetachedObjectSignature {
         verification_method: method.clone(),
@@ -350,7 +354,7 @@ impl GovernedRealm {
         &mut self,
         store: &dyn coland_storage::PersistenceStore,
         invitee: &AccountId,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
     ) -> InviteId {
         let event = fixture_event(
             EventKind::InviteCreate,
@@ -569,7 +573,11 @@ async fn governance_preview_discloses_only_policy_fields_to_an_admitted_audience
     .await;
     assert_not_found(&state, &request(&realm.realm_id, &bob, None)).await;
     let bob_invite = realm
-        .invite(store.as_ref(), &bob, at() + chrono::Duration::hours(1))
+        .invite(
+            store.as_ref(),
+            &bob,
+            at() + jiff::SignedDuration::from_hours(1),
+        )
         .await;
     let preview = governance_preview(
         &state,
@@ -616,7 +624,11 @@ async fn governance_preview_discloses_only_policy_fields_to_an_admitted_audience
 
     // An expired invite and a terminal lifecycle are no longer live.
     let expired = realm
-        .invite(store.as_ref(), &carol, at() - chrono::Duration::seconds(1))
+        .invite(
+            store.as_ref(),
+            &carol,
+            at() - jiff::SignedDuration::from_secs(1),
+        )
         .await;
     assert_not_found(&state, &request(&realm.realm_id, &carol, Some(expired))).await;
     realm.cancel_invite(store.as_ref(), &bob_invite, &bob).await;

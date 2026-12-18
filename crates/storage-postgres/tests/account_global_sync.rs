@@ -22,7 +22,7 @@ async fn put(store: &PgAccountDataStore, actor: &str, key: &str, revision: u64, 
         revision,
         payload: serde_json::json!({"revision":revision}),
         tombstone: deleted,
-        updated_at: chrono::Utc::now(),
+        updated_at: arkret_canonical::Timestamp::now(),
     };
     assert!(matches!(
         store.compare_and_set(&row, revision - 1).await.unwrap(),
@@ -124,7 +124,7 @@ fn private_event(
     principal: &arkret_wire::DidCoreId,
     station: &arkret_wire::DidCoreId,
     payload: serde_json::Value,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
     arkret_wire::test_support::raw_event_at(
         kind.as_str(),
@@ -188,7 +188,7 @@ async fn holder_current_event_changes_only_with_successful_cas_and_the_private_s
             .unwrap();
     let station = arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap();
     let key = "ak.dnd_schedule";
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     seed_pcr(&pool, &principal, &station).await;
     let set = |expected: u64, value: u64, offset: i64| {
         private_event(
@@ -196,7 +196,7 @@ async fn holder_current_event_changes_only_with_successful_cas_and_the_private_s
             &principal,
             &station,
             serde_json::json!({"key":key,"expected_server_revision":expected,"body":{"v":value}}),
-            now + chrono::Duration::milliseconds(offset),
+            now + jiff::SignedDuration::from_millis(offset),
         )
     };
     let first = set(0, 1, 1);
@@ -384,7 +384,7 @@ async fn device_interest_requires_exact_actor_current_membership() {
             "invitee_account_id": peer_actor.as_account_id().unwrap(),
             "introduction_evidence_digest": format!("sha256:{}", "d".repeat(64)),
             "expires_at": arkret_canonical::format_timestamp_canonical(
-                at + chrono::TimeDelta::days(7)
+                at + jiff::SignedDuration::from_hours((7) * 24)
             ),
         }),
         at,
@@ -449,7 +449,7 @@ async fn racing_stream_commit_accepts_only_one_event_and_rolls_back_the_loser() 
         arkret_canonical::DigestSuite::Sha256,
         arkret_canonical::sha256_bytes(uuid::Uuid::now_v7().as_bytes()),
     ));
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     // Both writers claim the Realm stream's genesis position, so the authority
     // commit is the mutual exclusion the racing holders contend on.
     let authority = coland_storage::CurrentRealmAuthority {
@@ -638,7 +638,7 @@ async fn account_blocklist_value_replays_exactly_and_cas_conflict_rolls_back_eve
     ))
     .unwrap();
     let station = arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap();
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let key = arkret_wire::AccountDataKey::ACCOUNT_BLOCKLIST;
     seed_pcr(&pool, &principal, &station).await;
     let blocklist = |expected: u64, offset: i64| {
@@ -649,7 +649,7 @@ async fn account_blocklist_value_replays_exactly_and_cas_conflict_rolls_back_eve
                 &principal,
                 &station,
                 serde_json::json!({"key": key, "expected_server_revision": expected, "body": value}),
-                now + chrono::Duration::milliseconds(offset),
+                now + jiff::SignedDuration::from_millis(offset),
             ),
             value,
         )

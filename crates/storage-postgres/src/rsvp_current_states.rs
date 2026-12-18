@@ -329,7 +329,7 @@ pub(crate) async fn install_verified_rsvp_in_connection(
     source_stream_ref: &arkret_wire::StreamRef,
     revision: &arkret_wire::CurrentRevision,
     value: &Value,
-    installed_at: chrono::DateTime<chrono::Utc>,
+    installed_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     if source_stream_ref
         .require_realm_id()
@@ -457,7 +457,7 @@ mod typed_basis_tests {
             },
             actor,
             payload,
-            chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
+            arkret_canonical::Timestamp::from_parts(1_800_000_000, 0).unwrap(),
         )
         .unwrap();
         let id = event.event_id.clone();

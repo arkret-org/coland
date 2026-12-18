@@ -6,8 +6,9 @@
 
 use std::collections::BTreeSet;
 
+use arkret_canonical::Timestamp;
 use arkret_models_kernel::governance::membership_invite::{JoinGateProof, JoinGateProofKind};
-use chrono::{DateTime, Duration, Utc};
+use jiff::SignedDuration;
 use serde_json::Value;
 
 pub(crate) fn state_payload_value(payload: &Value) -> &Value {
@@ -334,7 +335,7 @@ pub(crate) fn validate_challenge_response_gate(
     if max_age_ms == 0
         || i64::try_from(max_age_ms)
             .ok()
-            .and_then(Duration::try_milliseconds)
+            .map(SignedDuration::from_millis)
             .is_none()
     {
         return Err("challenge_response_max_proof_age_invalid");
@@ -355,7 +356,7 @@ pub(crate) fn validate_cooldown_gate(
     if min_interval_ms == 0
         || i64::try_from(min_interval_ms)
             .ok()
-            .and_then(Duration::try_milliseconds)
+            .map(SignedDuration::from_millis)
             .is_none()
     {
         return Err("cooldown_min_interval_invalid");
@@ -566,8 +567,8 @@ pub fn join_gate_proof_binding_holds(
     realm_id: &str,
     applicant_actor_id: &arkret_wire::ActorId,
     policy_digest: &arkret_wire::Hash,
-    event_created_at: DateTime<Utc>,
-    max_proof_age: Option<Duration>,
+    event_created_at: Timestamp,
+    max_proof_age: Option<SignedDuration>,
 ) -> bool {
     if proof.realm_id.as_str() != realm_id
         || &proof.applicant_actor_id != applicant_actor_id
@@ -581,7 +582,7 @@ pub fn join_gate_proof_binding_holds(
         return false;
     }
     match max_proof_age {
-        Some(max_age) => event_created_at.signed_duration_since(proof.created_at) <= max_age,
+        Some(max_age) => event_created_at.duration_since(proof.created_at) <= max_age,
         None => true,
     }
 }
@@ -673,14 +674,14 @@ pub fn challenge_response_gate_allows(
 /// The gate's `max_proof_age_ms`, which bounds how stale a proof may be relative
 /// to the Event carrying it. A gate that declares an unparseable duration has
 /// no evaluable freshness bound and fails closed at the call site.
-pub fn gate_max_proof_age(gate: &serde_json::Map<String, Value>) -> Option<Duration> {
+pub fn gate_max_proof_age(gate: &serde_json::Map<String, Value>) -> Option<SignedDuration> {
     gate.get("max_proof_age_ms")
         .and_then(Value::as_u64)
         .and_then(|ms| i64::try_from(ms).ok())
-        .and_then(Duration::try_milliseconds)
+        .map(SignedDuration::from_millis)
 }
 
-pub fn parse_iso8601_duration(value: &str) -> Option<Duration> {
+pub fn parse_iso8601_duration(value: &str) -> Option<SignedDuration> {
     let rest = value.strip_prefix('P')?;
     if rest.is_empty() {
         return None;
@@ -720,7 +721,7 @@ pub fn parse_iso8601_duration(value: &str) -> Option<Duration> {
     if !digits.is_empty() {
         return None;
     }
-    Some(Duration::seconds(total_seconds))
+    Some(SignedDuration::from_secs(total_seconds))
 }
 
 #[cfg(test)]

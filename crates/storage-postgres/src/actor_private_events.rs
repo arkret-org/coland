@@ -54,7 +54,7 @@ struct RequestStateRow {
     #[diesel(sql_type = Text)]
     workflow_state: String,
     #[diesel(sql_type = Timestamptz)]
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
 }
 
 #[derive(QueryableByName)]
@@ -388,7 +388,7 @@ async fn push_route(
         }
         // The immutable accepted ledger is the budget source. Exact retries
         // returned above; failed CAS and revocation never consume this window.
-        let lower = submission.accepted_at - chrono::Duration::seconds(60);
+        let lower = submission.accepted_at - jiff::SignedDuration::from_secs(60);
         let recent = sql_query("SELECT count(*) AS count FROM (SELECT 1 FROM actor_private_events WHERE actor_id=$1 AND kind='ak.device.push_route' AND envelope->'payload'->>'device_id'=$2 AND NOT (envelope->'payload' ? 'revoked') AND accepted_at>$3 LIMIT 8) recent")
             .bind::<Text,_>(submission.event.actor_id.to_string()).bind::<Text,_>(scope.device_id.as_str())
             .bind::<Timestamptz,_>(lower).get_result::<CountRow>(&mut *conn).await?.count;

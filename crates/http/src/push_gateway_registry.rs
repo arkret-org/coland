@@ -9,8 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use arkret_canonical::Timestamp;
 use arkret_wire::{Did, DidCoreId, DidUrl, WebOrigin};
-use chrono::{DateTime, Utc};
 use coland_services::service_route::ResolvedServiceRoute;
 use ed25519_dalek::VerifyingKey;
 use serde::Deserialize;
@@ -218,7 +218,7 @@ impl TrustedPushGatewayRegistry {
         &'a self,
         origin: &WebOrigin,
         route: &ResolvedServiceRoute,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<&'a TrustedPushGateway, TrustedPushGatewayError> {
         let gateway = self
             .get(origin)
@@ -273,7 +273,7 @@ mod tests {
         })
     }
 
-    fn resolved_route(now: DateTime<Utc>) -> ResolvedServiceRoute {
+    fn resolved_route(now: Timestamp) -> ResolvedServiceRoute {
         let did = Did::new(DID).unwrap();
         let projection = ServiceResolutionProjection {
             service_id: arkret_wire::project_did_to_core_id(&did).unwrap(),
@@ -329,7 +329,7 @@ mod tests {
             &ed25519_dalek::SigningKey::from_bytes(&[7; 32]).verifying_key()
         );
 
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         assert!(
             registry
                 .authorize_route(&origin, &resolved_route(now), now)
@@ -436,7 +436,7 @@ mod tests {
             )])))
             .unwrap();
         let origin = WebOrigin::new(ORIGIN).unwrap();
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
 
         let mut missing_bundle = resolved_route(now);
         missing_bundle.supported_operation_bundles.pop();

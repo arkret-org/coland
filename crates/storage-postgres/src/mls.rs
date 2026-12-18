@@ -66,7 +66,8 @@ async fn claim_candidate(
             {
                 return Ok(None);
             }
-            let Some(expires_at) = deadline.and_then(chrono::DateTime::from_timestamp_millis)
+            let Some(expires_at) = deadline
+                .and_then(|millis| arkret_canonical::Timestamp::from_millisecond(millis).ok())
             else {
                 return Ok(None);
             };
@@ -92,7 +93,7 @@ impl PgMlsKeyPackageStore {
         record: &MlsKeyPackageRow,
         native: Option<(
             &coland_storage::AppletManagedDeviceScopeGuard,
-            chrono::DateTime<chrono::Utc>,
+            arkret_canonical::Timestamp,
             &arkret_models_crypto::KeyPackagesUploadRequestBody,
         )>,
     ) -> PersistenceResult<bool> {
@@ -111,7 +112,7 @@ impl PgMlsKeyPackageStore {
         record: &MlsKeyPackageRow,
         native: Option<(
             &coland_storage::AppletManagedDeviceScopeGuard,
-            chrono::DateTime<chrono::Utc>,
+            arkret_canonical::Timestamp,
             &arkret_models_crypto::KeyPackagesUploadRequestBody,
         )>,
     ) -> Result<bool, PgTransactionError> {
@@ -361,9 +362,9 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
     async fn check_join_device(
         &self,
         signer: &arkret_wire::MlsJoinSigner,
-        issued_at: chrono::DateTime<chrono::Utc>,
-        expiry: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
+        issued_at: arkret_canonical::Timestamp,
+        expiry: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<arkret_canonical::Timestamp> {
         let denied = || PersistenceError::Conflict("reservation device unavailable".into());
         let account = signer.actor_id.as_account_id().ok_or_else(denied)?;
         let arkret_wire::EndpointId::Device { device_id } = &signer.endpoint else {
@@ -381,7 +382,8 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             crate::realm_authorization_cut::lock_realm_authorization_cut(conn, endpoint.realm())
                 .await?;
             endpoint.require_current(conn).await?;
-            let checked = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+            let checked =
+                arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
             if !endpoint.window().permits_at(issued_at)
                 || !endpoint.window().permits_at(checked)
                 || issued_at > checked
@@ -458,7 +460,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         &self,
         request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
         source: &coland_storage::AppletManagedDeviceScopeGuard,
-        transport_expires_at: chrono::DateTime<chrono::Utc>,
+        transport_expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
@@ -476,7 +478,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
     async fn prepare_ordinary_claim_source(
         &self,
         request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
-        transport_expires_at: chrono::DateTime<chrono::Utc>,
+        transport_expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         crate::ordinary_claim_source::prepare(&self.pool, request, transport_expires_at).await
     }
@@ -563,7 +565,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         records: &[MlsKeyPackageRow],
         native: Option<(
             &coland_storage::AppletManagedDeviceScopeGuard,
-            chrono::DateTime<chrono::Utc>,
+            arkret_canonical::Timestamp,
         )>,
         body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
     ) -> PersistenceResult<Vec<MlsKeyPackageRow>> {
@@ -621,7 +623,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         &self,
         record: &MlsKeyPackageRow,
         guard: &coland_storage::AppletManagedDeviceScopeGuard,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
         body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
     ) -> PersistenceResult<bool> {
         self.put_guarded(record, Some((guard, expires_at, body)))
@@ -1068,7 +1070,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                 crate::devices::reserve_welcome_for_claim_in_connection(conn, attempt.ledger, attempt.welcome_queue_capacity).await?;
                 // Freeze the issuance coordinate after locking the publication and authorization.
                 let claimed_at_ms = if attempt.admission.is_some() {
-                    chrono::Utc::now().timestamp_millis()
+                    arkret_canonical::Timestamp::now().as_millisecond()
                 } else {
                     attempt.claimed_at_unix_ms
                 };
@@ -1118,7 +1120,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                 crate::mls_keypackage_claim_admission::require_outcome(&attempt,&claimed)?;
                     crate::boxed_future(||crate::mls_keypackage_claim_admission::require_admission(conn,&attempt)).await?;
                     if let Some(guard)=&attempt.applet_device_scope_guard {
-                        let deadline=chrono::DateTime::from_timestamp_millis(attempt.claim_expires_at_unix_ms).ok_or_else(||PersistenceError::SchemaViolation("invalid claim expiry".into()))?;
+                        let deadline=arkret_canonical::Timestamp::from_millisecond(attempt.claim_expires_at_unix_ms).ok().ok_or_else(||PersistenceError::SchemaViolation("invalid claim expiry".into()))?;
                         crate::boxed_future(||crate::mls_keypackage_claim_admission::require_target(conn,&claimed,guard,deadline)).await?;
                     }
                     insert_peer_claim_strict(conn, attempt.ledger).await?;
@@ -1174,7 +1176,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                 crate::mls_keypackage_claim_admission::require_outcome(&attempt,&claimed)?;
                 crate::boxed_future(||crate::mls_keypackage_claim_admission::require_admission(conn,&attempt)).await?;
                 if let Some(guard)=&attempt.applet_device_scope_guard {
-                    let deadline=chrono::DateTime::from_timestamp_millis(attempt.claim_expires_at_unix_ms).ok_or_else(||PersistenceError::SchemaViolation("invalid claim expiry".into()))?;
+                    let deadline=arkret_canonical::Timestamp::from_millisecond(attempt.claim_expires_at_unix_ms).ok().ok_or_else(||PersistenceError::SchemaViolation("invalid claim expiry".into()))?;
                         crate::boxed_future(||crate::mls_keypackage_claim_admission::require_target(conn,&claimed,guard,deadline)).await?;
                 }
                 insert_peer_claim_strict(conn, attempt.ledger).await?;

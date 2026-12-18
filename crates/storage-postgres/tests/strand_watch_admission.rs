@@ -41,7 +41,7 @@ async fn a_valid_owner_cannot_write_another_full_actors_watch_preferences() {
         arkret_wire::EventKind::StrandWatchSet,
         discussion.head.authority_commit.event.actor_id.clone(),
         json!({"strand_id":discussion.strand_id,"watcher_actor_id":other,"level":"all"}),
-        discussion.committed_at() + chrono::Duration::seconds(1),
+        discussion.committed_at() + jiff::SignedDuration::from_secs(1),
     );
     let request = Box::pin(ordinary_realm::source_request(&pool, request)).await;
     let before = footprint(&pool).await;
@@ -81,7 +81,7 @@ async fn write(
             .actor_id
             .signing_principal_id(),
         payload,
-        discussion.committed_at() + chrono::Duration::seconds(offset),
+        discussion.committed_at() + jiff::SignedDuration::from_secs(offset),
     );
     Box::pin(ordinary_realm::source_request(pool, request)).await
 }
@@ -122,7 +122,7 @@ async fn complete_watch_reads_with_ten_thousand_accepted_history_events_meet_lat
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let mut head = discussion.head.authority_commit.clone();
     let creator = head.event.actor_id.clone();
-    let at = head.commit.committed_at + chrono::Duration::seconds(1);
+    let at = head.commit.committed_at + jiff::SignedDuration::from_secs(1);
     let empty = ordinary_realm::next_request(
         &head,
         arkret_wire::EventKind::StrandCreate,
@@ -154,7 +154,7 @@ async fn complete_watch_reads_with_ten_thousand_accepted_history_events_meet_lat
         let request = discussion.message_after(
             &head,
             &format!("accepted-history-{ordinal}"),
-            discussion.committed_at() + chrono::Duration::seconds(ordinal + 2),
+            discussion.committed_at() + jiff::SignedDuration::from_secs(ordinal + 2),
         );
         let request = Box::pin(ordinary_realm::source_request(&pool, request)).await;
         uow.commit_event(request.clone()).await.unwrap();
@@ -223,7 +223,7 @@ async fn realm_watch_current_remains_provable_after_private_sidecar_history() {
         arkret_wire::EventKind::StrandWatchSet,
         previous.event.actor_id.signing_principal_id(),
         json!({"strand_id":discussion.strand_id,"level":"all"}),
-        discussion.committed_at() + chrono::Duration::seconds(30),
+        discussion.committed_at() + jiff::SignedDuration::from_secs(30),
     );
     let watch = Box::pin(ordinary_realm::source_request(&pool, watch)).await;
     PgEventCommitUnitOfWork::new(pool.clone())
@@ -481,7 +481,7 @@ async fn original_author_does_not_replace_the_full_watcher_selector_when_current
         },
         author,
         json!({"strand_id":discussion.strand_id,"level":"all"}),
-        discussion.committed_at() + chrono::Duration::seconds(30),
+        discussion.committed_at() + jiff::SignedDuration::from_secs(30),
     );
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     store
@@ -559,9 +559,10 @@ async fn remote_watch_delivery_uses_the_verified_peer_cut_without_local_reducer_
         ),
         last_handoff_ref: Some(arkret_wire::RealmAuthorityHandoffId::from_digest([56; 32])),
     };
-    let expires_at = chrono::DateTime::from_timestamp_millis(
-        (chrono::Utc::now() + chrono::Duration::minutes(1)).timestamp_millis(),
+    let expires_at = arkret_canonical::Timestamp::from_millisecond(
+        (arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(1)).as_millisecond(),
     )
+    .ok()
     .unwrap();
     #[derive(diesel::QueryableByName)]
     struct LocalAccount {
@@ -625,7 +626,7 @@ async fn remote_watch_delivery_uses_the_verified_peer_cut_without_local_reducer_
         match branch {
             "expired" => {
                 rejected.credential_expires_at =
-                    Some(chrono::Utc::now() - chrono::Duration::seconds(1))
+                    Some(arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1))
             }
             "device_replaced" => {
                 rejected

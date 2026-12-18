@@ -48,9 +48,9 @@ pub struct SessionRecord {
     /// §3.2). `None` for bearer-only / dev-login / OAuth-bridged sessions.
     pub session_public_key: Option<String>,
     pub agent_session: Option<AgentSessionRecord>,
-    pub expires_at: chrono::DateTime<chrono::Utc>,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub expires_at: arkret_canonical::Timestamp,
+    pub created_at: arkret_canonical::Timestamp,
+    pub revoked_at: Option<arkret_canonical::Timestamp>,
 }
 
 #[derive(Clone, Debug)]
@@ -60,9 +60,9 @@ pub struct DeviceInventoryRecord {
     pub display_name: Option<String>,
     pub verification_state: String,
     pub payload: Value,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
-    pub revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: arkret_canonical::Timestamp,
+    pub updated_at: arkret_canonical::Timestamp,
+    pub revoked_at: Option<arkret_canonical::Timestamp>,
 }
 
 #[derive(Clone, Debug)]
@@ -89,7 +89,7 @@ pub struct AccountRecord {
     pub biography: Option<String>,
     /// Canonical content-addressed avatar Blob reference.
     pub avatar_blob_ref: Option<BlobRef>,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
 }
 
 impl AccountRecord {
@@ -110,8 +110,8 @@ pub struct AccountLocalpartRecord {
     pub account_pk: AccountPk,
     pub localpart: String,
     pub is_primary: bool,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
+    pub updated_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -119,7 +119,7 @@ pub struct AccountLifecycleRecord {
     pub state: String,
     pub reason: Option<String>,
     pub changed_by: Option<arkret_wire::ActorId>,
-    pub changed_at: chrono::DateTime<chrono::Utc>,
+    pub changed_at: arkret_canonical::Timestamp,
 }
 
 /// REC-1 (R3 spec-sync 2026-05-27, arkret b47ff6ec) — accepted
@@ -135,10 +135,10 @@ pub struct RecoveryPolicyRecord {
     pub trust_domain: String,
 
     pub supersedes: Option<String>,
-    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub issued_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: Option<arkret_canonical::Timestamp>,
+    pub issued_at: arkret_canonical::Timestamp,
     pub raw_payload: Value,
-    pub accepted_at: chrono::DateTime<chrono::Utc>,
+    pub accepted_at: arkret_canonical::Timestamp,
     /// Verification-method DID URL of the issuer. The full proof
     /// verification of the fixed canonical signature transcript is flagged
     /// `TODO(R4): wire accepted recovery-policy key resolver + signature
@@ -207,9 +207,9 @@ pub struct RecoverySessionRecord {
     /// The submitted proof payload (recorded on `/proofs`; verified in C-P3).
     pub proof_payload: Option<Value>,
     pub transaction_id: Option<String>,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
+    pub updated_at: arkret_canonical::Timestamp,
+    pub expires_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -319,9 +319,9 @@ pub struct CursorRevocation {
     pub scope: String,
     /// Client-supplied revocation reason (audited).
     pub reason_code: String,
-    pub revoked_at: chrono::DateTime<chrono::Utc>,
+    pub revoked_at: arkret_canonical::Timestamp,
     /// GC horizon — the entry may be pruned after this instant.
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -336,14 +336,14 @@ pub struct WebvhDocumentRecord {
     /// `max_age` via `verify_did_document_freshness`. Writes are ingestion:
     /// `put_document` stamps this field with "now", so persisted records
     /// always carry freshness evidence.
-    pub fetched_at: chrono::DateTime<chrono::Utc>,
+    pub fetched_at: arkret_canonical::Timestamp,
     /// High-risk baseline expiry hint, usually `fetched_at + high-risk
     /// baseline TTL` (15 minutes). This is only a storage and cleanup-index
     /// hint per §3.4; actual freshness uses `age vs max_age`. Degraded
     /// read-only paths may use a larger `max_age` (24h) and mark records that
     /// have passed `expires_at`.
-    pub expires_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: arkret_canonical::Timestamp,
+    pub updated_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -352,7 +352,7 @@ pub struct WebvhLogRecord {
     pub did: String,
     pub sequence: u64,
     pub operation: Value,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
 }
 
 /// Actor-private account data row (`ak.account_data.set` storage).
@@ -375,7 +375,7 @@ pub struct AccountDataRecord {
     /// Physical-delete requests store a versioned tombstone. The row remains
     /// so `revision` cannot go backwards or permit stale-value resurrection.
     pub tombstone: bool,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: arkret_canonical::Timestamp,
 }
 
 /// One durable cursor-addressable change to an Account Data register.
@@ -420,8 +420,8 @@ pub struct RealmMetaRecord {
     /// coland is not the committer and never relaxes a minimal-metadata Realm
     /// back to a wider profile on its own. Drives the server-side
     pub minimal_metadata_realm: bool,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
+    pub updated_at: arkret_canonical::Timestamp,
 }
 
 impl RealmMetaRecord {
@@ -430,14 +430,18 @@ impl RealmMetaRecord {
         service_id: &str,
         data_class: PlaintextDataClassKind,
     ) -> bool {
-        self.allows_plaintext_data_class_at(service_id, data_class, chrono::Utc::now())
+        self.allows_plaintext_data_class_at(
+            service_id,
+            data_class,
+            arkret_canonical::Timestamp::now(),
+        )
     }
 
     pub fn allows_plaintext_data_class_at(
         &self,
         service_id: &str,
         data_class: PlaintextDataClassKind,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> bool {
         if !self.plaintext_visible_service_grants.is_empty() {
             return self.plaintext_visible_service_grants.iter().any(|grant| {
@@ -463,7 +467,7 @@ pub struct MessageRecord {
     pub thread_id: String,
     pub content: Value,
     pub encrypted: bool,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -482,7 +486,7 @@ pub struct CanonicalEventRecord {
     /// collision.
     pub canonical_bytes: Vec<u8>,
     pub envelope: Value,
-    pub received_at: chrono::DateTime<chrono::Utc>,
+    pub received_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -495,8 +499,8 @@ pub struct ProjectionEventRecord {
     pub operation_id: Option<String>,
     pub sender: Option<String>,
     pub payload: Value,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub received_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
+    pub received_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -571,7 +575,7 @@ pub struct DeviceMessageIntentRecord {
 pub struct DeviceMessageBatchItemRecord {
     pub message_key: String,
     pub intent_digest: String,
-    pub idempotency_expires_at: chrono::DateTime<chrono::Utc>,
+    pub idempotency_expires_at: arkret_canonical::Timestamp,
     pub message: Option<DeviceMessageRecord>,
 }
 
@@ -579,7 +583,7 @@ pub struct DeviceMessageBatchItemRecord {
 pub struct DeviceMessageBatchRecord {
     pub request_key: String,
     pub request_digest: String,
-    pub idempotency_expires_at: chrono::DateTime<chrono::Utc>,
+    pub idempotency_expires_at: arkret_canonical::Timestamp,
     /// Maximum outstanding recipient deliveries per human device. Zero means
     /// unbounded. Checked under the same queue lock as insertion.
     pub per_device_queue_capacity: usize,
@@ -611,7 +615,7 @@ pub struct AgentEndpointGuard {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceMessageTargetSnapshotGuard {
     pub recipient: String,
-    pub devices: Vec<(String, chrono::DateTime<chrono::Utc>)>,
+    pub devices: Vec<(String, arkret_canonical::Timestamp)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -656,7 +660,7 @@ pub struct BlobRecord {
     pub redacted: bool,
     pub visibility: BlobVisibility,
     pub uploaded_by: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
 }
 
 impl BlobRecord {
@@ -1109,8 +1113,8 @@ pub struct SignalRelayRecord {
     /// Digest of the complete admitted envelope. Used for short-lived replay
     /// suppression only; it is not a durable receipt.
     pub envelope_digest: String,
-    pub sent_at: chrono::DateTime<chrono::Utc>,
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub sent_at: arkret_canonical::Timestamp,
+    pub expires_at: arkret_canonical::Timestamp,
     /// The verbatim admitted envelope handed to subscribers, so a receiver
     /// verifies `proof` over the exact canonical bytes the sender signed.
     pub envelope: arkret_wire::SignalEnvelope,
@@ -1131,7 +1135,7 @@ pub struct PolicyDocumentRecord {
     pub policy_kind: String,
     pub payload: Value,
     pub active: bool,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -1145,8 +1149,8 @@ pub struct OrganizationRecord {
     pub members: BTreeSet<String>,
     pub member_count: usize,
     pub created_by: arkret_wire::DidCoreId,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: arkret_canonical::Timestamp,
+    pub updated_at: arkret_canonical::Timestamp,
 }
 
 /// SOL-ORG-04 — durable row for one verified `ak.realm.organization`
@@ -1165,16 +1169,16 @@ pub struct RealmOrganizationStatementRecord {
     /// `active` or `revoked`.
     pub status: String,
     pub control_scopes: Vec<String>,
-    pub issued_at: chrono::DateTime<chrono::Utc>,
-    pub not_before: Option<chrono::DateTime<chrono::Utc>>,
-    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub issued_at: arkret_canonical::Timestamp,
+    pub not_before: Option<arkret_canonical::Timestamp>,
+    pub expires_at: Option<arkret_canonical::Timestamp>,
     pub supersedes_statement_id: Option<String>,
     pub revokes_statement_id: Option<String>,
     pub stream_commit_ref: Option<String>,
     pub proof_digest: Option<String>,
     pub delegation_ref: Option<String>,
     pub issuer_role: String,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -1182,7 +1186,7 @@ pub struct RetentionPolicyRecord {
     pub realm_id: String,
     pub ttl_seconds: i64,
     pub updated_by: arkret_wire::ActorId,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -1191,8 +1195,8 @@ pub struct RetentionTombstoneRecord {
     pub realm_id: String,
     pub reason: String,
     pub policy_ttl_seconds: i64,
-    pub expired_at: chrono::DateTime<chrono::Utc>,
-    pub tombstoned_at: chrono::DateTime<chrono::Utc>,
+    pub expired_at: arkret_canonical::Timestamp,
+    pub tombstoned_at: arkret_canonical::Timestamp,
     pub sealed: bool,
 }
 
@@ -1211,7 +1215,7 @@ pub struct DirectConversationFoundingSlotRecord {
     pub authorization_basis: arkret_models_collaboration::objects::direct_conversation::DirectConversationAuthorizationBasis,
     pub event_ids: Vec<String>,
     pub idempotency_key: String,
-    pub accepted_at: chrono::DateTime<chrono::Utc>,
+    pub accepted_at: arkret_canonical::Timestamp,
 }
 
 /// One participant row in the durable Direct Conversation membership cut.

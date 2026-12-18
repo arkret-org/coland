@@ -121,7 +121,7 @@ pub(crate) fn verify_contact_service_signature_bytes_at(
     state: &AppState,
     expected_service_id: &str,
     signature: &DetachedObjectSignature,
-    authority_at: chrono::DateTime<chrono::Utc>,
+    authority_at: arkret_canonical::Timestamp,
     signature_bytes: &[u8],
     evidence_field: &str,
 ) -> Result<(), AppError> {
@@ -552,7 +552,7 @@ async fn persist_final(
             response_body: serde_json::to_value(outcome)
                 .map_err(|error| AppError::internal(format!("Contact outcome encode: {error}")))?,
             created_at,
-            expires_at: created_at + chrono::Duration::hours(CONTACT_OUTCOME_TTL_HOURS),
+            expires_at: created_at + jiff::SignedDuration::from_hours(CONTACT_OUTCOME_TTL_HOURS),
         })
         .await
         .map_err(|error| AppError::internal(format!("Contact outcome store: {error}")))
@@ -926,7 +926,7 @@ pub(super) async fn signed_current_proof(
         instances,
         closure,
         signed_at,
-        signed_at + chrono::Duration::minutes(10),
+        signed_at + jiff::SignedDuration::from_mins(10),
         |bytes| {
             Ok(DetachedObjectSignature {
                 verification_method: method,
@@ -1128,7 +1128,7 @@ pub(crate) async fn local_requester_current_proof(
 
 pub(crate) async fn contact_assertion_signer(
     state: &AppState,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Result<(DidUrl, ed25519_dalek::SigningKey), AppError> {
     completion::receipt_key_at_acceptance(state, at).await
 }
@@ -1304,7 +1304,7 @@ fn plan_contact_commit<'a>(
     state: &'a AppState,
     command: &'a ContactCommand,
     event: &'a Event,
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
 ) -> impl std::future::Future<Output = Result<ContactCommitPlan, AppError>> + Send + 'a {
     Box::pin(async move {
         use coland_storage::ContactCompletionAction;
@@ -1994,10 +1994,10 @@ async fn require_request_current(
 }
 
 fn contact_revision_after(
-    expected_updated_at: chrono::DateTime<chrono::Utc>,
-    preferred: chrono::DateTime<chrono::Utc>,
-) -> chrono::DateTime<chrono::Utc> {
-    preferred.max(expected_updated_at + chrono::Duration::microseconds(1))
+    expected_updated_at: arkret_canonical::Timestamp,
+    preferred: arkret_canonical::Timestamp,
+) -> arkret_canonical::Timestamp {
+    preferred.max(expected_updated_at + jiff::SignedDuration::from_micros(1))
 }
 
 fn fixed_initial(record: &ContactRecord) -> Result<Hash, AppError> {
@@ -2105,7 +2105,6 @@ mod device_authorization_account_tests {
     #[test]
     fn historical_contact_assertions_keep_two_keys_for_one_rotated_method() {
         use arkret_wire::{DetachedObjectSignature, DidUrl};
-        use chrono::TimeZone as _;
 
         let state = crate::state::AppState::new(
             crate::config::AppConfig::test_default(),
@@ -2114,8 +2113,8 @@ mod device_authorization_account_tests {
         let source = "ak:did_core:web:contact-peer.example";
         let method =
             DidUrl::new("did:web:contact-peer.example#station-signing".to_owned()).unwrap();
-        let old_at = chrono::Utc.with_ymd_and_hms(2026, 9, 10, 0, 0, 0).unwrap();
-        let new_at = chrono::Utc.with_ymd_and_hms(2026, 9, 11, 0, 0, 0).unwrap();
+        let old_at = arkret_canonical::Timestamp::from_utc_calendar(2026, 9, 10, 0, 0, 0).unwrap();
+        let new_at = arkret_canonical::Timestamp::from_utc_calendar(2026, 9, 11, 0, 0, 0).unwrap();
         let old_key = ed25519_dalek::SigningKey::from_bytes(&[23; 32]);
         let new_key = ed25519_dalek::SigningKey::from_bytes(&[24; 32]);
         let transcript = b"exact Contact assertion transcript";
@@ -2164,7 +2163,7 @@ mod device_authorization_account_tests {
             .is_err()
         );
         let mut missing_history = old_signature.clone();
-        missing_history.created_at += chrono::Duration::seconds(1);
+        missing_history.created_at += jiff::SignedDuration::from_secs(1);
         assert!(
             super::verify_contact_service_signature_bytes(
                 &state,
@@ -2211,9 +2210,9 @@ mod device_authorization_account_tests {
 
             let source_key = ed25519_dalek::SigningKey::from_bytes(&[31; 32]);
             let holder_key = ed25519_dalek::SigningKey::from_bytes(&[29; 32]);
-            let accepted_at = chrono::DateTime::parse_from_rfc3339("2026-09-09T00:00:00.000Z")
-                .unwrap()
-                .with_timezone(&chrono::Utc);
+            let accepted_at = "2026-09-09T00:00:00.000Z"
+                .parse::<arkret_canonical::Timestamp>()
+                .unwrap();
             let core = RequestAcceptanceReceiptCore {
                 trust_domain_id: arkret_wire::TrustDomainId::new("ak:trust_domain:contact.test")
                     .unwrap(),
@@ -2544,7 +2543,7 @@ mod device_authorization_account_tests {
             "ak:did_core:web:bob.example",
             "ak:did_core:web:station.example",
         );
-        let at = chrono::Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         let mut record = ContactRecord {
             requester_id: alice.clone(),
             target_id: bob.clone(),
@@ -2691,9 +2690,9 @@ mod device_authorization_account_tests {
             coland_storage_postgres::Db { pool: None },
         );
         let holder_key = ed25519_dalek::SigningKey::from_bytes(&[29; 32]);
-        let accepted_at = chrono::DateTime::parse_from_rfc3339("2026-09-09T00:00:00.000Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let accepted_at = "2026-09-09T00:00:00.000Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let core = RequestAcceptanceReceiptCore {
             trust_domain_id: arkret_wire::TrustDomainId::new("ak:trust_domain:contact.test")
                 .unwrap(),

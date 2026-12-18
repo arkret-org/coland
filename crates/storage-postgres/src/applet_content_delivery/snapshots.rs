@@ -24,7 +24,7 @@ pub(super) async fn restrict_material(
     conn: &mut diesel_async::AsyncPgConnection,
     station: &DidCoreId,
     endpoint: &AppletManagedDeviceScopeGuard,
-    expiry: chrono::DateTime<chrono::Utc>,
+    expiry: arkret_canonical::Timestamp,
     mut material: coland_storage::RealmStateSnapshotMaterial,
 ) -> PersistenceResult<(coland_storage::RealmStateSnapshotMaterial, Vec<ReadProof>)> {
     let expected = stream(endpoint)?;
@@ -50,7 +50,7 @@ pub(super) async fn prepare(
     conn: &mut diesel_async::AsyncPgConnection,
     station: &DidCoreId,
     endpoint: &AppletManagedDeviceScopeGuard,
-    expiry: chrono::DateTime<chrono::Utc>,
+    expiry: arkret_canonical::Timestamp,
     snapshot: &RealmStateSnapshot,
 ) -> PersistenceResult<Vec<ReadProof>> {
     // Recheck the archived original instead of rebuilding or resigning it.
@@ -155,7 +155,7 @@ async fn prepare_material(
     conn: &mut diesel_async::AsyncPgConnection,
     _station: &DidCoreId,
     endpoint: &AppletManagedDeviceScopeGuard,
-    expiry: chrono::DateTime<chrono::Utc>,
+    expiry: arkret_canonical::Timestamp,
     material: &coland_storage::RealmStateSnapshotMaterial,
 ) -> PersistenceResult<Vec<ReadProof>> {
     let expected = stream(endpoint)?;
@@ -175,7 +175,7 @@ async fn prepare_material(
     let scope_proof =
         crate::boxed_future(|| mls_scope_read_proof(conn, endpoint, expiry, None)).await?;
     tracing::debug!(
-        permitted = scope_proof.permits_at(chrono::Utc::now()),
+        permitted = scope_proof.permits_at(arkret_canonical::Timestamp::now()),
         "native snapshot scope proof prepared"
     );
     let context = scope_proof.context.clone();
@@ -268,7 +268,7 @@ async fn prepare_material(
             let proof = source_read_proof(context.clone(), &source.event, actions, &resources)?;
             tracing::debug!(
                 ?selector,
-                permitted = proof.permits_at(chrono::Utc::now()),
+                permitted = proof.permits_at(arkret_canonical::Timestamp::now()),
                 "native snapshot subject proof prepared"
             );
             proofs.push(proof);
@@ -276,7 +276,7 @@ async fn prepare_material(
     }
     if proofs
         .iter()
-        .any(|proof| !proof.permits_at(chrono::Utc::now()))
+        .any(|proof| !proof.permits_at(arkret_canonical::Timestamp::now()))
     {
         return Err(refused(
             "native snapshot current permission is unavailable or expired",

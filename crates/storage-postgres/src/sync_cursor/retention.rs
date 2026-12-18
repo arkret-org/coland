@@ -265,7 +265,7 @@ mod tests {
             INSERT INTO account_global_versions(actor_key,channel,item_key,channel_position,revision,payload) VALUES('actor','station_cas','key',2,2,'{}');
             UPDATE current_state_versions SET valid_until=2;
             INSERT INTO current_state_versions(realm_id,selector_key,revision,target_kind,target_key,payload) VALUES('realm','selector',2,'realm','','{}');").await.unwrap();
-        let now = Utc::now().timestamp_millis();
+        let now = arkret_canonical::Timestamp::now().as_millisecond();
         store.prune_expired(now).await.unwrap();
         let frozen = store
             .account_global_page("actor", "station_cas", 1, "", None, 10)
@@ -357,7 +357,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let now = Utc::now().timestamp_millis();
+        let now = arkret_canonical::Timestamp::now().as_millisecond();
         let cursor = SyncCursorRecord {
             handle: "detail-before-global".into(),
             binding_subject: Some("account".into()),
@@ -415,7 +415,7 @@ mod tests {
             arkret_canonical::DigestSuite::Sha256,
             [0x61; 32],
         ));
-        let now = Utc::now().timestamp_millis();
+        let now = arkret_canonical::Timestamp::now().as_millisecond();
         let progress = coland_storage::AccountDetailProgress {
             sidecar_audience: None,
             sidecar_refresh_pending: false,
@@ -499,7 +499,7 @@ mod tests {
         .await
         .unwrap();
         store
-            .prune_expired(Utc::now().timestamp_millis())
+            .prune_expired(arkret_canonical::Timestamp::now().as_millisecond())
             .await
             .unwrap();
         let remaining =

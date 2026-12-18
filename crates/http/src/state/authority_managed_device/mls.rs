@@ -156,7 +156,7 @@ impl MlsRequest {
         &self,
         outcome: &AuthoritySubmitResponseBody,
     ) -> ServiceResult<coland_services::events::IdempotentResponse> {
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         Ok(coland_services::events::IdempotentResponse {
             authenticated_actor: self.actor.clone(),
             operation_id: self.operation.to_owned(),
@@ -166,7 +166,7 @@ impl MlsRequest {
             body: serde_json::to_value(SelfAuthoritySubmitResponseBody::Ordinary(outcome.clone()))
                 .map_err(schema)?,
             created_at: now,
-            expires_at: now + chrono::Duration::days(30),
+            expires_at: now + jiff::SignedDuration::from_hours((30) * 24),
         })
     }
 
@@ -341,7 +341,9 @@ mod tests {
             authorization_ref: Some(base.into()),
             applet_id: None,
             external_ref: None,
-            created_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+            created_at: arkret_canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::now(),
+            ),
             semantic_refs: Vec::new(),
             payload: payload.into_iter().collect(),
             producer_proof: None,

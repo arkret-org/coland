@@ -140,7 +140,7 @@ fn admin_media_statistics_and_by_actor_are_derived_from_blobs() {
 async fn admin_media_statistics_and_by_actor_are_derived_from_blobs_body() {
     let state = coland_test_support::app_state(test_config());
     let token = dev_token(state.clone()).await;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     state
         .test_persistence()
         .blobs()

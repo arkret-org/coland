@@ -39,7 +39,7 @@ fn fixture() -> (KeyPackageClaimRecord, MlsClaimRemoteDeviceEvidence) {
         normalized_did_document: document.try_into().unwrap(),
     };
     let device = DeviceId::new("ak:device:0196419b-0000-7000-8000-000000000001").unwrap();
-    let at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let originals = arkret_test_kit::pcr_genesis::HumanPcrOriginalsFixture::webvh(
         arkret_test_kit::pcr_genesis::HumanPcrFixtureInput {
             station_id: &station,
@@ -53,7 +53,7 @@ fn fixture() -> (KeyPackageClaimRecord, MlsClaimRemoteDeviceEvidence) {
                 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             )
             .unwrap(),
-            created_at: at - chrono::Duration::hours(1),
+            created_at: at - jiff::SignedDuration::from_hours(1),
         },
     )
     .unwrap();
@@ -99,7 +99,7 @@ fn fixture() -> (KeyPackageClaimRecord, MlsClaimRemoteDeviceEvidence) {
         authorized_generation_ref: 1,
         device_status: DeviceStatus::Active,
         attested_at: at,
-        expires_at: at + chrono::Duration::seconds(60),
+        expires_at: at + jiff::SignedDuration::from_secs(60),
         authorization_window: DeviceAuthorizationWindow {
             not_before: at,
             expires_at: None,
@@ -166,7 +166,7 @@ fn fixture() -> (KeyPackageClaimRecord, MlsClaimRemoteDeviceEvidence) {
             ))
             .unwrap(),
             at,
-            at + chrono::Duration::minutes(2),
+            at + jiff::SignedDuration::from_mins(2),
             &format!("did:key:{multibase}#{multibase}"),
             &[118; 32],
         ),
@@ -181,7 +181,7 @@ fn fixture() -> (KeyPackageClaimRecord, MlsClaimRemoteDeviceEvidence) {
         capabilities: package.capabilities,
         device_authorize_event_id: Some(event),
         agent_key_authorize_event_id: None,
-        expires_at: at + chrono::Duration::minutes(2),
+        expires_at: at + jiff::SignedDuration::from_mins(2),
         revocation_status: None,
         last_resort: None,
     };
@@ -192,10 +192,13 @@ fn fixture() -> (KeyPackageClaimRecord, MlsClaimRemoteDeviceEvidence) {
 fn remote_device_delivery_requires_original_signature_generation_and_real_leaf() {
     let (claim, evidence) = fixture();
     let accepted = remote_device_window(&claim, std::slice::from_ref(&evidence)).unwrap();
-    assert!(accepted.permits_at(Utc::now()));
-    assert!(!accepted.permits_at(Utc::now() + chrono::Duration::minutes(1)));
+    assert!(accepted.permits_at(arkret_canonical::Timestamp::now()));
+    assert!(
+        !accepted
+            .permits_at(arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(1))
+    );
     let mut historical = claim.clone();
-    historical.expires_at = Utc::now() - chrono::Duration::seconds(1);
+    historical.expires_at = arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1);
     // Device proof remains current; the separate locked ledger decides whether
     // this is a consumed recovery or unavailable expired material.
     assert!(remote_device_window(&historical, std::slice::from_ref(&evidence)).is_ok());
@@ -212,7 +215,7 @@ fn remote_device_delivery_requires_original_signature_generation_and_real_leaf()
         .record
         .device_projection_attestation
         .attestation
-        .expires_at += chrono::Duration::seconds(1);
+        .expires_at += jiff::SignedDuration::from_secs(1);
     assert!(remote_device_window(&claim, &[changed]).is_err());
     let mut changed = evidence.clone();
     let mut document = changed

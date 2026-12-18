@@ -64,9 +64,9 @@ struct HandoffIntentRow {
     #[diesel(sql_type = Nullable<Jsonb>)]
     receipt: Option<Value>,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
 }
 
 impl TryFrom<HandoffIntentRow> for PushRegistrationHandoffIntentRecord {
@@ -176,9 +176,9 @@ struct HardLogoutJournalRow {
     #[diesel(sql_type = super::Bool)]
     auth_side_confirmed: bool,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    completed_at: Option<chrono::DateTime<chrono::Utc>>,
+    completed_at: Option<arkret_canonical::Timestamp>,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
 }
 
 impl TryFrom<HardLogoutJournalRow> for PushHardLogoutJournalRecord {
@@ -485,7 +485,7 @@ fn public_unregistration_input_digest(
     account_id: &AccountId,
     device_id: &DeviceId,
     installation: Option<&str>,
-    cutoff: Option<chrono::DateTime<chrono::Utc>>,
+    cutoff: Option<arkret_canonical::Timestamp>,
 ) -> PersistenceResult<Hash> {
     let digest = arkret_canonical::canonical_sha256(&serde_json::json!({
         "account_id": account_id, "device_id": device_id, "registration_id": installation, "cutoff": cutoff,
@@ -497,7 +497,7 @@ async fn advance_active_intent_to_revoked(
     conn: &mut AsyncPgConnection,
     stored: &PushRegistrationHandoffIntentRecord,
     client_input_digest: &Hash,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> PersistenceResult<PushRegistrationHandoffIntentRecord> {
     let active = stored.request()?;
     let PushRegistrationHandoffRequestBody::Active {
@@ -572,7 +572,7 @@ fn device_revocation_input_digest(
 
 fn expiry_input_digest(
     stored: &PushRegistrationHandoffIntentRecord,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Hash> {
     let input = serde_json::json!({
         "operation": "org.arkret.coland.push.registration_expiry.v1",
@@ -588,7 +588,7 @@ async fn terminalize_public_push_registration(
     pool: &PgPool,
     source_station_id: &DidCoreId,
     snapshot: &PushRegistrationHandoffIntentRecord,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
     require_expired: bool,
 ) -> PersistenceResult<Option<PushRegistrationHandoffIntentRecord>> {
     let source_station_id = source_station_id.clone();
@@ -629,8 +629,7 @@ async fn terminalize_public_push_registration(
             )
             .into());
         }
-        if stored.desired_state == arkret_push::PushRegistrationHandoffState::Revoked
-        {
+        if stored.desired_state == arkret_push::PushRegistrationHandoffState::Revoked {
             return Ok(if require_expired { None } else { Some(stored) });
         }
         if stored.request_digest != snapshot.request_digest {
@@ -868,9 +867,10 @@ pub(crate) async fn revoke_public_push_routes_for_device_in_connection(
     }
 
     let revoke_input_digest = device_revocation_input_digest(transition)?;
-    for stored in handoffs.iter().filter(|record| {
-        record.desired_state == arkret_push::PushRegistrationHandoffState::Active
-    }) {
+    for stored in handoffs
+        .iter()
+        .filter(|record| record.desired_state == arkret_push::PushRegistrationHandoffState::Active)
+    {
         advance_active_intent_to_revoked(
             conn,
             stored,
@@ -912,7 +912,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
     ) -> PersistenceResult<
         Option<(
             arkret_identifiers::PushTargetId,
-            Option<chrono::DateTime<chrono::Utc>>,
+            Option<arkret_canonical::Timestamp>,
         )>,
     > {
         #[derive(QueryableByName)]
@@ -922,7 +922,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
             #[diesel(sql_type = Text)]
             push_target_id: String,
             #[diesel(sql_type = Nullable<Timestamptz>)]
-            expires_at: Option<chrono::DateTime<chrono::Utc>>,
+            expires_at: Option<arkret_canonical::Timestamp>,
         }
         let mut conn = pg_conn(&self.pool).await?;
         let row=sql_query("SELECT client_input_digest, push_target_id, expires_at FROM push_registration_outcomes WHERE source_station_id=$1 AND registration_id=$2")
@@ -1093,7 +1093,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
     async fn mark_hard_logout_completed(
         &self,
         grant_token_digest: &str,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         let mut conn = pg_conn(&self.pool).await?;
         let changed = sql_query(
@@ -1122,7 +1122,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
         client_input_digest: &Hash,
         request: &PushRegistrationHandoffRequestBody,
         session_revocation_ref: Option<&str>,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<PushRegistrationHandoffIntentWrite> {
         let candidate = PushRegistrationHandoffIntentRecord::prepare(
             source_station_id.clone(),
@@ -1332,7 +1332,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
         registration_id: &PushRegistrationId,
         expected_request_digest: &Hash,
         receipt: &PushRegistrationInstallationReceipt,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<PushRegistrationHandoffReceiptWrite> {
         let source_station_id = source_station_id.clone();
         let registration_id = registration_id.clone();
@@ -1376,8 +1376,8 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
         account_id: &AccountId,
         device_id: &DeviceId,
         installation: Option<&str>,
-        cutoff: Option<chrono::DateTime<chrono::Utc>>,
-        now: chrono::DateTime<chrono::Utc>,
+        cutoff: Option<arkret_canonical::Timestamp>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Vec<PushRegistrationHandoffIntentRecord>> {
         account_id
             .validate()
@@ -1663,7 +1663,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
     async fn retire_public_push_registration(
         &self,
         snapshot: &PushRegistrationHandoffIntentRecord,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<PushRegistrationHandoffIntentRecord> {
         terminalize_public_push_registration(
             &self.pool,
@@ -1681,7 +1681,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
     async fn begin_public_push_account_deactivation(
         &self,
         account_id: &AccountId,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<usize> {
         account_id
             .validate()
@@ -1750,7 +1750,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
     async fn expire_public_push_registrations(
         &self,
         source_station_id: &DidCoreId,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
         after: Option<&PushRegistrationHandoffExpiryCursor>,
         limit: usize,
     ) -> PersistenceResult<PushRegistrationHandoffExpiryPage> {
@@ -1902,7 +1902,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
         authorization: &coland_storage::DeviceRevocationGateSelector,
         registration: &PushRegistrationRecord,
         session_revocation_ref: Option<&str>,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<PushRegistrationHandoffReceiptWrite> {
         let source_station_id = source_station_id.clone();
         let local_route = local_route.clone();
@@ -2131,7 +2131,7 @@ mod tests {
         device_id: &DeviceId,
         push_target_id: &str,
         push_key: &str,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
     ) -> PushRegistrationHandoffRequestBody {
         let mut value = serde_json::to_value(active_request_for_device(
             registration_id,
@@ -2207,7 +2207,7 @@ mod tests {
         #[diesel(sql_type = Jsonb)]
         payload: Value,
         #[diesel(sql_type = Timestamptz)]
-        updated_at: chrono::DateTime<chrono::Utc>,
+        updated_at: arkret_canonical::Timestamp,
     }
 
     async fn stored_push_route(
@@ -2237,7 +2237,7 @@ mod tests {
         authorization: &coland_storage::DeviceRevocationGateSelector,
         request: &PushRegistrationHandoffRequestBody,
         client_digest: &Hash,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) {
         store
             .ensure_desired_intent(
@@ -2255,7 +2255,7 @@ mod tests {
             request,
             station_id,
             &route.destination_gateway_id,
-            at + chrono::Duration::milliseconds(1),
+            at + jiff::SignedDuration::from_millis(1),
         );
         let mut registration = local_registration(&route.account_id, request);
         registration.push_route_id = route.push_route_id.clone();
@@ -2269,7 +2269,7 @@ mod tests {
                 authorization,
                 &registration,
                 None,
-                at + chrono::Duration::milliseconds(2),
+                at + jiff::SignedDuration::from_millis(2),
             )
             .await
             .unwrap();
@@ -2279,7 +2279,7 @@ mod tests {
         request: &PushRegistrationHandoffRequestBody,
         source: &DidCoreId,
         destination: &DidCoreId,
-        stored_at: chrono::DateTime<chrono::Utc>,
+        stored_at: arkret_canonical::Timestamp,
     ) -> PushRegistrationInstallationReceipt {
         let mut receipt = PushRegistrationInstallationReceipt {
             registration_id: request.registration_id().clone(),
@@ -2343,9 +2343,9 @@ mod tests {
         other_route.destination_gateway_id =
             DidCoreId::new("ak:did_core:web:gateway-two.example").unwrap();
         other_route.push_route_id = "gateway:channel-two".to_owned();
-        let at = chrono::DateTime::parse_from_rfc3339("2026-12-03T00:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let at = "2026-12-03T00:00:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let store = PgPushRegistrationHandoffStore { pool: pool.clone() };
         let request = active_request_for_device(
             "registration_1111111111111111",
@@ -2411,9 +2411,12 @@ mod tests {
         drop(store);
         let cold = PgPushRegistrationHandoffStore { pool: pool.clone() };
         assert_eq!(
-            cold.retire_public_push_registration(&snapshot, at + chrono::Duration::seconds(1))
-                .await
-                .unwrap(),
+            cold.retire_public_push_registration(
+                &snapshot,
+                at + jiff::SignedDuration::from_secs(1)
+            )
+            .await
+            .unwrap(),
             retired
         );
         let revoke = retired.request().unwrap();
@@ -2428,7 +2431,7 @@ mod tests {
         .await
         .unwrap();
         let verified = cold
-            .retire_public_push_registration(&snapshot, at + chrono::Duration::seconds(2))
+            .retire_public_push_registration(&snapshot, at + jiff::SignedDuration::from_secs(2))
             .await
             .unwrap();
         assert_eq!(verified.receipt, Some(receipt));
@@ -2460,7 +2463,7 @@ mod tests {
             &authorization,
             &next,
             &client_input_digest('c'),
-            at + chrono::Duration::seconds(3),
+            at + jiff::SignedDuration::from_secs(3),
         )
         .await;
         let delayed = cold
@@ -2469,7 +2472,7 @@ mod tests {
                 &route.device_id,
                 Some(retired.registration_id.as_str()),
                 None,
-                at + chrono::Duration::seconds(4),
+                at + jiff::SignedDuration::from_secs(4),
             )
             .await
             .unwrap();
@@ -2478,8 +2481,8 @@ mod tests {
             &route.account_id,
             &route.device_id,
             None,
-            Some(at + chrono::Duration::seconds(2)),
-            at + chrono::Duration::seconds(5),
+            Some(at + jiff::SignedDuration::from_secs(2)),
+            at + jiff::SignedDuration::from_secs(5),
         )
         .await
         .unwrap();
@@ -2507,7 +2510,7 @@ mod tests {
         let (route, authorization) = accepted_local_route(&pool, &source, &destination).await;
         let store = PgPushRegistrationHandoffStore { pool: pool.clone() };
         let active = active_request();
-        let at = chrono::Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         store
             .ensure_desired_intent(
                 &source,
@@ -2528,7 +2531,9 @@ mod tests {
             cnf_jkt: "fixture-jkt".to_owned(),
             auth_side_confirmed: false,
             completed_at: None,
-            created_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+            created_at: arkret_canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::now(),
+            ),
         };
         assert_eq!(
             store.reserve_hard_logout_journal(&record).await.unwrap(),
@@ -2561,7 +2566,7 @@ mod tests {
                     &client_input_digest('1'),
                     &active_request(),
                     Some(&record.revocation_ref),
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .await,
             Err(PersistenceError::Conflict(_))
@@ -2596,7 +2601,10 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].grant_token_digest, record.grant_token_digest);
         restarted_store
-            .mark_hard_logout_completed(&record.grant_token_digest, chrono::Utc::now())
+            .mark_hard_logout_completed(
+                &record.grant_token_digest,
+                arkret_canonical::Timestamp::now(),
+            )
             .await
             .unwrap();
         assert!(
@@ -2608,7 +2616,7 @@ mod tests {
         );
         let mut rotated = record.clone();
         rotated.grant_token_digest.push_str("-rotated");
-        rotated.created_at += chrono::Duration::hours(1);
+        rotated.created_at += jiff::SignedDuration::from_hours(1);
         let replay = restarted_store
             .reserve_hard_logout_journal(&rotated)
             .await
@@ -2626,7 +2634,7 @@ mod tests {
         let (route, authorization) = accepted_local_route(&pool, &source, &destination).await;
         let store = PgPushRegistrationHandoffStore { pool: pool.clone() };
         let active = active_request();
-        let at = chrono::Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         store
             .ensure_desired_intent(
                 &source,
@@ -2741,7 +2749,7 @@ mod tests {
             "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
             "provider-token",
         );
-        let at = chrono::Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         let store = PgPushRegistrationHandoffStore { pool: pool.clone() };
         install_public_route(
             &store,
@@ -2807,7 +2815,7 @@ mod tests {
         let active_client_digest = client_input_digest('1');
         let active = active_request();
         let active_digest = active.request_digest().unwrap();
-        let started_at = chrono::Utc::now();
+        let started_at = arkret_canonical::Timestamp::now();
         assert!(matches!(
             store
                 .ensure_desired_intent(
@@ -2834,7 +2842,7 @@ mod tests {
             &active,
             &source,
             &destination,
-            started_at + chrono::Duration::seconds(1),
+            started_at + jiff::SignedDuration::from_secs(1),
         );
         let barrier = Arc::new(Barrier::new(3));
 
@@ -2855,7 +2863,7 @@ mod tests {
                         &client_input_digest('2'),
                         &revoked,
                         None,
-                        started_at + chrono::Duration::seconds(2),
+                        started_at + jiff::SignedDuration::from_secs(2),
                     )
                     .await
             })
@@ -2875,7 +2883,7 @@ mod tests {
                         &registration_id,
                         &active_digest,
                         &receipt,
-                        started_at + chrono::Duration::seconds(2),
+                        started_at + jiff::SignedDuration::from_secs(2),
                     )
                     .await
             })
@@ -2909,7 +2917,7 @@ mod tests {
                     active.registration_id(),
                     &active_digest,
                     &receipt,
-                    started_at + chrono::Duration::seconds(3),
+                    started_at + jiff::SignedDuration::from_secs(3),
                 )
                 .await,
             Err(PersistenceError::Conflict(_))
@@ -2923,7 +2931,7 @@ mod tests {
                     &client_input_digest('2'),
                     &revoked,
                     None,
-                    started_at + chrono::Duration::seconds(4),
+                    started_at + jiff::SignedDuration::from_secs(4),
                 )
                 .await
                 .unwrap(),
@@ -2938,7 +2946,7 @@ mod tests {
                     &active_client_digest,
                     &active,
                     None,
-                    started_at + chrono::Duration::seconds(5),
+                    started_at + jiff::SignedDuration::from_secs(5),
                 )
                 .await,
             Err(PersistenceError::Conflict(_))
@@ -2956,7 +2964,7 @@ mod tests {
         let same_client_input = client_input_digest('3');
         let first = active_request_with_id("registration_aaaaaaaaaaaaaaaa", None);
         let retry = active_request_with_id("registration_bbbbbbbbbbbbbbbb", None);
-        let started_at = chrono::Utc::now();
+        let started_at = arkret_canonical::Timestamp::now();
         let barrier = Arc::new(Barrier::new(3));
 
         let first_task = {
@@ -3063,7 +3071,7 @@ mod tests {
                     &successor_input,
                     &successor,
                     None,
-                    started_at + chrono::Duration::seconds(1),
+                    started_at + jiff::SignedDuration::from_secs(1),
                 )
                 .await,
             Err(PersistenceError::Conflict(_))
@@ -3074,7 +3082,7 @@ mod tests {
             &pending_request,
             &source,
             &destination,
-            started_at + chrono::Duration::seconds(2),
+            started_at + jiff::SignedDuration::from_secs(2),
         );
         store
             .commit_verified_receipt(
@@ -3082,7 +3090,7 @@ mod tests {
                 &pending.registration_id,
                 &pending.request_digest,
                 &receipt,
-                started_at + chrono::Duration::seconds(2),
+                started_at + jiff::SignedDuration::from_secs(2),
             )
             .await
             .unwrap();
@@ -3106,7 +3114,7 @@ mod tests {
                     &successor_input,
                     &successor,
                     None,
-                    started_at + chrono::Duration::seconds(3),
+                    started_at + jiff::SignedDuration::from_secs(3),
                 )
                 .await
                 .unwrap(),
@@ -3183,9 +3191,9 @@ mod tests {
 
         let store = PgPushRegistrationHandoffStore { pool: pool.clone() };
         let client_digest = client_input_digest('5');
-        let started_at = chrono::DateTime::parse_from_rfc3339("2026-09-22T12:00:00.123Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let started_at = "2026-09-22T12:00:00.123Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         store
             .ensure_desired_intent(
                 &station_id,
@@ -3202,7 +3210,7 @@ mod tests {
             &request,
             &station_id,
             &destination,
-            started_at + chrono::Duration::seconds(1),
+            started_at + jiff::SignedDuration::from_secs(1),
         );
 
         let stale_digest = client_input_digest('f');
@@ -3217,7 +3225,7 @@ mod tests {
                     &authorization,
                     &registration,
                     None,
-                    started_at + chrono::Duration::seconds(2),
+                    started_at + jiff::SignedDuration::from_secs(2),
                 )
                 .await,
             Err(PersistenceError::Conflict(_))
@@ -3240,7 +3248,7 @@ mod tests {
                     &authorization,
                     &registration,
                     None,
-                    started_at + chrono::Duration::seconds(2),
+                    started_at + jiff::SignedDuration::from_secs(2),
                 )
                 .await
                 .is_err()
@@ -3261,7 +3269,7 @@ mod tests {
                     &authorization,
                     &wrong_local_route,
                     None,
-                    started_at + chrono::Duration::seconds(2),
+                    started_at + jiff::SignedDuration::from_secs(2),
                 )
                 .await,
             Err(PersistenceError::Conflict(_))
@@ -3297,7 +3305,7 @@ mod tests {
                 &authorization,
                 &registration,
                 None,
-                started_at + chrono::Duration::seconds(3),
+                started_at + jiff::SignedDuration::from_secs(3),
             )
             .await
             .unwrap();
@@ -3353,7 +3361,7 @@ mod tests {
                 &authorization,
                 &registration,
                 None,
-                started_at + chrono::Duration::seconds(4),
+                started_at + jiff::SignedDuration::from_secs(4),
             )
             .await
             .unwrap();
@@ -3380,7 +3388,7 @@ mod tests {
                 &client_input_digest('6'),
                 &successor,
                 None,
-                started_at + chrono::Duration::seconds(5),
+                started_at + jiff::SignedDuration::from_secs(5),
             )
             .await
             .unwrap();
@@ -3388,7 +3396,7 @@ mod tests {
             .commit_revocation(&coland_storage::DeviceRevocationTransition {
                 selector: authorization.clone(),
                 revoke_ref: authorization.authorization_ref.clone(),
-                committed_at: started_at + chrono::Duration::seconds(6),
+                committed_at: started_at + jiff::SignedDuration::from_secs(6),
             })
             .await
             .unwrap();
@@ -3403,7 +3411,7 @@ mod tests {
             &successor,
             &station_id,
             &destination,
-            started_at + chrono::Duration::seconds(7),
+            started_at + jiff::SignedDuration::from_secs(7),
         );
         assert!(matches!(
             store
@@ -3416,7 +3424,7 @@ mod tests {
                     &authorization,
                     &successor_registration,
                     None,
-                    started_at + chrono::Duration::seconds(8),
+                    started_at + jiff::SignedDuration::from_secs(8),
                 )
                 .await,
             Err(PersistenceError::Conflict(_))
@@ -3480,9 +3488,9 @@ mod tests {
             "com.example.voip",
         );
         let store = PgPushRegistrationHandoffStore { pool: pool.clone() };
-        let started_at = chrono::DateTime::parse_from_rfc3339("2026-09-23T00:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let started_at = "2026-09-23T00:00:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         install_public_route(
             &store,
             &station_id,
@@ -3500,7 +3508,7 @@ mod tests {
             &authorization,
             &request_b,
             &client_input_digest('b'),
-            started_at + chrono::Duration::seconds(1),
+            started_at + jiff::SignedDuration::from_secs(1),
         )
         .await;
 
@@ -3520,7 +3528,7 @@ mod tests {
                 &client_input_digest('d'),
                 &successor,
                 None,
-                started_at + chrono::Duration::seconds(2),
+                started_at + jiff::SignedDuration::from_secs(2),
             )
             .await
             .unwrap();
@@ -3542,7 +3550,7 @@ mod tests {
                 &client_input_digest('e'),
                 &other_gateway_pending,
                 None,
-                started_at + chrono::Duration::seconds(3),
+                started_at + jiff::SignedDuration::from_secs(3),
             )
             .await
             .unwrap();
@@ -3556,7 +3564,7 @@ mod tests {
                         &source.founding_device_id,
                         Some(installation.registration_id().as_str()),
                         None,
-                        started_at + chrono::Duration::seconds(4),
+                        started_at + jiff::SignedDuration::from_secs(4),
                     )
                     .await
                     .unwrap(),
@@ -3612,7 +3620,7 @@ mod tests {
                         &source.founding_device_id,
                         Some(installation.registration_id().as_str()),
                         None,
-                        started_at + chrono::Duration::seconds(5),
+                        started_at + jiff::SignedDuration::from_secs(5),
                     )
                     .await
                     .unwrap(),
@@ -3629,7 +3637,7 @@ mod tests {
             &request_a,
             &station_id,
             &destination,
-            started_at + chrono::Duration::seconds(6),
+            started_at + jiff::SignedDuration::from_secs(6),
         );
         assert!(matches!(
             store
@@ -3638,7 +3646,7 @@ mod tests {
                     request_a.registration_id(),
                     &request_a.request_digest().unwrap(),
                     &active_receipt,
-                    started_at + chrono::Duration::seconds(7),
+                    started_at + jiff::SignedDuration::from_secs(7),
                 )
                 .await,
             Err(PersistenceError::Conflict(_))
@@ -3647,7 +3655,7 @@ mod tests {
             &successor,
             &station_id,
             &destination,
-            started_at + chrono::Duration::seconds(6),
+            started_at + jiff::SignedDuration::from_secs(6),
         );
         let successor_registration = local_registration(&source.account, &successor);
         assert!(matches!(
@@ -3661,7 +3669,7 @@ mod tests {
                     &authorization,
                     &successor_registration,
                     None,
-                    started_at + chrono::Duration::seconds(7),
+                    started_at + jiff::SignedDuration::from_secs(7),
                 )
                 .await,
             Err(PersistenceError::Conflict(_))
@@ -3670,7 +3678,7 @@ mod tests {
             &other_gateway_pending,
             &station_id,
             &other_gateway_route.destination_gateway_id,
-            started_at + chrono::Duration::seconds(6),
+            started_at + jiff::SignedDuration::from_secs(6),
         );
         let other_gateway_registration =
             local_registration(&source.account, &other_gateway_pending);
@@ -3685,7 +3693,7 @@ mod tests {
                     &authorization,
                     &other_gateway_registration,
                     None,
-                    started_at + chrono::Duration::seconds(7),
+                    started_at + jiff::SignedDuration::from_secs(7),
                 )
                 .await,
             Err(PersistenceError::Conflict(_))
@@ -3706,7 +3714,7 @@ mod tests {
             &predecessor_revoke_request,
             &station_id,
             &predecessor_revoke.destination_gateway_id,
-            started_at + chrono::Duration::seconds(8),
+            started_at + jiff::SignedDuration::from_secs(8),
         );
         store
             .commit_verified_receipt(
@@ -3714,7 +3722,7 @@ mod tests {
                 &predecessor_revoke.registration_id,
                 &predecessor_revoke.request_digest,
                 &predecessor_revoke_receipt,
-                started_at + chrono::Duration::seconds(8),
+                started_at + jiff::SignedDuration::from_secs(8),
             )
             .await
             .unwrap();
@@ -3727,7 +3735,7 @@ mod tests {
                         &source.founding_device_id,
                         Some(installation.registration_id().as_str()),
                         None,
-                        started_at + chrono::Duration::seconds(9),
+                        started_at + jiff::SignedDuration::from_secs(9),
                     )
                     .await
                     .unwrap(),
@@ -3744,7 +3752,7 @@ mod tests {
                 &request,
                 &station_id,
                 &record.destination_gateway_id,
-                started_at + chrono::Duration::seconds(10),
+                started_at + jiff::SignedDuration::from_secs(10),
             );
             store
                 .commit_verified_receipt(
@@ -3752,7 +3760,7 @@ mod tests {
                     &record.registration_id,
                     &record.request_digest,
                     &receipt,
-                    started_at + chrono::Duration::seconds(10),
+                    started_at + jiff::SignedDuration::from_secs(10),
                 )
                 .await
                 .unwrap();
@@ -3764,7 +3772,7 @@ mod tests {
                     &source.founding_device_id,
                     Some(request_a.registration_id().as_str()),
                     None,
-                    started_at + chrono::Duration::seconds(11),
+                    started_at + jiff::SignedDuration::from_secs(11),
                 )
                 .await
                 .unwrap()
@@ -3790,7 +3798,7 @@ mod tests {
                     &source.founding_device_id,
                     Some(request_b.registration_id().as_str()),
                     None,
-                    started_at + chrono::Duration::seconds(12),
+                    started_at + jiff::SignedDuration::from_secs(12),
                 )
                 .await,
             Err(PersistenceError::Conflict(_))
@@ -3839,9 +3847,9 @@ mod tests {
             "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
             "provider-token",
         );
-        let started_at = chrono::DateTime::parse_from_rfc3339("2026-09-23T00:10:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let started_at = "2026-09-23T00:10:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let store = PgPushRegistrationHandoffStore { pool: pool.clone() };
         install_public_route(
             &store,
@@ -3868,7 +3876,7 @@ mod tests {
                         &device_id,
                         None,
                         None,
-                        started_at + chrono::Duration::seconds(1),
+                        started_at + jiff::SignedDuration::from_secs(1),
                     )
                     .await
             }));
@@ -3902,9 +3910,9 @@ mod tests {
         let (route, authorization) = accepted_local_route(&pool, &station_id, &destination).await;
         let existing = active_request_with_id("registration_cccccccccccccccc", None);
         let store = PgPushRegistrationHandoffStore { pool: pool.clone() };
-        let started_at = chrono::DateTime::parse_from_rfc3339("2026-09-23T00:15:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let started_at = "2026-09-23T00:15:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         store
             .ensure_desired_intent(
                 &station_id,
@@ -3936,7 +3944,7 @@ mod tests {
                         &device_id,
                         None,
                         None,
-                        started_at + chrono::Duration::seconds(1),
+                        started_at + jiff::SignedDuration::from_secs(1),
                     )
                     .await
             })
@@ -3958,7 +3966,7 @@ mod tests {
                         &client_input_digest('9'),
                         &raced,
                         None,
-                        started_at + chrono::Duration::seconds(1),
+                        started_at + jiff::SignedDuration::from_secs(1),
                     )
                     .await
             })
@@ -4027,9 +4035,9 @@ mod tests {
             "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
             "provider-token",
         );
-        let started_at = chrono::DateTime::parse_from_rfc3339("2026-09-23T00:20:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let started_at = "2026-09-23T00:20:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let store = PgPushRegistrationHandoffStore { pool: pool.clone() };
         install_public_route(
             &store,
@@ -4045,7 +4053,7 @@ mod tests {
             &request,
             &station_id,
             &destination,
-            started_at + chrono::Duration::milliseconds(1),
+            started_at + jiff::SignedDuration::from_millis(1),
         );
         let registration = local_registration(&source.account, &request);
         {
@@ -4067,7 +4075,7 @@ mod tests {
                     &authorization,
                     &registration,
                     None,
-                    started_at + chrono::Duration::seconds(1),
+                    started_at + jiff::SignedDuration::from_secs(1),
                 )
                 .await,
             Err(PersistenceError::Conflict(_))
@@ -4096,7 +4104,7 @@ mod tests {
                     &authorization,
                     &registration,
                     None,
-                    started_at + chrono::Duration::seconds(2),
+                    started_at + jiff::SignedDuration::from_secs(2),
                 )
                 .await
                 .unwrap(),
@@ -4106,8 +4114,7 @@ mod tests {
         local_only.registration_id =
             arkret_wire::OpaqueLocalId::new("registration_6666666666666666").unwrap();
         local_only.push_route_id = "local-only-route".to_owned();
-        local_only.push_key =
-            arkret_push::PushKey::new("local-provider-token").unwrap();
+        local_only.push_key = arkret_push::PushKey::new("local-provider-token").unwrap();
         local_only.push_target_id = arkret_identifiers::PushTargetId::new(
             "ak:pseudonym:push:7EMHE3J_lA1FENBqXW-mmf4Ku3gfVeCu5N73ThBrOEg",
         )
@@ -4122,7 +4129,7 @@ mod tests {
             .commit_revocation(&coland_storage::DeviceRevocationTransition {
                 selector: authorization.clone(),
                 revoke_ref: authorization.authorization_ref.clone(),
-                committed_at: started_at + chrono::Duration::seconds(3),
+                committed_at: started_at + jiff::SignedDuration::from_secs(3),
             })
             .await
             .unwrap();
@@ -4159,7 +4166,7 @@ mod tests {
                 .commit_revocation(&coland_storage::DeviceRevocationTransition {
                     selector: authorization.clone(),
                     revoke_ref: authorization.authorization_ref.clone(),
-                    committed_at: started_at + chrono::Duration::seconds(3),
+                    committed_at: started_at + jiff::SignedDuration::from_secs(3),
                 })
                 .await
                 .unwrap(),
@@ -4186,7 +4193,7 @@ mod tests {
                     &authorization,
                     &registration,
                     None,
-                    started_at + chrono::Duration::seconds(4),
+                    started_at + jiff::SignedDuration::from_secs(4),
                 )
                 .await,
             Err(PersistenceError::Conflict(_))
@@ -4220,9 +4227,9 @@ mod tests {
             source.founding_device_id.clone(),
             &destination,
         );
-        let expiry = chrono::DateTime::parse_from_rfc3339("2026-09-23T01:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let expiry = "2026-09-23T01:00:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let request = active_request_expiring_at(
             "registration_7777777777777777",
             &source.founding_device_id,
@@ -4230,7 +4237,7 @@ mod tests {
             "provider-token",
             expiry,
         );
-        let started_at = expiry - chrono::Duration::minutes(10);
+        let started_at = expiry - jiff::SignedDuration::from_mins(10);
         let store = PgPushRegistrationHandoffStore { pool: pool.clone() };
         install_public_route(
             &store,
@@ -4246,7 +4253,7 @@ mod tests {
             &request,
             &station_id,
             &destination,
-            started_at + chrono::Duration::milliseconds(1),
+            started_at + jiff::SignedDuration::from_millis(1),
         );
         let registration = local_registration(&source.account, &request);
 
@@ -4254,8 +4261,7 @@ mod tests {
         local_only.registration_id =
             arkret_wire::OpaqueLocalId::new("registration_8888888888888888").unwrap();
         local_only.push_route_id = "local-expiring-route".to_owned();
-        local_only.push_key =
-            arkret_push::PushKey::new("local-provider-token").unwrap();
+        local_only.push_key = arkret_push::PushKey::new("local-provider-token").unwrap();
         let mut local_only_locator = route.clone();
         local_only_locator.push_route_id = local_only.push_route_id.clone();
         PgPushDeviceStore { pool: pool.clone() }
@@ -4267,7 +4273,7 @@ mod tests {
             store
                 .expire_public_push_registrations(
                     &station_id,
-                    expiry - chrono::Duration::milliseconds(1),
+                    expiry - jiff::SignedDuration::from_millis(1),
                     None,
                     64,
                 )
@@ -4307,7 +4313,7 @@ mod tests {
                     &authorization,
                     &registration,
                     None,
-                    expiry + chrono::Duration::milliseconds(1),
+                    expiry + jiff::SignedDuration::from_millis(1),
                 )
                 .await,
             Err(PersistenceError::Conflict(_))
@@ -4345,9 +4351,9 @@ mod tests {
             .await
             .expect("accepted PCR genesis");
         let destination = DidCoreId::new("ak:did_core:web:gateway.example").unwrap();
-        let expiry = chrono::DateTime::parse_from_rfc3339("2026-09-23T02:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let expiry = "2026-09-23T02:00:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let store = PgPushRegistrationHandoffStore { pool: pool.clone() };
         let mut requests = Vec::new();
         for index in 0..65 {
@@ -4373,7 +4379,7 @@ mod tests {
                     &client_input_digest('e'),
                     &request,
                     None,
-                    expiry - chrono::Duration::minutes(1),
+                    expiry - jiff::SignedDuration::from_mins(1),
                 )
                 .await
                 .unwrap();
@@ -4453,9 +4459,9 @@ mod tests {
             "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
             "provider-token",
         );
-        let started_at = chrono::DateTime::parse_from_rfc3339("2026-09-23T00:30:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let started_at = "2026-09-23T00:30:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let store = PgPushRegistrationHandoffStore { pool: pool.clone() };
         install_public_route(
             &store,
@@ -4484,7 +4490,7 @@ mod tests {
         let transition = coland_storage::DeviceRevocationTransition {
             revoke_ref: authorization.authorization_ref.clone(),
             selector: authorization,
-            committed_at: started_at + chrono::Duration::seconds(1),
+            committed_at: started_at + jiff::SignedDuration::from_secs(1),
         };
         assert!(matches!(
             PgDeviceRevocationStore { pool: pool.clone() }

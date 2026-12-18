@@ -68,7 +68,7 @@ pub(crate) async fn introspect_admin_scopes(
         || grant.account_id.station_id.as_str() != state.service_id()
         || session.audience != *state.service_id()
         || session.revoked_at.is_some()
-        || session.expires_at <= chrono::Utc::now()
+        || session.expires_at <= arkret_canonical::Timestamp::now()
     {
         return Err(crate::app_error!(
             CapabilityDenied,

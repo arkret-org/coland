@@ -8,7 +8,7 @@ use diesel_async::AsyncConnection;
 
 use super::{
     ExistsRow, OptionalExtension, PersistenceError, PersistenceResult, PgPool, QueryableByName,
-    RunQueryDsl, Text, Timestamptz, Utc, async_trait, pg_conn, sql_query,
+    RunQueryDsl, Text, Timestamptz, async_trait, pg_conn, sql_query,
 };
 use crate::PgTransactionError;
 
@@ -36,13 +36,13 @@ struct WebsocketChallengeRow {
     #[diesel(sql_type = Text)]
     canonical_base_url: String,
     #[diesel(sql_type = Timestamptz)]
-    issued_at: chrono::DateTime<Utc>,
+    issued_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
-    expires_at: chrono::DateTime<Utc>,
+    expires_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Bool)]
     consumed: bool,
     #[diesel(sql_type = Timestamptz)]
-    retain_until: chrono::DateTime<Utc>,
+    retain_until: arkret_canonical::Timestamp,
 }
 
 impl TryFrom<WebsocketChallengeRow> for WebsocketAuthChallengeRecord {
@@ -72,8 +72,9 @@ impl WebsocketAuthStore for PgWebsocketAuthStore {
         &self,
         lease: &WebsocketConnectionLease,
     ) -> PersistenceResult<bool> {
-        if lease.expires_at <= Utc::now()
-            || lease.expires_at > Utc::now() + chrono::Duration::seconds(31)
+        if lease.expires_at <= arkret_canonical::Timestamp::now()
+            || lease.expires_at
+                > arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(31)
         {
             return Err(PersistenceError::SchemaViolation(
                 "socket lease must expire within thirty seconds".to_owned(),
@@ -238,7 +239,7 @@ impl WebsocketAuthStore for PgWebsocketAuthStore {
         })
     }
 
-    async fn prune_expired(&self, now: chrono::DateTime<Utc>) -> PersistenceResult<usize> {
+    async fn prune_expired(&self, now: arkret_canonical::Timestamp) -> PersistenceResult<usize> {
         let mut conn = crate::pg_db(&self.pool);
         let challenges =
             sql_query("DELETE FROM websocket_auth_challenges WHERE retain_until <= $1")

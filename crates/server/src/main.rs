@@ -22,7 +22,7 @@ mod workers;
 fn federation_service_document(
     evidence: &arkret_models_identity::AuthenticatedServiceResolution,
     service_id: &arkret_wire::DidCoreId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> anyhow::Result<arkret_models_identity::service_identity::ServiceDidDocument> {
     let document = arkret_identity::authenticated_service_document_at(evidence, service_id, at)?;
     Ok(serde_json::from_value(serde_json::to_value(document)?)?)
@@ -1044,7 +1044,7 @@ fn spawn_federation_peer_discovery(state: AppState) -> tokio::task::JoinHandle<(
                                     )
                                 ),
                             };
-                        let now = chrono::Utc::now();
+                        let now = arkret_canonical::Timestamp::now();
                         let route = match resolver
                             .resolve_carrier(&carrier, &description.service_id, "station", now)
                             .await

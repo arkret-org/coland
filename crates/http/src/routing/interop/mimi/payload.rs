@@ -161,7 +161,7 @@ pub(super) fn mimi_provider_directory_value(
             payload_digest: Some(Hash::new(format!("sha256:{}", "0".repeat(64))).map_err(
                 |error| AppError::internal(format!("placeholder digest invalid: {error}")),
             )?),
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
             domain: None,
             audience: None,
             proof_purpose: None,

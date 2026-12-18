@@ -124,7 +124,7 @@ struct Basis {
 async fn no_manager(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<bool> {
     #[derive(diesel::QueryableByName)]
     struct Member {
@@ -164,7 +164,7 @@ async fn basis(
     actor: &ActorId,
     target: &ActorId,
     issuer: Option<&DidCoreId>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<Basis>> {
     let (Some(caller), Some(account)) = (actor.as_account_id(), target.as_account_id()) else {
         return Ok(None);
@@ -250,7 +250,7 @@ pub(crate) async fn exact(
         actor,
         &selector.actor_id,
         Some(issuer),
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await?
     else {

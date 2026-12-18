@@ -541,8 +541,8 @@ pub(crate) fn is_service_internal_account_data_key(key: &str) -> bool {
 mod tests {
     use std::sync::Arc;
 
+    use arkret_canonical::Timestamp;
     use async_trait::async_trait;
-    use chrono::{DateTime, Utc};
     use coland_services::ServiceResult;
     use coland_services::identity::{
         AccountIdentity, AccountLifecycleState, AccountLocalpartState, AccountLookupPort,
@@ -577,9 +577,9 @@ mod tests {
             revision: 7,
             payload: json!({"theme": "dark"}),
             tombstone: false,
-            updated_at: DateTime::parse_from_rfc3339("2026-10-25T00:00:00.000Z")
-                .unwrap()
-                .with_timezone(&Utc),
+            updated_at: "2026-10-25T00:00:00.000Z"
+                .parse::<arkret_canonical::Timestamp>()
+                .unwrap(),
         };
         for tombstone in [false, true] {
             record.tombstone = tombstone;
@@ -617,7 +617,7 @@ mod tests {
             },
             actor.clone(),
             json!({"key": "ak.dnd_schedule", "expected_server_revision": 0, "tombstone": true}),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap();
         validate_account_data_holder(&event, &actor).unwrap();
@@ -715,7 +715,7 @@ mod tests {
         async fn record_handle_release(
             &self,
             _localpart: &str,
-            _released_at: DateTime<Utc>,
+            _released_at: Timestamp,
         ) -> ServiceResult<()> {
             Ok(())
         }

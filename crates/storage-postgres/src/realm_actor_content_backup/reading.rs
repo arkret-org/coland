@@ -20,7 +20,7 @@ use crate::{PgPool, PgTransactionError};
 
 pub(crate) struct NativeDelivery {
     held: Box<crate::account_content_delivery::DeliveryGuard>,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
     reader: coland_storage::RealmActorBackupReader,
     action: &'static str,
     expected_head: Option<arkret_wire::BackupId>,
@@ -52,10 +52,10 @@ impl NativeDelivery {
 #[async_trait::async_trait]
 impl coland_storage::AccountContentDeliveryGuard for NativeDelivery {
     fn permits_handoff(&self) -> bool {
-        chrono::Utc::now() < self.expires_at
+        arkret_canonical::Timestamp::now() < self.expires_at
     }
     async fn prepare_handoff(&mut self) -> bool {
-        if chrono::Utc::now() >= self.expires_at {
+        if arkret_canonical::Timestamp::now() >= self.expires_at {
             return false;
         }
         let valid = match &self.reader {
@@ -74,7 +74,9 @@ impl coland_storage::AccountContentDeliveryGuard for NativeDelivery {
                     .is_ok()
             }
         };
-        valid && self.held.probe().await.is_ok() && chrono::Utc::now() < self.expires_at
+        valid
+            && self.held.probe().await.is_ok()
+            && arkret_canonical::Timestamp::now() < self.expires_at
     }
     async fn finish(self: Box<Self>) -> PersistenceResult<()> {
         coland_storage::AccountContentDeliveryGuard::finish(self.held).await
@@ -128,7 +130,7 @@ pub(crate) async fn qualify_manager(
 )> {
     let actor = ActorId::realm(reader.actor.clone());
     require_authority_cut(conn, &reader.authority).await?;
-    if chrono::Utc::now() >= reader.transport_expires_at
+    if arkret_canonical::Timestamp::now() >= reader.transport_expires_at
         || reader.authority.realm_id() != &reader.actor.realm_id
     {
         return Err(unavailable("native archive transport or authority expired"));
@@ -234,14 +236,14 @@ pub(crate) async fn head_for_action(
     require_authority_cut(conn, &context.authority).await?;
     let actor = &endpoint.authority.actor_id;
     let scope = &endpoint.effective_scope;
-    if chrono::Utc::now() >= context.credential_expires_at {
+    if arkret_canonical::Timestamp::now() >= context.credential_expires_at {
         return Err(unavailable("native predecessor transport expired"));
     }
     let current = crate::realm_actor_device_authority::current_in_connection(
         conn,
         actor,
         &endpoint.authority.device_id,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await
     .map_err(PgTransactionError::into_persistence)?
@@ -259,7 +261,7 @@ pub(crate) async fn head_for_action(
         scope,
         &endpoint.service_did_document,
         &[action],
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
         false,
     )
     .await?;
@@ -268,7 +270,7 @@ pub(crate) async fn head_for_action(
         &registration,
         &installation,
         scope,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await?;
     for operation in [
@@ -282,7 +284,7 @@ pub(crate) async fn head_for_action(
             scope,
             action,
             operation,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await?;
     }

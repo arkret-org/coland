@@ -8,7 +8,7 @@ impl ProjectionState {
     pub(crate) fn apply_message(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Ok(operation_realm) = operation.require_realm_id() else {
             return ProjectionEffect::Rejected {
@@ -135,7 +135,7 @@ impl ProjectionState {
         operation: &Operation,
         realm_id: arkret_wire::RealmId,
         definition: PollBlock,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) {
         self.polls.insert(
             arkret_wire::MessageId::from_event_id(&operation.context.event_id),
@@ -156,7 +156,7 @@ impl ProjectionState {
         &mut self,
         content: &PollResponseBlock,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Ok(operation_realm) = operation.require_realm_id() else {
             return ProjectionEffect::Rejected {
@@ -280,7 +280,7 @@ impl ProjectionState {
     pub(crate) fn apply_message_revise(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let target_ref = operation
             .payload
@@ -452,7 +452,7 @@ impl ProjectionState {
     pub(crate) fn apply_reaction_add(
         &mut self,
         operation: &Operation,
-        _now: chrono::DateTime<chrono::Utc>,
+        _now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         self.apply_reaction_current(operation, true)
     }
@@ -591,7 +591,7 @@ impl ProjectionState {
     pub(crate) fn apply_rsvp_set(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Ok(operation_realm) = operation.require_realm_id() else {
             return ProjectionEffect::Rejected {
@@ -717,7 +717,7 @@ impl ProjectionState {
     pub(crate) fn apply_pin(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Some(pin_scope) = operation.payload.get("pin_scope") else {
             return ProjectionEffect::Rejected {

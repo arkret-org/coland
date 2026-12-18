@@ -216,7 +216,7 @@ impl FederationOutboxStore for PgFederationOutboxStore {
     ) -> PersistenceResult<
         Vec<(
             arkret_models_kernel::governance::erasure::ErasureReceiptPackage,
-            chrono::DateTime<chrono::Utc>,
+            arkret_canonical::Timestamp,
         )>,
     > {
         #[derive(QueryableByName)]
@@ -224,7 +224,7 @@ impl FederationOutboxStore for PgFederationOutboxStore {
             #[diesel(sql_type = Jsonb)]
             package: Value,
             #[diesel(sql_type = Timestamptz)]
-            received_at: chrono::DateTime<chrono::Utc>,
+            received_at: arkret_canonical::Timestamp,
         }
         let mut conn = crate::pg_db(&self.pool);
         let rows = sql_query(
@@ -804,7 +804,7 @@ impl FederationOperationsStore for PgFederationOperationsStore {
         source_service_id: &str,
         key_id: &str,
         nonce: &str,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query("DELETE FROM federation_signature_nonces WHERE expires_at <= NOW()")

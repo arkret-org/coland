@@ -24,7 +24,7 @@ struct Handoff {
 #[derive(QueryableByName)]
 struct Outgoing {
     #[diesel(sql_type = Timestamptz)]
-    committed_at: chrono::DateTime<chrono::Utc>,
+    committed_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = BigInt)]
     generation: i64,
     #[diesel(sql_type = Jsonb)]
@@ -40,7 +40,7 @@ pub(crate) async fn require_issuer(
     realm: &RealmId,
     issuer: &DidCoreId,
     original_ref: Option<&StreamCommitAuthorityRef>,
-    issued_at: chrono::DateTime<chrono::Utc>,
+    issued_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let invalid = || {
         PersistenceError::Conflict(

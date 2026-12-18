@@ -27,7 +27,7 @@ pub fn write(
     kind: EventKind,
     payload: serde_json::Value,
 ) -> ConsentAdmissionWrite<'static> {
-    let at = previous.committed_at + chrono::TimeDelta::seconds(1);
+    let at = previous.committed_at + jiff::SignedDuration::from_secs(1);
     let mut event = arkret_wire::test_support::raw_event_at(
         kind.as_str(),
         arkret_wire::ScopeRef::Realm {
@@ -69,12 +69,12 @@ pub fn call_request(
     f: &pcr_genesis::PcrGenesisFixture,
     peer: ActorId,
 ) -> CallInvitationAdmissionRequestBody {
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut envelope:arkret_wire::SignalEnvelope=serde_json::from_value(serde_json::json!({
         "scope_ref":arkret_wire::ScopeRef::Realm{realm_id:f.unit.transactions[0].event.require_realm_id().expect("Realm fixture").clone()},
         "sender_actor_id":peer,"sender_device_id":f.history.founding_device_id,
         "authority_commit_id":f.unit.transactions[1].commit.commit_id,
-        "signal_class":"setup","sent_at":arkret_canonical::format_timestamp_canonical(at),"expires_at":arkret_canonical::format_timestamp_canonical(at+chrono::Duration::seconds(120)),
+        "signal_class":"setup","sent_at":arkret_canonical::format_timestamp_canonical(at),"expires_at":arkret_canonical::format_timestamp_canonical(at+jiff::SignedDuration::from_secs(120)),
         "encrypted_payload":{"encryption_profile":arkret_wire::SIGNAL_AEAD_SCHEME,"key_ref":{"group_state_ref":f.unit.transactions[1].event.event_id},"purpose":arkret_wire::SIGNAL_AEAD_PURPOSE,"aead_profile":"MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519","epoch":"1","nonce":"AAAAAAAAAAAAAAAA","ciphertext":"Q2lwaGVydGV4dFBsYWNlaG9sZGVy"},
         "proof":{"verification_method":f.history.device_verification_method}
     })).unwrap();

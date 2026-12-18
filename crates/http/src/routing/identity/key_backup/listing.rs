@@ -349,7 +349,7 @@ async fn list(
             state,
             decoded,
             stored.as_ref().expect("validated cursor record"),
-            chrono::Utc::now().timestamp_millis(),
+            arkret_canonical::Timestamp::now().as_millisecond(),
         )
         .await
         .map_err(crate::routing::events::sync::cursor_revoke_error)?
@@ -390,7 +390,12 @@ async fn list(
             .map_err(|error| AppError::param_invalid(error.to_string()))?;
         state
             .key_backups()
-            .confirmed_list_page_for_device(account, &device_id, chrono::Utc::now(), &storage_query)
+            .confirmed_list_page_for_device(
+                account,
+                &device_id,
+                arkret_canonical::Timestamp::now(),
+                &storage_query,
+            )
             .await
             .map_err(unavailable)?
     };
@@ -493,7 +498,7 @@ async fn active_pointers_for_device(
         .map_err(|error| AppError::param_invalid(error.to_string()))?;
     state
         .key_backups()
-        .confirmed_active_series_for_device(account, &device_id, chrono::Utc::now())
+        .confirmed_active_series_for_device(account, &device_id, arkret_canonical::Timestamp::now())
         .await
         .map_err(unavailable)?
         .ok_or_else(|| unavailable("confirmed PCR pointer cut is absent"))

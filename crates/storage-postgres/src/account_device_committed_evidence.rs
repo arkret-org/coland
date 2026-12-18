@@ -37,7 +37,7 @@ pub(crate) async fn prepare_core(
     conn: &mut AsyncPgConnection,
     event: &Event,
     fact: &AccountDeviceHistoricalSignerFact,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     station: &DidCoreId,
 ) -> PersistenceResult<DeviceProjectionAttestationCore> {
     let producer = event
@@ -73,11 +73,11 @@ pub(crate) async fn prepare_core(
             expires_at: payload.expires_at.flatten(),
         },
         attested_at: at,
-        expires_at: (at + chrono::Duration::minutes(5)).min(
+        expires_at: (at + jiff::SignedDuration::from_mins(5)).min(
             payload
                 .expires_at
                 .flatten()
-                .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC),
+                .unwrap_or(arkret_canonical::Timestamp::MAX),
         ),
 
         owner_transfer_acceptance_intent_digest: None,

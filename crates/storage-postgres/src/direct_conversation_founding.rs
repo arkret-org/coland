@@ -191,7 +191,7 @@ async fn verify_agent_founding_authority(
     founder_id: &arkret_wire::ActorId,
     peer_id: &arkret_wire::ActorId,
     provision_ref: &EventId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     missing_code: ConflictCode,
     lock_current: bool,
 ) -> PersistenceResult<(
@@ -495,7 +495,7 @@ async fn agent_controller_pair_current_with_lock(
         founder,
         peer,
         provision_ref,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
         ConflictCode::FailedPrecondition,
         lock_current,
     )
@@ -534,7 +534,7 @@ async fn verify_contact_round_founding_authority(
     contact_round_id: &arkret_wire::Hash,
     incoming: Option<&DirectConversationFoundingAuthorityEvidence>,
     local_station: &arkret_wire::DidCoreId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     missing_code: ConflictCode,
 ) -> PersistenceResult<(
     DirectConversationAuthorizationBasis,
@@ -730,7 +730,7 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
     pool: &PgPool,
     unit: &DirectConversationFoundingCommitUnit,
     origin: Origin<'_>,
-    queued_at: chrono::DateTime<chrono::Utc>,
+    queued_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<DirectConversationFoundingCommitOutcome> {
     let facts = unit
         .facts()
@@ -1035,7 +1035,7 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
                 crate::realm_fanout::PEER_EVENTS_ENDPOINT.to_owned(),
                 delivery_key,
                 payload_json,
-                queued_at.timestamp(),
+                queued_at.as_second(),
             );
             crate::federation::enqueue_federation_outbox_in_connection(conn, &delivery).await?;
         }
@@ -1159,7 +1159,7 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
     evidence: &DirectConversationFoundingAuthorityEvidence,
     bundles: &[arkret_wire::EndpointAuthBundleEntry],
     local_station: &arkret_wire::DidCoreId,
-    received_at: chrono::DateTime<chrono::Utc>,
+    received_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<AggregateAcceptanceStatus> {
     let facts = unit
         .facts()
@@ -1354,7 +1354,7 @@ mod tests {
         subject: ActorId,
         peer: ActorId,
     ) -> GlareConcurrencyAttestation {
-        let observed_at = chrono::Utc::now();
+        let observed_at = arkret_canonical::Timestamp::now();
         let hash = Hash::new(format!("sha256:{}", "a".repeat(64))).unwrap();
         GlareConcurrencyAttestation::sign_with(
             arkret_wire::TrustDomainId::new("ak:trust_domain:contact.test").unwrap(),

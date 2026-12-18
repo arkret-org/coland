@@ -103,7 +103,7 @@ pub(crate) async fn read(
             cursor::RealmListPosition {
                 watermark,
                 global_watermark,
-                expires_at_ms: chrono::Utc::now().timestamp_millis() + 3_600_000,
+                expires_at_ms: arkret_canonical::Timestamp::now().as_millisecond() + 3_600_000,
                 after: None,
                 visible_revision: None,
                 snapshot_cursor: None,

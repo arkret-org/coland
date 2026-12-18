@@ -612,7 +612,7 @@ mod tests {
             );
         }
         // The echo target only tests body admission, not provider authority.
-        let now = chrono::Utc::now().timestamp();
+        let now = arkret_canonical::Timestamp::now().as_second();
         let input = format!(
             r#"sig1=("@method" "@target-uri" "@authority" "content-digest" "source-service-id" "destination-service-id" "provider-id" "mimi-room-uri");created={now};expires={};nonce="AAECAwQFBgcICQoLDA0ODw";keyid="did:web:source.example#key";alg="ed25519""#,
             now + 60

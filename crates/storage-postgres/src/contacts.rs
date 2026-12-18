@@ -63,7 +63,7 @@ struct ContactVerifiedMirrorRow {
     #[diesel(sql_type = Text)]
     issuer_id: arkret_wire::DidCoreId,
     #[diesel(sql_type = Timestamptz)]
-    verified_at: chrono::DateTime<chrono::Utc>,
+    verified_at: arkret_canonical::Timestamp,
 }
 
 impl TryFrom<ContactVerifiedMirrorRow> for ContactVerifiedMirrorRecord {
@@ -217,9 +217,9 @@ struct ContactRow {
     #[diesel(sql_type = Nullable<Jsonb>)]
     peer_service_resolution: Option<Value>,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
 }
 fn decode_contact_json<T: serde::de::DeserializeOwned>(
     value: Value,
@@ -362,7 +362,7 @@ pub(crate) async fn lock_pair_contact_in_connection(
 
 pub(crate) async fn put_if_updated_at_in_connection(
     conn: &mut AsyncPgConnection,
-    expected_updated_at: chrono::DateTime<chrono::Utc>,
+    expected_updated_at: arkret_canonical::Timestamp,
     record: &ContactRecord,
 ) -> PersistenceResult<bool> {
     if record.updated_at <= expected_updated_at {
@@ -573,7 +573,7 @@ impl ContactStore for PgContactStore {
 
     async fn put_if_updated_at(
         &self,
-        expected_updated_at: chrono::DateTime<chrono::Utc>,
+        expected_updated_at: arkret_canonical::Timestamp,
         record: &ContactRecord,
     ) -> PersistenceResult<bool> {
         let mut conn = pg_conn(&self.pool).await?;
@@ -582,7 +582,7 @@ impl ContactStore for PgContactStore {
 
     async fn put_if_updated_at_with_result(
         &self,
-        expected_updated_at: chrono::DateTime<chrono::Utc>,
+        expected_updated_at: arkret_canonical::Timestamp,
         record: &ContactRecord,
         result: &crate::IdempotencyRecord,
     ) -> PersistenceResult<bool> {
@@ -646,9 +646,9 @@ struct MimiConsentCorrelationRow {
     #[diesel(sql_type = Text)]
     source_class: String,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    expires_at: Option<arkret_canonical::Timestamp>,
 }
 
 impl TryFrom<MimiConsentCorrelationRow> for MimiConsentCorrelationRecord {
@@ -772,12 +772,14 @@ impl MimiConsentCorrelationStore for PgMimiConsentCorrelationStore {
 
     async fn put(&self, record: &MimiConsentCorrelationRecord) -> PersistenceResult<()> {
         // Equality uses the same timestamp precision PostgreSQL persists.
-        let pg_time = |at: chrono::DateTime<chrono::Utc>| {
-            chrono::DateTime::from_timestamp_micros(at.timestamp_micros()).ok_or_else(|| {
-                PersistenceError::SchemaViolation(
-                    "MIMI correlation timestamp is outside storage precision".into(),
-                )
-            })
+        let pg_time = |at: arkret_canonical::Timestamp| {
+            arkret_canonical::Timestamp::from_microsecond(at.as_microsecond())
+                .ok()
+                .ok_or_else(|| {
+                    PersistenceError::SchemaViolation(
+                        "MIMI correlation timestamp is outside storage precision".into(),
+                    )
+                })
         };
         let mut record = record.clone();
         record.created_at = pg_time(record.created_at)?;

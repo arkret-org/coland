@@ -7,16 +7,16 @@ use arkret_signatures::webvh::{
     prepare_service_rotation, validate_webvh_history_at,
 };
 use arkret_wire::{Did, EventId};
-use chrono::{Duration, TimeZone as _};
 use ed25519_dalek::SigningKey;
+use jiff::SignedDuration;
 
 use super::*;
 
 #[test]
 fn confirmed_contact_receipt_uses_historical_key_after_rotation_and_keystore_reopen() {
-    let started = chrono::Utc.with_ymd_and_hms(2026, 9, 10, 0, 0, 0).unwrap();
-    let accepted_at = started + Duration::seconds(10);
-    let rotated_at = started + Duration::seconds(20);
+    let started = arkret_canonical::Timestamp::from_utc_calendar(2026, 9, 10, 0, 0, 0).unwrap();
+    let accepted_at = started + SignedDuration::from_secs(10);
+    let rotated_at = started + SignedDuration::from_secs(20);
     let endpoint = "https://receipt-custody.example/".parse().unwrap();
     let inception = prepare_service_inception(
         &mut rand::rng(),
@@ -56,7 +56,8 @@ fn confirmed_contact_receipt_uses_historical_key_after_rotation_and_keystore_reo
     let history = vec![inception.log_entry.clone(), rotation.log_entry];
     let historical = validate_webvh_history_at(&did, &history, accepted_at).unwrap();
     let current_point =
-        validate_webvh_history_at(&did, &history, rotated_at + Duration::seconds(1)).unwrap();
+        validate_webvh_history_at(&did, &history, rotated_at + SignedDuration::from_secs(1))
+            .unwrap();
     let methods = receipt_assertion_methods(historical.document).unwrap();
     let new_methods = receipt_assertion_methods(current_point.document).unwrap();
     assert!(
@@ -144,7 +145,7 @@ fn confirmed_contact_receipt_uses_historical_key_after_rotation_and_keystore_reo
         |bytes| {
             Ok(DetachedObjectSignature {
                 verification_method: method,
-                created_at: rotated_at + Duration::seconds(2),
+                created_at: rotated_at + SignedDuration::from_secs(2),
                 signature: contact_transcript_signature(&restored, bytes).unwrap(),
             })
         },

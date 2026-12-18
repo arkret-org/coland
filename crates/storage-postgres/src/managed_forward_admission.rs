@@ -27,7 +27,7 @@ impl<'a> Source<'a> {
     pub(crate) fn ensure_event(
         self,
         event: &Event,
-        _at: chrono::DateTime<chrono::Utc>,
+        _at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         let event_realm_id = event
             .require_realm_id()

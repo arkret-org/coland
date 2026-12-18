@@ -207,7 +207,7 @@ pub(crate) async fn document(
     _conn: &mut AsyncPgConnection,
     actor: &ActorId,
     control: &AcceptedControl,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<arkret_identity::W3cDidDocument> {
     let projection = &control.value.resolution;
     let evidence = native_evidence(control)?;
@@ -257,7 +257,7 @@ pub(crate) async fn document(
 pub(crate) async fn signer_fact(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<HistoricalProducerSignerFact> {
     let control = current(conn, &event.actor_id).await?;
     let document = document(conn, &event.actor_id, &control, at).await?;

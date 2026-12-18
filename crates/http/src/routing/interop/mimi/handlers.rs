@@ -567,8 +567,8 @@ async fn verify_mimi_operation_proof(
         .with_reason_code(arkret_wire::ReasonCode::PROOF_INVALID));
     }
     let age_seconds = now()
-        .signed_duration_since(proof.created_at)
-        .num_seconds()
+        .duration_since(proof.created_at)
+        .as_secs()
         .unsigned_abs();
     if age_seconds > MIMI_OPERATION_PROOF_WINDOW_SECONDS as u64 {
         return Err(AppError::param_invalid(format!(
@@ -1363,7 +1363,7 @@ mod consent_proof_tests {
         state: &AppState,
         request: &MimiUpdateConsentRequestBody,
         holder_account_id: &arkret_wire::AccountId,
-        expires_at: Option<chrono::DateTime<chrono::Utc>>,
+        expires_at: Option<arkret_canonical::Timestamp>,
     ) {
         install_correlation_for_purpose(
             state,
@@ -1380,7 +1380,7 @@ mod consent_proof_tests {
         request: &MimiUpdateConsentRequestBody,
         holder_account_id: &arkret_wire::AccountId,
         purpose: &str,
-        expires_at: Option<chrono::DateTime<chrono::Utc>>,
+        expires_at: Option<arkret_canonical::Timestamp>,
     ) {
         // This is only the holder's local private-cache fixture. Current
         // signer/Consent authority is still independently admitted below.
@@ -1533,7 +1533,7 @@ mod consent_proof_tests {
     async fn expired_bound_but_unaccepted_consent_cannot_be_forwarded_for_first_acceptance() {
         let (state, pool, fixture) = native_state().await;
         let mut body = native_accept(&state, &fixture);
-        let expires_at = now() + chrono::Duration::seconds(5);
+        let expires_at = now() + jiff::SignedDuration::from_secs(5);
         install_correlation_until(&state, &body, &fixture.history.account, Some(expires_at)).await;
         verify_mimi_consent_actor_proof(&state, &body)
             .await
@@ -1555,7 +1555,7 @@ mod consent_proof_tests {
         );
         let before = recovery_footprint(&pool).await;
         tokio::time::sleep(
-            (expires_at - now()).to_std().unwrap_or_default()
+            std::time::Duration::try_from(expires_at - now()).unwrap_or_default()
                 + std::time::Duration::from_millis(50),
         )
         .await;
@@ -1880,7 +1880,7 @@ mod consent_proof_tests {
             TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap(),
             account.clone(),
             authorizing_device,
-            at + chrono::Duration::hours(1),
+            at + jiff::SignedDuration::from_hours(1),
             unit(revoke.clone()),
             Hash::new(arkret_canonical::sha256_digest(b"new-secret")).unwrap(),
             vec![BackupRotationPlan {
@@ -2019,7 +2019,7 @@ mod consent_proof_tests {
             .await
             .unwrap();
         let mut body = native_accept(&state, &fixture);
-        let expires_at = now() + chrono::Duration::seconds(5);
+        let expires_at = now() + jiff::SignedDuration::from_secs(5);
         install_correlation_until(&state, &body, &fixture.history.account, Some(expires_at)).await;
         verify_mimi_consent_actor_proof(&state, &body)
             .await
@@ -2049,7 +2049,7 @@ mod consent_proof_tests {
         };
         revoke_founding_device(&state, &fixture, &replacement, original_commit).await;
         tokio::time::sleep(
-            (expires_at - now()).to_std().unwrap_or_default()
+            std::time::Duration::try_from(expires_at - now()).unwrap_or_default()
                 + std::time::Duration::from_millis(50),
         )
         .await;
@@ -2132,7 +2132,7 @@ mod consent_proof_tests {
                 });
                 grant
             }),
-            expires_at: now() + chrono::Duration::hours(1),
+            expires_at: now() + jiff::SignedDuration::from_hours(1),
             created_at: now(),
             revoked_at: None,
         };
@@ -2394,7 +2394,8 @@ mod consent_proof_tests {
                 panic!("first grant must commit")
             };
             body.decision = decision;
-            body.consent_id = ConsentId::new_v7_at(chrono::Utc::now().timestamp_millis() as u64);
+            body.consent_id =
+                ConsentId::new_v7_at(arkret_canonical::Timestamp::now().as_millisecond() as u64);
             install_correlation(&state, &body, &fixture.history.account).await;
             body.consent_event = EventAdmissionSubmission::new(signed_event(
                 EventKind::ConsentReplace,

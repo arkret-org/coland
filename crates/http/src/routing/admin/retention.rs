@@ -5,11 +5,12 @@
 //! tombstones as `[expired]`, preserving event_id / causal history for sealed
 //! chains without leaking retained content.
 
+use arkret_canonical::Timestamp;
 use arkret_wire::ActorId;
-use chrono::{DateTime, Duration, Utc};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::governance::{RetentionPolicyRecord, RetentionTombstoneRecord};
+use jiff::SignedDuration;
 use salvo::extract::JsonBody;
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -99,7 +100,7 @@ async fn configure_retention_policy(
     let body = body.into_inner();
     let realm_id = required_string(body.realm_id.as_deref(), "realm_id")?;
     let ttl_seconds = ttl_seconds_from_configure_body(&body)?;
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let record = RetentionPolicyRecord {
         realm_id: realm_id.clone(),
         ttl_seconds,
@@ -139,14 +140,14 @@ async fn sweep_retention_policy(
     let session = admin.session()?;
     let body = body.into_inner();
     let realm_id = required_string(body.realm_id.as_deref(), "realm_id")?;
-    let now = optional_now(body.now.as_deref())?.unwrap_or_else(Utc::now);
+    let now = optional_now(body.now.as_deref())?.unwrap_or_else(arkret_canonical::Timestamp::now);
     let policy = state
         .governance()
         .retention_policy(&realm_id)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?
         .ok_or_else(|| AppError::not_found("retention policy not found"))?;
-    let cutoff = now - Duration::seconds(policy.ttl_seconds);
+    let cutoff = now - SignedDuration::from_secs(policy.ttl_seconds);
     let events = state
         .event_queries()
         .projected_events_for_realm(&realm_id)
@@ -189,7 +190,7 @@ async fn sweep_retention_policy(
             realm_id: event.realm_id.clone(),
             reason: "retention_policy.ttl".to_owned(),
             policy_ttl_seconds: policy.ttl_seconds,
-            expired_at: event.created_at + Duration::seconds(policy.ttl_seconds),
+            expired_at: event.created_at + SignedDuration::from_secs(policy.ttl_seconds),
             tombstoned_at: now,
             sealed,
         };
@@ -258,7 +259,7 @@ fn ttl_seconds_from_configure_body(
         .ok_or_else(|| AppError::param_missing("retention ttl is required"))
 }
 
-fn optional_now(value: Option<&str>) -> Result<Option<DateTime<Utc>>, AppError> {
+fn optional_now(value: Option<&str>) -> Result<Option<Timestamp>, AppError> {
     let Some(value) = value else {
         return Ok(None);
     };

@@ -106,7 +106,7 @@ pub(super) async fn run_active_revoke(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&candidate.actor_id, &device, chrono::Utc::now())
+        .applet_managed_device_authority(&candidate.actor_id, &device, arkret_canonical::Timestamp::now())
         .await
         .unwrap()
         .unwrap();
@@ -132,7 +132,7 @@ pub(super) async fn run_active_revoke(
         "schema":"ak.schema.strand.v1", "realm_id":fixture.realm,
         "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
         "metadata":{"title":"Active native Applet runtime revocation"}, "state":"active",
-        "created_by":admin, "created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
+        "created_by":admin, "created_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())
     }}));
     strand.payload.get_mut("object").unwrap()["created_at"] = json!(
         arkret_canonical::format_timestamp_canonical(strand.created_at)
@@ -343,7 +343,7 @@ pub(super) async fn run_active_revoke(
             .state
             .test_persistence()
             .device_revocations()
-            .applet_managed_device_authority(&candidate.actor_id, &device, chrono::Utc::now())
+            .applet_managed_device_authority(&candidate.actor_id, &device, arkret_canonical::Timestamp::now())
             .await
             .unwrap(),
         Some(authority.clone())

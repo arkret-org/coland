@@ -122,7 +122,7 @@ pub(super) async fn keypackage_admission(
             &original.commit,
             90,
             arkret_canonical::normalize_timestamp_canonical(
-                chrono::Utc::now() + chrono::Duration::minutes(15),
+                arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(15),
             ),
         )
     })
@@ -131,7 +131,7 @@ pub(super) async fn keypackage_admission(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&candidate.actor_id, &device, chrono::Utc::now())
+        .applet_managed_device_authority(&candidate.actor_id, &device, arkret_canonical::Timestamp::now())
         .await
         .unwrap()
         .unwrap();
@@ -470,7 +470,7 @@ fn admission_signed_claim(
             .any(|entry| &entry.effective_scope == scope)
     );
     let method = DidUrl::new(format!("{}#{}", source.native_did, source.device_id)).unwrap();
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut body = KeyPackagesClaimRequestBody {
         leaf_allocation: None,
         mls_join_admission_receipt: None,
@@ -487,7 +487,7 @@ fn admission_signed_claim(
         mls_group_id: scope.canonical_mls_group_id().unwrap(),
         claim_purpose: PeerKeyPackageClaimPurpose::RealmMembership,
         required_capabilities: vec![arkret_wire::NonEmptyString::new("ak.content.v1").unwrap()],
-        expires_at: at + chrono::Duration::minutes(4),
+        expires_at: at + jiff::SignedDuration::from_mins(4),
         target_device_ids: vec![recipient.device_id.clone()],
         // Exact references select ordinary single-use packages only. A
         // negotiated last-resort claim selects this Device's available pool.
@@ -819,7 +819,7 @@ async fn admission_native_last_resort(
         mls_epoch: restored.epoch(),
         welcome_ref: welcome.welcome_id.clone(),
         welcome_digest: welcome.durable_receipt_digest().unwrap(),
-        durable_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        durable_at: arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
         signature: KeyOperationSignature {
             kid: arkret_wire::NonEmptyString::new(recipient_method.to_string()).unwrap(),
             signature_algorithm: None,
@@ -1361,7 +1361,7 @@ async fn admission_read_parent(
     package: &AppletPackage,
     actor: &ActorId,
     template: &CapabilityGrantCreateBody,
-    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    expires_at: Option<arkret_canonical::Timestamp>,
 ) -> GrantId {
     let mut body = template.clone();
     body.constraints
@@ -1373,7 +1373,7 @@ async fn admission_read_parent(
         window.expires_at = Some(deadline);
         body.constraints.push(window);
     }
-    body.issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    body.issued_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let parent = boxed_step(|| obligation_admin_grant(fixture, body.clone())).await;
     let sources = [(parent, body)];
     boxed_step(|| obligation_terminal_child(fixture, package, actor, &sources)).await
@@ -1537,7 +1537,7 @@ async fn admission_claimed_target_fence(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&source.actor_id, &source.device_id, chrono::Utc::now())
+        .applet_managed_device_authority(&source.actor_id, &source.device_id, arkret_canonical::Timestamp::now())
         .await
         .unwrap()
         .unwrap();
@@ -1729,7 +1729,7 @@ async fn admission_read_material_and_snapshot_guards(
         boxed_step(|| obligation_close_grant(fixture, &parent.grant_id)).await;
     }
     let deadline = arkret_canonical::normalize_timestamp_canonical(
-        chrono::Utc::now() + chrono::Duration::seconds(30),
+        arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(30),
     );
     let _read_child = boxed_step(|| {
         admission_read_parent(
@@ -1808,9 +1808,9 @@ async fn admission_read_material_and_snapshot_guards(
         Some(StatusCode::OK),
         "finite real read source must first authorize actual Genesis material"
     );
-    assert!(chrono::Utc::now() < deadline);
+    assert!(arkret_canonical::Timestamp::now() < deadline);
     tokio::time::sleep(
-        (deadline - chrono::Utc::now()).to_std().unwrap() + std::time::Duration::from_millis(80),
+        std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now()).unwrap() + std::time::Duration::from_millis(80),
     )
     .await;
     let refused = prepared.take_json::<Value>().await;
@@ -1845,7 +1845,7 @@ async fn admission_read_material_and_snapshot_guards(
         before
     );
     let deadline = arkret_canonical::normalize_timestamp_canonical(
-        chrono::Utc::now() + chrono::Duration::seconds(30),
+        arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(30),
     );
     let _read_child = boxed_step(|| {
         admission_read_parent(
@@ -1877,9 +1877,9 @@ async fn admission_read_material_and_snapshot_guards(
         boxed_step(|| admission_snapshot_response(fixture, authority, Some(&snapshot.snapshot_id)))
             .await;
     assert_eq!(prepared.status_code, Some(StatusCode::OK));
-    assert!(chrono::Utc::now() < deadline);
+    assert!(arkret_canonical::Timestamp::now() < deadline);
     tokio::time::sleep(
-        (deadline - chrono::Utc::now()).to_std().unwrap() + std::time::Duration::from_millis(80),
+        std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now()).unwrap() + std::time::Duration::from_millis(80),
     )
     .await;
     let refused = prepared.take_json::<Value>().await;

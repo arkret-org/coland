@@ -10,8 +10,8 @@
 //! in their owning module so they can carry their own invariants. They will
 //! land here only if they outgrow that scope.
 
-use arkret_wire::cursor::{Cursor, CursorPurpose};
 use arkret_identifiers::{DeviceId, Did, SpaceId};
+use arkret_wire::cursor::{Cursor, CursorPurpose};
 use salvo::http::header;
 use salvo::prelude::*;
 
@@ -178,7 +178,7 @@ mod sync_token_tests {
 
     #[test]
     fn accepts_sdk_stream_and_barrier_cursor_wire_shapes() {
-        let stream = Cursor::new_at(chrono::Utc::now(), 60_000)
+        let stream = Cursor::new_at(arkret_canonical::Timestamp::now(), 60_000)
             .expect("stream cursor")
             .with_stateful_handle("a".repeat(22));
         assert!(is_valid_sync_token(

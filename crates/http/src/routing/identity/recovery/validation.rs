@@ -44,9 +44,10 @@ pub(super) fn validate_recovery_policy(
     let expires_at = match payload.get("expires_at") {
         Some(Value::Null) | None => None,
         Some(Value::String(s)) => {
-            let parsed = chrono::DateTime::parse_from_rfc3339(s)
+            let parsed = s
+                .parse::<arkret_canonical::Timestamp>()
                 .map_err(|_| AppError::param_invalid("expires_at must be rfc3339"))?;
-            Some(parsed.with_timezone(&chrono::Utc))
+            Some(parsed)
         }
         _ => {
             return Err(AppError::param_invalid(
@@ -99,15 +100,15 @@ fn recovery_policy_unexecutable(message: impl Into<String>) -> AppError {
 
 pub(super) fn require_recovery_window(
     policy: &RecoveryPolicy,
-    start: chrono::DateTime<chrono::Utc>,
-    end: chrono::DateTime<chrono::Utc>,
+    start: arkret_canonical::Timestamp,
+    end: arkret_canonical::Timestamp,
 ) -> Result<(), AppError> {
-    check_recovery_window(policy.cooldown_ms, end.signed_duration_since(start))
+    check_recovery_window(policy.cooldown_ms, end.duration_since(start))
 }
 
 fn check_recovery_window(
     cooldown_ms: Option<u64>,
-    available: chrono::Duration,
+    available: jiff::SignedDuration,
 ) -> Result<(), AppError> {
     if !coland_storage::recovery_window_fits(cooldown_ms, available) {
         return Err(recovery_policy_unexecutable(
@@ -121,7 +122,9 @@ fn reject_unexecutable_recovery_policy(policy: &RecoveryPolicy) -> Result<(), Ap
     if !policy.revokes_recovery() {
         check_recovery_window(
             policy.cooldown_ms,
-            chrono::Duration::seconds(arkret_models_crypto::RECOVERY_SESSION_DEFAULT_TTL_SECONDS),
+            jiff::SignedDuration::from_secs(
+                arkret_models_crypto::RECOVERY_SESSION_DEFAULT_TTL_SECONDS,
+            ),
         )?;
     }
     for method in &policy.methods {
@@ -210,8 +213,8 @@ pub(super) fn recovery_evidence_unbound_error(message: impl Into<String>) -> App
 /// Station neither waits for the client clock nor signs a future-dated
 /// attestation.
 pub(super) fn validate_recovery_receipt_completed_at(
-    receipt_completed_at: chrono::DateTime<chrono::Utc>,
-    linearized_commit_at: chrono::DateTime<chrono::Utc>,
+    receipt_completed_at: arkret_canonical::Timestamp,
+    linearized_commit_at: arkret_canonical::Timestamp,
 ) -> Result<(), AppError> {
     if receipt_completed_at > linearized_commit_at {
         return Err(crate::app_error!(
@@ -271,11 +274,12 @@ pub(super) fn require_u32_min(payload: &Value, key: &str, min: u64) -> Result<u3
 pub(super) fn require_rfc3339(
     payload: &Value,
     key: &str,
-) -> Result<chrono::DateTime<chrono::Utc>, AppError> {
+) -> Result<arkret_canonical::Timestamp, AppError> {
     let value = require_string(payload, key)?;
-    let parsed = chrono::DateTime::parse_from_rfc3339(&value)
+    let parsed = value
+        .parse::<arkret_canonical::Timestamp>()
         .map_err(|_| AppError::param_invalid(format!("{key} must be rfc3339")))?;
-    Ok(parsed.with_timezone(&chrono::Utc))
+    Ok(parsed)
 }
 
 pub(super) fn require_policy_id_pattern(value: &str) -> Result<(), AppError> {
@@ -302,27 +306,30 @@ mod tests {
     #[test]
     fn session_cooldown_requires_time_after_the_boundary() {
         let reserve = coland_storage::RECOVERY_COMPLETION_RESERVE_MS;
-        let short = chrono::Duration::milliseconds(reserve + 1);
+        let short = jiff::SignedDuration::from_millis(reserve + 1);
         assert!(check_recovery_window(None, short).is_ok());
         assert!(check_recovery_window(Some(0), short).is_ok());
         assert!(check_recovery_window(Some(1), short).is_err());
-        let full = chrono::Duration::seconds(900);
+        let full = jiff::SignedDuration::from_secs(900);
         assert!(check_recovery_window(Some(899_999), full).is_err());
         assert!(check_recovery_window(Some(u64::MAX), full).is_err());
     }
 
     #[test]
     fn a_receipt_authored_after_the_commit_is_refused_with_its_registered_reason() {
-        let commit = chrono::Utc::now();
+        let commit = arkret_canonical::Timestamp::now();
         // Authored at or before the commit: "completed if every check passes"
         // is still true at the moment the commit makes it true.
         validate_recovery_receipt_completed_at(commit, commit).unwrap();
-        validate_recovery_receipt_completed_at(commit - chrono::Duration::hours(1), commit)
-            .unwrap();
+        validate_recovery_receipt_completed_at(
+            commit - jiff::SignedDuration::from_hours(1),
+            commit,
+        )
+        .unwrap();
         // v1 defines no skew allowance, so a single millisecond later is the
         // deterministic refusal, not a tolerated clock difference.
         let error = validate_recovery_receipt_completed_at(
-            commit + chrono::Duration::milliseconds(1),
+            commit + jiff::SignedDuration::from_millis(1),
             commit,
         )
         .expect_err("a future-dated receipt is refused");

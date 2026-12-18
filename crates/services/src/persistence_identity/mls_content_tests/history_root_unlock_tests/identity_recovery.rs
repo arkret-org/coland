@@ -81,8 +81,8 @@ pub(super) async fn recover(
         .await
         .unwrap()
         .unwrap();
-    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-    let expires = now + chrono::Duration::seconds(900);
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    let expires = now + jiff::SignedDuration::from_secs(900);
     let device_id = DeviceId::new(format!("ak:device:{}", uuid::Uuid::now_v7())).unwrap();
     let session_id =
         RecoverySessionId::new(format!("ak:recovery_session:{}", uuid::Uuid::now_v7())).unwrap();

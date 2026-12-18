@@ -480,7 +480,7 @@ impl PersistenceStore for PgPersistenceStore {
         account: &'a arkret_wire::AccountId,
         device: &'a arkret_wire::DeviceId,
         authorization: &'a arkret_wire::EventId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = coland_storage::PersistenceResult<()>> + Send + 'a>,
     > {
@@ -514,7 +514,7 @@ impl PersistenceStore for PgPersistenceStore {
     fn register_endpoint_reconfirmation<'a>(
         &'a self,
         candidate: &'a arkret_wire::EndpointCapabilityProposal,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -537,7 +537,7 @@ impl PersistenceStore for PgPersistenceStore {
         subject: &'a arkret_wire::EndpointSubject,
         candidate_digest: Option<&'a arkret_wire::Hash>,
         candidate_pop_signature: Option<&'a arkret_wire::Base64UrlString>,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -560,7 +560,7 @@ impl PersistenceStore for PgPersistenceStore {
     fn current_endpoint_auth_bundle<'a>(
         &'a self,
         account: &'a arkret_wire::AccountId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -579,7 +579,7 @@ impl PersistenceStore for PgPersistenceStore {
         &'a self,
         account: &'a arkret_wire::AccountId,
         authorization: &'a arkret_wire::EventId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<

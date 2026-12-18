@@ -2,6 +2,7 @@
 pub(crate) mod private;
 use std::collections::{BTreeMap, BTreeSet};
 
+use arkret_canonical::Timestamp;
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_kernel::events_payloads::realm::{
     RealmAuthorityResetPayload, RealmOwnerTransferPayload, RealmPolicyBundlePayload,
@@ -13,7 +14,6 @@ use arkret_wire::{
     ActorId, Event, EventId, EventKind, GrantId, RealmId, ScopeRef, SignalClass, StreamCommit,
     StreamCommitId, StreamRef, WireResourceSelector,
 };
-use chrono::{DateTime, Utc};
 use coland_storage::{
     AuthorizationOperation, OperationFacts, PersistenceError, PersistenceResult,
     SignalScopeAuthority, SignalScopeAuthorityQuery, evaluate_grants,
@@ -704,7 +704,7 @@ impl Cut {
         scope: &ScopeRef,
         actor: &ActorId,
         class: SignalClass,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> bool {
         if !self.joined(actor) || self.terminal || self.frozen || self.archived {
             return false;
@@ -768,7 +768,7 @@ async fn declared_commit(
     conn: &mut AsyncPgConnection,
     stream: &StreamRef,
     id: &StreamCommitId,
-    sent_at: DateTime<Utc>,
+    sent_at: Timestamp,
 ) -> PersistenceResult<Option<StreamCommit>> {
     #[derive(diesel::QueryableByName)]
     struct CommitRow {
@@ -803,7 +803,7 @@ fn qualified_chain(
     cut: &Cut,
     id: &GrantId,
     realm: &RealmId,
-    at: DateTime<Utc>,
+    at: Timestamp,
     owned: Option<&IssuerAuthorityRef>,
 ) -> bool {
     let Some(grant) = cut.grants.get(id) else {
@@ -848,7 +848,7 @@ fn product_grants(
     cut: &Cut,
     realm: &RealmId,
     actor: &ActorId,
-    at: DateTime<Utc>,
+    at: Timestamp,
     owned: Option<&IssuerAuthorityRef>,
 ) -> Vec<CapabilityGrant> {
     cut.grants
@@ -1340,8 +1340,8 @@ mod typed_replay_tests {
             [0x61; 32],
         ))
     }
-    fn at() -> DateTime<Utc> {
-        DateTime::from_timestamp(1_800_000_000, 0).unwrap()
+    fn at() -> Timestamp {
+        arkret_canonical::Timestamp::from_parts(1_800_000_000, 0).unwrap()
     }
     fn event(kind: EventKind, payload: serde_json::Value) -> Event {
         arkret_wire::test_support::raw_event_for_actor_at(
@@ -1703,7 +1703,7 @@ mod held_mls_current_tests {
             ))
             .unwrap(),
         };
-        let at = Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         diesel::sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,0,0,'{}',$5)")
             .bind::<Text,_>(head.commit_id.as_str()).bind::<Text,_>(realm.as_str())
             .bind::<Text,_>(crate::authority_commit::stream_key(&stream).unwrap())
@@ -1868,7 +1868,7 @@ mod held_mls_current_tests {
             .bind::<Text,_>(different_head.commit_id.as_str()).bind::<Text,_>(scope.require_realm_id().expect("Realm fixture").as_str())
             .bind::<Text,_>(crate::authority_commit::stream_key(&head.stream_ref).unwrap())
             .bind::<Jsonb,_>(serde_json::to_value(&head.stream_ref).unwrap()).bind::<Text,_>(head.commit_id.as_str())
-            .bind::<diesel::sql_types::Timestamptz,_>(Utc::now()).execute(&mut *conn).await.unwrap();
+            .bind::<diesel::sql_types::Timestamptz,_>(arkret_canonical::Timestamp::now()).execute(&mut *conn).await.unwrap();
         assert!(
             held_mls_current(&mut conn, &scope, &head)
                 .await

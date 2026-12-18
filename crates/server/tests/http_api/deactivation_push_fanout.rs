@@ -373,7 +373,7 @@ impl ReceiptGateway {
                     body,
                     &source_key,
                     &policy,
-                    chrono::Utc::now().timestamp(),
+                    arkret_canonical::Timestamp::now().as_second(),
                 )
                 .unwrap();
                 let request: arkret_push::PushRegistrationHandoffRequestBody =
@@ -446,7 +446,7 @@ fn gateway_receipt(
     key: &SigningKey,
 ) -> arkret_push::PushRegistrationHandoffResponseBody {
     use arkret_push::{PushRegistrationHandoffResponseBody, PushRegistrationInstallationReceipt};
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut receipt = PushRegistrationInstallationReceipt {
         registration_id: request.registration_id().clone(),
         push_target_id: request.push_target_id().clone(),
@@ -546,7 +546,7 @@ async fn opaque_deactivation_recovery_body() {
         .event
         .require_realm_id()
         .unwrap();
-    let event=arkret_wire::test_support::raw_event_at("ak.device.push_route",arkret_wire::ScopeRef::Realm{realm_id},account.principal_id.clone(),state.service_core_id(),serde_json::json!({"account_id":account,"device_id":device,"expected_server_revision":0,"push_gateway_id":gateway_id,"push_route":intent.push_route_id(&gateway_id).unwrap(),"registration_intent_digest":intent.registration_intent_digest().unwrap(),"encryption_key":"public-key","capabilities":["blind_wakeup"]}),chrono::Utc::now()).unwrap();
+    let event=arkret_wire::test_support::raw_event_at("ak.device.push_route",arkret_wire::ScopeRef::Realm{realm_id},account.principal_id.clone(),state.service_core_id(),serde_json::json!({"account_id":account,"device_id":device,"expected_server_revision":0,"push_gateway_id":gateway_id,"push_route":intent.push_route_id(&gateway_id).unwrap(),"registration_intent_digest":intent.registration_intent_digest().unwrap(),"encryption_key":"public-key","capabilities":["blind_wakeup"]}),arkret_canonical::Timestamp::now()).unwrap();
     let event = coland_test_support::signed_event::sign_fixture_event(
         event,
         fixture.history.did.as_str(),

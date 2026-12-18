@@ -83,7 +83,7 @@ struct WinnerRow {
     #[diesel(sql_type = Jsonb)]
     cursor: serde_json::Value,
     #[diesel(sql_type = Timestamptz)]
-    derived_updated_at: chrono::DateTime<chrono::Utc>,
+    derived_updated_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Text)]
     position_stream_key: String,
     #[diesel(sql_type = BigInt)]
@@ -140,7 +140,7 @@ fn scope_key(cursor: &ReadCursor) -> PersistenceResult<String> {
     .map_err(|error| PersistenceError::Internal(error.to_string()))
 }
 
-fn marker(cursor: &BoundReadCursor, updated_at: chrono::DateTime<chrono::Utc>) -> ReadCursorMarker {
+fn marker(cursor: &BoundReadCursor, updated_at: arkret_canonical::Timestamp) -> ReadCursorMarker {
     ReadCursorMarker {
         realm_id: cursor.realm_id.clone(),
         device_id: cursor.device_id.clone(),

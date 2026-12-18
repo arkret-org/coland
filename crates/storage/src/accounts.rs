@@ -54,7 +54,7 @@ pub struct ActorPrivateAccountDataAdmission {
     /// The producer authorization pinned by the preflight; only a storage
     /// fixture without a PCR device omits it.
     pub producer_guard: Option<crate::SelfProducerCommitGuard>,
-    pub accepted_at: chrono::DateTime<chrono::Utc>,
+    pub accepted_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -125,7 +125,7 @@ pub trait AccountDataStore: Send + Sync {
     /// per-actor replay boundary and current projection high-water mark.
     async fn prune_changes_before(
         &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
+        cutoff: arkret_canonical::Timestamp,
     ) -> PersistenceResult<u64>;
 }
 #[doc(hidden)]

@@ -117,7 +117,7 @@ fn state_with_successor() -> ProjectionState {
             "authority_event_id": REALM.replacen("ak:realm:", "ak:event:", 1),
         }),
     );
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let successor = account_actor_string(SUCCESSOR);
     state.members.insert(
         (REALM.to_owned(), successor.clone()),

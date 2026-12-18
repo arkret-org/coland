@@ -29,7 +29,7 @@ struct AcceptedRow {
 pub(crate) async fn require_message_actor(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     if event.applet_id.is_some() {
         return crate::managed_message_actor::require_managed_actor_in_connection(conn, event, at)

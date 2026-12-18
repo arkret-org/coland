@@ -6,7 +6,6 @@ use arkret_models_kernel::governance::holder_quarantine::{
 };
 use arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy;
 use arkret_wire::{AccountDataKey, ActorId, Hash};
-use chrono::Duration;
 use coland_storage::{
     AccountDataCasResult, AccountDataRecord, ConsentRequestQuarantineInput,
     ConsentRequestQuarantineOutcome, ConsentRequestQuarantineStore, PersistenceError,
@@ -16,6 +15,7 @@ use diesel::sql_query;
 use diesel::sql_types::{BigInt, Bool, Jsonb, Text, Timestamptz};
 use diesel_async::AsyncConnection;
 use horme::{OptionalExtension as _, RunQueryDsl};
+use jiff::SignedDuration;
 use serde_json::{Value, json};
 
 use crate::accounts::compare_account_data_in_transaction;
@@ -237,8 +237,9 @@ async fn admit_under_authority(
 
     // The same holder lock also keeps the policy and the queue decision on
     // one stable admission cut while the source quota is checked below.
-    let retention_floor = input.received_at - Duration::milliseconds(quota.retention_ms as i64);
-    let window_floor = input.received_at - Duration::milliseconds(quota.window_ms as i64);
+    let retention_floor =
+        input.received_at - SignedDuration::from_millis(quota.retention_ms as i64);
+    let window_floor = input.received_at - SignedDuration::from_millis(quota.window_ms as i64);
     let seen = sql_query(
         "SELECT count(*) AS count FROM invite_new_source_ledgers \
          WHERE account_pk=$1 AND source_digest=$2 AND first_admitted_at>$3",
@@ -287,7 +288,7 @@ async fn admit_under_authority(
             consent_scope: input.consent_scope,
         },
         received_at: input.received_at,
-        expires_at: input.received_at + Duration::days(ENTRY_TTL_DAYS),
+        expires_at: input.received_at + jiff::SignedDuration::from_hours((ENTRY_TTL_DAYS) * 24),
     };
     cell.updated_at = cell.updated_at.max(input.received_at);
     cell.quarantine_entries

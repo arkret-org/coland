@@ -88,7 +88,7 @@ async fn next(
         kind,
         ActorId::account(fixture.history.account.clone()),
         payload,
-        arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
     );
     let mut request = request;
     request.authority_commit.producer_signer_fact = persistence
@@ -131,7 +131,7 @@ async fn publish_fixture_status(session: &GrantSession, fixture: &PcrGenesisFixt
     let method =
         arkret_wire::DidUrl::new(format!("{}#station-signing", session.state.service_did()))
             .unwrap();
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let record = sign_account_status_record(
         UnsignedAccountStatusRecord {
             schema: arkret_wire::SchemaId::ACCOUNT_STATUS_RECORD_V1.into(),
@@ -254,7 +254,7 @@ async fn sdk_realm_links_enforce_visibility_and_durable_delivery_guards() {
         let hidden_links = client.realm_links_list(&hidden, RealmLinkDirection::Outbound, None).await.unwrap();
         assert!(hidden_links.links.is_empty(), "a newly joined reader must not see an older outbound link");
         let observation = store.account_status_replicas().current(fixture.history.account.station_id.as_str(), &fixture.history.account).await.unwrap().map(coland_storage::AccountStatusCurrentObservation::after_authenticated_resolve).unwrap();
-        let input = coland_storage::AccountContentDeliveryInput { realms:vec![realm.clone()], realm_link_reads:vec![(outbound.clone(),None)], credential_expires_at:Some(chrono::Utc::now()+chrono::Duration::seconds(30)), account_status_observations:vec![observation.clone()], ..Default::default() };
+        let input = coland_storage::AccountContentDeliveryInput { realms:vec![realm.clone()], realm_link_reads:vec![(outbound.clone(),None)], credential_expires_at:Some(arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_secs(30)), account_status_observations:vec![observation.clone()], ..Default::default() };
         let guard = Box::pin(store.authority_commits().acquire_committed_content_delivery(&fixture.history.account, &session.state.service_core_id(), &input)).await.unwrap().expect("ordinary reads retain an actual delivery transaction");
         assert!(guard.permits_handoff());
         let blocked = tokio::time::timeout(std::time::Duration::from_millis(100), Box::pin(next(&session,&fixture,&frozen.authority_commit,EventKind::RealmUnfreeze,json!({})))).await;
@@ -264,12 +264,12 @@ async fn sdk_realm_links_enforce_visibility_and_durable_delivery_guards() {
         let changed = Box::pin(next(&session,&fixture,&reopened.authority_commit,EventKind::RealmLink,json!({"target_realm_id":hidden,"link_kind":"governed_by","status":"rejected","label":"withdrawn secret edge"}))).await;
         assert!(Box::pin(store.authority_commits().acquire_committed_content_delivery(&fixture.history.account, &session.state.service_core_id(), &input)).await.is_err(), "stale link must not be delivered");
         let current = client.realm_links_list(&realm, RealmLinkDirection::Outbound, None).await.unwrap();
-        let expiring = coland_storage::AccountContentDeliveryInput { realms:vec![realm.clone()], realm_link_reads:vec![(current,None)], credential_expires_at:Some(chrono::Utc::now()+chrono::Duration::seconds(2)), account_status_observations:vec![observation.clone()], ..Default::default() };
+        let expiring = coland_storage::AccountContentDeliveryInput { realms:vec![realm.clone()], realm_link_reads:vec![(current,None)], credential_expires_at:Some(arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_secs(2)), account_status_observations:vec![observation.clone()], ..Default::default() };
         let guard = Box::pin(store.authority_commits().acquire_committed_content_delivery(&fixture.history.account, &session.state.service_core_id(), &expiring)).await.unwrap().unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
         assert!(!guard.permits_handoff(), "physical credential expiry must refuse the body");
         guard.finish().await.unwrap();
-        let hidden_input = coland_storage::AccountContentDeliveryInput { realms:vec![hidden.clone()], realm_link_reads:vec![(hidden_links,None)], account_status_observations:vec![observation], credential_expires_at:Some(chrono::Utc::now()+chrono::Duration::seconds(30)), ..Default::default() };
+        let hidden_input = coland_storage::AccountContentDeliveryInput { realms:vec![hidden.clone()], realm_link_reads:vec![(hidden_links,None)], account_status_observations:vec![observation], credential_expires_at:Some(arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_secs(30)), ..Default::default() };
         let held = Box::pin(store.authority_commits().acquire_committed_content_delivery(&fixture.history.account,&session.state.service_core_id(),&hidden_input)).await.unwrap().unwrap(); held.finish().await.unwrap();
         let _left = Box::pin(next(&session,&fixture,&joined.authority_commit,EventKind::MemberState,MembershipPayload::transition(MembershipPayloadState::Leave,reader,"reader left").with_realm_id(hidden.clone()).to_value().unwrap())).await;
         assert!(Box::pin(store.authority_commits().acquire_committed_content_delivery(&fixture.history.account,&session.state.service_core_id(),&hidden_input)).await.is_err(), "accepted membership loss must refuse stale full output");
@@ -277,7 +277,7 @@ async fn sdk_realm_links_enforce_visibility_and_durable_delivery_guards() {
         let before_withdrawal = client.realm_links_list(&realm,RealmLinkDirection::Outbound,None).await.unwrap();
         assert_eq!(before_withdrawal.links[0].label.as_deref(),Some("withdrawn secret edge"));
         let withdrawal_input = coland_storage::AccountContentDeliveryInput { realms:vec![realm.clone()], realm_link_reads:vec![(before_withdrawal,None)], account_status_observations:hidden_input.account_status_observations.clone(), credential_expires_at:hidden_input.credential_expires_at, ..Default::default() };
-        let withdrawal = coland_storage::RetentionTombstoneRecord { event_id:changed.authority_commit.event.event_id.to_string(), realm_id:realm.to_string(), reason:"expired".into(), policy_ttl_seconds:1, expired_at:changed.authority_commit.event.created_at+chrono::Duration::seconds(1), tombstoned_at:chrono::Utc::now(), sealed:true };
+        let withdrawal = coland_storage::RetentionTombstoneRecord { event_id:changed.authority_commit.event.event_id.to_string(), realm_id:realm.to_string(), reason:"expired".into(), policy_ttl_seconds:1, expired_at:changed.authority_commit.event.created_at+jiff::SignedDuration::from_secs(1), tombstoned_at:arkret_canonical::Timestamp::now(), sealed:true };
         let held = Box::pin(store.authority_commits().acquire_committed_content_delivery(&fixture.history.account,&session.state.service_core_id(),&withdrawal_input)).await.unwrap().unwrap();
         let writer_store = store.clone(); let writer_record = withdrawal.clone();
         let writer = tokio::spawn(async move { writer_store.retention_tombstones().put(&writer_record).await });

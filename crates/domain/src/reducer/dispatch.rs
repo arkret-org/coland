@@ -57,12 +57,12 @@ pub(crate) fn upsert_realm_link(vec: &mut Vec<RealmLinkState>, row: &RealmLinkSt
 // refusals. Cache adapters do not replace the accepting transaction's owner.
 // Canonical metadata is checked before deriving either runtime dispatch path.
 
-fn projection_received_at(op: &Operation) -> chrono::DateTime<chrono::Utc> {
+fn projection_received_at(op: &Operation) -> arkret_canonical::Timestamp {
     op.payload
         .get("event_received_at")
         .and_then(Value::as_str)
-        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-        .map(|value| value.with_timezone(&chrono::Utc))
+        .and_then(|value| value.parse::<arkret_canonical::Timestamp>().ok())
+        .map(|value| value)
         .unwrap_or(op.created_at)
 }
 

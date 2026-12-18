@@ -32,7 +32,7 @@ pub(crate) async fn observe(
     outcome: &ConsentPrivateProxyResponseBody,
 ) -> PersistenceResult<()> {
     outcome
-        .validate_for_request(request, chrono::Utc::now())
+        .validate_for_request(request, arkret_canonical::Timestamp::now())
         .map_err(unavailable)?;
     let holder =
         serde_json::to_value(&request.holder_account_id).map_err(PersistenceError::database)?;

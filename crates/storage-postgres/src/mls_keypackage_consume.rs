@@ -21,9 +21,9 @@ fn same(a: &impl serde::Serialize, b: &impl serde::Serialize) -> PersistenceResu
 #[derive(QueryableByName)]
 struct Clock {
     #[diesel(sql_type=diesel::sql_types::Timestamptz)]
-    at: chrono::DateTime<Utc>,
+    at: arkret_canonical::Timestamp,
 }
-async fn clock(conn: &mut AsyncPgConnection) -> PersistenceResult<chrono::DateTime<Utc>> {
+async fn clock(conn: &mut AsyncPgConnection) -> PersistenceResult<arkret_canonical::Timestamp> {
     let at = sql_query("SELECT clock_timestamp() AS at")
         .get_result::<Clock>(conn)
         .await
@@ -426,7 +426,7 @@ pub(crate) async fn consume(
             || receipt.effective_scope!=claim.claim_attestation.intended_scope
             || receipt.effective_scope.canonical_mls_group_id().ok().as_ref()!=Some(&claim.claim_attestation.mls_group_id)
             || receipt.welcome_ref.as_str()!=binding.welcome_id || receipt.welcome_digest.as_str()!=binding.welcome_digest
-            || ledger.claim_expires_at_unix_ms!=Some(outcome.claim_receipt.expires_at.timestamp_millis()) {
+            || ledger.claim_expires_at_unix_ms!=Some(outcome.claim_receipt.expires_at.as_millisecond()) {
             return Err(conflict("consume differs from its exact original claim and delivery").into());
         }
         let token=ids::event_token_part_or_schema_violation(&binding.commit_event_ref,"event")?;
@@ -470,8 +470,8 @@ pub(crate) async fn consume(
             }
         }
         if ledger.state!=if reusable {"last_resort_claimed"} else {"claimed"}
-            || (!late_eligible && (ledger.claim_expires_at_unix_ms.is_none_or(|end|at.timestamp_millis()>=end)
-                || ledger.expires_at<=at.timestamp() || package.lifetime_not_after<=at.timestamp()))
+            || (!late_eligible && (ledger.claim_expires_at_unix_ms.is_none_or(|end|at.as_millisecond()>=end)
+                || ledger.expires_at<=at.as_second() || package.lifetime_not_after<=at.as_second()))
             || (!reusable && (package.claimed_by_mls_group_id.as_deref()!=Some(receipt.effective_scope.canonical_mls_group_id().map_err(PersistenceError::database)?.as_str()) || package.consumed_at.is_some()
                 || package.claim_expires_at_unix_ms!=ledger.claim_expires_at_unix_ms))
             || (reusable && (package.claimed_by_mls_group_id.is_some() || package.consumed_at.is_some() || package.last_resort_realm_id.as_deref()!=Some(scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()))) {
@@ -479,10 +479,10 @@ pub(crate) async fn consume(
         }
         if !reusable {
             let count=sql_query("UPDATE mls_key_packages SET consumed_at=$2 WHERE id=$1 AND consumed_at IS NULL AND claimed_by_mls_group_id=$3 AND ($5 OR claim_expires_at_unix_ms>$4) AND NOT last_resort")
-                .bind::<Text,_>(&package.id).bind::<BigInt,_>(at.timestamp()).bind::<Text,_>(receipt.effective_scope.canonical_mls_group_id().map_err(PersistenceError::database)?.as_str())
-                .bind::<BigInt,_>(at.timestamp_millis()).bind::<Bool,_>(late_eligible).execute(&mut *conn).await?;
+                .bind::<Text,_>(&package.id).bind::<BigInt,_>(at.as_second()).bind::<Text,_>(receipt.effective_scope.canonical_mls_group_id().map_err(PersistenceError::database)?.as_str())
+                .bind::<BigInt,_>(at.as_millisecond()).bind::<Bool,_>(late_eligible).execute(&mut *conn).await?;
             if count!=1 {return Err(conflict("consume package CAS changed").into());}
-            package.consumed_at=Some(at.timestamp());
+            package.consumed_at=Some(at.as_second());
         }
         // Issuance is not observable unless both transitions commit. Replays
         // above return the first receipt without invoking this issuer again.
@@ -508,15 +508,15 @@ pub(crate) async fn consume(
             .bind::<Jsonb,_>(&tenure).execute(&mut *conn).await?;
         if recorded!=1 {return Err(conflict("original per-entry consumption already changed").into());}
         let count=sql_query("UPDATE peer_keypackage_claims SET state='consumed',consume_receipt=$3,consume_request_digest=$7,updated_at=$4 WHERE source_id=$1 AND claim_request_id=$2 AND state=$5 AND ($8 OR claim_expires_at_unix_ms>$6)")
-            .bind::<Text,_>(&binding.source_id).bind::<Text,_>(&binding.claim_request_id).bind::<Jsonb,_>(value).bind::<BigInt,_>(at.timestamp())
-            .bind::<Text,_>(if reusable {"last_resort_claimed"}else{"claimed"}).bind::<BigInt,_>(at.timestamp_millis()).bind::<Text,_>(&digest).bind::<Bool,_>(late_eligible).execute(&mut *conn).await?;
+            .bind::<Text,_>(&binding.source_id).bind::<Text,_>(&binding.claim_request_id).bind::<Jsonb,_>(value).bind::<BigInt,_>(at.as_second())
+            .bind::<Text,_>(if reusable {"last_resort_claimed"}else{"claimed"}).bind::<BigInt,_>(at.as_millisecond()).bind::<Text,_>(&digest).bind::<Bool,_>(late_eligible).execute(&mut *conn).await?;
         if count!=1 {return Err(conflict("consume ledger CAS changed").into());}
         let consume_signing_key = verified_original(conn,&authority.realm_id,&signed).await?;
         let final_at=clock(conn).await?;
         if final_at>=authority.expires_at {
             return Err(PersistenceError::Conflict(format!("{}: consume Device expired before finalization",coland_storage::ConflictCode::DeviceUnauthorized)).into());
         }
-        if final_at>=transport_expires_at || (!late_eligible && ledger.claim_expires_at_unix_ms.is_none_or(|end|final_at.timestamp_millis()>=end)) {
+        if final_at>=transport_expires_at || (!late_eligible && ledger.claim_expires_at_unix_ms.is_none_or(|end|final_at.as_millisecond()>=end)) {
             return Err(denied("consume authority expired before finalization").into());
         }
         Ok(MlsKeyPackageConsumption {consume_signing_key,consume_receipt:signed,record:package})

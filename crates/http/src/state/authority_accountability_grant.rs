@@ -9,7 +9,6 @@
 //! Commit (`zh/models/actor.md` section 3.3.1).
 
 use arkret_wire::{AuthorityCommitStatus, AuthoritySubmitResponseBody, EventAdmissionSubmission};
-use chrono::Utc;
 use coland_services::{ServiceError, ServiceResult};
 use coland_storage::{AccountabilityGrantAdmissionOutcome, AccountabilityGrantAdmissionWrite};
 
@@ -30,7 +29,7 @@ pub(super) async fn submit_self_accountability_grant(
             "self Event approval signatures are not verified".to_owned(),
         ));
     }
-    let committed_at = Utc::now();
+    let committed_at = arkret_canonical::Timestamp::now();
     let method = arkret_wire::DidUrl::new(
         crate::routing::federation::federation_service_signature_key_id(
             state.service_did().as_str(),

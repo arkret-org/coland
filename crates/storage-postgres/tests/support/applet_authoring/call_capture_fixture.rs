@@ -65,7 +65,8 @@ async fn deactivate_actor_checkpoint(factory: &AppletAuthoringFactory) {
         vec![AccountStatus::Deactivated]
     };
     for status in statuses {
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let record = arkret_signatures::account_status::sign_account_status_record(
             UnsignedAccountStatusRecord {
                 schema: arkret_wire::SchemaId::ACCOUNT_STATUS_RECORD_V1.into(),
@@ -206,7 +207,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
         "actions":["ak.call.record"],"resources":[{"kind":"realm","realm_id":factory.fixture.realm}],
         "constraints":[{"constraint_kind":"quota","constraint_subkind":"rate","effect":"allow","max_operation_count":1,"period":"PT1H","constraint_scope":"per_actor"}],
         "issuer_authority_refs":[{"kind":"realm_root","realm_id":factory.fixture.realm,"authority_event_id":factory.fixture.authority_event_ref,"authority_generation":"0"}],
-        "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}}));
+        "issued_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())}}));
     let initiator = arkret_wire::GrantId::from_event_id(&permission.event_id);
     realm_native_fixture::boxed_step(|| accepted_admin_domain_event(&factory.fixture, permission))
         .await;
@@ -228,10 +229,11 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
         accepted_admin_domain_event(&factory.fixture, active.clone())
     })
     .await;
-    let retention = json!({"consent_confirmed":true,"retention_expires_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now()+chrono::Duration::hours(1))});
+    let retention = json!({"consent_confirmed":true,"retention_expires_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_hours(1))});
     let mut start = active.clone();
     start.kind = EventKind::CallRecordingStart;
-    start.created_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    start.created_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     start.payload = serde_json::from_value(json!({"call_id":call,"recording_id":"segment-1",
         "capture_producer":{"kind":"media_service","service_id":package.service_id},"capture_kind":"recording","mode":"audio","visible_notice":true,"capture_metadata":{"key_ref":recording_key_ref,"retention":retention}})).unwrap();
     start.authorization_ref =
@@ -345,7 +347,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
                 redacted: false,
                 visibility: BlobVisibility::RealmBound,
                 uploaded_by: actor.to_string(),
-                created_at: chrono::Utc::now(),
+                created_at: arkret_canonical::Timestamp::now(),
             },
         )
         .await
@@ -373,7 +375,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
                 "focus_id":"capture-focus","media_service_id":package.service_id,"recording_start_event_id":start.event_id},
             "key_ref":recording_key_ref,"nonce_prefix":arkret_canonical::base64url_encode([0x53;19]),"segment_bytes":1024},
         "retention":retention,"produced_by":{"kind":"media_service","service_id":package.service_id},"recording_initiator_capability_grant_id":initiator,
-        "created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())});
+        "created_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())});
     let service_grant_for = |action: &str| {
         let event: Event = serde_json::from_value(
             record["capability_grant_events"]
@@ -399,7 +401,8 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
                 producer_grant: &arkret_wire::GrantId| {
         let mut event = start.clone();
         event.kind = EventKind::CallState;
-        event.created_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        event.created_at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         event.payload = serde_json::from_value(json!({"call_id":call,
             "recording_transition":{"recording_id":"segment-1","from":"stopped","to":"ready",
                 "expected_commit_id":guard,"capture_metadata":{"artifact":artifact}}}))
@@ -948,9 +951,9 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
     .unwrap();
     let mut refusal_grant = json!(service_source.payload)["grant"].clone();
     refusal_grant["issued_at"] = json!(arkret_canonical::format_timestamp_canonical(
-        chrono::Utc::now()
+        arkret_canonical::Timestamp::now()
     ));
-    refusal_grant["constraints"].as_array_mut().unwrap().push(json!({"constraint_kind":"temporal","constraint_subkind":"window","effect":"deny","expires_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now()+chrono::Duration::hours(1))}));
+    refusal_grant["constraints"].as_array_mut().unwrap().push(json!({"constraint_kind":"temporal","constraint_subkind":"window","effect":"deny","expires_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_hours(1))}));
     let refusal_event = factory.fixture.admin_event(
         EventKind::CapabilityGrant,
         scope.clone(),

@@ -700,7 +700,7 @@ fn direct_conversation_role_survives_sealed_create_log_reload_via_genesis() {
         arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
         arkret_identifiers::TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
         arkret_identifiers::DidCoreId::new(FIXTURE_GOVERNANCE_STATION).unwrap(),
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .unwrap();
 
@@ -823,8 +823,9 @@ fn public_entry_skips_c_axis_but_still_enforces_cooldown() {
             role: "member".to_owned(),
             membership_event_ref: None,
             invited_at: None,
-            joined_at: chrono::Utc::now() - chrono::Duration::days(1),
-            updated_at: chrono::Utc::now() - chrono::Duration::minutes(1),
+            joined_at: arkret_canonical::Timestamp::now()
+                - jiff::SignedDuration::from_hours((1) * 24),
+            updated_at: arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_mins(1),
             reason: None,
         },
     );
@@ -872,7 +873,7 @@ fn public_entry_skips_c_axis_but_still_enforces_cooldown() {
         .members
         .get_mut(&(realm_id.to_owned(), account_actor_string(member)))
         .unwrap()
-        .updated_at = operation.created_at - chrono::Duration::hours(2);
+        .updated_at = operation.created_at - jiff::SignedDuration::from_hours(2);
     assert_eq!(state.check_membership_join_admission(&operation), Ok(()));
 }
 
@@ -965,8 +966,8 @@ fn closed_entry_rejects_self_join_but_allows_authorized_writer_path() {
             role: "member".to_owned(),
             membership_event_ref: None,
             invited_at: None,
-            joined_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            joined_at: arkret_canonical::Timestamp::now(),
+            updated_at: arkret_canonical::Timestamp::now(),
             reason: None,
         },
     );
@@ -991,9 +992,9 @@ fn bare_member_state_cannot_leave_a_live_invite_state() {
             state: "invite".to_owned(),
             role: "member".to_owned(),
             membership_event_ref: None,
-            invited_at: Some(chrono::Utc::now()),
-            joined_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            invited_at: Some(arkret_canonical::Timestamp::now()),
+            joined_at: arkret_canonical::Timestamp::now(),
+            updated_at: arkret_canonical::Timestamp::now(),
             reason: None,
         },
     );
@@ -1308,9 +1309,9 @@ fn agent_genesis_activates_the_agent_status_facet_once() {
         agent_id.clone(),
     ));
     operation.context.accepted_event_id = event_id;
-    operation.created_at = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
+    operation.created_at = "2026-01-01T00:00:00Z"
+        .parse::<arkret_canonical::Timestamp>()
+        .unwrap();
     let effect = state.apply_projected(&operation, &ServerHlc::new("test", &[1; 32]).unwrap());
     assert!(
         !matches!(effect, ProjectionEffect::Rejected { .. }),

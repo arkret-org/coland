@@ -74,9 +74,9 @@ struct SecurityTransactionRow {
     #[diesel(sql_type = Nullable<Text>)]
     authorizing_device_id: Option<String>,
     #[diesel(sql_type = Nullable<Timestamptz>) ]
-    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    expires_at: Option<arkret_canonical::Timestamp>,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Nullable<Text>) ]
     request_digest: Option<String>,
     #[diesel(sql_type = Nullable<Jsonb>) ]

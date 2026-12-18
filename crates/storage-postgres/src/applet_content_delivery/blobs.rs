@@ -110,7 +110,7 @@ pub(super) async fn commit_upload(
             .bind::<Jsonb,_>(serde_json::json!(endpoint.authority.actor_id))
             .bind::<Text,_>(endpoint.authority.device_id.as_str())
             .bind::<Jsonb,_>(serde_json::json!(endpoint.authority.authorization_ref))
-            .bind::<diesel::sql_types::Timestamptz,_>(arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()))
+            .bind::<diesel::sql_types::Timestamptz,_>(arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()))
             .execute(guard.held.connection()).await.map_err(PersistenceError::database)?;
         record.clone()
     };
@@ -128,8 +128,8 @@ pub(super) async fn prepare(
     station: &DidCoreId,
     endpoint: &AppletManagedDeviceScopeGuard,
     current: &coland_storage::AppletManagedDeviceAuthority,
-    at: chrono::DateTime<chrono::Utc>,
-    expiry: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
+    expiry: arkret_canonical::Timestamp,
     input: &AccountContentDeliveryInput,
 ) -> PersistenceResult<ReadProof> {
     if let Some(realm) = &input.native_blob_upload {

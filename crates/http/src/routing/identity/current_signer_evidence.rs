@@ -794,7 +794,7 @@ async fn current_agent_key(
                     }
                     if payload
                         .expires_at
-                        .is_some_and(|expiry| expiry <= chrono::Utc::now())
+                        .is_some_and(|expiry| expiry <= arkret_canonical::Timestamp::now())
                     {
                         continue;
                     }
@@ -887,7 +887,11 @@ async fn current_agent_key(
     }
     let entry = state
         .persistence()
-        .endpoint_auth_bundle(owner, &key.authorization_ref.event_id, chrono::Utc::now())
+        .endpoint_auth_bundle(
+            owner,
+            &key.authorization_ref.event_id,
+            arkret_canonical::Timestamp::now(),
+        )
         .await
         .ok()?;
     let result = SignerKeyResolution::CurrentResolved {
@@ -977,7 +981,7 @@ pub(super) async fn current_device_projection_document(
 pub(super) fn verify_current_device_projection(
     attestation: &arkret_models_crypto::DeviceProjectionAttestation,
     document: &arkret_identity::W3cDidDocument,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> Result<(), String> {
     let method = &attestation.proof.verification_method;
     let did = arkret_identity::verification_method_did(method.as_str())
@@ -1020,7 +1024,7 @@ async fn current_realm_device_key(
     };
     let authority = state
         .persistence()
-        .applet_managed_device_authority(actor_id, device_id, chrono::Utc::now())
+        .applet_managed_device_authority(actor_id, device_id, arkret_canonical::Timestamp::now())
         .await
         .ok()??;
     if authority.governance_service_id != state.service_core_id()

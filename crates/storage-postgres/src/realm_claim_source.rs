@@ -91,7 +91,7 @@ async fn require_issuer(
     request: &Request,
     issuer: &DidCoreId,
     reference: Option<&arkret_wire::StreamCommitAuthorityRef>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     if request.target_actor_id.is_some() {
         crate::realm_management_history::require_issuer(

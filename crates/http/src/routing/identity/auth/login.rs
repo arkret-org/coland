@@ -187,8 +187,8 @@ pub(super) async fn dev_login(
         registered.account_pk
     };
 
-    let expires_at = now() + Duration::hours(12);
-    let token = token_for(actor_str, device_id_str, expires_at.timestamp_millis());
+    let expires_at = now() + jiff::SignedDuration::from_hours(12);
+    let token = token_for(actor_str, device_id_str, expires_at.as_millisecond());
     let token_hash = session_credential_hash(&token, state.service_id());
     let session = SessionIdentityState {
         token_hash,
@@ -262,7 +262,7 @@ fn session_device_inventory_record(
     actor: &str,
     device_id: &str,
     display_name: Option<String>,
-    seen_at: chrono::DateTime<chrono::Utc>,
+    seen_at: arkret_canonical::Timestamp,
 ) -> DeviceIdentity {
     let existing = existing_devices
         .iter()
@@ -311,7 +311,7 @@ mod tests {
 
     #[test]
     fn session_refresh_preserves_authorized_device_identity_material() {
-        let created_at = now() - Duration::hours(1);
+        let created_at = now() - jiff::SignedDuration::from_hours(1);
         let seen_at = now();
         let existing = DeviceIdentity {
             actor_id: "ak:did_core:example:alice".to_owned(),
@@ -410,7 +410,7 @@ mod tests {
     /// independently of this inventory mirror.
     #[test]
     fn session_login_does_not_repair_corrupted_verified_device_row() {
-        let created_at = now() - Duration::hours(1);
+        let created_at = now() - jiff::SignedDuration::from_hours(1);
         let seen_at = now();
         let corrupted = DeviceIdentity {
             actor_id: "ak:did_core:example:alice".to_owned(),

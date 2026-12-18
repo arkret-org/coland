@@ -148,7 +148,7 @@ async fn accepted_organization_scope_refuses_real_member_and_invite_join_with_ze
         founder.clone(),
         serde_json::json!({"invitee_account_id":invitee,
             "introduction_evidence_digest":format!("sha256:{}","a".repeat(64)),
-            "expires_at":arkret_canonical::format_timestamp_canonical(at+chrono::TimeDelta::days(1))}),
+            "expires_at":arkret_canonical::format_timestamp_canonical(at+jiff::SignedDuration::from_hours((1) * 24))}),
         at,
     );
     let invite = ordinary_realm::source_request(&pool, invite).await;

@@ -522,8 +522,8 @@ mod refs_limit_tests {
             audience: state.service_id().clone(),
             session_public_key: None,
             session_grant: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
-            created_at: chrono::Utc::now(),
+            expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_hours(1),
+            created_at: arkret_canonical::Timestamp::now(),
             revoked_at: None,
         };
         let mut record = visibility_record(
@@ -559,7 +559,7 @@ mod refs_limit_tests {
                 "sha256:0000000000000000000000000000000000000000000000000000000000000000".to_owned(),
             canonical_bytes: Vec::new(),
             envelope,
-            received_at: chrono::Utc::now(),
+            received_at: arkret_canonical::Timestamp::now(),
         }
     }
 
@@ -579,8 +579,8 @@ mod refs_limit_tests {
             audience: state.service_id().clone(),
             session_public_key: None,
             session_grant: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
-            created_at: chrono::Utc::now(),
+            expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_hours(1),
+            created_at: arkret_canonical::Timestamp::now(),
             revoked_at: None,
         };
         let alice = session_actor_id(&state, &session).unwrap();
@@ -617,8 +617,8 @@ mod refs_limit_tests {
             message: None,
             peer_host_id: None,
             peer_service_resolution: None,
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
+            updated_at: arkret_canonical::Timestamp::now(),
         };
         state
             .contacts()

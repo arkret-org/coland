@@ -20,7 +20,7 @@ async fn session(fixture: &coland_test_support::agent_origin::OriginFixture) -> 
         audience: account.station_id.to_string(),
         session_public_key: None,
         session_grant: None,
-        expires_at: now() + chrono::Duration::minutes(10),
+        expires_at: now() + jiff::SignedDuration::from_mins(10),
         created_at: now(),
         revoked_at: None,
     }

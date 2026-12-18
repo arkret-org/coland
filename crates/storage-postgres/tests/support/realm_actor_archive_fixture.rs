@@ -14,7 +14,7 @@ struct FixtureManagerArchiveImport {
     offer_digest: arkret_wire::Hash,
     inventory_digest: arkret_wire::Hash,
     handover_digest: arkret_wire::Hash,
-    imported_at: chrono::DateTime<chrono::Utc>,
+    imported_at: arkret_canonical::Timestamp,
     plaintext: arkret_models_applet::RealmActorContentBackupHandoverPlaintext,
 }
 
@@ -22,7 +22,7 @@ impl FixtureManagerArchiveImport {
     fn from_verified(
         identity: &arkret_identity::realm_actor_backup_handover::RealmActorBackupHandoverImportIdentity,
         plaintext: &arkret_models_applet::RealmActorContentBackupHandoverPlaintext,
-        imported_at: chrono::DateTime<chrono::Utc>,
+        imported_at: arkret_canonical::Timestamp,
     ) -> Self {
         Self {
             realm_actor_id: identity.realm_actor_id.clone(),
@@ -372,7 +372,7 @@ pub(super) async fn fixture_archive_inventory(
     }
     let authority = arkret_identity::verify_realm_authority_bundle(
         &bundle,
-        &arkret_identity::RealmAuthorityFreshness::new(chrono::Utc::now(), nonce),
+        &arkret_identity::RealmAuthorityFreshness::new(arkret_canonical::Timestamp::now(), nonce),
         &keys,
     )
     .unwrap();
@@ -530,7 +530,7 @@ pub(super) async fn fixture_select_native_series(
         previous_ids.extend(previous.previous_series_ids.iter().cloned());
         previous_ids.insert(previous.active_series_id.clone());
     }
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let unsigned =
         arkret_models_kernel::events_payloads::key_backup::UnsignedRealmActorKeyBackupActiveSeries::new(
             actor.as_realm_actor_id().unwrap().clone(),
@@ -636,7 +636,7 @@ async fn fixture_backup_recovery_toggle(
             "schema":"ak.schema.capability.v1","realm_id":fixture.realm,"issuer_actor_id":admin,"subject":admin,
             "actions":["ak.realm.actor.manage"],"resources":[{"kind":"realm_actor","actor_id":actor}],"constraints":[],
             "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
-            "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
+            "issued_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())
         }}));
         let grant = arkret_wire::GrantId::from_event_id(&permission.event_id);
         let (status, body) = fixture
@@ -947,7 +947,7 @@ async fn fixture_native_backup_transactions(
             backup_id: arkret_wire::BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7()))
                 .unwrap(),
             realm_actor_id: device.actor_id.as_realm_actor_id().unwrap().clone(),
-            created_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+            created_at: arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
             author: arkret::crypto::backup::KeyBackupAuthorizationBinding {
                 device_id: device.device_id.clone(),
                 verification_method: original.signature_proof.verification_method.clone(),
@@ -976,7 +976,7 @@ async fn fixture_native_backup_transactions(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&device.actor_id, &device.device_id, chrono::Utc::now())
+        .applet_managed_device_authority(&device.actor_id, &device.device_id, arkret_canonical::Timestamp::now())
         .await
         .unwrap()
         .unwrap();
@@ -986,7 +986,7 @@ async fn fixture_native_backup_transactions(
             effective_scope: device.effective_scope().clone(),
             service_did_document: applet_service_id_document(&native.package),
         },
-        credential_expires_at: chrono::Utc::now() + chrono::Duration::minutes(1),
+        credential_expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(1),
         authority: authority.clone(),
         authority_keys: keys,
         origin_resolution: resolution,
@@ -1125,7 +1125,7 @@ async fn fixture_native_archived_head(
             );
             let item = &head.value().unwrap().items[0];
             let challenge=reader.client().issue_native_key_backup_unlock_challenge(&item.metadata.backup_id,&arkret_models_crypto::RealmActorBackupIssueUnlockChallengeRequestBody{
-                request_id:arkret_wire::RequestId::new_v7_at(chrono::Utc::now().timestamp_millis().max(0) as u64),
+                request_id:arkret_wire::RequestId::new_v7_at(arkret_canonical::Timestamp::now().as_millisecond().max(0) as u64),
                 kind:arkret_models_crypto::RealmActorBackupUnlockChallengeKind::RealmActorDevice,
                 purpose:arkret_models_crypto::RealmActorBackupUnlockChallengePurpose::SeriesPredecessor,
                 realm_actor_id:device.actor_id.as_realm_actor_id().unwrap().clone(),effective_scope:device.effective_scope().clone(),

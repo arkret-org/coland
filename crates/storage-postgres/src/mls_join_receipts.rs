@@ -55,7 +55,7 @@ pub(crate) async fn require_committers(
     conn: &mut AsyncPgConnection,
     r: &arkret_wire::MlsJoinReservation,
     replica: bool,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Result<(), PgTransactionError> {
     use coland_storage::{GrantEvaluation, OperationFacts};
 
@@ -155,9 +155,9 @@ pub(crate) async fn stage(
             .ok_or_else(|| refused("reservation attempt unavailable"))?;
         let backoff = 60_i64.saturating_mul(1_i64 << (attempts.len() - 1).min(56));
         if last.payload["negative"] != true
-            || !last.payload["closed"]
-                .as_i64()
-                .is_some_and(|at| chrono::Utc::now().timestamp() > at.saturating_add(backoff))
+            || !last.payload["closed"].as_i64().is_some_and(|at| {
+                arkret_canonical::Timestamp::now().as_second() > at.saturating_add(backoff)
+            })
         {
             return Err(refused("reservation attempt unresolved or in backoff"));
         }
@@ -172,7 +172,7 @@ pub(crate) async fn stage(
     )
     .await?
     .ok_or_else(|| refused("current group unavailable"))?;
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     if at < r.issued_at
         || at >= r.expires_at
         || group.epoch != r.previous_epoch
@@ -314,7 +314,7 @@ impl crate::PgAuthorityCommitStore {
             arkret_identity::mls_join_delegation::verify_mls_join_delegation_author(
                 submission,
                 author_key,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .map_err(|e| invalid(&e.to_string()))?;
             sql_query(
@@ -375,7 +375,7 @@ impl crate::PgAuthorityCommitStore {
                 return Err(refused("reservation closed for another membership"));
             }
             crate::mls_keypackage_claim_admission::require_current_generation(conn,realm,&r.target.actor_id,join,station,true).await?;
-            let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+            let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
             if now < r.expires_at { return Err(refused("reservation can still be fulfilled")); }
             // The same Realm fence serializes every pre-dispatch C intent. An absent reply,
             // allocation, consumption or invalidation can never serve as negative finality.

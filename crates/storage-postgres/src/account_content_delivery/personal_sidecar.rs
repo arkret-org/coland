@@ -109,7 +109,7 @@ pub(super) async fn acquire(
     }
     crate::realm_authorization_cut::lock_realm_authorization_cut(guard.connection(), &home).await?;
     let mut ready = std::collections::BTreeSet::new();
-    let started = chrono::Utc::now();
+    let started = arkret_canonical::Timestamp::now();
     let mut policy_deadline = None;
     for id in scopes {
         if &crate::sidecar_authority_cut::source_project(guard.connection(), &id).await? != project
@@ -136,7 +136,7 @@ pub(super) async fn acquire(
                 project,
                 owner,
                 account,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )? {
                 return Err(PersistenceError::Conflict(
                     "capability_denied: Agent management refuses content disclosure".into(),

@@ -2,10 +2,10 @@ use arkret_models_kernel::governance::erasure::{
     ErasureReceiptAcceptance, ErasureReceiptAcceptanceStatus, ErasureReceiptPackage,
     ErasureReceiptSubmitResponseBody,
 };
-use chrono::{Duration, Utc};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::jobs::IdempotencyState;
+use jiff::SignedDuration;
 use salvo::extract::{JsonBody, PathParam};
 use salvo::prelude::*;
 
@@ -175,7 +175,7 @@ async fn submit(
         receipt_id: body.receipt.receipt_id.clone(),
     };
     let outcome = ErasureReceiptSubmitResponseBody::Accepted(acceptance);
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let response_record = IdempotencyState {
         authenticated_actor: arkret_wire::ActorId::service(source_id),
         operation_id: arkret_wire::ServiceOperationId::PEER_ERASURE_RECEIPT_COMMAND_SUBMIT_V1
@@ -186,7 +186,7 @@ async fn submit(
         response_body: serde_json::to_value(&outcome)
             .map_err(|error| AppError::internal(error.to_string()))?,
         created_at: now,
-        expires_at: now + Duration::days(3650),
+        expires_at: now + jiff::SignedDuration::from_hours((3650) * 24),
     };
     let ErasureReceiptSubmitResponseBody::Accepted(acceptance) = &outcome else {
         unreachable!()
@@ -204,7 +204,7 @@ async fn submit(
         })
         .map_err(|error| AppError::internal(error.to_string()))?,
         created_at: now,
-        expires_at: now + Duration::days(3650),
+        expires_at: now + jiff::SignedDuration::from_hours((3650) * 24),
     };
     let landed = state
         .persistence()
@@ -280,7 +280,7 @@ async fn persist_lookup(
         return Ok(());
     };
     let lookup_key = format!("erasure-receipt:lookup:{}", package.receipt.receipt_id);
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     state
         .jobs()
         .store_idempotency_record(IdempotencyState {
@@ -299,7 +299,7 @@ async fn persist_lookup(
             })
             .map_err(|error| AppError::internal(error.to_string()))?,
             created_at: now,
-            expires_at: now + Duration::days(3650),
+            expires_at: now + jiff::SignedDuration::from_hours((3650) * 24),
         })
         .await
         .map_err(|error| AppError::internal(error.to_string()))

@@ -55,7 +55,7 @@ impl ProjectionState {
     pub(crate) fn apply_realm_organization(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Ok(operation_realm) = operation.require_realm_id() else {
             return ProjectionEffect::Rejected {
@@ -213,7 +213,7 @@ impl ProjectionState {
     pub fn verified_organization_relationships(
         &self,
         realm_id: &str,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> Vec<&RealmOrganizationStatementState> {
         self.realm_organization_statements_for_realm(realm_id)
             .into_iter()
@@ -229,7 +229,7 @@ impl ProjectionState {
         &self,
         realm_id: &str,
         scope: RealmOrganizationControlScope,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> Vec<arkret_wire::DidCoreId> {
         let scope = control_scope_str(scope);
         self.verified_organization_relationships(realm_id, now)
@@ -333,10 +333,10 @@ mod tests {
         DidCoreId::new(raw).unwrap()
     }
 
-    fn now() -> chrono::DateTime<chrono::Utc> {
-        chrono::DateTime::parse_from_rfc3339("2026-06-25T12:00:00.000Z")
+    fn now() -> arkret_canonical::Timestamp {
+        "2026-06-25T12:00:00.000Z"
+            .parse::<arkret_canonical::Timestamp>()
             .unwrap()
-            .with_timezone(&chrono::Utc)
     }
 
     fn op(realm_id: &str, payload: Value) -> Operation {

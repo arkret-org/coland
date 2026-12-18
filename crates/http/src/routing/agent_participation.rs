@@ -113,7 +113,7 @@ pub(crate) async fn resolve_agent_participation_for_scope_keys(
     crate::routing::identity::agent_pcr::validate_agent_controller_binding(
         state,
         &record,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await
     .ok()?;

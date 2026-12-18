@@ -46,7 +46,7 @@ struct CanonicalEventRow {
     #[diesel(sql_type = Jsonb)]
     envelope: Value,
     #[diesel(sql_type = Timestamptz)]
-    received_at: chrono::DateTime<chrono::Utc>,
+    received_at: arkret_canonical::Timestamp,
 }
 
 #[derive(QueryableByName)]
@@ -70,7 +70,7 @@ struct DirectConversationDurableStateRow {
     #[diesel(sql_type = Text)]
     idempotency_key: String,
     #[diesel(sql_type = Timestamptz)]
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Nullable<Jsonb>)]
     binding: Option<Value>,
     #[diesel(sql_type = Nullable<Text>)]
@@ -243,7 +243,7 @@ struct DirectConversationFoundingSlotRow {
     #[diesel(sql_type = Text)]
     idempotency_key: String,
     #[diesel(sql_type = Timestamptz)]
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
 }
 
 impl TryFrom<DirectConversationFoundingSlotRow> for DirectConversationFoundingSlotRecord {
@@ -592,7 +592,7 @@ struct MessageRow {
     #[diesel(sql_type = Bool)]
     encrypted: bool,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
 }
 
 impl From<MessageRow> for MessageRecord {

@@ -473,7 +473,8 @@ mod notification_tests {
 
     #[test]
     fn hlc_cold_reopen_keeps_private_secret_and_floor_during_clock_rollback() {
-        use arkret_identifiers::{Hlc, hlc::parse_hlc};
+        use arkret_identifiers::Hlc;
+        use arkret_identifiers::hlc::parse_hlc;
         use coland_services::projection::ProjectionService;
 
         let dir = tempfile::tempdir().unwrap();
@@ -490,7 +491,8 @@ mod notification_tests {
         let node = parse_hlc(&issued).unwrap().node_id;
         // Set a valid committed floor one minute ahead so every read after this
         // deliberate test-only rollback must advance the logical component.
-        let future_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap() + 60_000;
+        let future_ms =
+            u64::try_from(arkret_canonical::Timestamp::now().as_millisecond()).unwrap() + 60_000;
         let floor = Hlc::from_components(future_ms, 41, &node).unwrap();
         let backend = config.open("coland-hlc").unwrap().unwrap();
         assert!(
@@ -561,7 +563,7 @@ mod notification_tests {
         assert!(relay.publish(hint("before-drain")));
         drain.send_replace(Some(ConnectionDrain {
             reconnect_after_ms: 0,
-            deadline: chrono::Utc::now(),
+            deadline: arkret_canonical::Timestamp::now(),
         }));
         assert!(relay.publish(hint("during-drain")));
         drop(relay);

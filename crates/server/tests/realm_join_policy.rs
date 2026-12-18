@@ -5,9 +5,9 @@
 //! must pass before the member transition is updated.
 
 use arkret_event_draft::ProjectedEventOperation as Operation;
-use chrono::{Duration, Utc};
 use coland_domain::hlc::ServerHlc;
 use coland_domain::reducer::{ProjectionEffect, ProjectionState};
+use jiff::SignedDuration;
 use serde_json::{Value, json};
 
 const REALM_A: &str = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
@@ -54,7 +54,10 @@ fn apply_policy(state: &mut ProjectionState, hlc: &ServerHlc, join_policy: Value
 fn apply_join_rule(state: &mut ProjectionState, join_rule: &str) {
     let payload = json!({"value": join_rule});
     let operation = op(arkret_wire::EventKind::RealmJoinRule, REALM_A, payload);
-    let effect = state.apply(&operation, &ServerHlc::new("join-policy-test", &[1; 32]).unwrap());
+    let effect = state.apply(
+        &operation,
+        &ServerHlc::new("join-policy-test", &[1; 32]).unwrap(),
+    );
     assert!(
         matches!(
             effect,
@@ -110,7 +113,7 @@ fn challenge_proof(
     state: &ProjectionState,
     gate_id: &str,
     member: &str,
-    created_at: chrono::DateTime<Utc>,
+    created_at: arkret_canonical::Timestamp,
 ) -> Value {
     json!({
         "gate_id": gate_id,
@@ -357,14 +360,14 @@ fn all_combinator_requires_parent_membership_and_challenge_proof() {
         other => panic!("expected Rejected(gate_check_failed), got {other:?}"),
     }
 
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let mut accepted = join_op(BOB);
     accepted.created_at = now;
     accepted.payload["gate_proofs"] = json!([challenge_proof(
         &state,
         "g-captcha",
         BOB,
-        now - Duration::minutes(1)
+        now - SignedDuration::from_mins(1)
     )]);
     match state.apply(&accepted, &hlc) {
         ProjectionEffect::Rejected { reason } => assert_eq!(reason, "gate_check_failed"),
@@ -376,10 +379,10 @@ fn all_combinator_requires_parent_membership_and_challenge_proof() {
 fn cooldown_gate_denies_independently_of_any_combinator() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
-    let leave_at = Utc::now() - Duration::minutes(10);
+    let leave_at = arkret_canonical::Timestamp::now() - SignedDuration::from_mins(10);
     apply_join_rule(&mut state, "public");
     let mut initial_join = member_state_op(REALM_A, BOB, "join");
-    initial_join.created_at = leave_at - Duration::minutes(10);
+    initial_join.created_at = leave_at - SignedDuration::from_mins(10);
     assert!(matches!(
         state.apply(&initial_join, &hlc),
         ProjectionEffect::MembershipChanged { .. }
@@ -415,14 +418,14 @@ fn cooldown_gate_denies_independently_of_any_combinator() {
         }),
     );
 
-    let join_at = leave_at + Duration::minutes(20);
+    let join_at = leave_at + SignedDuration::from_mins(20);
     let mut challenged = join_op(BOB);
     challenged.created_at = join_at;
     challenged.payload["gate_proofs"] = json!([challenge_proof(
         &state,
         "g-captcha",
         BOB,
-        join_at - Duration::minutes(1)
+        join_at - SignedDuration::from_mins(1)
     )]);
     match state.apply(&challenged, &hlc) {
         ProjectionEffect::Rejected { reason } => assert_eq!(reason, "gate_check_failed"),
@@ -628,10 +631,10 @@ fn captcha_join(mutate: impl FnOnce(&mut Value)) -> (ProjectionState, ServerHlc,
     apply_join_rule(&mut state, "restricted");
     apply_policy(&mut state, &hlc, captcha_policy());
 
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let mut join = join_op(BOB);
     join.created_at = now;
-    let mut proof = challenge_proof(&state, "g-captcha", BOB, now - Duration::minutes(1));
+    let mut proof = challenge_proof(&state, "g-captcha", BOB, now - SignedDuration::from_mins(1));
     mutate(&mut proof);
     join.payload["gate_proofs"] = json!([proof]);
     (state, hlc, join)
@@ -680,7 +683,7 @@ fn a_gate_proof_bound_to_another_policy_revision_is_refused() {
 #[test]
 fn a_gate_proof_older_than_max_proof_age_is_refused() {
     assert_gate_check_failed(|proof| {
-        let stale = Utc::now() - Duration::minutes(30);
+        let stale = arkret_canonical::Timestamp::now() - SignedDuration::from_mins(30);
         proof["created_at"] = json!(arkret_canonical::format_timestamp_canonical(stale));
     });
 }
@@ -690,7 +693,7 @@ fn a_gate_proof_stamped_after_the_event_is_refused() {
     // Freshness is measured against the Event's own signed created_at, so a
     // proof from the future was not in the applicant's hands when they signed.
     assert_gate_check_failed(|proof| {
-        let ahead = Utc::now() + Duration::minutes(5);
+        let ahead = arkret_canonical::Timestamp::now() + SignedDuration::from_mins(5);
         proof["created_at"] = json!(arkret_canonical::format_timestamp_canonical(ahead));
     });
 }
@@ -725,7 +728,7 @@ fn a_gate_proof_in_the_pre_ruling_private_shape_is_refused() {
                 "challenge_id": "chg_01HXY9PM0AB6Y7VN2C7M4WG5KQ",
                 "issued_by": CAPTCHA_PROVIDER_DID,
                 "challenge_kind": "captcha",
-                "issued_at": arkret_canonical::format_timestamp_canonical(Utc::now()),
+                "issued_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),
                 "proof": "base64url:test-proof"
             }
         });
@@ -750,7 +753,7 @@ fn a_claim_gate_only_accepts_claims_from_a_trusted_issuer() {
         "combinator": "all"
     });
     let claim_proof = |state: &ProjectionState, issuer_id: &str, claims: Value| {
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         json!({
             "gate_id": "g-vc",
             "kind": "claim_required",
@@ -776,7 +779,7 @@ fn a_claim_gate_only_accepts_claims_from_a_trusted_issuer() {
         apply_join_rule(&mut state, "restricted");
         apply_policy(&mut state, &hlc, policy.clone());
         let mut join = join_op(BOB);
-        join.created_at = Utc::now();
+        join.created_at = arkret_canonical::Timestamp::now();
         join.payload["gate_proofs"] = json!([claim_proof(&state, issuer_id, claims)]);
         state.apply(&join, &hlc)
     };

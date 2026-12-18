@@ -1,3 +1,4 @@
+use arkret_canonical::Timestamp;
 pub use arkret_models_collaboration::contact_operations::{
     ContactState, ContactView, DirectConversationSummary, DirectConversationSummaryState,
 };
@@ -25,7 +26,6 @@ use arkret_wire::{
     MAX_AUTHORIZED_BY_REFS, MAX_EVENT_ENVELOPE_BYTES, MAX_EVENT_SUBMIT_BATCH, MAX_SEMANTIC_REFS,
     ProfileId,
 };
-use chrono::{DateTime, Utc};
 pub use coland_contracts::admin::{
     AuthorizedDeviceSigningKey, DeviceSigningKeyDirectoryQueryRequestBody,
     DeviceSigningKeyDirectoryView,
@@ -178,7 +178,7 @@ pub struct DevLoginResponseBody {
     pub actor: String,
     pub device_id: String,
     #[serde(serialize_with = "arkret_canonical::serde_helpers::serialize_canonical_timestamp")]
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
 }
 
 #[derive(Debug, Serialize)]
@@ -189,7 +189,7 @@ pub struct LocalAccountView {
     pub display_name: Option<String>,
     pub state: String,
     #[serde(serialize_with = "arkret_canonical::serde_helpers::serialize_canonical_timestamp")]
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 // Identity log / receipts outcomes are owned by the corresponding SDK model crates;
@@ -855,8 +855,8 @@ pub fn describe(
     }
 }
 
-pub fn now() -> DateTime<Utc> {
-    Utc::now()
+pub fn now() -> Timestamp {
+    arkret_canonical::Timestamp::now()
 }
 
 // ── Conversation Model DTOs ──

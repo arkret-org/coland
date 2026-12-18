@@ -48,7 +48,7 @@ async fn empty_call_axes_recover_exact_last_sources_and_refuse_partial_forked_re
     let pool = database.pool();
     let mut conn = pool.get().await.unwrap();
     let fixture = fixture();
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let (realm, head, rows) = checkpoint(&fixture, 5, &["call_state", "call_moderation"]);
     install_snapshot_in_connection(&mut conn, &realm, &head, &rows, at)
         .await
@@ -148,9 +148,15 @@ async fn snapshot_binding_key_without_independent_native_authority_is_unavailabl
     );
     let before = footprint(&mut conn).await;
     conn.batch_execute("BEGIN").await.unwrap();
-    let error = install_snapshot_in_connection(&mut conn, &realm, &head, &rows, chrono::Utc::now())
-        .await
-        .unwrap_err();
+    let error = install_snapshot_in_connection(
+        &mut conn,
+        &realm,
+        &head,
+        &rows,
+        arkret_canonical::Timestamp::now(),
+    )
+    .await
+    .unwrap_err();
     assert!(error.to_string().contains("native history"), "{error}");
     conn.batch_execute("ROLLBACK").await.unwrap();
     assert_eq!(footprint(&mut conn).await, before);

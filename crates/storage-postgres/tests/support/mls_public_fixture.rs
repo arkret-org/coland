@@ -98,7 +98,7 @@ impl MlsFixture {
     pub fn genesis_payload(
         &self,
         realm: &RealmId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> serde_json::Value {
         let account = self.actor.as_account_id().expect("creator account");
         let pins = arkret_wire::EndpointAuthPins::default();
@@ -489,7 +489,7 @@ impl MlsFixture {
         binding: MlsGovernanceBindingPayload,
         base: &EventId,
         proposals: Vec<MlsConsumedProposalInstallation>,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> EventCommitRequest {
         let epoch = group.epoch();
         let payload = self.publish_commit(group, tracker, commit, binding, base, proposals);

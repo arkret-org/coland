@@ -1,5 +1,5 @@
+use arkret_canonical::Timestamp;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::{PersistenceError, PersistenceResult};
@@ -16,7 +16,7 @@ pub struct DeviceRevocationGateSelector {
 pub struct DeviceRevocationTransition {
     pub selector: DeviceRevocationGateSelector,
     pub revoke_ref: arkret_wire::CommittedEventRef,
-    pub committed_at: DateTime<Utc>,
+    pub committed_at: Timestamp,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -25,7 +25,7 @@ pub enum DeviceRevocationGateStatus {
     Active,
     Revoked {
         revoke_ref: arkret_wire::CommittedEventRef,
-        committed_at: DateTime<Utc>,
+        committed_at: Timestamp,
     },
     AuthorityMismatch,
     GenerationMismatch,
@@ -62,7 +62,7 @@ impl DeviceRevocationGateStatus {
 pub struct DeviceRevocationTargetRecord {
     pub selector: DeviceRevocationGateSelector,
     pub revoke_ref: arkret_wire::CommittedEventRef,
-    pub committed_at: DateTime<Utc>,
+    pub committed_at: Timestamp,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,7 +101,7 @@ pub struct DeviceRevocationGateLinearizationRequest {
     pub intent_digest: String,
     /// Identifies this current check, not the lifetime of the business intent.
     /// Exact attempts replay; later attempts must re-evaluate current state.
-    pub requested_at: DateTime<Utc>,
+    pub requested_at: Timestamp,
 }
 
 #[must_use]
@@ -129,17 +129,17 @@ pub struct DeviceRevocationGateLinearization {
     pub request: DeviceRevocationGateLinearizationRequest,
     pub status: DeviceRevocationGateStatus,
     pub linearization_seq: u64,
-    pub linearized_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub linearized_at: Timestamp,
+    pub expires_at: Timestamp,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DeviceRevocationCleanupIntent {
     pub revoke_ref: arkret_wire::CommittedEventRef,
     pub selector: DeviceRevocationGateSelector,
-    pub created_at: DateTime<Utc>,
-    pub material_cleanup_completed_at: Option<DateTime<Utc>>,
-    pub mls_obligation_completed_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub material_cleanup_completed_at: Option<Timestamp>,
+    pub mls_obligation_completed_at: Option<Timestamp>,
 }
 
 /// The PCR `device_generation` typed current (device-lifecycle.md §5.5.4)
@@ -164,8 +164,8 @@ pub struct AppletManagedDeviceAuthority {
     pub current_device_generation_ref: u64,
     pub public_key: [u8; 32],
     pub scopes: arkret_models_kernel::events_payloads::device_identity::AppletManagedDeviceScopes,
-    pub not_before: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub not_before: Timestamp,
+    pub expires_at: Timestamp,
     pub governance_service_id: arkret_wire::DidCoreId,
     pub governance_generation: u64,
 }
@@ -178,7 +178,7 @@ pub trait DeviceRevocationStore: Send + Sync {
     async fn applet_managed_event_producer(
         &self,
         _event: &arkret_wire::Event,
-        _now: DateTime<Utc>,
+        _now: Timestamp,
     ) -> PersistenceResult<Option<AppletManagedDeviceAuthority>> {
         Err(PersistenceError::SchemaViolation(
             "managed Device Event producer provider is unavailable".to_owned(),
@@ -192,7 +192,7 @@ pub trait DeviceRevocationStore: Send + Sync {
         &self,
         _expected: &AppletManagedDeviceAuthority,
         _metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
-        _signature_expires_at: DateTime<Utc>,
+        _signature_expires_at: Timestamp,
     ) -> PersistenceResult<AppletManagedDeviceAuthority> {
         Err(PersistenceError::SchemaViolation(
             "managed Device authority provider is unavailable".to_owned(),
@@ -206,7 +206,7 @@ pub trait DeviceRevocationStore: Send + Sync {
         &self,
         _actor: &arkret_wire::ActorId,
         _device_id: &arkret_wire::DeviceId,
-        _now: DateTime<Utc>,
+        _now: Timestamp,
     ) -> PersistenceResult<Option<AppletManagedDeviceAuthority>> {
         Err(PersistenceError::SchemaViolation(
             "managed Device authority provider is unavailable".to_owned(),
@@ -221,7 +221,7 @@ pub trait DeviceRevocationStore: Send + Sync {
         &self,
         _actor: &arkret_wire::ActorId,
         _device_id: &arkret_wire::DeviceId,
-        _now: DateTime<Utc>,
+        _now: Timestamp,
     ) -> PersistenceResult<Option<AppletManagedDeviceAuthority>> {
         Err(PersistenceError::SchemaViolation(
             "native backup PUT credential provider is unavailable".to_owned(),
@@ -232,7 +232,7 @@ pub trait DeviceRevocationStore: Send + Sync {
         &self,
         _expected: &AppletManagedDeviceAuthority,
         _metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
-        _signature_expires_at: DateTime<Utc>,
+        _signature_expires_at: Timestamp,
     ) -> PersistenceResult<AppletManagedDeviceAuthority> {
         Err(PersistenceError::SchemaViolation(
             "native backup PUT authority provider is unavailable".to_owned(),
@@ -259,7 +259,7 @@ pub trait DeviceRevocationStore: Send + Sync {
         &self,
         _account: &arkret_wire::AccountId,
         _device_id: &arkret_wire::DeviceId,
-        _now: DateTime<Utc>,
+        _now: Timestamp,
     ) -> PersistenceResult<arkret_wire::AccountDeviceRevocationAdmissionDecision> {
         Err(PersistenceError::SchemaViolation(
             "PCR device status provider is unavailable".to_owned(),
@@ -316,13 +316,13 @@ pub trait DeviceRevocationStore: Send + Sync {
     async fn complete_material_cleanup(
         &self,
         event_id: &arkret_wire::EventId,
-        completed_at: DateTime<Utc>,
+        completed_at: Timestamp,
     ) -> PersistenceResult<bool>;
 
     async fn complete_mls_obligation(
         &self,
         event_id: &arkret_wire::EventId,
-        completed_at: DateTime<Utc>,
+        completed_at: Timestamp,
     ) -> PersistenceResult<bool>;
 }
 
@@ -340,7 +340,7 @@ mod tests {
             origin_current_selector: None,
             action_class: arkret_wire::DeviceRevocationDeniedAction::EventWrite,
             intent_digest: "sha256:test".to_owned(),
-            requested_at: Utc::now(),
+            requested_at: arkret_canonical::Timestamp::now(),
         };
         assert_eq!(
             selector_comparison_status(&request, None),

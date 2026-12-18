@@ -5,7 +5,7 @@ use horme::OptionalExtension as _;
 
 use super::{
     BigInt, InviteNewSourceLedgerStore, NewSourceAdmission, PersistenceError, PersistenceResult,
-    PgPool, PgTransactionError, QueryableByName, RunQueryDsl, Text, Timestamptz, Utc, async_trait,
+    PgPool, PgTransactionError, QueryableByName, RunQueryDsl, Text, Timestamptz, async_trait,
     pg_conn, sql_query,
 };
 
@@ -74,7 +74,7 @@ impl InviteNewSourceLedgerStore for PgInviteNewSourceLedgerStore {
         &self,
         holder: &AccountId,
         source_digest: &str,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
         quota: &EffectiveNewSourceQuota,
     ) -> PersistenceResult<NewSourceAdmission> {
         let mut conn = pg_conn(&self.pool).await?;
@@ -128,7 +128,7 @@ pub(crate) async fn admit_in_connection(
     conn: &mut diesel_async::AsyncPgConnection,
     holder: &AccountId,
     source_digest: &str,
-    now: chrono::DateTime<Utc>,
+    now: arkret_canonical::Timestamp,
     quota: &EffectiveNewSourceQuota,
 ) -> PersistenceResult<NewSourceAdmission> {
     let lock = format!(
@@ -140,8 +140,8 @@ pub(crate) async fn admit_in_connection(
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
-    let retained = now - chrono::Duration::milliseconds(quota.retention_ms as i64);
-    let window = now - chrono::Duration::milliseconds(quota.window_ms as i64);
+    let retained = now - jiff::SignedDuration::from_millis(quota.retention_ms as i64);
+    let window = now - jiff::SignedDuration::from_millis(quota.window_ms as i64);
     let seen=sql_query("SELECT count(*) AS seen FROM invite_new_source_ledgers l JOIN accounts a ON a.pk=l.account_pk WHERE a.principal_id=$1 AND a.station_id=$2 AND l.source_digest=$3 AND l.first_admitted_at>$4")
         .bind::<Text,_>(holder.principal_id.as_str()).bind::<Text,_>(holder.station_id.as_str()).bind::<Text,_>(source_digest).bind::<Timestamptz,_>(retained)
         .get_result::<SeenRow>(&mut *conn).await.map_err(PersistenceError::database)?;

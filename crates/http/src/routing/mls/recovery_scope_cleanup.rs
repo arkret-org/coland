@@ -188,7 +188,7 @@ struct OriginSigner {
     method: arkret_wire::DidUrl,
     history: arkret_models_identity::AuthenticatedServiceResolution,
     key: std::sync::Arc<ed25519_dalek::SigningKey>,
-    authority_expires_at: chrono::DateTime<chrono::Utc>,
+    authority_expires_at: arkret_canonical::Timestamp,
 }
 
 impl OriginSigner {
@@ -202,8 +202,9 @@ impl OriginSigner {
                 "revision_unavailable: cleanup issuer {error}"
             ))
         };
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-        let expires = (at + chrono::Duration::seconds(300)).min(self.authority_expires_at);
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+        let expires = (at + jiff::SignedDuration::from_secs(300)).min(self.authority_expires_at);
         let delivery_challenge_base64url =
             arkret_canonical::base64url_encode(rand::random::<[u8; 32]>());
         let unsigned = Unsigned {
@@ -305,7 +306,7 @@ pub(super) async fn reconcile(
                 method: state.service_verification_method("station-signing").map_err(|_| unavailable())?,
                 history: crate::routing::system::service_resolution::current_authenticated_service_resolution(state).await?,
                 key: state.station_signing_key(),
-                authority_expires_at: match &located {Some(v)=>v.authority.current_assertion_expires_at().ok_or_else(unavailable)?,None=>chrono::Utc::now()+chrono::Duration::minutes(5)},
+                authority_expires_at: match &located {Some(v)=>v.authority.current_assertion_expires_at().ok_or_else(unavailable)?,None=>arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_mins(5)},
             };
             let issue = |reservation: &coland_storage::RecoveryScopeCleanupReservation| {
                 signer.sign(&request, reservation)
@@ -324,7 +325,7 @@ pub(super) async fn reconcile(
         &source,
         &state.service_core_id(),
         destination,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .map_err(|_| unavailable())?;
     if private {
@@ -459,7 +460,7 @@ pub(super) async fn reconcile_peer(
         &source,
         &peer.source_service_id,
         &local,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .map_err(|_| missing())?;
     let located = resolve_verified_authority_of_service(

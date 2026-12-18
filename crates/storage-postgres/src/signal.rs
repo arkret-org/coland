@@ -41,9 +41,9 @@ struct SignalRelayRow {
     #[diesel(sql_type = Jsonb)]
     envelope: Value,
     #[diesel(sql_type = Timestamptz)]
-    sent_at: chrono::DateTime<chrono::Utc>,
+    sent_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
 }
 
 impl TryFrom<SignalRelayRow> for SignalRelayRecord {

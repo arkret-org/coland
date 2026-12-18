@@ -52,7 +52,7 @@ pub(super) async fn submit_read_cursor(
         per_device_queue_capacity: state.config().to_device_queue_capacity,
         producer_guard: Some(producer_guard),
         station_id: state.service_core_id(),
-        accepted_at: chrono::Utc::now(),
+        accepted_at: arkret_canonical::Timestamp::now(),
     };
     let outcome = state
         .persistence()

@@ -41,7 +41,7 @@ async fn fixture(pool: &PgPool) -> pcr_genesis::PcrGenesisFixture {
             display_name: None,
             biography: None,
             avatar_blob_ref: None,
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         })
         .await
         .unwrap();
@@ -58,7 +58,7 @@ fn signed_event(
     kind: EventKind,
     payload: serde_json::Value,
 ) -> Event {
-    let at = previous.committed_at + chrono::TimeDelta::seconds(1);
+    let at = previous.committed_at + jiff::SignedDuration::from_secs(1);
     let mut event = arkret_wire::test_support::raw_event_at(
         kind.as_str(),
         arkret_wire::ScopeRef::Realm {
@@ -141,7 +141,7 @@ async fn consent_current_rejects_duplicate_unknown_and_any_scopes_without_writes
     };
     assert_eq!(original.value.permissions.len(), 4);
     for scope in arkret_wire::ConsentScope::ALL {
-        assert!(original.permits(&peer, *scope, chrono::Utc::now()));
+        assert!(original.permits(&peer, *scope, arkret_canonical::Timestamp::now()));
     }
     let before = footprint(&pool).await;
     // Malformed wire strings remain JSON; no future/any protocol enum or
@@ -466,7 +466,7 @@ async fn consent_replacement_preserves_quarantine_until_invite_closes_for_exact_
                 .unwrap(),
             },
             received_at: active.commit.committed_at,
-            expires_at: active.commit.committed_at + chrono::TimeDelta::days(1),
+            expires_at: active.commit.committed_at + jiff::SignedDuration::from_hours((1) * 24),
         });
     }
     cell.quarantine_entries.push(HolderQuarantineEntry {
@@ -479,7 +479,7 @@ async fn consent_replacement_preserves_quarantine_until_invite_closes_for_exact_
             consent_scope: ConsentRequestScope::VideoCall,
         },
         received_at: active.commit.committed_at,
-        expires_at: active.commit.committed_at + chrono::TimeDelta::days(1),
+        expires_at: active.commit.committed_at + jiff::SignedDuration::from_hours((1) * 24),
     });
     let actor = ActorId::account(f.history.account.clone()).to_string();
     let accounts = coland_storage_postgres::PgAccountDataStore { pool: pool.clone() };
@@ -566,7 +566,7 @@ async fn consent_current_guards_invite_delivery_cas_and_rejects_a_pre_revoke_pro
     let ConsentAdmissionOutcome::Committed(active) = store.admit(grant).await.unwrap() else {
         panic!("grant")
     };
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let delivery = ConsentDeliveryWrite {
         holder: f.history.account.clone(),
         acceptor_service_id: f.history.account.station_id.clone(),
@@ -642,9 +642,13 @@ async fn consent_current_guards_invite_delivery_cas_and_rejects_a_pre_revoke_pro
     assert!(current[0].permits(
         &peer,
         arkret_wire::ConsentScope::VoiceCall,
-        chrono::Utc::now()
+        arkret_canonical::Timestamp::now()
     ));
-    assert!(!current[0].permits(&peer, arkret_wire::ConsentScope::Invite, chrono::Utc::now()));
+    assert!(!current[0].permits(
+        &peer,
+        arkret_wire::ConsentScope::Invite,
+        arkret_canonical::Timestamp::now()
+    ));
     // The caller already read active and prepared its write before Revoke.
     // Admission must recheck under the shared PCR lock before private CAS.
     let mut in_flight = delivery;
@@ -678,7 +682,7 @@ async fn native_human_policy_retry_and_durable_effect_drain_do_not_create_proxy_
             display_name: None,
             biography: None,
             avatar_blob_ref: None,
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         })
         .await
         .unwrap();
@@ -791,7 +795,7 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
             &account.station_id,
             DidUrl::new("did:web:coland.example#authority").unwrap(),
             &SigningKey::from_bytes(&device_authorization_history::STATION_AUTHORITY_SEED),
-            tail.committed_at + chrono::TimeDelta::seconds(1),
+            tail.committed_at + jiff::SignedDuration::from_secs(1),
         )
         .await
         .unwrap();
@@ -830,7 +834,7 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
             .unwrap(),
         ConsentPrivateCommandResponseBody::List(_)
     ));
-    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let request = ConsentPrivateProxyRequestBody {
         holder_account_id: account.clone(),
         realm_id: tail
@@ -840,7 +844,7 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
             .clone(),
         governance_generation: 0,
         nonce: arkret_canonical::base64url_encode([7u8; 24]),
-        expires_at: now + chrono::Duration::seconds(30),
+        expires_at: now + jiff::SignedDuration::from_secs(30),
         context,
         command,
     };

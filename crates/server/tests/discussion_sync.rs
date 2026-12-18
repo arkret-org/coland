@@ -27,7 +27,7 @@ async fn persisted_read_session(
     use sha2::{Digest, Sha256};
 
     let store = state.test_persistence();
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let account_pk = store
         .accounts()
         .put(&coland_storage::AccountRecord {
@@ -76,7 +76,7 @@ async fn persisted_read_session(
             audience: state.service_id().clone(),
             session_public_key: None,
             agent_session: None,
-            expires_at: now + chrono::Duration::hours(1),
+            expires_at: now + jiff::SignedDuration::from_hours(1),
             created_at: now,
             revoked_at: None,
         })
@@ -215,7 +215,7 @@ fn history_scenario<'a>(
             json!({
                 "invitee_account_id": bob_actor.as_account_id().unwrap(),
                 "introduction_evidence_digest": format!("sha256:{}", "a".repeat(64)),
-                "expires_at": arkret_canonical::format_timestamp_canonical(initial.commit.committed_at + chrono::Duration::days(7)),
+                "expires_at": arkret_canonical::format_timestamp_canonical(initial.commit.committed_at + jiff::SignedDuration::from_hours((7) * 24)),
             }),
             &human,
         ).await;

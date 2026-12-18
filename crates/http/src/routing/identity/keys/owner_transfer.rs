@@ -170,7 +170,7 @@ pub(crate) async fn successor_evidence(
             .ok_or_else(missing);
     }
     let request = arkret_models_crypto::PeerKeysQueryRequestBody {
-        request_id: arkret_wire::RequestId::new_v7_at(crate::wire::now().timestamp_millis() as u64),
+        request_id: arkret_wire::RequestId::new_v7_at(crate::wire::now().as_millisecond() as u64),
         requester_account_id: Some(author.clone()),
         requester_actor_id: None,
         purpose: arkret_models_crypto::PeerKeysQueryPurpose::RealmOwnerTransferAcceptance,

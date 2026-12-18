@@ -178,7 +178,10 @@ pub(super) async fn account_status_propagation_state_for_admin(
     }
     let transition = state
         .persistence()
-        .current_account_status_propagation_projection(account_id, chrono::Utc::now())
+        .current_account_status_propagation_projection(
+            account_id,
+            arkret_canonical::Timestamp::now(),
+        )
         .await
         .map_err(|error| {
             AppError::internal(format!(
@@ -349,8 +352,8 @@ fn audit_entry_from_record(record: &Value) -> Option<AdminAuditEntry> {
         outcome: field("outcome"),
         payload: record.get("payload").filter(|p| !p.is_null()).cloned(),
         created_at: field("created_at")
-            .and_then(|raw| chrono::DateTime::parse_from_rfc3339(&raw).ok())
-            .map(|ts| ts.with_timezone(&chrono::Utc)),
+            .and_then(|raw| raw.parse::<arkret_canonical::Timestamp>().ok())
+            .map(|ts| ts),
     })
 }
 
@@ -364,9 +367,9 @@ fn audit_matches_kind(entry: &AdminAuditEntry, kind: &str) -> bool {
             == Some(kind)
 }
 
-fn parse_time_bound(raw: &str, name: &str) -> Result<chrono::DateTime<chrono::Utc>, AppError> {
-    chrono::DateTime::parse_from_rfc3339(raw)
-        .map(|ts| ts.with_timezone(&chrono::Utc))
+fn parse_time_bound(raw: &str, name: &str) -> Result<arkret_canonical::Timestamp, AppError> {
+    raw.parse::<arkret_canonical::Timestamp>()
+        .map(|ts| ts)
         .map_err(|_| AppError::param_invalid(format!("{name} must be an RFC3339 timestamp")))
 }
 
@@ -741,7 +744,7 @@ mod tests {
             display_name: None,
             biography: None,
             avatar_blob_ref: None,
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         };
         let device_counts = BTreeMap::from([(principal_id.to_string(), 1)]);
         let mut projection = coland_domain::reducer::ProjectionState::default();
@@ -761,8 +764,8 @@ mod tests {
                     role: "member".to_owned(),
                     membership_event_ref: None,
                     invited_at: None,
-                    joined_at: chrono::Utc::now(),
-                    updated_at: chrono::Utc::now(),
+                    joined_at: arkret_canonical::Timestamp::now(),
+                    updated_at: arkret_canonical::Timestamp::now(),
                     reason: None,
                 },
             );
@@ -846,8 +849,8 @@ mod tests {
             audience: "coland".to_owned(),
             session_public_key: None,
             session_grant: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
-            created_at: chrono::Utc::now(),
+            expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_hours(1),
+            created_at: arkret_canonical::Timestamp::now(),
             revoked_at: None,
         };
         let state = AppState::new(
@@ -890,8 +893,8 @@ mod tests {
             },
             session_public_key: None,
             session_grant: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
-            created_at: chrono::Utc::now(),
+            expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_hours(1),
+            created_at: arkret_canonical::Timestamp::now(),
             revoked_at: None,
         };
         let actor = session_actor_from_credential(&state, &session).unwrap();

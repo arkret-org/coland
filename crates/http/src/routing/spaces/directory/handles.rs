@@ -1,10 +1,10 @@
+use arkret_canonical::Timestamp;
 use arkret_identifiers::DidCoreId;
 use arkret_models_identity::{
     Handle as SdkHandle, HandleClaim as SdkHandleClaim, HandleClaimCore, HandleClaimStatus,
     HandleClaimVariant, HandleVisibility, handle_claim_proof_signing_bytes,
 };
 use arkret_wire::{AccountId, Audience, Hash, PayloadProof, PayloadProofPurpose, SchemaId};
-use chrono::{DateTime, Utc};
 use coland_http::error::AppError;
 use serde_json::{Value, json};
 
@@ -78,7 +78,7 @@ async fn signed_handle_claim(
         visibility: HandleVisibility::Public,
         audience: None,
         issued_at,
-        expires_at: Some(issued_at + chrono::Duration::hours(24)),
+        expires_at: Some(issued_at + jiff::SignedDuration::from_hours(24)),
         source_refs: Vec::new(),
         proofs: [placeholder.clone(), placeholder],
     };
@@ -109,7 +109,7 @@ async fn signed_handle_claim(
         verifier_id: signer_id,
         verified_at: Some(issued_at),
         revocation: None,
-        cache_expires_at: issued_at + chrono::Duration::minutes(5),
+        cache_expires_at: issued_at + jiff::SignedDuration::from_mins(5),
         status_proof: handle_claim_proof(
             state,
             claim_digest,
@@ -175,7 +175,7 @@ fn handle_claim_proof(
     state: &AppState,
     payload_digest: Hash,
     proof_purpose: PayloadProofPurpose,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
     audience: Option<&str>,
 ) -> Result<PayloadProof, AppError> {
     let verification_method = arkret_wire::DidUrl::new(format!(

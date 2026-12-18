@@ -11,7 +11,7 @@ use super::{
     AgentRuntimeActivation, AgentRuntimeApprovalWrite, AgentRuntimeEnqueueOutcome,
     AgentRuntimeMessageRecord, AgentStore, BigInt, Bool, EnqueueAgentRuntimeMessage, Jsonb,
     Nullable, OptionalExtension, PersistenceError, PersistenceResult, PgPool, PgTransactionError,
-    QueryableByName, RunQueryDsl, Text, Timestamptz, Utc, Uuid, Value, async_trait, ids,
+    QueryableByName, RunQueryDsl, Text, Timestamptz, Uuid, Value, async_trait, ids,
     pack_runtime_key_material, pg_conn, sql_query, sql_types,
 };
 use crate::schema::agent_principals;
@@ -33,7 +33,7 @@ struct AgentRuntimeMessageRow {
     #[diesel(sql_type = Jsonb)]
     content: Value,
     #[diesel(sql_type = Timestamptz)]
-    enqueued_at: chrono::DateTime<Utc>,
+    enqueued_at: arkret_canonical::Timestamp,
 }
 
 impl From<AgentRuntimeMessageRow> for AgentRuntimeMessageRecord {
@@ -457,7 +457,7 @@ impl AgentStore for PgAgentStore {
         request: &coland_storage::management_review::ManagementReviewRequestBody,
         producer: Option<&coland_storage::SelfProducerCommitGuard>,
         current: &coland_storage::ManagementReviewCurrent,
-        _at: chrono::DateTime<Utc>,
+        _at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
         let mut conn = pg_conn(&self.pool)
             .await
@@ -476,7 +476,7 @@ impl AgentStore for PgAgentStore {
         caller: &arkret_wire::ActorId,
         request: &coland_storage::management_review::ManagementReviewLookupRequestBody,
         current: &coland_storage::ManagementReviewCurrent,
-        _at: chrono::DateTime<Utc>,
+        _at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
         let mut conn = pg_conn(&self.pool)
             .await
@@ -540,7 +540,7 @@ impl AgentStore for PgAgentStore {
         request: &coland_storage::management_review::ManagementReviewDecisionRequestBody,
         methods: &[coland_storage::ApprovalHistoricalMethod],
         current: &coland_storage::ManagementReviewCurrent,
-        _at: chrono::DateTime<Utc>,
+        _at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
         let mut conn = pg_conn(&self.pool)
             .await
@@ -724,8 +724,8 @@ impl AgentStore for PgAgentStore {
     async fn page_for_controller(
         &self,
         controller_principal_id: &str,
-        created_through: chrono::DateTime<chrono::Utc>,
-        after: Option<(chrono::DateTime<chrono::Utc>, &str)>,
+        created_through: arkret_canonical::Timestamp,
+        after: Option<(arkret_canonical::Timestamp, &str)>,
         limit: u16,
     ) -> PersistenceResult<Vec<AgentPrincipalRecord>> {
         let mut conn = crate::pg_db(&self.pool);
@@ -777,7 +777,7 @@ impl AgentStore for PgAgentStore {
         &self,
         agent_id: &str,
         state: arkret_models_collaboration::agent_operations::AgentLifecycleState,
-        changed_at: chrono::DateTime<chrono::Utc>,
+        changed_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         let mut conn = crate::pg_db(&self.pool);
         let state = serde_json::to_value(state)
@@ -835,7 +835,7 @@ impl AgentStore for PgAgentStore {
                 "encode pending Agent pairing commit intent: {error}"
             ))
         })?;
-        let key_expires_at: Option<chrono::DateTime<Utc>> = activation
+        let key_expires_at: Option<arkret_canonical::Timestamp> = activation
             .authorized_key_event
             .payload
             .get("expires_at")
@@ -902,7 +902,7 @@ impl AgentStore for PgAgentStore {
                     .eq(activation.pairing_request_id.as_str()),
                 agent_principals::paired_request_digest.eq(&activation.paired_request_digest),
                 agent_principals::pending_pairing_commit_intent.eq(None::<Value>),
-                agent_principals::approval_requested_at.eq(None::<chrono::DateTime<chrono::Utc>>),
+                agent_principals::approval_requested_at.eq(None::<arkret_canonical::Timestamp>),
                 agent_principals::runtime_key_binding_digest.eq(None::<String>),
                 // Clears the pending request together with its public-key and
                 // attestation digests; they share one column.
@@ -1007,7 +1007,7 @@ impl AgentStore for PgAgentStore {
             )
             .set((
                 agent_principals::pending_pairing_commit_intent.eq(&intent_value),
-                agent_principals::updated_at.eq(Utc::now()),
+                agent_principals::updated_at.eq(arkret_canonical::Timestamp::now()),
             ))
             .returning(AgentPrincipalRow::as_returning())
             .get_result::<AgentPrincipalRow>(&mut *conn)
@@ -1044,7 +1044,7 @@ impl AgentStore for PgAgentStore {
         .set((
             agent_principals::approval_request_id.eq(None::<String>),
             agent_principals::approval_notification_id.eq(None::<Uuid>),
-            agent_principals::updated_at.eq(Utc::now()),
+            agent_principals::updated_at.eq(arkret_canonical::Timestamp::now()),
         ))
         .execute(&mut conn)
         .await
@@ -1120,7 +1120,7 @@ impl AgentStore for PgAgentStore {
                 agent_principals::recipient_id.eq(&write.recipient_id),
                 agent_principals::runtime_key_binding_digest.eq(&write.runtime_key_binding_digest),
                 agent_principals::runtime_key_material.eq(runtime_key_material),
-                agent_principals::updated_at.eq(Utc::now()),
+                agent_principals::updated_at.eq(arkret_canonical::Timestamp::now()),
             ))
             .returning(AgentPrincipalRow::as_returning())
             .get_result::<AgentPrincipalRow>(&mut *conn)

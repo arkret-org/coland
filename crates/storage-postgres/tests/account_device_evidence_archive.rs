@@ -28,7 +28,6 @@ use arkret_wire::{
     NonEmptyString, PcrGenesisUnit, ServiceKind, StreamCommitAuthorityRef, TrustDomainId,
     WebOrigin,
 };
-use chrono::{Duration, Utc};
 use coland_storage::{
     AuthorityCommitStore, AuthorityCommitTransaction, CurrentRealmAuthority, PcrGenesisCommitUnit,
 };
@@ -38,6 +37,7 @@ use device_history_fixture::{DeviceHistoryFixture, DeviceHistoryFixtureOptions};
 use diesel::sql_types::{BigInt, Text};
 use diesel_async::{RunQueryDsl, SimpleAsyncConnection};
 use ed25519_dalek::SigningKey;
+use jiff::SignedDuration;
 use rand_chacha::ChaCha20Rng;
 use rand_core::SeedableRng;
 
@@ -143,7 +143,7 @@ fn genesis_unit(station: DidCoreId, fixture: &DeviceHistoryFixture) -> PcrGenesi
 async fn exact_signed_root_is_immutable_and_scoped_after_real_pcr_genesis() {
     let database = TestDatabase::lease().await;
     let pool = database.pool();
-    let inception_at: chrono::DateTime<Utc> = "2026-09-11T00:00:00Z".parse().unwrap();
+    let inception_at: arkret_canonical::Timestamp = "2026-09-11T00:00:00Z".parse().unwrap();
     let mut rng = ChaCha20Rng::from_seed([42; 32]);
     let registration = ServiceRegistrationKey::new(
         ServiceKind::Station,
@@ -192,7 +192,7 @@ async fn exact_signed_root_is_immutable_and_scoped_after_real_pcr_genesis() {
         fixture.events[1].payload.clone().into_iter().collect(),
     ))
     .unwrap();
-    let attested_at: chrono::DateTime<Utc> = "2026-09-24T00:00:00Z".parse().unwrap();
+    let attested_at: arkret_canonical::Timestamp = "2026-09-24T00:00:00Z".parse().unwrap();
     let service_resolution = build_authenticated_webvh_service_resolution(
         station.clone(),
         "station".into(),
@@ -217,7 +217,7 @@ async fn exact_signed_root_is_immutable_and_scoped_after_real_pcr_genesis() {
                 expires_at: None,
             },
             attested_at,
-            expires_at: attested_at + Duration::minutes(5),
+            expires_at: attested_at + SignedDuration::from_mins(5),
 
             owner_transfer_acceptance_intent_digest: None,
         },

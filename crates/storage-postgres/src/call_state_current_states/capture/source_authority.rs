@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use arkret_canonical::Timestamp;
 use arkret_models_collaboration::events_payloads::call::{
     CallRecordingStartPayload, RecordingCaptureKind,
 };
@@ -13,7 +14,6 @@ use arkret_models_kernel::governance::grant_constraint::{CapabilityGrant, GrantC
 use arkret_wire::{
     ApprovalContext, ApprovalSignature, CapabilityActionId, Event, EventKind, GrantId, StreamCommit,
 };
-use chrono::{DateTime, Utc};
 use coland_storage::{
     ActorRealmAuthorization, GrantEvaluation, QuotaReservation, VerifiedGrantApproval,
 };
@@ -46,7 +46,7 @@ struct ApprovalAudit {
     #[diesel(sql_type = Text)]
     accepted_commit_id: String,
     #[diesel(sql_type = Timestamptz)]
-    accepted_at: DateTime<Utc>,
+    accepted_at: Timestamp,
     #[diesel(sql_type = Text)]
     approval_context: String,
     #[diesel(sql_type = Text)]
@@ -72,7 +72,7 @@ pub(super) async fn require_source(
     conn: &mut AsyncPgConnection,
     start: &Event,
     cited: &GrantId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> PersistenceResult<CapabilityGrant> {
     let start_realm_id = start
         .require_realm_id()
@@ -148,7 +148,7 @@ fn validate_original(
     start: &Event,
     original: &Event,
     commit: &StreamCommit,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> PersistenceResult<()> {
     commit
         .validate_content_address()
@@ -355,8 +355,8 @@ fn accepted_approvals(
                 Some(ms) => Some(
                     i64::try_from(ms)
                         .ok()
-                        .and_then(chrono::TimeDelta::try_milliseconds)
-                        .filter(|duration| *duration > chrono::TimeDelta::zero())
+                        .map(jiff::SignedDuration::from_millis)
+                        .filter(|duration| *duration > jiff::SignedDuration::ZERO)
                         .ok_or_else(|| denied("approval original timeout is unproved"))?,
                 ),
                 None => None,

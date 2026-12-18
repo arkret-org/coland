@@ -178,7 +178,7 @@ async fn require_open(
     commit: &StreamCommit,
     poll_ref: &MessageId,
     poll_source: &CommittedEventRef,
-    closes_at: Option<chrono::DateTime<chrono::Utc>>,
+    closes_at: Option<arkret_canonical::Timestamp>,
 ) -> PersistenceResult<()> {
     static PROCESS_MONOTONIC_UTC_MS: AtomicI64 = AtomicI64::new(i64::MIN);
     let stream = serde_json::to_value(&commit.stream_ref).map_err(PersistenceError::database)?;
@@ -204,10 +204,10 @@ async fn require_open(
     .bind::<Text,_>(commit.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(stream)
     .bind::<BigInt,_>(position).bind::<BigInt,_>(start).bind::<Text,_>(poll_ref.as_str())
     .get_result::<PollCut>(conn).await.map_err(PersistenceError::database)?;
-    let now = candidate.candidate.timestamp_millis();
+    let now = candidate.candidate.as_millisecond();
     let monotonic = now.max(PROCESS_MONOTONIC_UTC_MS.fetch_max(now, Ordering::Relaxed));
     if candidate.manual_closed
-        || closes_at.is_some_and(|deadline| monotonic > deadline.timestamp_millis())
+        || closes_at.is_some_and(|deadline| monotonic > deadline.as_millisecond())
     {
         return Err(PersistenceError::Conflict(
             ReasonCode::POLL_ALREADY_CLOSED.into(),
@@ -219,7 +219,7 @@ async fn require_open(
 #[derive(diesel::QueryableByName)]
 struct PollCut {
     #[diesel(sql_type = diesel::sql_types::Timestamptz)]
-    candidate: chrono::DateTime<chrono::Utc>,
+    candidate: arkret_canonical::Timestamp,
     #[diesel(sql_type = diesel::sql_types::Bool)]
     manual_closed: bool,
 }

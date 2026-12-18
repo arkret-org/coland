@@ -42,7 +42,7 @@ fn signature_input(
     service_did: &str,
     fragment: &str,
 ) -> arkret_signatures::http_signature::SignatureInput {
-    let now = chrono::Utc::now().timestamp();
+    let now = arkret_canonical::Timestamp::now().as_second();
     let header = format!(
         "sig1=(\"@method\");created={now};expires={};nonce=\"AAECAwQFBgcICQoLDA0ODw\";keyid=\"{service_did}#{fragment}\";alg=\"ed25519\"",
         now + 120

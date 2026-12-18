@@ -69,7 +69,7 @@ async fn wrong_realm_agent_profile_update_refuses_before_native_locks_while_ordi
 
         // First accept a genuine Agent Profile in J using the same controller
         // key/delegation. The later malformed request changes only its target.
-        let at = origin.genesis.commit.committed_at + Duration::seconds(1);
+        let at = origin.genesis.commit.committed_at + jiff::SignedDuration::from_secs(1);
         let profile_create = agent_control_event(
             &origin.controller.history, &origin.agent, &origin.genesis.event.require_realm_id().expect("Realm fixture"),
             &format!("{}#managed-controller", origin.agent_did), EventKind::ProfileCreate,
@@ -99,10 +99,10 @@ async fn wrong_realm_agent_profile_update_refuses_before_native_locks_while_ordi
             &fixture.head, EventKind::RealmAuthorityReset,
             ActorId::account(origin.controller.history.account.clone()),
             json!({"realm_id":realm,"expected_state_digest":arkret_canonical::canonical_sha256(&root).unwrap()}),
-            arkret_canonical::normalize_timestamp_canonical(Utc::now()),
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
         );
         let ordinary = ordinary_realm::case_future(|| ordinary_realm::source_request(&pool, ordinary)).await;
-        let wrong_at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+        let wrong_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let wrong = agent_control_event(
             &origin.controller.history, &origin.agent, realm,
             &format!("{}#managed-controller", origin.agent_did), EventKind::ProfileUpdate,

@@ -68,7 +68,7 @@ pub struct AgentScopeAcceptedBinding {
     pub provision_ref: arkret_wire::CommittedEventRef,
     pub pcr_genesis_ref: arkret_wire::CommittedEventRef,
     pub requested_scope_digest: arkret_wire::Hash,
-    pub verified_at: chrono::DateTime<chrono::Utc>,
+    pub verified_at: arkret_canonical::Timestamp,
 }
 
 /// Trusted process-only output of the verifier-private custody port. It cannot
@@ -175,7 +175,7 @@ pub struct AgentRuntimeActivation {
     pub current_signer_evidence: Option<
         arkret_models_identity::authenticated_signer_resolution_evidence::AuthenticatedSignerResolutionEvidence,
     >,
-    pub authorized_at: chrono::DateTime<chrono::Utc>,
+    pub authorized_at: arkret_canonical::Timestamp,
 }
 #[derive(Clone, Debug)]
 pub struct AgentPairingCommitIntent {
@@ -196,8 +196,8 @@ pub struct AgentRuntimeApprovalWrite {
     pub pairing_request_id: OpaqueLocalId,
     pub approval_request_id: OpaqueLocalId,
     pub approval_notification_id: String,
-    pub approval_requested_at: chrono::DateTime<chrono::Utc>,
-    pub proof_verified_at: chrono::DateTime<chrono::Utc>,
+    pub approval_requested_at: arkret_canonical::Timestamp,
+    pub proof_verified_at: arkret_canonical::Timestamp,
     pub controller_account_pk: AccountPk,
     pub recipient_id: String,
     pub runtime_key_binding_digest: String,
@@ -215,7 +215,7 @@ pub struct AgentRuntimeSnapshotGuard {
     pub agent_id: String,
     pub verification_method: String,
     pub authorized_event_ref: String,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -226,7 +226,7 @@ pub struct EnqueueAgentRuntimeMessage {
     /// The exact repair/runtime envelope delivered to the Agent.  Storage
     /// compares this value on replay; a request digest alone is insufficient.
     pub content: serde_json::Value,
-    pub enqueued_at: chrono::DateTime<chrono::Utc>,
+    pub enqueued_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -238,7 +238,7 @@ pub struct AgentRuntimeMessageRecord {
     pub verification_method: String,
     pub authorized_event_ref: String,
     pub content: serde_json::Value,
-    pub enqueued_at: chrono::DateTime<chrono::Utc>,
+    pub enqueued_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -327,7 +327,7 @@ pub trait AgentStore: Send + Sync {
         request: &crate::management_review::ManagementReviewRequestBody,
         producer: Option<&crate::SelfProducerCommitGuard>,
         current: &ManagementReviewCurrent,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<crate::management_review::ManagementReviewResponseBody> {
         let _ = (caller, request, producer, at, current);
         Err(crate::PersistenceError::Conflict(
@@ -339,7 +339,7 @@ pub trait AgentStore: Send + Sync {
         caller: &arkret_wire::ActorId,
         request: &crate::management_review::ManagementReviewLookupRequestBody,
         current: &ManagementReviewCurrent,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<crate::management_review::ManagementReviewResponseBody> {
         let _ = (caller, request, at, current);
         Err(crate::PersistenceError::NotFound(
@@ -352,7 +352,7 @@ pub trait AgentStore: Send + Sync {
         request: &crate::management_review::ManagementReviewDecisionRequestBody,
         methods: &[crate::ApprovalHistoricalMethod],
         current: &ManagementReviewCurrent,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<crate::management_review::ManagementReviewResponseBody> {
         let _ = (caller, request, methods, at, current);
         Err(crate::PersistenceError::NotFound(
@@ -397,8 +397,8 @@ pub trait AgentStore: Send + Sync {
     async fn page_for_controller(
         &self,
         controller_principal_id: &str,
-        created_through: chrono::DateTime<chrono::Utc>,
-        after: Option<(chrono::DateTime<chrono::Utc>, &str)>,
+        created_through: arkret_canonical::Timestamp,
+        after: Option<(arkret_canonical::Timestamp, &str)>,
         limit: u16,
     ) -> PersistenceResult<Vec<AgentPrincipalRecord>>;
     async fn list_for_controller(
@@ -409,7 +409,7 @@ pub trait AgentStore: Send + Sync {
         &self,
         agent_id: &str,
         state: arkret_models_collaboration::agent_operations::AgentLifecycleState,
-        changed_at: chrono::DateTime<chrono::Utc>,
+        changed_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool>;
     async fn activate_runtime_if_current(
         &self,

@@ -124,7 +124,7 @@ pub trait AppletStore: Send + Sync {
     async fn widget_tokens(
         &self,
         _install: &crate::AppletWidgetInstallSelector,
-        _at: chrono::DateTime<chrono::Utc>,
+        _at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Vec<crate::AppletWidgetTokenRecord>> {
         Err(super::PersistenceError::Internal(
             "widget token inventory is unavailable".into(),
@@ -133,7 +133,7 @@ pub trait AppletStore: Send + Sync {
     async fn check_widget_token(
         &self,
         _gate: &crate::AppletWidgetTokenGateSelector,
-        _at: chrono::DateTime<chrono::Utc>,
+        _at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<crate::AppletWidgetTokenRecord> {
         Err(super::PersistenceError::Internal(
             "widget token inventory is unavailable".into(),
@@ -143,7 +143,7 @@ pub trait AppletStore: Send + Sync {
         &self,
         _install: &crate::AppletWidgetInstallSelector,
         _token_ref: &str,
-        _at: chrono::DateTime<chrono::Utc>,
+        _at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<crate::AppletWidgetTokenInvalidation> {
         Err(super::PersistenceError::Internal(
             "widget token inventory is unavailable".into(),
@@ -192,7 +192,7 @@ pub trait AppletStore: Send + Sync {
         target_station_id: &str,
         expected: &Value,
         replacement: Value,
-        fenced_at: chrono::DateTime<chrono::Utc>,
+        fenced_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<AppletInstallationFenceOutcome>;
     async fn list(&self) -> PersistenceResult<Vec<Value>>;
     async fn begin_transaction_replay(
@@ -227,7 +227,7 @@ pub trait AppletStore: Send + Sync {
         _applet_id: &arkret_wire::AppletId,
         _request_digest: &arkret_wire::Hash,
         _idempotency_key: &str,
-        _at: chrono::DateTime<chrono::Utc>,
+        _at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         Err(super::PersistenceError::Internal(
             "durable Applet completion acknowledgement is unavailable".to_owned(),
@@ -263,8 +263,8 @@ pub struct AppletAuthoringPreviewRecord {
     pub basis_digest: String,
     pub request_digest: String,
     pub signed_request: Value,
-    pub issued_at: chrono::DateTime<chrono::Utc>,
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub issued_at: arkret_canonical::Timestamp,
+    pub expires_at: arkret_canonical::Timestamp,
 }
 #[derive(Clone, Debug)]
 pub struct AppletTransactionReplayRecord {
@@ -275,8 +275,8 @@ pub struct AppletTransactionReplayRecord {
     pub delivery_authentication_record_digest: String,
     pub request_digest: String,
     pub outcome: Option<Value>,
-    pub received_at: chrono::DateTime<chrono::Utc>,
-    pub completed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub received_at: arkret_canonical::Timestamp,
+    pub completed_at: Option<arkret_canonical::Timestamp>,
 }
 #[derive(Clone, Debug)]
 pub enum AppletTransactionReplayBegin {
@@ -321,7 +321,7 @@ pub struct AppletAuthoringCandidate {
     pub canonical_request_hash: arkret_wire::Hash,
     pub prior_managed_refs: Vec<arkret_wire::CommittedEventRef>,
     pub prior_service_signer_evidence: Option<arkret_models_applet::AppletServiceSignerEvidence>,
-    pub accepted_at: chrono::DateTime<chrono::Utc>,
+    pub accepted_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -356,7 +356,7 @@ pub type AppletCommitAuthor = std::sync::Arc<
             &arkret_wire::Event,
             &super::CurrentRealmAuthority,
             Option<&arkret_wire::CommitStreamHead>,
-            chrono::DateTime<chrono::Utc>,
+            arkret_canonical::Timestamp,
             Option<&arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
             Option<&arkret_models_crypto::DeviceProjectionAttestationCore>,
         ) -> PersistenceResult<(

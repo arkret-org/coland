@@ -8,8 +8,8 @@ use arkret_models_kernel::authority_commit::{
 };
 use arkret_signatures::{Ed25519DetachedJwsSigner, PublicKeyMaterial, SignEventOptions};
 use arkret_wire::*;
-use chrono::Duration;
 use ed25519_dalek::SigningKey;
+use jiff::SignedDuration;
 use organization_origin::OrganizationFixture;
 use serde_json::json;
 
@@ -107,7 +107,7 @@ fn bundle_for_service(
         last_handoff_ref: None,
         realm_stream_head: head.clone(),
         nonce: Base64UrlString::new("native-org-certificate-nonce").unwrap(),
-        expires_at: at + Duration::seconds(30),
+        expires_at: at + SignedDuration::from_secs(30),
         signature: original.commit.signature.clone(),
     };
     current.signature = arkret_signatures::detached_object::sign_detached_object(
@@ -148,7 +148,7 @@ fn verify(
     arkret_identity::verify_realm_authority_bundle(
         bundle,
         &arkret_identity::RealmAuthorityFreshness::new(
-            bundle.current_assertion.signature.created_at + Duration::seconds(1),
+            bundle.current_assertion.signature.created_at + SignedDuration::from_secs(1),
             bundle.current_assertion.nonce.clone(),
         ),
         keys,
@@ -203,7 +203,8 @@ fn delegated_service_requires_its_independent_real_key_not_the_governors_key() {
             fixture.governor.did_key_seed,
             &fixture.producer.did_key_id,
         ),
-        SignEventOptions::new().with_created_at(fixture.write.queued_at - Duration::seconds(2)),
+        SignEventOptions::new()
+            .with_created_at(fixture.write.queued_at - SignedDuration::from_secs(2)),
     )
     .unwrap();
     fixture.write.request.event_submission.event = authored.into_event();
@@ -229,7 +230,7 @@ fn finite_device_uses_original_minimal_key_after_exact_org_intent() {
         device_hpke_private_key: [84; 32],
         device_id: DeviceId::new(format!("ak:device:{}", uuid::Uuid::now_v7())).unwrap(),
         genesis_salt: GenesisSalt::new(arkret_canonical::base64url_encode([85; 32])).unwrap(),
-        created_at: created_at - Duration::seconds(1),
+        created_at: created_at - SignedDuration::from_secs(1),
     })
     .unwrap();
     let mut event = fixture.write.request.event_submission.event.clone();
@@ -251,7 +252,7 @@ fn finite_device_uses_original_minimal_key_after_exact_org_intent() {
     fixture.add_approval(
         33,
         DidUrl::new(format!("{}#organization-control", fixture.organization_did)).unwrap(),
-        fixture.write.queued_at - Duration::seconds(1),
+        fixture.write.queued_at - SignedDuration::from_secs(1),
     );
     let mut source = fact(&fixture);
     source.producer_resolution = None;
@@ -282,7 +283,10 @@ fn original_cut_is_stable_and_two_role_or_null_carriers_fail_closed() {
     verify(&bundle, &keys).unwrap();
     let mut next = fixture.organization_state();
     next["arkret_governance"] = json!({"threshold":{"min_signature_count":1,"allowed_kids":[format!("{}#later-policy",fixture.organization_did)]}});
-    fixture.append_organization_state(next, original.commit.committed_at + Duration::seconds(1));
+    fixture.append_organization_state(
+        next,
+        original.commit.committed_at + SignedDuration::from_secs(1),
+    );
     // Public verification never resolves today's policy or reconstructs the frozen fact.
     verify(&bundle, &keys).unwrap();
     let mut value = serde_json::to_value(&bundle).unwrap();

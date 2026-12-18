@@ -29,15 +29,15 @@ pub(crate) struct RecoveryPolicyRow {
     #[diesel(sql_type = Nullable<sql_types::Uuid>)]
     supersedes: Option<Uuid>,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    expires_at: Option<arkret_canonical::Timestamp>,
     #[diesel(sql_type = Timestamptz)]
-    issued_at: chrono::DateTime<chrono::Utc>,
+    issued_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Text)]
     verification_method: String,
     #[diesel(sql_type = Jsonb)]
     raw_payload: Value,
     #[diesel(sql_type = Timestamptz)]
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
 }
 impl TryFrom<RecoveryPolicyRow> for RecoveryPolicyRecord {
     type Error = PersistenceError;
@@ -212,11 +212,11 @@ struct RecoverySessionRow {
     #[diesel(sql_type = Nullable<sql_types::Uuid>)]
     transaction_id: Option<Uuid>,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
 }
 impl TryFrom<RecoverySessionRow> for RecoverySessionRecord {
     type Error = PersistenceError;
@@ -415,7 +415,7 @@ impl RecoverySessionStore for PgRecoverySessionStore {
             .await
             .map_err(PersistenceError::database)?;
         conn.transaction::<_, crate::PgTransactionError, _>(async move |conn| {
-        crate::key_backup_unlock::validate_recovery_unlock_policy(conn, &recovery_policy_session_value(&record), chrono::Utc::now()).await?;
+        crate::key_backup_unlock::validate_recovery_unlock_policy(conn, &recovery_policy_session_value(&record), arkret_canonical::Timestamp::now()).await?;
         #[derive(QueryableByName)]
         struct PolicyVersion { #[diesel(sql_type=Integer)] version:i32 }
         let head=sql_query("SELECT version FROM recovery_policies WHERE principal_id=$1 AND station_id=$2 ORDER BY version DESC LIMIT 1")
@@ -538,7 +538,7 @@ impl RecoverySessionStore for PgRecoverySessionStore {
             #[derive(QueryableByName)]
             struct SnapshotRevision { #[diesel(sql_type=sql_types::BigInt)] revision:i64 }
             crate::key_backup_unlock::validate_active_basis(conn,&snapshot).await?;
-            crate::key_backup_unlock::validate_recovery_unlock_policy(conn,&recovery_policy_session_value(&record),chrono::Utc::now()).await?;
+            crate::key_backup_unlock::validate_recovery_unlock_policy(conn,&recovery_policy_session_value(&record),arkret_canonical::Timestamp::now()).await?;
             let realm=snapshot["realm_id"].as_str().ok_or_else(||PersistenceError::Conflict("manifest Realm missing".to_owned()))?;
             // The same Realm advisory lock is held by authority-commit append; the table
             // lock also excludes backup insert/delete phantoms while the frozen manifest commits.
@@ -553,7 +553,7 @@ impl RecoverySessionStore for PgRecoverySessionStore {
                 .execute(&mut *conn).await?;
             #[derive(QueryableByName)]
             struct Occupancy { #[diesel(sql_type=sql_types::BigInt)] occupied:i64 }
-            let verified_at = chrono::Utc::now();
+            let verified_at = arkret_canonical::Timestamp::now();
             let occupied = sql_query("SELECT count(*) AS occupied FROM key_backup_unlock_authorities WHERE kind='recovery_session' AND expires_at>$1 AND EXISTS (SELECT 1 FROM key_backup_unlock_entries e WHERE e.authority_id=key_backup_unlock_authorities.authority_id)")
                 .bind::<Timestamptz,_>(verified_at).get_result::<Occupancy>(&mut *conn).await?.occupied;
             if (!entries.is_empty() && occupied >= 4) || !delivery_fits(record.expires_at - verified_at, delivery_ms) {
@@ -584,7 +584,7 @@ impl RecoverySessionStore for PgRecoverySessionStore {
                     .bind::<Text,_>(&record.recovery_session_id).bind::<Text,_>(backup_id).bind::<Text,_>(&digest).bind::<sql_types::BigInt,_>(charge)
                     .execute(&mut *conn).await.map_err(PersistenceError::database)?;
             }
-            if !delivery_fits(record.expires_at - chrono::Utc::now(), delivery_ms) {
+            if !delivery_fits(record.expires_at - arkret_canonical::Timestamp::now(), delivery_ms) {
                 return Err(PersistenceError::Conflict("recovery delivery window elapsed during verification".into()).into());
             }
             Ok(())
@@ -676,8 +676,12 @@ pub(crate) async fn lock_recovery_session_authority(
         .map_err(PersistenceError::database)?
         .ok_or_else(|| PersistenceError::Conflict("recovery session missing".to_owned()))?
         .payload;
-    crate::key_backup_unlock::validate_recovery_unlock_policy(conn, &before, chrono::Utc::now())
-        .await?;
+    crate::key_backup_unlock::validate_recovery_unlock_policy(
+        conn,
+        &before,
+        arkret_canonical::Timestamp::now(),
+    )
+    .await?;
     let locked = sql_query("SELECT to_jsonb(s) AS payload FROM recovery_sessions s WHERE id=$1 AND state='verified' AND expires_at>clock_timestamp() FOR UPDATE")
         .bind::<sql_types::Uuid,_>(id).get_result::<crate::JsonPayloadRow>(&mut *conn)
         .await.optional().map_err(PersistenceError::database)?
@@ -702,24 +706,27 @@ fn recovery_delivery_ms(count: usize, bytes: u64) -> PersistenceResult<i64> {
         .ok_or_else(|| PersistenceError::Conflict("recovery delivery duration overflow".into()))
 }
 
-fn delivery_fits(remaining: chrono::Duration, delivery_ms: i64) -> bool {
-    remaining.num_milliseconds()
-        > delivery_ms.saturating_add(coland_storage::RECOVERY_COMPLETION_RESERVE_MS)
+fn delivery_fits(remaining: jiff::SignedDuration, delivery_ms: i64) -> bool {
+    remaining.as_millis()
+        > i128::from(delivery_ms.saturating_add(coland_storage::RECOVERY_COMPLETION_RESERVE_MS))
 }
 
 #[test]
 fn recovery_delivery_budget_is_strict_and_charges_bytes_and_requests() {
     let reserve = coland_storage::RECOVERY_COMPLETION_RESERVE_MS;
     assert_eq!(recovery_delivery_ms(0, 0).unwrap(), 0);
-    assert!(!delivery_fits(chrono::Duration::milliseconds(reserve), 0));
+    assert!(!delivery_fits(
+        jiff::SignedDuration::from_millis(reserve),
+        0
+    ));
     let duration = recovery_delivery_ms(2, 4 * 1024 * 1024).unwrap();
     assert_eq!(duration, 3000);
     assert!(delivery_fits(
-        chrono::Duration::milliseconds(reserve + duration + 1),
+        jiff::SignedDuration::from_millis(reserve + duration + 1),
         duration
     ));
     assert!(!delivery_fits(
-        chrono::Duration::milliseconds(reserve + duration),
+        jiff::SignedDuration::from_millis(reserve + duration),
         duration
     ));
     assert!(recovery_delivery_ms(2, 4 * 1024 * 1024 + 1).unwrap() > duration);

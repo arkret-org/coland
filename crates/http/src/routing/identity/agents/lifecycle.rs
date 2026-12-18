@@ -114,9 +114,10 @@ pub(super) async fn provision_agent(
     let did = arkret_wire::Did::new(did.as_str().to_owned())
         .map_err(|e| AppError::schema_violation(e.to_string()))?;
     validate_agent_runtime_provision_scope(&requested_scope)?;
-    let now_utc = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
-        chrono::Utc::now().timestamp_millis(),
+    let now_utc = arkret_canonical::Timestamp::from_millisecond(
+        arkret_canonical::Timestamp::now().as_millisecond(),
     )
+    .ok()
     .ok_or_else(|| AppError::internal("current agent provision timestamp is out of range"))?;
     let prepared_slug = arkret_wire::string_profiles::prepare_agent_slug(&slug)
         .map_err(|error| AppError::param_invalid(format!("slug is invalid: {error}")))?;
@@ -239,7 +240,7 @@ pub(super) async fn provision_agent(
         response_body: serde_json::to_value(outcome)
             .map_err(|e| AppError::internal(e.to_string()))?,
         created_at: now_utc,
-        expires_at: now_utc + chrono::Duration::hours(24),
+        expires_at: now_utc + jiff::SignedDuration::from_hours(24),
     };
     let result = state
         .persistence()
@@ -319,9 +320,9 @@ pub(super) async fn list_agents(
     use crate::routing::collection_cursor;
     #[derive(serde::Serialize, serde::Deserialize)]
     struct AgentPosition {
-        created_at: chrono::DateTime<chrono::Utc>,
+        created_at: arkret_canonical::Timestamp,
         agent_id: String,
-        created_through: chrono::DateTime<chrono::Utc>,
+        created_through: arkret_canonical::Timestamp,
     }
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
@@ -340,7 +341,9 @@ pub(super) async fn list_agents(
     let prior = collection_cursor::position::<AgentPosition>(state, req, &context).await?;
     let created_through = prior
         .as_ref()
-        .map_or_else(chrono::Utc::now, |(position, _)| position.created_through);
+        .map_or_else(arkret_canonical::Timestamp::now, |(position, _)| {
+            position.created_through
+        });
     let after = prior
         .as_ref()
         .map(|(position, _)| (position.created_at, position.agent_id.as_str()));
@@ -454,7 +457,7 @@ pub(super) async fn get_agent(
     crate::routing::identity::agent_pcr::validate_agent_controller_binding(
         state,
         &record,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await?;
 
@@ -572,7 +575,7 @@ pub(super) async fn get_agent(
             .endpoint_auth_bundle(
                 &view.key_state.controller_account_id,
                 agent_key_authorization_ref,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await
             .map_err(|_| {
@@ -642,12 +645,12 @@ pub(super) async fn lazily_expire_pairing(
     }
     let expired = record
         .pairing_expires_at
-        .map(|expires| chrono::Utc::now() > expires)
+        .map(|expires| arkret_canonical::Timestamp::now() > expires)
         .unwrap_or(false);
     if !expired {
         return Ok(record);
     }
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     // Pairing expiry is not a lifecycle transition (key-management.md §3.6.1):
     // the lifecycle intent is untouched, and the derived runtime_state falls to
     // pairing_expired (never-keyed) or ready (keyed) once the handle lapses.

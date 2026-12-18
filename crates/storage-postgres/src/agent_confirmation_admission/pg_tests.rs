@@ -42,8 +42,8 @@ fn owner(f: &Fixture) -> arkret_wire::AccountId {
 fn agent(f: &Fixture) -> arkret_wire::AccountId {
     f.origin.agent.clone()
 }
-fn at(f: &Fixture) -> chrono::DateTime<chrono::Utc> {
-    f.origin.genesis.commit.committed_at + chrono::TimeDelta::minutes(1)
+fn at(f: &Fixture) -> arkret_canonical::Timestamp {
+    f.origin.genesis.commit.committed_at + jiff::SignedDuration::from_mins(1)
 }
 fn realm(_f: &Fixture) -> arkret_wire::RealmId {
     arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
@@ -79,7 +79,7 @@ fn event(
         arkret_wire::ScopeRef::Realm { realm_id },
         ActorId::account(actor.clone()),
         payload,
-        at(f) + chrono::TimeDelta::seconds(offset),
+        at(f) + jiff::SignedDuration::from_secs(offset),
     )
     .unwrap();
     let created_at = event.created_at;
@@ -89,7 +89,7 @@ fn signed(
     f: &Fixture,
     mut event: Event,
     actor: &arkret_wire::AccountId,
-    proof_at: chrono::DateTime<chrono::Utc>,
+    proof_at: arkret_canonical::Timestamp,
 ) -> Event {
     event.producer_proof = None;
     let (seed, method) = if actor == &agent(f) {
@@ -189,7 +189,7 @@ async fn request(f: &Fixture, pool: &PgPool, target: &Event) {
     };
     let payload = json!({"request_id":"request-1","agent_id":agent(f).principal_id,"controller_account_id":owner(f),"proposed_action":action,
         "target":{"kind":"realm","realm_id":realm(f)},"request_canonical_digest":arkret_canonical::canonical_sha256(target).unwrap(),
-        "expires_at":arkret_canonical::format_timestamp_canonical(at(f)+chrono::TimeDelta::seconds(120)),"created_at":arkret_canonical::format_timestamp_canonical(at(f)+chrono::TimeDelta::seconds(1))});
+        "expires_at":arkret_canonical::format_timestamp_canonical(at(f)+jiff::SignedDuration::from_secs(120)),"created_at":arkret_canonical::format_timestamp_canonical(at(f)+jiff::SignedDuration::from_secs(1))});
     let source = event(
         f,
         EventKind::AgentActionRequest,
@@ -230,7 +230,7 @@ fn approval(f: &Fixture, target: &Event, id: &str, nonce: &str) -> Event {
         &owner(f),
         json!({"approval_id":id,"request_id":"request-1","agent_id":agent(f).principal_id,"proposed_action":action,
         "target":{"kind":"realm","realm_id":realm(f)},"approved_event_id":target.event_id,"approval_nonce":nonce,
-        "expires_at":arkret_canonical::format_timestamp_canonical(at(f)+chrono::TimeDelta::seconds(10))}),
+        "expires_at":arkret_canonical::format_timestamp_canonical(at(f)+jiff::SignedDuration::from_secs(10))}),
         2,
     )
 }
@@ -286,25 +286,25 @@ async fn private_request_selects_agent_actor_and_confirmation_uses_covering_comm
         &f,
         wrong,
         &owner(&f),
-        at(&f) + chrono::TimeDelta::seconds(2),
+        at(&f) + jiff::SignedDuration::from_secs(2),
     );
     install(&f, &mut conn, &wrong, 1).await;
     assert_required(require_publication(&mut conn, &target, &covering).await);
     let confirmed = approval(&f, &target, "approval-1", "AAAAAAAAAAAAAAAAAAAAAA");
     install(&f, &mut conn, &confirmed, 2).await;
     // The publication created_at is irrelevant. Equality at expires_at admits.
-    covering.committed_at = at(&f) + chrono::TimeDelta::seconds(10);
+    covering.committed_at = at(&f) + jiff::SignedDuration::from_secs(10);
     require_publication(&mut conn, &target, &covering)
         .await
         .unwrap();
-    covering.committed_at += chrono::TimeDelta::milliseconds(1);
+    covering.committed_at += jiff::SignedDuration::from_millis(1);
     assert_required(require_publication(&mut conn, &target, &covering).await);
-    covering.committed_at = at(&f) + chrono::TimeDelta::seconds(10);
+    covering.committed_at = at(&f) + jiff::SignedDuration::from_secs(10);
     let changed = signed(
         &f,
         target.clone(),
         &agent(&f),
-        at(&f) + chrono::TimeDelta::seconds(11),
+        at(&f) + jiff::SignedDuration::from_secs(11),
     );
     assert_eq!(changed.event_id, target.event_id);
     assert_ne!(
@@ -336,7 +336,7 @@ async fn private_request_selects_agent_actor_and_confirmation_uses_covering_comm
         &f,
         foreign,
         &owner(&f),
-        at(&f) + chrono::TimeDelta::seconds(2),
+        at(&f) + jiff::SignedDuration::from_secs(2),
     );
     assert!(
         commit_confirmation(&mut conn, &foreign, &commit(&f, &foreign, 1))
@@ -347,7 +347,7 @@ async fn private_request_selects_agent_actor_and_confirmation_uses_covering_comm
     );
     let mut expired = commit(&f, &confirmed, 3);
     expired.committed_at =
-        at(&f) + chrono::TimeDelta::seconds(10) + chrono::TimeDelta::milliseconds(1);
+        at(&f) + jiff::SignedDuration::from_secs(10) + jiff::SignedDuration::from_millis(1);
     assert!(
         admit_confirmation(&mut conn, &confirmed, &expired, None)
             .await
@@ -370,7 +370,7 @@ async fn private_request_selects_agent_actor_when_controller_is_the_producer() {
         EventKind::AgentKeyRevoke,
         &agent(&f),
         json!({"agent_id":agent(&f).principal_id,"key_id":"runtime-key","revoked_by":owner(&f).principal_id,
-            "revoked_at":arkret_canonical::format_timestamp_canonical(at(&f)+chrono::TimeDelta::seconds(10))}),
+            "revoked_at":arkret_canonical::format_timestamp_canonical(at(&f)+jiff::SignedDuration::from_secs(10))}),
         10,
     );
     target.executed_by = Some(ActorId::account(owner(&f)));
@@ -389,7 +389,7 @@ async fn private_request_selects_agent_actor_when_controller_is_the_producer() {
         &f,
         target,
         &owner(&f),
-        at(&f) + chrono::TimeDelta::seconds(10),
+        at(&f) + jiff::SignedDuration::from_secs(10),
     );
     target
         .validate_proof_bindings_with_digest_suite(arkret_canonical::DigestSuite::Sha256)
@@ -612,6 +612,6 @@ async fn exact_pre_authored_confirmation_needs_no_retired_draft_or_private_reque
     require_publication(&mut conn, &target, &covering)
         .await
         .unwrap();
-    covering.committed_at = at(&f) + chrono::TimeDelta::seconds(11);
+    covering.committed_at = at(&f) + jiff::SignedDuration::from_secs(11);
     assert_required(require_publication(&mut conn, &target, &covering).await);
 }

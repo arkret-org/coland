@@ -506,9 +506,12 @@ async fn selector_union_body() {
         .await;
     }
     let mut body = base(3);
-    body["queries"][0]["committed_event_ref"]["accepted_at"] = serde_json::json!(
-        canonical_timestamp(chrono::DateTime::<chrono::Utc>::from_timestamp_millis(0).unwrap())
-    );
+    body["queries"][0]["committed_event_ref"]["accepted_at"] =
+        serde_json::json!(canonical_timestamp(
+            arkret_canonical::Timestamp::from_millisecond(0)
+                .ok()
+                .unwrap()
+        ));
     assert_problem(
         &app,
         &token,

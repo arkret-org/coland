@@ -47,7 +47,7 @@ fn own_claim_intent(fixture: &Fixture) -> KeyPackagesClaimRequestBody {
     let scope = ScopeRef::Realm {
         realm_id: realm.clone(),
     };
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut request: KeyPackagesClaimRequestBody = serde_json::from_value(json!({
         "claim_request_id": arkret_canonical::base64url_encode(rand::random::<[u8; 24]>()),
         "target_account_id": history.account,
@@ -58,7 +58,7 @@ fn own_claim_intent(fixture: &Fixture) -> KeyPackagesClaimRequestBody {
         "mls_group_id": scope.canonical_mls_group_id().unwrap(),
         "claim_kind": "realm_membership",
         "required_capabilities": ["ak.content.v1"],
-        "expires_at": arkret_canonical::format_timestamp_canonical(at + chrono::Duration::minutes(4)),
+        "expires_at": arkret_canonical::format_timestamp_canonical(at + jiff::SignedDuration::from_mins(4)),
         "service_binding": {"source_id": history.account.station_id, "destination_id": history.account.station_id},
         "requester_authorization": {
             "kind": "device",
@@ -265,9 +265,10 @@ fn forward_genesis(fixture: &Fixture, replacement: bool) -> Event {
             "authorization_event_id": authorization,
         },
         "governance_binding": binding,
-        "created_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())),
+        "created_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())),
     }), &realm);
-    event.created_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    event.created_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let event = sign_event(event, method, seed);
     event.as_mls_genesis().unwrap();
     event
@@ -354,7 +355,7 @@ fn old_device_package(fixture: &Fixture, seed: [u8; 32]) -> coland_storage::MlsK
         .iter()
         .find(|event| event.kind.as_str() == "ak.device.authorize")
         .unwrap();
-    let now = chrono::Utc::now().timestamp();
+    let now = arkret_canonical::Timestamp::now().as_second();
     coland_storage::MlsKeyPackageRow {
         id: package.keypackage_id,
         keypackage_ref: package.keypackage_ref.to_string(),
@@ -456,7 +457,7 @@ async fn pending_episode_fences_new_pairing_by_the_actual_replacement_device() {
         .event
         .as_device_authorize()
         .unwrap();
-    let at = fixture.write.commits[1].commit.committed_at + chrono::Duration::milliseconds(1);
+    let at = fixture.write.commits[1].commit.committed_at + jiff::SignedDuration::from_millis(1);
     let payload = possession_with(
         &fixture.pcr.history.account,
         DeviceAuthorizationSpec {
@@ -550,7 +551,7 @@ async fn observed_reader(fixture: &Fixture) -> coland_storage::HumanPcrHistoryRe
     let account = &fixture.pcr.history.account;
     let key = SigningKey::from_bytes(&[94; 32]);
     let method = DidUrl::new(format!("{}#status", fixture.pcr.history.station_did)).unwrap();
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let record = sign_account_status_record(
         UnsignedAccountStatusRecord {
             schema: SchemaId::ACCOUNT_STATUS_RECORD_V1.to_owned(),
@@ -612,7 +613,7 @@ async fn observed_reader(fixture: &Fixture) -> coland_storage::HumanPcrHistoryRe
                 model_generation_ref: payload.authorized_generation_ref,
             },
         ),
-        credential_expires_at: at + chrono::Duration::minutes(5),
+        credential_expires_at: at + jiff::SignedDuration::from_mins(5),
         account_status_observation: Some(
             coland_storage::AccountStatusCurrentObservation::after_authenticated_resolve(record),
         ),
@@ -741,9 +742,12 @@ async fn fixture_with_damage(
     pcr.admit_founding_device(store.as_ref()).await.unwrap();
     let account = pcr.history.account.clone();
     let realm = pcr.history.events[0].require_realm_id().unwrap().clone();
-    let now =
-        chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap();
-    let expires = now + chrono::TimeDelta::minutes(15);
+    let now = arkret_canonical::Timestamp::from_millisecond(
+        arkret_canonical::Timestamp::now().as_millisecond(),
+    )
+    .ok()
+    .unwrap();
+    let expires = now + jiff::SignedDuration::from_mins(15);
     let policy = pcr.history.initial_policy.clone();
     let policy_id = policy.policy_id.clone();
     let policy_event = pcr.history.event(
@@ -1995,7 +1999,7 @@ async fn policy_revocation_write(fixture: &mut Fixture) -> RecoveryPolicyPublica
             welcomes: Vec::new(),
             recipient_queue_capacity: 0,
         },
-        queued_at: chrono::Utc::now(),
+        queued_at: arkret_canonical::Timestamp::now(),
     }
 }
 
@@ -2034,7 +2038,7 @@ async fn policy_revocation_boundaries_roll_back_and_response_loss_replays_withou
     let history_len = fixture.pcr.history.events.len();
     let mut write = policy_revocation_write(&mut fixture).await;
     let key = SigningKey::from_bytes(&[76; 32]);
-    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let station = fixture.pcr.history.account.station_id.clone();
     let core = recovery_policy_approval::RecoveryPolicyApprovalCore {
         approval_id: uuid::Uuid::now_v7(),
@@ -2049,8 +2053,8 @@ async fn policy_revocation_boundaries_roll_back_and_response_loss_replays_withou
             &write.commit.event,
         )
         .unwrap(),
-        issued_at: now - chrono::Duration::seconds(1),
-        expires_at: now + chrono::Duration::seconds(100),
+        issued_at: now - jiff::SignedDuration::from_secs(1),
+        expires_at: now + jiff::SignedDuration::from_secs(100),
         verification_method: DidUrl::new(format!(
             "{}#account-authority",
             fixture.state.service_did()
@@ -2074,8 +2078,8 @@ async fn policy_revocation_boundaries_roll_back_and_response_loss_replays_withou
     let mut expired = write.clone();
     expired.approval = Some(verified(
         recovery_policy_approval::RecoveryPolicyApprovalCore {
-            issued_at: now - chrono::Duration::seconds(20),
-            expires_at: now - chrono::Duration::seconds(10),
+            issued_at: now - jiff::SignedDuration::from_secs(20),
+            expires_at: now - jiff::SignedDuration::from_secs(10),
             ..core
         },
     ));

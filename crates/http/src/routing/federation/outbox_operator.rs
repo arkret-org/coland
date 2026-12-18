@@ -315,7 +315,7 @@ pub async fn requeue_dead_letter(
         "ak:outbox:requeue:{}",
         arkret_canonical::sha256_digest(format!("{dead_letter_id}\0{request_digest}").as_bytes())
     );
-    let requeued_at = chrono::Utc::now().timestamp();
+    let requeued_at = arkret_canonical::Timestamp::now().as_second();
     let requeued_outbox_id = Uuid::new_v4().to_string();
     let applied = state
         .federation()

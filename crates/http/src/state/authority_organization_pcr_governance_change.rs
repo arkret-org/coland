@@ -55,7 +55,7 @@ pub(super) async fn admit_forwarded(
         native::native_history(state, &origin.projection.did).await?;
     let producer_service_resolution = native::producer_service_resolution(state, event).await?;
     let (method, key) = native::governor_signer(state).await?;
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     // Preparation alone grants no Org authority; the one registered native PG
     // unit rechecks the finite root/quorum, producer, root/head and native cut.
     let transaction = state

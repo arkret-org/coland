@@ -27,7 +27,7 @@ async fn authority_admission_candidate(
         &SigningKey::from_bytes(&[33; 32]),
     )
     .unwrap();
-    arkret_identity::verify_realm_actor_initial_resolution(&candidate, chrono::Utc::now()).unwrap();
+    arkret_identity::verify_realm_actor_initial_resolution(&candidate, arkret_canonical::Timestamp::now()).unwrap();
     // Ghost identifiers are forbidden even on a correctly signed Bot original.
     let external =
         json!({"protocol":"fixture","instance_id":"bridge-native","external_id":"other"});
@@ -499,7 +499,7 @@ async fn authority_material_survives_service_rotation(
         "schema":"ak.schema.capability.v1","realm_id":fixture.realm,"issuer_actor_id":account,"subject":account,
         "actions":["ak.event.read"],"resources":[{"kind":"realm","realm_id":fixture.realm}],"constraints":[],
         "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
-        "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
+        "issued_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())
     }}));
     let foreign_id = arkret_wire::GrantId::from_event_id(&event.event_id);
     let (status, value) = fixture
@@ -618,7 +618,7 @@ async fn authority_material_survives_service_rotation(
             state: &document,
             current_update_seed: &inception.next_update_key_seed,
             next_update_public_key_multibase: &next,
-            version_created_at: chrono::Utc::now() - chrono::Duration::seconds(1),
+            version_created_at: arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1),
         },
     )
     .unwrap();
@@ -629,11 +629,11 @@ async fn authority_material_survives_service_rotation(
         serde_json::from_value(document).unwrap(),
         log_entries,
         witness_records,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .unwrap();
     *native.service_resolution.lock().unwrap() = source.clone();
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let record = coland_storage::WebvhDocumentRecord {
         did: did.to_string(),
         did_document: json!(source.normalized_did_document),
@@ -647,7 +647,7 @@ async fn authority_material_survives_service_rotation(
         sequence: 2,
         method_evidence: json!(source.method_history_evidence),
         fetched_at: now,
-        expires_at: now + chrono::Duration::minutes(15),
+        expires_at: now + jiff::SignedDuration::from_mins(15),
         updated_at: now,
     };
     fixture

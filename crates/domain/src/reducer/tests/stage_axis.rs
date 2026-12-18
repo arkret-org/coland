@@ -169,7 +169,7 @@ fn strand_stage_set_same_value_leaves_stage_changed_at_untouched() {
         ProjectionEffect::Rejected { .. }
     ));
     let mut same_op = guarded_stage_set(strand_id, "in_progress", "in_progress");
-    same_op.created_at += chrono::Duration::seconds(5);
+    same_op.created_at += jiff::SignedDuration::from_secs(5);
     same_op.context.sender = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
         arkret_wire::DidCoreId::new("ak:did_core:web:bob.example").unwrap(),
         arkret_wire::DidCoreId::new("ak:did_core:web:station-a.example").unwrap(),

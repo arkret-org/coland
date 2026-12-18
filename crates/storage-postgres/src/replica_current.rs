@@ -70,7 +70,7 @@ fn malformed(detail: impl std::fmt::Display) -> PersistenceError {
 struct Revision<'a> {
     commit_id: &'a str,
     stream_position: i64,
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
 }
 
 async fn upsert_singleton(
@@ -697,7 +697,7 @@ pub(crate) async fn install_snapshot_in_connection(
     realm_id: &arkret_wire::RealmId,
     head: &arkret_wire::CommitStreamHead,
     entries: &[arkret_wire::CurrentState],
-    installed_at: chrono::DateTime<chrono::Utc>,
+    installed_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     install_snapshot_at_heads_in_connection(
         conn,
@@ -718,7 +718,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
     visible_heads: &[arkret_wire::CommitStreamHead],
     entries: &[arkret_wire::CurrentState],
     disclosure: Option<&pin_disclosure::DisclosureCut>,
-    installed_at: chrono::DateTime<chrono::Utc>,
+    installed_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     crate::call_state_current_states::validate_capture_current_pairs(entries)?;
     arkret_models_applet::exact_current_state::validate_calendar_current_pairs(realm_id, entries)
@@ -2182,7 +2182,8 @@ mod tests {
             DidCoreId::new("ak:did_core:web:mimi-author.example").unwrap(),
             DidCoreId::new("ak:did_core:web:mimi-station.example").unwrap(),
         ));
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let source = StreamRef::Realm {
             realm_id: realm.clone(),
         };
@@ -2337,7 +2338,11 @@ mod tests {
         let pool = database.pool();
         let mut conn = pool.get().await.unwrap();
         // Exercise a whole second: generic Chrono JSON would omit .000.
-        let at = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp(), 0).unwrap();
+        let at = arkret_canonical::Timestamp::from_parts(
+            arkret_canonical::Timestamp::now().as_second(),
+            0,
+        )
+        .unwrap();
         let realm = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
             arkret_canonical::DigestSuite::Sha256,
             [0x61; 32],
@@ -2581,7 +2586,8 @@ mod tests {
                 arkret_wire::DidCoreId::new("ak:did_core:web:binding-station.example").unwrap(),
             ))
         };
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let payload: DirectConversationBoundPayload = serde_json::from_value(json!({
             "pair_key":format!("sha256:{}", "1".repeat(64)),
             "unordered_participant_ids":[actor("alice"),actor("bob")],
@@ -2844,7 +2850,8 @@ mod tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:member.example").unwrap(),
             arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
         ));
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let original = Revision {
             commit_id: "original",
             stream_position: 7,
@@ -3019,7 +3026,7 @@ mod tests {
             },
             value: value.clone(),
         };
-        let at = chrono::Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         for _ in 0..2 {
             install_snapshot_in_connection(
                 &mut conn,
@@ -3089,7 +3096,7 @@ mod tests {
         }];
         let pool = database.pool();
         let mut conn = pool.get().await.unwrap();
-        let at = chrono::Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         // The caller verifies the signed bootstrap before this durable sink.
         // Retained genesis history can be absent at the disclosure floor.
         for _ in 0..2 {
@@ -3209,7 +3216,7 @@ mod tests {
                 &realm_id,
                 &head,
                 &entries,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await
             .unwrap();
@@ -3233,8 +3240,11 @@ mod tests {
             assert_eq!(row.value, expected);
         }
 
-        let at =
-            chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap();
+        let at = arkret_canonical::Timestamp::from_millisecond(
+            arkret_canonical::Timestamp::now().as_millisecond(),
+        )
+        .ok()
+        .unwrap();
         let author = arkret_wire::DidCoreId::new("ak:did_core:web:replica-author.example").unwrap();
         let station =
             arkret_wire::DidCoreId::new("ak:did_core:web:replica-station.example").unwrap();
@@ -3331,7 +3341,8 @@ mod tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:replica-author.example").unwrap(),
             arkret_wire::DidCoreId::new("ak:did_core:web:replica-station.example").unwrap(),
         ));
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let mut strand = Strand::new(strand_id.clone(), realm_id.clone(), "Before", actor.clone());
         strand.created_at = at;
         let before = serde_json::to_value(strand).unwrap();
@@ -3445,7 +3456,8 @@ mod tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:replica-author.example").unwrap(),
             arkret_wire::DidCoreId::new("ak:did_core:web:replica-station.example").unwrap(),
         ));
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let stream = arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         };
@@ -3623,7 +3635,8 @@ mod tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:replica-author.example").unwrap(),
             arkret_wire::DidCoreId::new("ak:did_core:web:replica-station.example").unwrap(),
         ));
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let mut strand = Strand::new(
             strand_id.clone(),
             realm.clone(),
@@ -3696,7 +3709,7 @@ mod tests {
                 "done",
             ),
         ] {
-            let event_at = at + chrono::Duration::seconds(position);
+            let event_at = at + jiff::SignedDuration::from_secs(position);
             let mut event = arkret_wire::test_support::raw_event_for_actor_at(
                 kind.as_str(),
                 arkret_wire::ScopeRef::Realm {
@@ -3725,7 +3738,7 @@ mod tests {
                     &digest,
                 )),
             });
-            let commit_at = event_at + chrono::Duration::milliseconds(500);
+            let commit_at = event_at + jiff::SignedDuration::from_millis(500);
             let commit = arkret_wire::StreamCommit {
                 producer_signer_fact_digest: None,
                 commit_id: arkret_wire::StreamCommitId::from_digest([position as u8; 32]),
@@ -3818,7 +3831,8 @@ mod tests {
         let board_a = SpaceId::from_event_id(&id(3));
         let board_b = SpaceId::from_event_id(&id(4));
         let list = SpaceId::from_event_id(&id(5));
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let stream = arkret_wire::StreamRef::Realm {
             realm_id: realm.clone(),
         };
@@ -4033,7 +4047,8 @@ mod tests {
         let stream = arkret_wire::StreamRef::Realm {
             realm_id: realm.clone(),
         };
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let head = arkret_wire::CommitStreamHead {
             stream_ref: stream.clone(),
             stream_position: 7,
@@ -4167,7 +4182,8 @@ mod tests {
         let database = TestDatabase::lease().await;
         let pool = database.pool();
         let mut conn = pool.get().await.unwrap();
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let realm = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
             arkret_canonical::DigestSuite::Sha256,
             [0x78; 32],

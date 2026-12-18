@@ -113,7 +113,7 @@ async fn authorizing_device_active(
 ) -> Result<bool, AppError> {
     state
         .persistence()
-        .pcr_device_admission(account_id, device_id, chrono::Utc::now())
+        .pcr_device_admission(account_id, device_id, arkret_canonical::Timestamp::now())
         .await
         .map(|admission| admission == arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow)
         .map_err(|error| {
@@ -228,7 +228,7 @@ pub(super) async fn security_transaction_create(
         verify_rotation_approval(state, approval).await?;
     }
     let (resource, canonical_request) = request
-        .into_rotation_resource(chrono::Utc::now())
+        .into_rotation_resource(arkret_canonical::Timestamp::now())
         .map_err(|error| AppError::schema_violation(error.to_string()))?;
     let stored = state
         .security_transactions()
@@ -481,7 +481,7 @@ async fn try_advance_rotation_step(
                 .failpoints
                 .scope(
                     crate::failpoints::FailpointId::SecurityRotationFirstUpload,
-                    before.rotation()?.expires_at > chrono::Utc::now(),
+                    before.rotation()?.expires_at > arkret_canonical::Timestamp::now(),
                 )
                 .trips_before_next_step()
             {
@@ -550,7 +550,7 @@ async fn try_advance_rotation_revoke(
         return Ok(());
     }
     let plan = resource.prepared_plan.clone();
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     if resource.expires_at <= now {
         return expire_rotation_revoke(state, transaction).await;
     }
@@ -628,7 +628,7 @@ async fn try_advance_rotation_revoke(
         .revoke_proposal
         .clone()
         .expect("proposal present on this branch");
-    let decided_at = chrono::Utc::now();
+    let decided_at = arkret_canonical::Timestamp::now();
     let outcome = SecurityRotationRevokeCommandOutcome {
         proposal_event_id: proposal.proposal_event_id,
         covering_commit_id: proposal.covering_commit_id.clone(),
@@ -698,7 +698,7 @@ async fn abort_rotation_revoke(
     debug_assert!(transaction.rotation()?.revoke_proposal.is_none());
     transaction.rotation_mut()?.terminal_outcome =
         Some(SecurityTransactionTerminalOutcome::Aborted {
-            completed_at: chrono::Utc::now(),
+            completed_at: arkret_canonical::Timestamp::now(),
             reason_code,
         });
     state.security_transactions().save(transaction).await
@@ -761,7 +761,7 @@ fn worker_step_outcome(
 fn with_worker_step(
     state: &AppState,
     transaction: &SecurityTransactionRecord,
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
 ) -> Result<SecurityTransactionRecord, coland_services::ServiceError> {
     let mut next = transaction.clone();
     next.rotation_mut()?.accepted_steps.push(AcceptedStep {
@@ -820,7 +820,7 @@ async fn stop_rotation(
             reason_code: None,
         },
         Some(reason_code) => SecurityTransactionTerminalOutcome::Aborted {
-            completed_at: chrono::Utc::now(),
+            completed_at: arkret_canonical::Timestamp::now(),
             reason_code,
         },
     });
@@ -838,7 +838,7 @@ async fn try_advance_rotation_upload(
 ) -> Result<(), coland_services::ServiceError> {
     let internal =
         |error: &dyn std::fmt::Display| coland_services::ServiceError::Internal(error.to_string());
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     if transaction.rotation()?.continuation_basis.is_some() {
         return stop_rotation(state, transaction, None).await;
     }
@@ -892,7 +892,7 @@ async fn try_advance_rotation_switch(
 ) -> Result<(), coland_services::ServiceError> {
     let internal =
         |error: &dyn std::fmt::Display| coland_services::ServiceError::Internal(error.to_string());
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     if transaction.rotation()?.continuation_basis.is_some() {
         return stop_rotation(state, transaction, None).await;
     }
@@ -961,7 +961,7 @@ async fn try_advance_rotation_erase(
 
     let internal =
         |error: &dyn std::fmt::Display| coland_services::ServiceError::Internal(error.to_string());
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     if transaction.rotation()?.continuation_basis.is_some() {
         return stop_rotation(state, transaction, None).await;
     }
@@ -1159,7 +1159,7 @@ async fn execute_rotation_erase(
             .iter()
             .zip(&request.series)
             .all(|(prepared, requested)| prepared.binding == *requested);
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let authorizing_device_id = &transaction
         .rotation()
         .map_err(|e| AppError::conflict(e.to_string()))?
@@ -1479,7 +1479,8 @@ async fn execute_rotation_erase(
         return Ok(outcome);
     }
 
-    let completed_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let completed_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     transaction
         .rotation_mut()
         .map_err(|e| AppError::conflict(e.to_string()))?
@@ -1622,7 +1623,7 @@ async fn submit_recovery_unit(
         .await
         .map_err(recovery_service_error)?
         .ok_or_else(|| AppError::not_found("recovery session not found"))?;
-    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     receipt
         .validate_for_session(
             &super::session_endpoints::typed_recovery_session_state(state, &recovery_session)

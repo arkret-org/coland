@@ -114,7 +114,7 @@ async fn durable_completion_retries_real_signed_delivery_before_ack() {
         let policy=SignatureVerificationPolicy::for_scenario(HttpSignatureScenario::ServiceToServiceV1,&["content-digest","idempotency-key"]).unwrap();
         verify_signed_http_message("POST",&target,&url[url::Position::BeforeHost..url::Position::AfterPort],
             "/_arkret/edge/applets/transactions",headers.iter().map(|(name,value)|(name.as_str(),value.as_str())),
-            bytes,&key,&policy,chrono::Utc::now().timestamp()).unwrap();
+            bytes,&key,&policy,arkret_canonical::Timestamp::now().as_second()).unwrap();
         send.blocking_send((bytes.to_vec(),header("Signature-Input").to_owned())).unwrap();
         if attempt==0 {
             (StatusCode::SERVICE_UNAVAILABLE,serde_json::json!({"type":"https://arkret.org/problems/service_unavailable","title":"Service unavailable","status":503}))
@@ -230,7 +230,8 @@ async fn expired_completion_refresh_and_old_key_ack_preserve_one_original() {
         .unwrap();
     let expires = first.context.as_ref().unwrap().material.expires_at;
     tokio::time::sleep(
-        (expires - chrono::Utc::now()).to_std().unwrap_or_default()
+        std::time::Duration::try_from(expires - arkret_canonical::Timestamp::now())
+            .unwrap_or_default()
             + std::time::Duration::from_millis(25),
     )
     .await;
@@ -276,7 +277,7 @@ async fn expired_completion_refresh_and_old_key_ack_preserve_one_original() {
                         &first.applet_id,
                         &first.request_digest,
                         &first.idempotency_key,
-                        chrono::Utc::now(),
+                        arkret_canonical::Timestamp::now(),
                     )
                     .await
             }
@@ -299,7 +300,7 @@ async fn expired_completion_refresh_and_old_key_ack_preserve_one_original() {
             &current.applet_id,
             &current.request_digest,
             &current.idempotency_key,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap();
@@ -355,7 +356,7 @@ async fn failing_completion_prefix_does_not_starve_a_later_accepted_creation() {
         let policy=SignatureVerificationPolicy::for_scenario(HttpSignatureScenario::ServiceToServiceV1,&["content-digest","idempotency-key"]).unwrap();
         verify_signed_http_message("POST",&target,&url[url::Position::BeforeHost..url::Position::AfterPort],
             "/_arkret/edge/applets/transactions",headers.iter().map(|(name,value)|(name.as_str(),value.as_str())),
-            &raw[end+4..],&key,&policy,chrono::Utc::now().timestamp()).unwrap();
+            &raw[end+4..],&key,&policy,arkret_canonical::Timestamp::now().as_second()).unwrap();
         let body:AppletTransactionRequestBody=serde_json::from_slice(&raw[end+4..]).unwrap();
         body.validate().unwrap();
         let AppletTransactionRequestBody::Authoring(body)=body else { panic!("original creation material only") };

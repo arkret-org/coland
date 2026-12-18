@@ -57,7 +57,7 @@ fn bootstrap_snapshot(
     heads: &[arkret_wire::CommitStreamHead],
     entries: &[arkret_wire::CurrentState],
 ) -> arkret_wire::RealmStateSnapshot {
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut snapshot = arkret_wire::RealmStateSnapshot {
         purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
         history_basis: None,
@@ -153,7 +153,7 @@ fn remote_member(label: &str) -> arkret_wire::ActorId {
 async fn hosted_account(
     pool: &PgPool,
     station: arkret_wire::DidCoreId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> arkret_wire::ActorId {
     use coland_storage::{AccountPk, AccountRecord, AccountStore};
 
@@ -910,7 +910,7 @@ fn invite_create_request(
             "invitee_account_id": invitee,
             "introduction_evidence_digest": format!("sha256:{}", "a".repeat(64)),
             "expires_at": arkret_canonical::format_timestamp_canonical(
-                at + chrono::TimeDelta::days(7)
+                at + jiff::SignedDuration::from_hours((7) * 24)
             ),
         }),
         at,
@@ -939,7 +939,7 @@ fn accept_request(
         arkret_wire::EventKind::InviteAccept,
         actor.clone(),
         payload,
-        previous.commit.committed_at + chrono::TimeDelta::milliseconds(offset_ms),
+        previous.commit.committed_at + jiff::SignedDuration::from_millis(offset_ms),
     ))
 }
 
@@ -1427,7 +1427,7 @@ async fn held_genesis_replica_freezes_only_its_exact_scope_provenance() {
             .unwrap(),
         CommittedReplicaOutcome::Duplicate
     );
-    let conflicting_at = at + chrono::Duration::milliseconds(1);
+    let conflicting_at = at + jiff::SignedDuration::from_millis(1);
     let mut conflicting_payload = payload;
     conflicting_payload["created_at"] =
         serde_json::json!(arkret_canonical::format_timestamp_canonical(conflicting_at));
@@ -2027,7 +2027,7 @@ async fn fanout_basis_revalidation_cancels_after_member_leave() {
 
         membership_event_ref: event.event_id.to_string(),
     }];
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     assert!(
         store
             .realm_fanout_still_owed(event, &local, &member_station(), &basis, now)
@@ -2986,7 +2986,7 @@ fn snapshot_signer() -> impl Fn(
             material,
             method.clone(),
             &key,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
     }
@@ -3731,7 +3731,7 @@ async fn member_account_snapshot_preserves_governance_and_exact_replica_cut() {
         .install_verified_account_snapshot(account, &issuer, &narrow, &material)
         .await
         .unwrap();
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     let window = member
         .freeze_account_realm_window(
             &coland_storage::AccountRealmWindowRequest {
@@ -3875,7 +3875,7 @@ async fn member_account_snapshot_preserves_governance_and_exact_replica_cut() {
         &next_material,
         arkret_wire::DidUrl::new("did:web:member-station.example#station-signing").unwrap(),
         &wrong_key,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .unwrap();
     assert!(
@@ -4117,7 +4117,7 @@ async fn account_window_starts_joined_member_at_its_join_commit() {
     let join_position = realm.accept.authority_commit.commit.stream_position;
     let head_position = realm.bob_message.authority_commit.commit.stream_position;
     let sign = snapshot_signer();
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     let request = |limit: u32| coland_storage::AccountRealmWindowRequest {
         realm_id: realm.realm_id.clone(),
         account: bob_account.clone(),
@@ -5195,7 +5195,7 @@ async fn member_welcome(
     );
     let expires = source.claim_attestation.expires_at;
     welcome.claim_source = Some(source);
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
         "INSERT INTO peer_keypackage_claims \
@@ -5207,10 +5207,10 @@ async fn member_welcome(
     .bind::<Text, _>(&key.claim_request_id)
     .bind::<Text, _>(&key.request_digest)
     .bind::<Jsonb, _>(outcome)
-    .bind::<BigInt, _>(expires.timestamp_millis())
-    .bind::<BigInt, _>(now.timestamp() + 86_400)
+    .bind::<BigInt, _>(expires.as_millisecond())
+    .bind::<BigInt, _>(now.as_second() + 86_400)
     .bind::<Text, _>(state)
-    .bind::<BigInt, _>(now.timestamp())
+    .bind::<BigInt, _>(now.as_second())
     .execute(&mut *conn)
     .await
     .unwrap();
@@ -5302,7 +5302,7 @@ fn recipient_claim_source(
             "ak:keypackage:test",
             arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([7; 32])).unwrap(),
             at,
-            at + chrono::Duration::hours(1),
+            at + jiff::SignedDuration::from_hours(1),
             &verification_method,
             &RECIPIENT_SEED,
         ),
@@ -5325,7 +5325,7 @@ fn recipient_claim_source(
         capabilities: vec![arkret_models_crypto::ARKRET_CONTENT_V1.to_owned()],
         device_authorize_event_id: Some(authorization_event_ref.clone()),
         agent_key_authorize_event_id: None,
-        expires_at: at + chrono::Duration::hours(1),
+        expires_at: at + jiff::SignedDuration::from_hours(1),
         revocation_status: None,
         last_resort: None,
     };
@@ -5339,7 +5339,7 @@ fn recipient_claim_source(
         "target_account_id": delivery.recipient_actor_id.as_account_id().unwrap(),
         "target_device_ids": [record.device_id.as_ref().unwrap()],
         "required_capabilities": [arkret_models_crypto::ARKRET_CONTENT_V1],
-        "expires_at": arkret_canonical::format_timestamp_canonical(at + chrono::Duration::hours(1)),
+        "expires_at": arkret_canonical::format_timestamp_canonical(at + jiff::SignedDuration::from_hours(1)),
     }))
     .unwrap();
     let mut receipt = PeerKeyPackageClaimReceipt {
@@ -5353,7 +5353,7 @@ fn recipient_claim_source(
         destination_id: station.core.clone(),
         claim_authority_ref: None,
         claimed_at: at,
-        expires_at: at + chrono::Duration::hours(1),
+        expires_at: at + jiff::SignedDuration::from_hours(1),
         signature: placeholder(),
     };
     receipt.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(

@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::time::Duration;
 
+use arkret_canonical::Timestamp;
 use arkret_http_client::{Client, HttpMessageSigner};
 use arkret_push::{
     PushRegisterDeviceRequestBody, PushRegisterDeviceResponseBody,
@@ -12,7 +13,6 @@ use arkret_push::{
 use arkret_wire::{AccountId, ServiceKind, WebOrigin};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Utc};
 use coland_http::error::{AppError, ErrorCode};
 use coland_services::push_handoff::{
     ActivePushRegistrationPlan, active_push_registration_client_input_digest,
@@ -37,7 +37,7 @@ pub(super) struct PublicPushRegistration<'a> {
     pub authorization: &'a DeviceRevocationGateSelector,
     pub body: PushRegisterDeviceRequestBody,
     pub submission: coland_storage::ActorPrivateEventSubmission,
-    pub prepared_at: DateTime<Utc>,
+    pub prepared_at: Timestamp,
     pub session_revocation_ref: Option<&'a str>,
 }
 
@@ -237,7 +237,7 @@ pub(super) async fn register(
             input.authorization,
             &registration,
             input.session_revocation_ref,
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .map_err(service_storage_error)?;
@@ -255,7 +255,7 @@ pub(super) async fn unregister(
     device_id: &arkret_wire::DeviceId,
     installation: Option<&str>,
     submission: Option<&coland_storage::ActorPrivateEventSubmission>,
-    cutoff: Option<DateTime<Utc>>,
+    cutoff: Option<Timestamp>,
 ) -> Result<usize, AppError> {
     let source_station_id = state.service_core_id();
     let intents = state
@@ -266,7 +266,7 @@ pub(super) async fn unregister(
             installation,
             submission,
             cutoff,
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .map_err(service_storage_error)?;
@@ -281,7 +281,7 @@ pub(crate) async fn unregister_for_hard_logout(
     state: &AppState,
     account_id: &AccountId,
     device_id: &arkret_wire::DeviceId,
-    cutoff: DateTime<Utc>,
+    cutoff: Timestamp,
 ) -> Result<(), AppError> {
     unregister(state, account_id, device_id, None, None, Some(cutoff)).await?;
     Ok(())
@@ -321,7 +321,7 @@ async fn retry_awaiting_revocations_once(
         .persistence()
         .expire_public_push_registrations(
             &source_station_id,
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
             expiry_cursor.as_ref(),
             REVOKE_RETRY_BATCH_LIMIT,
         )
@@ -381,7 +381,10 @@ async fn reconcile_confirmed_hard_logouts_once(
                 .await?;
             state
                 .persistence()
-                .mark_push_hard_logout_completed(&row.grant_token_digest, Utc::now())
+                .mark_push_hard_logout_completed(
+                    &row.grant_token_digest,
+                    arkret_canonical::Timestamp::now(),
+                )
                 .await
                 .map_err(service_storage_error)
         }
@@ -443,7 +446,10 @@ pub fn spawn_public_push_revoke_retry_worker(
                     }
                     match state
                         .persistence()
-                        .begin_public_push_account_deactivation(&account_id, Utc::now())
+                        .begin_public_push_account_deactivation(
+                            &account_id,
+                            arkret_canonical::Timestamp::now(),
+                        )
                         .await
                     {
                         Ok(_) => {
@@ -529,7 +535,7 @@ pub(crate) async fn confirm_deactivated_account_push_revocations(
     }
     state
         .persistence()
-        .begin_public_push_account_deactivation(account, Utc::now())
+        .begin_public_push_account_deactivation(account, arkret_canonical::Timestamp::now())
         .await
         .map_err(service_storage_error)?;
     let mut cursor = None;
@@ -627,7 +633,7 @@ async fn confirm_revoked_intent(
             &intent.registration_id,
             &intent.request_digest,
             &receipt,
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .map_err(service_storage_error)?;
@@ -749,7 +755,7 @@ async fn replay_verified_registration(
             authorization,
             &registration,
             session_revocation_ref,
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .map_err(service_storage_error)?;
@@ -787,7 +793,7 @@ async fn resolve_trusted_gateway(
     let resolver = state
         .service_route_resolver()
         .map_err(|error| handoff_unavailable("Gateway route resolver unavailable", error))?;
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let route = match resolver
         .resolve_route(
             gateway.service_id(),
@@ -1076,9 +1082,9 @@ mod tests {
         let request = request("registration_0123456789abcdef");
         let device_id = request.device_id().clone();
         let digest = Hash::new(format!("sha256:{}", "2".repeat(64))).unwrap();
-        let now = DateTime::parse_from_rfc3339("2026-09-22T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = "2026-09-22T12:00:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let mut record = PushRegistrationHandoffIntentRecord::prepare(
             source.clone(),
             PushRegistrationHandoffRouteLocator {

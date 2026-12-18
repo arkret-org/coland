@@ -459,7 +459,7 @@ async fn run_manager_runtime_transfer(
             "subject":ActorId::service(receiving.package.service_id.clone()),"actions":["ak.realm.actor.manager.change"],
             "resources":[{"kind":"realm_actor","actor_id":actor}],"constraints":[],
             "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
-            "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}}));
+            "issued_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())}}));
     let (status, body) = fixture
         .admin_post_network(
             "/_arkret/self/events",

@@ -896,7 +896,7 @@ mod tests {
                 display_name: None,
                 biography: None,
                 avatar_blob_ref: None,
-                created_at: chrono::Utc::now(),
+                created_at: arkret_canonical::Timestamp::now(),
             })
             .await
             .unwrap();

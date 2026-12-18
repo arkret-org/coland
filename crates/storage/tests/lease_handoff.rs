@@ -4,15 +4,15 @@ use arkret_wire::{
     AccountId, ActorId, CallId, DeviceId, DidCoreId, EndpointId, EventId, RealmId, ScopeRef,
     StreamCommitId,
 };
-use chrono::{Duration, Utc};
 use coland_storage::call_lease::validate_lease_handoff;
+use jiff::SignedDuration;
 
 #[test]
 fn validated_lease_handoff_extracts_normalized_bounds_and_rejects_expired() {
-    let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let id = |n| EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [n; 32]);
     let join = StreamCommitId::from_digest([4; 32]);
-    let issued_at = now - Duration::seconds(5);
+    let issued_at = now - SignedDuration::from_secs(5);
     let valid_frame: SignalStreamFrame = serde_json::from_value(
         serde_json::to_value(SignalStreamFrame::CallMediaLease {
             scope_ref: ScopeRef::Realm {
@@ -35,7 +35,7 @@ fn validated_lease_handoff_extracts_normalized_bounds_and_rejects_expired() {
                 screen: false,
             },
             issued_at,
-            authority_valid_until: issued_at + Duration::seconds(60),
+            authority_valid_until: issued_at + SignedDuration::from_secs(60),
         })
         .unwrap(),
     )
@@ -43,5 +43,5 @@ fn validated_lease_handoff_extracts_normalized_bounds_and_rejects_expired() {
     let parsed = validate_lease_handoff(&valid_frame, now).expect("valid unexpired lease");
     assert_eq!(parsed.roster_join_commit_id, join);
     assert_eq!(parsed.call_key_access_revision, 1);
-    assert!(validate_lease_handoff(&valid_frame, now + Duration::seconds(120)).is_none());
+    assert!(validate_lease_handoff(&valid_frame, now + SignedDuration::from_secs(120)).is_none());
 }

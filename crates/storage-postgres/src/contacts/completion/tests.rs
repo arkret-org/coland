@@ -3,6 +3,7 @@
 //! has been replaced by its terminal result, and still fails closed on any
 //! different plan, commit reference, result, or delivery.
 
+use arkret_canonical::Timestamp;
 use arkret_models_collaboration::contact_operations::{
     ContactPeer, ContactProducerSigner, RequestAcceptanceReceipt,
 };
@@ -14,12 +15,12 @@ use arkret_wire::{
     AccountId, CommittedEventRef, DetachedObjectSignature, DidCoreId, DidUrl, Event, EventId,
     RealmId, ScopeRef, StreamCommitId, StreamRef,
 };
-use chrono::{DateTime, Duration, Utc};
 use coland_storage::{
     ContactCompletionAction, ContactCompletionDraft, ContactCompletionEvidence,
     ContactDeliveryTarget, FederationOutboxRecord,
 };
 use ed25519_dalek::SigningKey;
+use jiff::SignedDuration;
 use serde_json::json;
 
 use super::*;
@@ -53,7 +54,7 @@ fn hash(fill: char) -> arkret_wire::Hash {
     arkret_wire::Hash::new(format!("sha256:{}", fill.to_string().repeat(64))).unwrap()
 }
 
-fn base() -> DateTime<Utc> {
+fn base() -> Timestamp {
     "2026-09-20T00:00:00Z".parse().unwrap()
 }
 
@@ -93,7 +94,7 @@ fn request_event(holder: &ContactPeer, peer: &ContactPeer, realm_id: &RealmId) -
 /// signature records its own signing instant, so two signings differ.
 fn request_result(
     intent: &ContactCompletionIntent,
-    signed_at: DateTime<Utc>,
+    signed_at: Timestamp,
 ) -> ContactCompletionResult {
     let key = SigningKey::from_bytes(&[41_u8; 32]);
     let receipt =
@@ -213,7 +214,7 @@ fn fixture(remote: bool) -> Fixture {
     .bind_producer(producer)
     .unwrap();
     intent
-        .freeze_acceptance_time(base() + Duration::seconds(1))
+        .freeze_acceptance_time(base() + SignedDuration::from_secs(1))
         .unwrap();
     assert_eq!(intent.requires_delivery(), remote);
     let committed_ref = CommittedEventRef {
@@ -227,13 +228,13 @@ fn fixture(remote: bool) -> Fixture {
         committed_ref,
         intent,
     };
-    worker(&ready, base() + Duration::seconds(2))
+    worker(&ready, base() + SignedDuration::from_secs(2))
 }
 
 /// One completion worker's own finalization of `ready`: it signs the outcome
 /// at `signed_at` and, for a remote peer, builds the delivery carrier from
 /// that outcome exactly as the HTTP worker does.
-fn worker(ready: &CommittedContactCompletionIntent, signed_at: DateTime<Utc>) -> Fixture {
+fn worker(ready: &CommittedContactCompletionIntent, signed_at: Timestamp) -> Fixture {
     let intent = &ready.intent;
     let result = request_result(intent, signed_at);
     let delivery = intent.requires_delivery().then(|| {
@@ -241,7 +242,7 @@ fn worker(ready: &CommittedContactCompletionIntent, signed_at: DateTime<Utc>) ->
             unreachable!()
         };
         FederationOutboxRecord::pending(
-            format!("contact-outbox-{}", signed_at.timestamp_millis()),
+            format!("contact-outbox-{}", signed_at.as_millisecond()),
             core(PEER_STATION),
             "https://contact-peer-station.example".to_owned(),
             "/_arkret/peer/contacts".to_owned(),
@@ -251,7 +252,7 @@ fn worker(ready: &CommittedContactCompletionIntent, signed_at: DateTime<Utc>) ->
                     .unwrap(),
             )
             .unwrap(),
-            base().timestamp_millis(),
+            base().as_millisecond(),
         )
     });
     Fixture {
@@ -441,8 +442,8 @@ async fn race(remote: bool) {
     let staged = fixture(remote);
     stage(&pool, &staged).await;
     let workers = [
-        worker(&staged.ready, base() + Duration::seconds(3)),
-        worker(&staged.ready, base() + Duration::seconds(4)),
+        worker(&staged.ready, base() + SignedDuration::from_secs(3)),
+        worker(&staged.ready, base() + SignedDuration::from_secs(4)),
     ];
     assert_ne!(
         serde_json::to_value(&workers[0].result).unwrap(),
@@ -513,7 +514,7 @@ async fn sequential_replay_after_terminal_is_idempotent() {
         stage(&pool, &first).await;
         assert!(run(&pool, &first).await.unwrap());
         // An exact replay, and a later worker that signed the same plan again.
-        let later = worker(&first.ready, base() + Duration::seconds(5));
+        let later = worker(&first.ready, base() + SignedDuration::from_secs(5));
         for replay in [&first, &first, &later] {
             assert!(
                 !run(&pool, replay)
@@ -547,9 +548,9 @@ async fn different_completion_after_terminal_still_conflicts() {
         // A different staged plan for the same Event, alone and with its own signing.
         let mut replanned = fixture.clone();
         replanned.ready.intent.plan.local_mirror_target = Some("mirror-elsewhere".to_owned());
-        let replanned_resigned = worker(&replanned.ready, base() + Duration::seconds(6));
+        let replanned_resigned = worker(&replanned.ready, base() + SignedDuration::from_secs(6));
         // A different authority commit for the same Event.
-        let mut recommitted = worker(&fixture.ready, base() + Duration::seconds(7));
+        let mut recommitted = worker(&fixture.ready, base() + SignedDuration::from_secs(7));
         recommitted.ready.committed_ref.stream_position += 1;
         let mut cases = vec![
             (
@@ -577,7 +578,7 @@ async fn different_completion_after_terminal_still_conflicts() {
             // A delivery whose bytes are not the carrier of its own result.
             let mut redelivered = fixture.clone();
             redelivered.delivery.as_mut().unwrap().payload_json = "{}".to_owned();
-            let mut unbound = worker(&fixture.ready, base() + Duration::seconds(8));
+            let mut unbound = worker(&fixture.ready, base() + SignedDuration::from_secs(8));
             unbound.delivery = fixture.delivery.clone();
             cases.push((
                 "different delivery",
@@ -695,7 +696,7 @@ async fn request_current_and_exact_delivery_freeze_in_the_same_completion() {
         vec![],
         None,
         core.accepted_at,
-        core.accepted_at + Duration::minutes(10),
+        core.accepted_at + SignedDuration::from_mins(10),
         |bytes| {
             Ok(DetachedObjectSignature {
                 verification_method: DidUrl::new(RECEIPT_METHOD).unwrap(),

@@ -507,7 +507,7 @@ pub(crate) async fn native_control_target_in_connection(
 pub(crate) fn prepare_local_account_device_source_in_connection<'a>(
     conn: &'a mut AsyncPgConnection,
     event: &'a arkret_wire::Event,
-    admitted_at: chrono::DateTime<chrono::Utc>,
+    admitted_at: arkret_canonical::Timestamp,
 ) -> std::pin::Pin<
     Box<
         dyn std::future::Future<
@@ -530,7 +530,7 @@ pub(crate) fn prepare_local_account_device_source_in_connection<'a>(
 async fn prepare_local_account_device_source_inner(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    admitted_at: chrono::DateTime<chrono::Utc>,
+    admitted_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<
     Option<arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact>,
 > {
@@ -592,7 +592,7 @@ async fn prepare_local_account_device_source_inner(
 /// Exact native source material. It carries no target Event or authorization verdict.
 pub(crate) struct AccountDeviceSignerKeySource {
     pub(crate) key: ResolvedSignerKey,
-    pub(crate) accepted_at: chrono::DateTime<chrono::Utc>,
+    pub(crate) accepted_at: arkret_canonical::Timestamp,
 }
 
 /// Read the single current Human Device source under its original PCR lock.
@@ -601,7 +601,7 @@ pub(crate) async fn native_current_human_device_source_in_connection(
     conn: &mut AsyncPgConnection,
     account: &arkret_wire::AccountId,
     device: &arkret_wire::DeviceId,
-    admitted_at: chrono::DateTime<chrono::Utc>,
+    admitted_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<(
     AccountDeviceSignerKeySource,
     arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload,
@@ -810,7 +810,7 @@ pub(crate) async fn native_current_human_device_source_in_connection(
 pub(crate) async fn prepare_account_device_source_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    admitted_at: chrono::DateTime<chrono::Utc>,
+    admitted_at: arkret_canonical::Timestamp,
     guard: &coland_storage::DeviceRevocationGateSelector,
 ) -> PersistenceResult<arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact> {
     let reject = |message: &str| PersistenceError::Conflict(message.to_owned());

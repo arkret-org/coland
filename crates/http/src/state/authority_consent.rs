@@ -1,7 +1,6 @@
 //! Exact caller-signed Consent submission into the PCR current unit.
 
 use arkret_wire::EventAdmissionSubmission;
-use chrono::Utc;
 use coland_services::identity::SessionIdentityState;
 use coland_services::{ServiceError, ServiceResult};
 use coland_storage::{ConsentAdmissionOutcome, ConsentAdmissionWrite};
@@ -88,7 +87,7 @@ pub(crate) async fn require_replay_holder(
     .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
     let admission = state
         .persistence()
-        .pcr_device_admission(account, &device, Utc::now())
+        .pcr_device_admission(account, &device, arkret_canonical::Timestamp::now())
         .await?;
     if let Some(refusal) = ServiceError::device_admission_refusal(
         admission,

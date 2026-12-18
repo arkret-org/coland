@@ -64,7 +64,7 @@ pub(crate) async fn admit_account_data_set(
         },
         event: event.clone(),
         producer_guard: Some(producer_guard),
-        accepted_at: chrono::Utc::now(),
+        accepted_at: arkret_canonical::Timestamp::now(),
     };
     let outcome = state
         .persistence()

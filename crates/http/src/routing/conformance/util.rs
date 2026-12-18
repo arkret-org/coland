@@ -83,18 +83,24 @@ mod tests {
 
     #[test]
     fn cursor_round_trip_uses_sdk_shape() {
-        let issued_at = chrono::Utc::now()
-            .date_naive()
-            .and_hms_opt(0, 0, 0)
-            .expect("midnight is valid")
-            .and_utc();
+        let issued_at = arkret_canonical::Timestamp::from_jiff(
+            jiff::tz::TimeZone::UTC
+                .to_timestamp(
+                    arkret_canonical::Timestamp::now()
+                        .utc_datetime()
+                        .date()
+                        .at(0, 0, 0, 0),
+                )
+                .expect("midnight is valid"),
+        );
         let cursor = arkret_wire::cursor::Cursor {
             v: "1".to_owned(),
             purpose: arkret_wire::cursor::CursorPurpose::Stream,
             issued_at,
-            expires_at: chrono::DateTime::from_timestamp_millis(
-                issued_at.timestamp_millis() + arkret_wire::cursor::Cursor::STREAM_TTL_MAX_MS,
+            expires_at: arkret_canonical::Timestamp::from_millisecond(
+                issued_at.as_millisecond() + arkret_wire::cursor::Cursor::STREAM_TTL_MAX_MS,
             )
+            .ok()
             .unwrap(),
             h: "abcdefghijklmnopqrstuv".to_owned(),
         };

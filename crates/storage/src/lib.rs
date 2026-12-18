@@ -15,7 +15,6 @@ pub use arkret_deployment_contracts::agent_session_authority::{
 };
 pub(crate) use arkret_event_draft::ProjectedEventOperation;
 pub(crate) use async_trait::async_trait;
-pub(crate) use chrono::Utc;
 pub use coland_domain::identity::{ContactRecord, ContactRequestSlotState};
 pub(crate) use serde_json::Value;
 pub(crate) use uuid::Uuid;
@@ -863,7 +862,7 @@ pub trait PersistenceStore:
         account: &'a arkret_wire::AccountId,
         device: &'a arkret_wire::DeviceId,
         authorization: &'a arkret_wire::EventId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PersistenceResult<()>> + Send + 'a>>;
     fn endpoint_auth_bundle_by_id<'a>(
         &'a self,
@@ -879,7 +878,7 @@ pub trait PersistenceStore:
     fn register_endpoint_reconfirmation<'a>(
         &'a self,
         candidate: &'a arkret_wire::EndpointCapabilityProposal,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<Output = PersistenceResult<EndpointReconfirmation>> + Send + 'a,
@@ -891,7 +890,7 @@ pub trait PersistenceStore:
         subject: &'a arkret_wire::EndpointSubject,
         candidate_digest: Option<&'a arkret_wire::Hash>,
         candidate_pop_signature: Option<&'a arkret_wire::Base64UrlString>,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<Output = PersistenceResult<EndpointReconfirmation>> + Send + 'a,
@@ -900,7 +899,7 @@ pub trait PersistenceStore:
     fn current_endpoint_auth_bundle<'a>(
         &'a self,
         account: &'a arkret_wire::AccountId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<Output = PersistenceResult<arkret_wire::EndpointAuthBundle>>
@@ -912,7 +911,7 @@ pub trait PersistenceStore:
         &'a self,
         account: &'a arkret_wire::AccountId,
         authorization: &'a arkret_wire::EventId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<

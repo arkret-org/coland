@@ -17,7 +17,7 @@ async fn session(
     account: &arkret_wire::AccountId,
     label: &str,
 ) -> String {
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let persistence = state.test_persistence();
     let account_pk = persistence
         .accounts()
@@ -57,7 +57,7 @@ async fn session(
             audience: state.service_id().clone(),
             session_public_key: None,
             agent_session: None,
-            expires_at: now + chrono::Duration::hours(1),
+            expires_at: now + jiff::SignedDuration::from_hours(1),
             created_at: now,
             revoked_at: None,
         })
@@ -249,7 +249,7 @@ async fn frozen_enumeration_scenario() {
     let token = session(&state, &human, "discovery-founder").await;
     let mut head = project.head.authority_commit.clone();
     for index in 0..65 {
-        let at = head.commit.committed_at + chrono::TimeDelta::milliseconds(1);
+        let at = head.commit.committed_at + jiff::SignedDuration::from_millis(1);
         let payload = json!({"object":{"schema":"ak.schema.strand.v1","realm_id":realm,
           "tracks":{"discussion":{"primary":true,"profile":"discussion"}},"metadata":{"title":format!("Chat {index}")},
           "state":"active","created_by":actor,"created_at":arkret_canonical::format_timestamp_canonical(at)}});
@@ -346,7 +346,7 @@ async fn issuing_session_scenario() {
         .send(&service(state.clone()))
         .await;
     assert_eq!(response.status_code.unwrap(), StatusCode::NOT_FOUND);
-    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let identity =
         arkret_canonical::canonical_json_bytes(&(&state.service_did(), "issuing-session-founder"))
             .unwrap();
@@ -380,7 +380,7 @@ async fn issuing_session_scenario() {
             scope: "same_session".into(),
             reason_code: "compromised".into(),
             revoked_at: now,
-            expires_at: now + chrono::Duration::days(7),
+            expires_at: now + jiff::SignedDuration::from_hours((7) * 24),
         })
         .await
         .unwrap();
@@ -489,8 +489,8 @@ async fn snapshot_retention_http_scenario() {
             realm_id: realm.to_string(),
             reason: "retention_policy.ttl".into(),
             policy_ttl_seconds: 60,
-            expired_at: chrono::Utc::now(),
-            tombstoned_at: chrono::Utc::now(),
+            expired_at: arkret_canonical::Timestamp::now(),
+            tombstoned_at: arkret_canonical::Timestamp::now(),
             sealed: false,
         })
         .await

@@ -94,7 +94,7 @@ pub(crate) async fn prepare(
             &origin,
             state.config().trust_domain.as_str(),
             &issuer,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .map_err(map_error)?;
@@ -119,7 +119,7 @@ pub(crate) async fn ensure(
     let signer = CurrentReceiptSigner::from_state(state)?;
     let outcome = state
         .organization_registrations()
-        .ensure(body, &signer, chrono::Utc::now())
+        .ensure(body, &signer, arkret_canonical::Timestamp::now())
         .await
         .map_err(map_error)?;
     json_ok(outcome)
@@ -185,7 +185,12 @@ pub(crate) async fn revoke(
     let signer = CurrentReceiptSigner::from_state(state)?;
     let outcome = state
         .organization_registrations()
-        .revoke(request, &current, &signer, chrono::Utc::now())
+        .revoke(
+            request,
+            &current,
+            &signer,
+            arkret_canonical::Timestamp::now(),
+        )
         .await
         .map_err(map_error)?;
     json_ok(outcome)

@@ -12,7 +12,7 @@ use super::{AppState, temporarily_unavailable, wire_refusal};
 pub(in crate::state) fn received(
     event: &Event,
     evidence: AccountDeviceSignerEvidence,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> ServiceResult<OwnerTransferSuccessorSource> {
     let payload = payload(event)?;
     let intent = payload
@@ -76,5 +76,5 @@ pub(in crate::state) async fn acquire(
     let evidence =
         crate::routing::identity::keys::owner_transfer_successor_evidence(state, &component)
             .await?;
-    received(event, evidence, chrono::Utc::now())
+    received(event, evidence, arkret_canonical::Timestamp::now())
 }

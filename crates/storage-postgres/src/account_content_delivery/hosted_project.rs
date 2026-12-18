@@ -85,7 +85,7 @@ pub(crate) async fn prepare(
         held.connection(),
         realm,
         account,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
         true,
         None,
     )
@@ -96,7 +96,7 @@ pub(crate) async fn prepare(
         held.connection(),
         account,
         owner,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
         true,
     )
     .await?
@@ -149,7 +149,7 @@ pub(crate) async fn prepare(
     .map_err(PersistenceError::database)?;
     let query = OwnedAgentStreamScanRequestBody {
         request_id: arkret_wire::RequestId::new_v7_at(
-            chrono::Utc::now().timestamp_millis().max(0) as u64
+            arkret_canonical::Timestamp::now().as_millisecond().max(0) as u64,
         ),
         member_account_id: account.clone(),
         membership_commit_id: pair.agent_commit.commit_id.clone(),

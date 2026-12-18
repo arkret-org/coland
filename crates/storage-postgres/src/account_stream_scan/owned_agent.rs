@@ -100,7 +100,7 @@ impl ProjectReadAuthority {
     }
 
     fn check(&self) -> PersistenceResult<()> {
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let intent = &self.request.content_intent;
         let action = CapabilityActionId::EventRead;
         self.agent.require_open_content_read()?;
@@ -200,7 +200,7 @@ pub(crate) async fn acquire(
         conn,
         realm,
         &request.member_account_id,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
         true,
         None,
     )
@@ -235,7 +235,7 @@ pub(crate) async fn acquire(
         .collect::<Vec<_>>();
     let withheld =
         crate::committed_disclosure::withheld_commit_ids_in_connection(conn, &ids).await?;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     for item in &mut page.committed_events {
         let arkret_wire::CommittedEventView::Full(row) = item else {
             continue;

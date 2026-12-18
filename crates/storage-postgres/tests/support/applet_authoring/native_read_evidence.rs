@@ -94,7 +94,7 @@ pub(super) async fn peer_read(
             .service_verification_method("station-signing")
             .unwrap()
             .as_str(),
-        chrono::Utc::now().timestamp(),
+        arkret_canonical::Timestamp::now().as_second(),
         source.state.station_signing_key().as_ref(),
     )
     .unwrap();
@@ -131,7 +131,7 @@ pub(super) fn capture(
         let record = json!({
             "operation_id":operation,"method":method,"path":path,
             "request_body":request,"response_body":response,
-            "verified_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
+            "verified_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),
             "accepted_originals":originals,
         });
         let mut records = records.lock().unwrap();

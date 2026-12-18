@@ -1,6 +1,5 @@
 //! Component cache locks are real PG locks; no signed erasure is fabricated.
 use arkret_wire::{AccountId, DidCoreId, EventAdmissionSubmission, EventKind};
-use chrono::Utc;
 use diesel_async::AsyncConnection;
 
 use super::*;
@@ -28,7 +27,9 @@ fn correlation(
         strand_id: None,
         source_id: Some(label.into()),
         source_class: coland_storage::MimiConsentSourceClass::Service,
-        created_at: arkret_canonical::normalize_timestamp_canonical(Utc::now()),
+        created_at: arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now(),
+        ),
         expires_at: None,
     }
 }
@@ -56,7 +57,7 @@ async fn real_erasure_lock_waiter_cannot_recreate_deleted_mimi_decision_or_corre
         crate::accounts::create_native_holder_account_in_connection(
             &mut observer,
             account,
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap();

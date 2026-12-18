@@ -163,7 +163,7 @@ async fn admit(
     let committed_at = crate::authority_commit::clamp_stream_committed_at_in_connection(
         conn,
         &consent_stream,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await?;
     let confirmed_head =
@@ -324,7 +324,7 @@ async fn invalidate_quarantine(
     conn: &mut AsyncPgConnection,
     holder: &AccountId,
     peer: &ActorId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Result<Option<coland_storage::AccountDataRecord>, PgTransactionError> {
     use arkret_models_kernel::governance::holder_quarantine::{
         HolderQuarantine, HolderQuarantineInvalidation, HolderQuarantineInvalidationReason,
@@ -564,8 +564,9 @@ impl ConsentCurrentStore for PgConsentCurrentStore {
             .map_err(PersistenceError::database)?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
             let authority = crate::pcr_private_authority::lock_holder(conn, &holder, None).await?;
-            let evaluated_at =
-                arkret_canonical::canonical::normalize_timestamp_canonical(chrono::Utc::now());
+            let evaluated_at = arkret_canonical::canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::now(),
+            );
             let device_admitted = if let Some(device) = &device {
                 crate::pcr_device_status_reader::confirmed_pcr_device_status_at_private_authority(
                     conn,
@@ -642,7 +643,7 @@ impl ConsentCurrentStore for PgConsentCurrentStore {
                 .get_result::<Row>(&mut *conn).await.optional()?;
             let Some(current) = current else { return Ok(None) };
             let current = record(current)?;
-            if !current.permits(&write.peer, arkret_wire::ConsentScope::Invite, chrono::Utc::now())
+            if !current.permits(&write.peer, arkret_wire::ConsentScope::Invite, arkret_canonical::Timestamp::now())
             {
                 return Ok(None);
             }
@@ -653,7 +654,7 @@ impl ConsentCurrentStore for PgConsentCurrentStore {
                 record.permits(
                     &write.peer,
                     arkret_wire::ConsentScope::Invite,
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
             }) {
                 return Ok(None);

@@ -5,7 +5,7 @@ use super::{PersistenceResult, async_trait};
 pub struct PublicationEvidenceRecord {
     pub event_id: arkret_wire::EventId,
     pub committed_ref: arkret_wire::CommittedEventRef,
-    pub accepted_at: chrono::DateTime<chrono::Utc>,
+    pub accepted_at: arkret_canonical::Timestamp,
 }
 
 #[async_trait]

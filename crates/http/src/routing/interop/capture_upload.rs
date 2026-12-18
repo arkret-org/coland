@@ -121,7 +121,11 @@ async fn authenticate(state: &AppState, req: &Request) -> Result<Signed, Failure
     .map_err(|_| AUTH)?;
     let digest = header(req, "content-digest")?;
     policy
-        .validate(&input, Some(digest), chrono::Utc::now().timestamp())
+        .validate(
+            &input,
+            Some(digest),
+            arkret_canonical::Timestamp::now().as_second(),
+        )
         .map_err(|_| AUTH)?;
     let parts = sdk::SignedRequestParts {
         method: req.method().to_string(),

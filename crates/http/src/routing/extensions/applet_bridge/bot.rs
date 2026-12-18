@@ -70,7 +70,8 @@ pub(super) async fn inline_request(
         effective_scope: intent.effective_scope.clone(),
         request_id: intent.request_id.clone(),
     };
-    let issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let issued_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let signer = arkret_signatures::Ed25519PayloadSigner::new(
         state.station_signing_key().as_ref().clone(),
         state.service_did(),
@@ -82,7 +83,7 @@ pub(super) async fn inline_request(
         basis,
         state.service_core_id(),
         issued_at,
-        issued_at + chrono::Duration::minutes(5),
+        issued_at + jiff::SignedDuration::from_mins(5),
         &signer,
     )
     .map_err(|e| AppError::internal(e.to_string()))?;

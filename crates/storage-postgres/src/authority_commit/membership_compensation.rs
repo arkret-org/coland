@@ -97,7 +97,7 @@ async fn executor(
     unit: &MembershipCompensationUnitSubmission,
     source: &MembershipCompensationExecutorSource,
     local: &arkret_wire::DidCoreId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<CompensationExecutorSignerFact> {
     let event = &unit.event_submission.event;
     let core = &unit.membership_compensation_evidence.delegation.core;
@@ -243,7 +243,7 @@ pub(super) async fn commit(
         #[diesel(sql_type = Text)]
         commit_id: String,
         #[diesel(sql_type = Timestamptz)]
-        committed_at: chrono::DateTime<chrono::Utc>,
+        committed_at: arkret_canonical::Timestamp,
     }
     let head_row = sql_query(
         "SELECT stream_ref,stream_position,commit_id,committed_at \
@@ -258,8 +258,10 @@ pub(super) async fn commit(
         stream_position: to_u64(head_row.stream_position, "membership head")?,
         commit_id: decode_text(head_row.commit_id, "membership head id")?,
     };
-    let at =
-        coland_storage::clamp_monotonic_committed_at(chrono::Utc::now(), Some(head_committed_at))?;
+    let at = coland_storage::clamp_monotonic_committed_at(
+        arkret_canonical::Timestamp::now(),
+        Some(head_committed_at),
+    )?;
     if evidence.delegation != activation.delegation
         || cert.certified_at > at
         || event

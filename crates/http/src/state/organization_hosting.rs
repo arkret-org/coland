@@ -48,7 +48,11 @@ pub async fn inspect_consent(
         return Err(invalid("inspection crossed the immutable Org source"));
     }
     response
-        .validate_for_request(request, response.governance_generation, chrono::Utc::now())
+        .validate_for_request(
+            request,
+            response.governance_generation,
+            arkret_canonical::Timestamp::now(),
+        )
         .map_err(invalid)?;
     Ok(response)
 }
@@ -268,6 +272,7 @@ pub async fn certificate(
         .authority
         .verify_commit(&located.bundle.genesis_commit, &located.keys)
         .map_err(invalid)?;
-    let freshness = arkret_identity::RealmAuthorityFreshness::new(chrono::Utc::now(), nonce);
+    let freshness =
+        arkret_identity::RealmAuthorityFreshness::new(arkret_canonical::Timestamp::now(), nonce);
     Ok((located.bundle, freshness, located.keys))
 }

@@ -58,7 +58,7 @@ impl<'a> CallerSignedEvent<'a> {
 
     #[must_use]
     pub fn build(self) -> Event {
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let actor =
             arkret_identifiers::Did::new(self.actor_id.to_owned()).expect("fixture actor DID");
         let actor_id =

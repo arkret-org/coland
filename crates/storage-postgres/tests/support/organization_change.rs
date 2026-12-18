@@ -1,11 +1,12 @@
 //! Real signed inputs only; callers must run the actual native acceptance port.
 #![allow(dead_code)]
+use arkret_canonical::Timestamp;
 use arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody;
 use arkret_signatures::{Ed25519DetachedJwsSigner, SignEventOptions};
 use arkret_wire::*;
-use chrono::{DateTime, Duration, Utc};
 use coland_storage::{ActorProfileStore as _, OrganizationPcrGovernanceChangeAdmissionWrite};
 use coland_storage_postgres::{PgActorProfileStore, PgPersistenceStore, PgPool};
+use jiff::SignedDuration;
 use serde_json::json;
 
 use super::organization_origin::OrganizationFixture;
@@ -24,15 +25,15 @@ pub(crate) fn author_change(
     fixture: &OrganizationFixture,
     root: EventId,
     expected_head: StreamCommitId,
-    methods: &[(u8, DidUrl, DateTime<Utc>)],
-    at: DateTime<Utc>,
+    methods: &[(u8, DidUrl, Timestamp)],
+    at: Timestamp,
 ) -> EventAdmissionSubmission {
     let mut event = fixture.write.request.event_submission.event.clone();
     event.scope_ref = ScopeRef::Realm {
         realm_id: event.require_realm_id().expect("Realm fixture"),
     };
     event.kind = EventKind::RealmGovernanceStationChange;
-    event.created_at = at - Duration::seconds(2);
+    event.created_at = at - SignedDuration::from_secs(2);
     event.authorization_ref = Some(serde_json::from_value(json!(root)).unwrap());
     event.payload = serde_json::from_value(json!({
         "expected_governance_generation":"0",
@@ -50,7 +51,7 @@ pub(crate) fn author_change(
             fixture.producer.did_key_seed,
             &fixture.producer.did_key_id,
         ),
-        SignEventOptions::new().with_created_at(at - Duration::seconds(2)),
+        SignEventOptions::new().with_created_at(at - SignedDuration::from_secs(2)),
     )
     .unwrap();
     let event = authored.into_event();
@@ -60,7 +61,7 @@ pub(crate) fn author_change(
 pub(crate) fn approve_event(
     fixture: &OrganizationFixture,
     event: Event,
-    methods: &[(u8, DidUrl, DateTime<Utc>)],
+    methods: &[(u8, DidUrl, Timestamp)],
 ) -> EventAdmissionSubmission {
     let mut votes = methods
         .iter()
@@ -115,7 +116,7 @@ pub(crate) async fn prepare(
     pool: &PgPool,
     fixture: &OrganizationFixture,
     submission: EventAdmissionSubmission,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> OrganizationPcrGovernanceChangeAdmissionWrite {
     let request =
         PeerAuthorityForwardEventRequestBody::new(submission, None, None, None, Vec::new())
@@ -143,10 +144,7 @@ pub(crate) async fn prepare(
     }
 }
 
-pub(crate) fn votes(
-    fixture: &OrganizationFixture,
-    at: DateTime<Utc>,
-) -> Vec<(u8, DidUrl, DateTime<Utc>)> {
+pub(crate) fn votes(fixture: &OrganizationFixture, at: Timestamp) -> Vec<(u8, DidUrl, Timestamp)> {
     fixture
         .control_seeds
         .iter()
@@ -163,7 +161,7 @@ pub(crate) fn votes(
                     }
                 ))
                 .unwrap(),
-                at - Duration::seconds(1),
+                at - SignedDuration::from_secs(1),
             )
         })
         .collect()
@@ -181,7 +179,7 @@ pub(crate) async fn prepare_planned_change(
     pool: &PgPool,
     fixture: &OrganizationFixture,
 ) -> OrganizationPcrGovernanceChangeAdmissionWrite {
-    let at = fixture.write.queued_at + Duration::seconds(5);
+    let at = fixture.write.queued_at + SignedDuration::from_secs(5);
     let submission = author_change(
         fixture,
         fixture.write.transaction.event.event_id.clone(),

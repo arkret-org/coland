@@ -25,7 +25,7 @@ pub(crate) async fn qualify(
     realm: &RealmId,
     issuer: &DidCoreId,
 ) -> PersistenceResult<(
-    chrono::DateTime<chrono::Utc>,
+    arkret_canonical::Timestamp,
     Option<crate::account_content_delivery::DeliveryClockProof>,
 )> {
     match &reader.holder {
@@ -48,7 +48,7 @@ pub(crate) async fn qualify(
             if account == controller
                 || &account.station_id != issuer
                 || &controller.station_id != issuer
-                || expiry <= chrono::Utc::now()
+                || expiry <= arkret_canonical::Timestamp::now()
                 || !credentials
                     .agent_endpoint
                     .as_ref()
@@ -82,7 +82,7 @@ pub(crate) async fn qualify(
                 expiry,
             )
             .await?;
-            if !proof.permits_at(chrono::Utc::now()) {
+            if !proof.permits_at(arkret_canonical::Timestamp::now()) {
                 return Err(undisclosable("Agent scope does not cover this history"));
             }
             Ok((expiry, Some(proof)))
@@ -95,7 +95,7 @@ async fn qualify_delivery(
     reader: &OwnerSidecarHistoryReader,
     realm: &RealmId,
     issuer: &DidCoreId,
-) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
+) -> PersistenceResult<arkret_canonical::Timestamp> {
     sql_query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         .execute(held.connection())
         .await
@@ -120,7 +120,7 @@ async fn agent_cut(
 ) -> PersistenceResult<
     Option<(
         crate::sidecar_authority_cut::SidecarParticipantAuthorityCut,
-        chrono::DateTime<chrono::Utc>,
+        arkret_canonical::Timestamp,
     )>,
 > {
     let Some(endpoint) = reader
@@ -562,7 +562,7 @@ pub(crate) async fn originals(
               AND s.snapshot_json#>'{history_basis,stream_ref}'=$5
             ORDER BY r.expires_at_ms DESC,s.snapshot_id FOR SHARE OF r,i,s")
             .bind::<Text,_>(private_realm.as_str()).bind::<Text,_>(&account).bind::<Text,_>(crate::authority_commit::stream_key(&stream)?)
-            .bind::<crate::BigInt,_>(chrono::Utc::now().timestamp_millis())
+            .bind::<crate::BigInt,_>(arkret_canonical::Timestamp::now().as_millisecond())
             .bind::<Jsonb,_>(serde_json::json!(stream))
             .load::<ReservedSnapshotRow>(held.connection()).await.map_err(PersistenceError::database)?;
         let mut checked = std::collections::BTreeSet::new();
@@ -580,7 +580,8 @@ pub(crate) async fn originals(
             }
             let create = verify_creation(held.connection(), reader, &signed).await?;
             if let Some(key) = creation_signer(held.connection(), &create).await? {
-                let deadline = chrono::DateTime::from_timestamp_millis(row.expires_at_ms)
+                let deadline = arkret_canonical::Timestamp::from_millisecond(row.expires_at_ms)
+                    .ok()
                     .ok_or_else(|| undisclosable("invalid reservation deadline"))?;
                 expiry = expiry.min(deadline);
                 originals.push((create, key));
@@ -1006,14 +1007,15 @@ pub(crate) async fn by_ref(
             expires_at_ms: i64,
         }
         let active=sql_query("SELECT expires_at_ms FROM realm_state_snapshot_window_reservations WHERE snapshot_id=$1 AND account_id=$2 AND stream_key=$3 AND expires_at_ms>$4 ORDER BY expires_at_ms DESC LIMIT 1 FOR SHARE")
-            .bind::<Text,_>(id.as_str()).bind::<Text,_>(account_key(reader.account())?).bind::<Text,_>(crate::authority_commit::stream_key(&basis.stream_ref)?).bind::<crate::BigInt,_>(chrono::Utc::now().timestamp_millis())
+            .bind::<Text,_>(id.as_str()).bind::<Text,_>(account_key(reader.account())?).bind::<Text,_>(crate::authority_commit::stream_key(&basis.stream_ref)?).bind::<crate::BigInt,_>(arkret_canonical::Timestamp::now().as_millisecond())
             .get_result::<Deadline>(held.connection()).await.optional().map_err(PersistenceError::database)?;
         let Some(active) = active else {
             held.finish().await?;
             return Ok(None);
         };
         expiry = expiry.min(
-            chrono::DateTime::from_timestamp_millis(active.expires_at_ms)
+            arkret_canonical::Timestamp::from_millisecond(active.expires_at_ms)
+                .ok()
                 .ok_or_else(|| undisclosable("invalid reservation deadline"))?,
         );
     }
@@ -1055,12 +1057,12 @@ async fn audience_deadline(
     conn: &mut AsyncPgConnection,
     current: &arkret_models_collaboration::sidecar::SidecarAudienceUnsigned,
     reader: &OwnerSidecarHistoryReader,
-    expires_at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
+    expires_at: arkret_canonical::Timestamp,
+) -> PersistenceResult<arkret_canonical::Timestamp> {
     #[derive(QueryableByName)]
     struct Deadline {
         #[diesel(sql_type = diesel::sql_types::Timestamptz)]
-        until: chrono::DateTime<chrono::Utc>,
+        until: arkret_canonical::Timestamp,
     }
     let project = crate::sidecar_authority_cut::source_project(conn, &current.realm_id).await?;
     let row = sql_query("SELECT LEAST($1,
@@ -1102,7 +1104,7 @@ pub(crate) async fn guard_frame(
     if publication.account != *reader.account()
         || &publication.realm != realm
         || detail.window_snapshot_cursor.as_ref() != Some(&publication.cursor)
-        || publication.expires_at_ms <= chrono::Utc::now().timestamp_millis()
+        || publication.expires_at_ms <= arkret_canonical::Timestamp::now().as_millisecond()
         || publication.streams.len() != windows.len()
         || !publication
             .streams
@@ -1251,7 +1253,7 @@ pub(crate) async fn guard_frame(
                 .ok_or_else(rejected)?;
             let row=sql_query("SELECT s.snapshot_json FROM realm_state_snapshot_window_reservations r JOIN realm_state_snapshots s USING(snapshot_id) WHERE r.window_cursor=$1 AND r.account_id=$2 AND r.stream_key=$3 AND r.snapshot_id=$4 AND r.expires_at_ms>$5 AND s.realm_id=$6")
                .bind::<Text,_>(cursor).bind::<Text,_>(account_key(reader.account())?).bind::<Text,_>(crate::authority_commit::stream_key(&window.stream_ref)?)
-               .bind::<Text,_>(basis.snapshot_ref.as_str()).bind::<crate::BigInt,_>(chrono::Utc::now().timestamp_millis()).bind::<Text,_>(private_realm.as_str())
+               .bind::<Text,_>(basis.snapshot_ref.as_str()).bind::<crate::BigInt,_>(arkret_canonical::Timestamp::now().as_millisecond()).bind::<Text,_>(private_realm.as_str())
                .get_result::<SnapshotJsonRow>(held.connection()).await.optional().map_err(PersistenceError::database)?.ok_or_else(rejected)?;
             let old: RealmStateSnapshot = serde_json::from_value(row.snapshot_json)
                 .map_err(|_| undisclosable("invalid retained snapshot"))?;
@@ -1317,7 +1319,9 @@ pub(crate) async fn guard_frame(
         return Err(rejected());
     }
     let expiry = expiry.min(
-        chrono::DateTime::from_timestamp_millis(publication.expires_at_ms).ok_or_else(rejected)?,
+        arkret_canonical::Timestamp::from_millisecond(publication.expires_at_ms)
+            .ok()
+            .ok_or_else(rejected)?,
     );
     held.probe().await?;
     Ok(crate::pcr_history_read::delivery_guard(held, expiry))

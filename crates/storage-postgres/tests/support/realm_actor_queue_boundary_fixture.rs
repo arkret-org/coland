@@ -414,7 +414,7 @@ pub(super) async fn native_boundary_response(
         &covered,
         "sig1",
         &method,
-        chrono::Utc::now().timestamp(),
+        arkret_canonical::Timestamp::now().as_second(),
         &SigningKey::from_bytes(seed),
     )
     .unwrap();
@@ -501,7 +501,7 @@ pub(super) async fn native_prepared_queue_handoff_boundaries(
     authority: &coland_storage::AppletManagedDeviceAuthority,
     seed: &[u8; 32],
     welcome: &arkret_wire::MlsWelcomeDelivery,
-    deadline: chrono::DateTime<chrono::Utc>,
+    deadline: arkret_canonical::Timestamp,
 ) {
     use diesel_async::RunQueryDsl as _;
     use futures_util::StreamExt as _;
@@ -605,7 +605,7 @@ pub(super) async fn native_prepared_queue_handoff_boundaries(
     .await;
     assert_eq!(prepared.status_code, Some(StatusCode::OK));
     assert!(
-        chrono::Utc::now() < deadline,
+        arkret_canonical::Timestamp::now() < deadline,
         "genuine claim must still be live when queued original response is prepared"
     );
     assert_eq!(
@@ -614,7 +614,7 @@ pub(super) async fn native_prepared_queue_handoff_boundaries(
         "private response allocations stay uncommitted"
     );
     tokio::time::sleep(
-        (deadline - chrono::Utc::now()).to_std().unwrap() + std::time::Duration::from_millis(80),
+        std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now()).unwrap() + std::time::Duration::from_millis(80),
     )
     .await;
     let mut body = prepared.take_body();

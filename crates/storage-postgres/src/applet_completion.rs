@@ -113,11 +113,11 @@ pub(crate) async fn prepare(
     sql_query("UPDATE applet_authoring_completions SET next_attempt_at=clock_timestamp()+INTERVAL '1 second' WHERE applet_id=$1 AND request_digest=$2 AND delivered_at IS NULL")
         .bind::<Text,_>(completion.applet_id.as_str()).bind::<Text,_>(completion.request_digest.as_str())
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     if completion.source_id == *governor
         && completion.delivery_key_digest.as_ref() == Some(delivery_key_digest)
         && completion.context.as_ref().is_some_and(|context| {
-            context.material.expires_at > at + chrono::Duration::seconds(5)
+            context.material.expires_at > at + jiff::SignedDuration::from_secs(5)
                 && context.material.governance_generation == current.governance_generation
                 && context.material.authority_ref == current.authority_ref
         })
@@ -142,7 +142,7 @@ pub(crate) async fn acknowledge(
     applet: &arkret_wire::AppletId,
     digest: &Hash,
     idempotency_key: &str,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let row = sql_query(format!("SELECT {FIELDS} AS value FROM applet_authoring_completions WHERE applet_id=$1 AND request_digest=$2"))
         .bind::<Text,_>(applet.as_str()).bind::<Text,_>(digest.as_str())

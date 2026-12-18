@@ -99,10 +99,10 @@ pub async fn configure_grant(
             "device_id": device_id,
             "audience_id": fixture.history.account.station_id,
             "scopes": scopes,
-            "not_before": arkret_canonical::format_timestamp_canonical(chrono::Utc::now() - chrono::Duration::seconds(1)),
+            "not_before": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1)),
             "session_id": format!("session-{}",uuid::Uuid::now_v7()),
             "expires_at": arkret_canonical::format_timestamp_canonical(
-                chrono::Utc::now() + chrono::Duration::minutes(5),
+                arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(5),
             ),
             "revocation_ref": revocation_ref,
             "session_public_key": format!(
@@ -139,7 +139,7 @@ pub async fn admit_local_holder(state: &AppState, fixture: &PcrGenesisFixture) {
             display_name: None,
             biography: None,
             avatar_blob_ref: None,
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         })
         .await
         .expect("seed local private holder");

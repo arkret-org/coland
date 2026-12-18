@@ -183,7 +183,7 @@ fn history_request_payload(prepared: &PreparedGroup) -> Value {
             "stream_ref":base.commit.stream_ref,"stream_position":base.commit.stream_position
         },
         "expires_at":arkret_canonical::format_timestamp_canonical(
-            base.event.created_at + chrono::Duration::seconds(600))
+            base.event.created_at + jiff::SignedDuration::from_secs(600))
     })
 }
 
@@ -217,7 +217,7 @@ async fn native_history_request_accepts_exact_current_endpoint_with_independent_
             EventKind::MlsHistoryRequest,
             previous.event.actor_id.signing_principal_id(),
             payload,
-            previous.event.created_at + chrono::Duration::milliseconds(1),
+            previous.event.created_at + jiff::SignedDuration::from_millis(1),
         );
         let request = ordinary_realm::source_request(&pool, request).await;
         let key = &request
@@ -280,7 +280,7 @@ async fn native_history_request_refuses_wrong_leaf_cut_low_order_and_invalid_win
         "expired",
     ] {
         let mut payload = history_request_payload(&prepared);
-        let mut created_at = base.event.created_at + chrono::Duration::milliseconds(1);
+        let mut created_at = base.event.created_at + jiff::SignedDuration::from_millis(1);
         match case {
             "leaf" => {
                 payload["recipient"]["signature_key_base64url"] = json!(
@@ -311,13 +311,13 @@ async fn native_history_request_refuses_wrong_leaf_cut_low_order_and_invalid_win
             }
             "ttl" => {
                 payload["expires_at"] = json!(arkret_canonical::format_timestamp_canonical(
-                    base.event.created_at + chrono::Duration::seconds(901)
+                    base.event.created_at + jiff::SignedDuration::from_secs(901)
                 ))
             }
             "expired" => {
                 created_at = base.event.created_at;
-                let expiry = created_at + chrono::Duration::milliseconds(1);
-                assert!(chrono::Utc::now() >= expiry);
+                let expiry = created_at + jiff::SignedDuration::from_millis(1);
+                assert!(arkret_canonical::Timestamp::now() >= expiry);
                 payload["expires_at"] = json!(arkret_canonical::format_timestamp_canonical(expiry))
             }
             _ => unreachable!(),
@@ -583,7 +583,7 @@ async fn admit_owner_profile(
             "actor_kind":"user","display_name":"Native content owner"
         }}),
     );
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let transaction = app
         .prepare_self_event_transaction(
             &event,
@@ -728,7 +728,7 @@ async fn mismatched_sidecar_creator(
         }
         _ => panic!("unknown negative creator case"),
     }
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
         .max(head.commit.committed_at);
     let event = ordinary_realm::event_for_actor(
         EventKind::MlsGenesis,
@@ -1244,8 +1244,9 @@ async fn encrypted_original_requires_real_root_backup_and_binds_one_immutable_ke
         backup_strategy_ref: prepared.strategy_event.event_id.clone(),
     };
     let root = prepared.group.export_content_root(&context).unwrap();
-    let package_expires = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
-        + chrono::Duration::seconds(90);
+    let package_expires =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
+            + jiff::SignedDuration::from_secs(90);
     fixture.package.expires_at = Some(Some(package_expires));
     let package = sealed_root_package(&fixture, &context, &root);
     let salt = arkret_crypto::content_history::fresh_content_key_salt().unwrap();

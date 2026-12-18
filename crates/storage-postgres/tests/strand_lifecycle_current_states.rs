@@ -108,7 +108,7 @@ async fn create_for_actor(
     actor: ActorId,
     title: &str,
 ) -> EventCommitRequest {
-    let at = previous.commit.committed_at + chrono::Duration::seconds(1);
+    let at = previous.commit.committed_at + jiff::SignedDuration::from_secs(1);
     let request = ordinary_realm::next_human_request_for_actor(
         previous,
         EventKind::StrandCreate,
@@ -134,7 +134,7 @@ async fn lifecycle_for_actor(
         kind,
         actor,
         json!({"target_ref":strand}),
-        previous.commit.committed_at + chrono::Duration::seconds(1),
+        previous.commit.committed_at + jiff::SignedDuration::from_secs(1),
     );
     Box::pin(ordinary_realm::source_request(pool, request)).await
 }
@@ -266,7 +266,7 @@ fn stage(
         EventKind::StrandStageSet,
         previous.event.actor_id.signing_principal_id(),
         payload,
-        previous.commit.committed_at + chrono::Duration::seconds(seconds),
+        previous.commit.committed_at + jiff::SignedDuration::from_secs(seconds),
     )
 }
 fn lifecycle(
@@ -280,7 +280,7 @@ fn lifecycle(
         kind,
         previous.event.actor_id.signing_principal_id(),
         json!({"target_ref":strand}),
-        previous.commit.committed_at + chrono::Duration::seconds(seconds),
+        previous.commit.committed_at + jiff::SignedDuration::from_secs(seconds),
     )
 }
 async fn assert_refused(
@@ -509,7 +509,8 @@ async fn case_archive_restore_fsm_and_accepting_time_replay_do_not_diverge() {
         EventKind::StrandArchive,
         2,
     );
-    let accepted_at = archive.authority_commit.event.created_at + chrono::Duration::seconds(7);
+    let accepted_at =
+        archive.authority_commit.event.created_at + jiff::SignedDuration::from_secs(7);
     archive.authority_commit.commit.committed_at = accepted_at;
     archive.authority_commit.commit.signature =
         ordinary_realm::signature(&ordinary_realm::station(), accepted_at);
@@ -628,7 +629,7 @@ async fn case_transition_actor_realm_and_scope_refusals_leave_no_durable_footpri
             EventKind::StrandStageSet,
             actor,
             json!({"strand_id":discussion.strand_id,"stage":"done"}),
-            previous.commit.committed_at + chrono::Duration::seconds(1),
+            previous.commit.committed_at + jiff::SignedDuration::from_secs(1),
         );
         let request = Box::pin(ordinary_realm::source_request(&pool, request)).await;
         assert_refused(&pool, &discussion.strand_id, request, "capability_denied").await;
@@ -664,12 +665,12 @@ async fn case_transition_actor_realm_and_scope_refusals_leave_no_durable_footpri
         previous.event.actor_id.signing_principal_id(),
         &ordinary_realm::station(),
         json!({"strand_id":discussion.strand_id,"stage":"done"}),
-        previous.commit.committed_at + chrono::Duration::seconds(3),
+        previous.commit.committed_at + jiff::SignedDuration::from_secs(3),
     );
     let request = ordinary_realm::request_for_event(
         previous,
         event,
-        previous.commit.committed_at + chrono::Duration::seconds(3),
+        previous.commit.committed_at + jiff::SignedDuration::from_secs(3),
     );
     let request = Box::pin(ordinary_realm::source_request(&pool, request)).await;
     // The malformed request's Event scope does not match its Realm Commit;
@@ -716,7 +717,7 @@ async fn foreign_station_stage_request(
         EventKind::StrandStageSet,
         ActorId::account(account.clone()),
         json!({"strand_id":strand,"stage":"done"}),
-        previous.commit.committed_at + chrono::Duration::seconds(1),
+        previous.commit.committed_at + jiff::SignedDuration::from_secs(1),
     );
     let mut request = Box::pin(ordinary_realm::source_request(&origin_pool, request)).await;
     let forward = Box::pin(coland_http::test_fresh_producer_forward_request(

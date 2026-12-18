@@ -1,6 +1,6 @@
+use arkret_canonical::Timestamp;
 use arkret_models_identity::{ServiceMethodState, VerifiedServiceRoute};
 use arkret_wire::{DidCoreId, Hash};
-use chrono::{DateTime, Utc};
 
 use super::{PersistenceResult, async_trait};
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,7 +19,7 @@ pub struct ServiceResolutionForkEvidence {
     pub accepted_digest: Hash,
     pub conflicting_digest: Hash,
     pub evidence: serde_json::Value,
-    pub quarantined_at: DateTime<Utc>,
+    pub quarantined_at: Timestamp,
 }
 
 /// Stable key for one locally persisted, independently verified service-route

@@ -68,7 +68,7 @@ const CONNECTION_DRAIN_RECONNECT_AFTER_MS: u32 = 5_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConnectionDrain {
     pub reconnect_after_ms: u32,
-    pub deadline: chrono::DateTime<chrono::Utc>,
+    pub deadline: arkret_canonical::Timestamp,
 }
 
 /// Single-process service state. Every long-lived data surface lives behind
@@ -187,7 +187,7 @@ pub struct AppState {
     /// rotations. Keys resolved from verified DID history therefore bind to
     /// the signature's evidence time as well as its exact method.
     historical_contact_assertion_keys:
-        Arc<Mutex<BTreeMap<(String, chrono::DateTime<chrono::Utc>), VerifyingKey>>>,
+        Arc<Mutex<BTreeMap<(String, arkret_canonical::Timestamp), VerifyingKey>>>,
     /// Live event notification bus for `ak.self.committed_event.stream.subscribe.v1`.
     /// Memory mode uses the local broadcast channel; PostgreSQL mode also
     /// publishes over LISTEN/NOTIFY so subscribers connected to another
@@ -317,9 +317,9 @@ pub fn development_demo_genesis_event(
     service_id: &DidCoreId,
     _signing_seed: [u8; 32],
 ) -> arkret_wire::AuthoredEvent {
-    let created_at = chrono::DateTime::parse_from_rfc3339(DEVELOPMENT_DEMO_GENESIS_CREATED_AT)
-        .expect("development demo genesis timestamp")
-        .with_timezone(&chrono::Utc);
+    let created_at = DEVELOPMENT_DEMO_GENESIS_CREATED_AT
+        .parse::<arkret_canonical::Timestamp>()
+        .expect("development demo genesis timestamp");
     let payload: arkret_models_kernel::events_payloads::realm::RealmCreatePayload =
         serde_json::from_value(realm_genesis_payload(
             DEVELOPMENT_DEMO_SUBJECT_DID,
@@ -418,7 +418,7 @@ fn development_fixture_service_identity(config: &AppConfig) -> DidCoreIdentitySt
             control_key_ref: DidCoreIdentityKeyRef::new("fixture:coland:webvh-control-key")
                 .expect("fixture control key ref"),
             version_id: "fixture-v1".to_owned(),
-            last_verified_at: chrono::Utc::now(),
+            last_verified_at: arkret_canonical::Timestamp::now(),
         },
     }
 }
@@ -568,7 +568,7 @@ mod test_construction {
 
         let store = persistence.clone();
         block_on_lease_runtime(async move {
-            let now = chrono::Utc::now();
+            let now = arkret_canonical::Timestamp::now();
             store
                 .accounts()
                 .put(&AccountRecord {
@@ -998,7 +998,7 @@ impl AppState {
     pub(crate) fn install_historical_contact_assertion_key(
         &self,
         verification_method: &str,
-        created_at: chrono::DateTime<chrono::Utc>,
+        created_at: arkret_canonical::Timestamp,
         verifying_key: VerifyingKey,
     ) -> bool {
         let mut keys = self.historical_contact_assertion_keys.lock();
@@ -1015,7 +1015,7 @@ impl AppState {
     pub(crate) fn historical_contact_assertion_key(
         &self,
         verification_method: &str,
-        created_at: chrono::DateTime<chrono::Utc>,
+        created_at: arkret_canonical::Timestamp,
     ) -> Option<VerifyingKey> {
         self.historical_contact_assertion_keys
             .lock()
@@ -1103,7 +1103,7 @@ impl AppState {
             event_broadcast,
             storage_mode,
         } = runtime;
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let applet_transaction_inflight_capacity = config.applet_transaction_inflight_capacity;
 
         let service_id = service_identity
@@ -1261,7 +1261,7 @@ impl AppState {
             realm_directory,
             account_registration_policy: Arc::new(Mutex::new(AccountRegistrationPolicy::default())),
             runtime_guards: RuntimeGuardService::default(),
-            to_device_position_counter: Arc::new(AtomicI64::new(now.timestamp_micros())),
+            to_device_position_counter: Arc::new(AtomicI64::new(now.as_microsecond())),
             federation_peer_verifying_keys: Arc::new(ArcSwap::from_pointee(BTreeMap::new())),
             historical_contact_assertion_keys: Arc::new(Mutex::new(BTreeMap::new())),
             event_broadcast,
@@ -1716,7 +1716,7 @@ impl AppState {
     }
 
     pub fn next_to_device_position(&self) -> i64 {
-        let wall = chrono::Utc::now().timestamp_micros();
+        let wall = arkret_canonical::Timestamp::now().as_microsecond();
         loop {
             let current = self.to_device_position_counter.load(Ordering::Relaxed);
             let next = wall.max(current.saturating_add(1));
@@ -1801,8 +1801,8 @@ impl AppState {
         self.runtime_guards.consent_request_rate_limited(
             actor,
             policy.max_request_count,
-            chrono::Duration::from_std(policy.window)
-                .unwrap_or_else(|_| chrono::Duration::seconds(60)),
+            jiff::SignedDuration::try_from(policy.window)
+                .unwrap_or_else(|_| jiff::SignedDuration::from_secs(60)),
         )
     }
 
@@ -1811,8 +1811,8 @@ impl AppState {
         self.runtime_guards.peer_device_lookup_rate_limited(
             keys,
             policy.max_request_count,
-            chrono::Duration::from_std(policy.window)
-                .unwrap_or_else(|_| chrono::Duration::seconds(60)),
+            jiff::SignedDuration::try_from(policy.window)
+                .unwrap_or_else(|_| jiff::SignedDuration::from_secs(60)),
         )
     }
 
@@ -1908,8 +1908,8 @@ impl AppState {
             }
             *current = Some(ConnectionDrain {
                 reconnect_after_ms: CONNECTION_DRAIN_RECONNECT_AFTER_MS,
-                deadline: chrono::Utc::now()
-                    + chrono::Duration::from_std(grace).unwrap_or(chrono::Duration::zero()),
+                deadline: arkret_canonical::Timestamp::now()
+                    + jiff::SignedDuration::try_from(grace).unwrap_or(jiff::SignedDuration::ZERO),
             });
             true
         });
@@ -2115,7 +2115,7 @@ mod committed_event_hydration_tests {
 
         store
             .authority_commits()
-            .queue_event(&event, chrono::Utc::now())
+            .queue_event(&event, arkret_canonical::Timestamp::now())
             .await
             .unwrap();
         assert!(matches!(

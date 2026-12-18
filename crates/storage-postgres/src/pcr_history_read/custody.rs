@@ -1,6 +1,6 @@
 //! Subject-specific custody of originals in an Agent's registered control Realm.
+use arkret_canonical::Timestamp;
 use arkret_wire::{AccountId, ActorId, EventId, RealmId};
-use chrono::{DateTime, Utc};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::Text;
@@ -106,7 +106,7 @@ pub(crate) struct Custody {
     pub agent: AccountId,
     pub owner_pcr: RealmId,
     pub provision: EventId,
-    pub expires: DateTime<Utc>,
+    pub expires: Timestamp,
 }
 
 /// None denotes a Realm without an Agent provision. Once routed to an Agent

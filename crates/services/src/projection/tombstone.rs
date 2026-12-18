@@ -46,7 +46,7 @@ const TOMBSTONE_DERIVED_FIELD_KEYS: &[&str] = &[
 
 #[derive(Clone, Debug)]
 pub struct MessageRedactionMarker {
-    pub redacted_at: chrono::DateTime<chrono::Utc>,
+    pub redacted_at: arkret_canonical::Timestamp,
     pub redaction_event_id: String,
 }
 
@@ -280,10 +280,8 @@ mod tests {
 
     use super::*;
 
-    fn fixed_time(value: &str) -> chrono::DateTime<chrono::Utc> {
-        chrono::DateTime::parse_from_rfc3339(value)
-            .unwrap()
-            .with_timezone(&chrono::Utc)
+    fn fixed_time(value: &str) -> arkret_canonical::Timestamp {
+        value.parse::<arkret_canonical::Timestamp>().unwrap()
     }
 
     fn retention_tombstone(
@@ -408,7 +406,7 @@ mod tests {
     fn pin_projection_event_for_redacted_target_is_stubbed() {
         let event_id = "ak:event:AYqEzQ3jW02EHkMjxFQTlyeowxPQXJE4fI6JGOnzi23t";
         let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let mut projection = ProjectionState::new();
         projection.messages.insert(
             event_id.to_owned(),

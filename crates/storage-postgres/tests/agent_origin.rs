@@ -27,7 +27,6 @@ mod ordinary_realm;
 )]
 mod origin_fixture;
 use arkret_wire::{Did, DidUrl, EventKind, RealmId};
-use chrono::{Duration, Utc};
 use coland_storage::{
     ActorProfileStore, AgentControlAdmissionWrite, AgentProvisionAdmissionWrite,
     AuthorityCommitStore, AuthorityCommitTransaction, EventCommitUnitOfWork,
@@ -38,6 +37,7 @@ use coland_storage_postgres::{
 use diesel::sql_types::{BigInt, Text};
 use diesel_async::RunQueryDsl;
 use ed25519_dalek::SigningKey;
+use jiff::SignedDuration;
 use origin_fixture::*;
 
 #[path = "agent_origin/target_binding.rs"]
@@ -353,7 +353,7 @@ async fn agent_slug_is_reserved_until_accepted_terminal_lifecycle() {
 
     // A late old runtime authorization must still hit the terminal Agent's
     // gate, not the new selector owner or its future pairing.
-    let at = terminal.commit.committed_at + Duration::seconds(1);
+    let at = terminal.commit.committed_at + SignedDuration::from_secs(1);
     let mut late_payload = agent_key_authorization(
         &f.agent_did,
         &f.controller.history.account.principal_id,
@@ -483,7 +483,7 @@ async fn different_controllers_can_reserve_the_same_agent_slug() {
     ));
     let (parent, custody) =
         admit_controller_history_custody(&f.pool, &other, &f.method, &f.issuer).await;
-    let at = parent.committed_at + Duration::seconds(1);
+    let at = parent.committed_at + SignedDuration::from_secs(1);
     let event = agent_provision_event(
         &other.history,
         &custody,
@@ -775,7 +775,7 @@ async fn agent_origin_bad_staged_signature_rolls_back_original_acceptance_and_ne
 fn complete_carrier(
     f: &OriginFixture,
     state: arkret_models_identity::AgentAuthorityState,
-    at: chrono::DateTime<Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> arkret_models_identity::AgentProducerEvidence {
     use arkret_models_identity::agent_signer_evidence::{
         AgentDetachedJws, ControllerAccountGateAttestation,
@@ -832,7 +832,7 @@ fn complete_carrier(
         "principal_id":principal.account.principal_id,"eligibility":"active","status":"active",
         "basis":basis,"basis_digest":basis_digest,"authority_id":f.station,
         "verification_method":f.method,"issued_at":arkret_canonical::format_timestamp_canonical(at),
-        "expires_at":arkret_canonical::format_timestamp_canonical(at+Duration::seconds(120)),
+        "expires_at":arkret_canonical::format_timestamp_canonical(at+SignedDuration::from_secs(120)),
         "proof":{"kind":"detached_jws","jws":"pending"}
     }))
     .unwrap();
@@ -846,7 +846,7 @@ fn complete_carrier(
         verification_method: f.method.clone(),
         state_digest: digest.clone(),
         issued_at: at,
-        expires_at: at + Duration::seconds(120),
+        expires_at: at + SignedDuration::from_secs(120),
         proof: AgentDetachedJws {
             jws: arkret_wire::NonEmptyString::new("pending").unwrap(),
         },
@@ -986,7 +986,7 @@ async fn agent_origin_complete_retained_carrier_replay_and_bad_gate_have_no_auth
             .retain_agent_forward_evidence_at_same_cut(
                 &event,
                 &evidence,
-                at + Duration::seconds(121)
+                at + SignedDuration::from_secs(121)
             )
             .await
             .is_err()

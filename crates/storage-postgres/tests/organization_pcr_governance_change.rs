@@ -10,10 +10,10 @@ mod sql_fault_matrix;
 mod organization_change;
 use arkret_signatures::Ed25519DetachedJwsSigner;
 use arkret_wire::*;
-use chrono::Duration;
 use coland_storage::AuthorityCommitStore as _;
 use coland_storage_postgres::PgAuthorityCommitStore;
 use diesel_async::RunQueryDsl as _;
+use jiff::SignedDuration;
 use organization_change::{author_change, native_create, prepare, votes};
 use organization_origin::OrganizationFixture;
 use serde_json::json;
@@ -24,7 +24,7 @@ async fn finite_service_change_uses_its_real_source_and_keeps_one_atomic_origina
     let pool = lease.pool();
     let mut fixture = OrganizationFixture::new(false, true);
     native_create(&pool, &fixture).await;
-    let at = fixture.write.queued_at + Duration::seconds(5);
+    let at = fixture.write.queued_at + SignedDuration::from_secs(5);
     let event = author_change(
         &fixture,
         fixture.write.transaction.event.event_id.clone(),
@@ -102,7 +102,7 @@ async fn finite_service_change_uses_its_real_source_and_keeps_one_atomic_origina
     let replacement = state["arkret_governance"]["threshold"]["allowed_kids"][1].clone();
     state["arkret_governance"] =
         json!({"threshold":{"min_signature_count":1,"allowed_kids":[replacement]}});
-    fixture.append_organization_state(state, at + Duration::seconds(1));
+    fixture.append_organization_state(state, at + SignedDuration::from_secs(1));
     fixture.retain_current_histories(&pool).await;
     let after_policy = sql_fault_matrix::snapshot(&pool).await;
     assert_eq!(
@@ -151,7 +151,7 @@ async fn bootstrap_delegation_partial_votes_host_identity_wrong_root_and_bad_hea
         let pool = lease.pool();
         let fixture = OrganizationFixture::new(case == "bootstrap_only", case == "partial_quorum");
         native_create(&pool, &fixture).await;
-        let at = fixture.write.queued_at + Duration::seconds(5);
+        let at = fixture.write.queued_at + SignedDuration::from_secs(5);
         let mut methods = votes(&fixture, at);
         if case == "bootstrap_only" {
             methods.clear();
@@ -220,7 +220,7 @@ async fn change_votes_use_their_own_history_and_only_the_current_policy_selects_
         let pool = lease.pool();
         let mut fixture = OrganizationFixture::new(false, false);
         native_create(&pool, &fixture).await;
-        let at = fixture.write.queued_at + Duration::seconds(5);
+        let at = fixture.write.queued_at + SignedDuration::from_secs(5);
         let old_entries = fixture.write.organization_log_entries.clone();
         let mut methods = votes(&fixture, at);
         let mut state = fixture.organization_state();
@@ -238,13 +238,13 @@ async fn change_votes_use_their_own_history_and_only_the_current_policy_selects_
         } else {
             let method = fixture.add_governance_method(&mut state, 34);
             if case == "new_method_after_event" {
-                methods = vec![(34, method.clone(), at - Duration::milliseconds(250))];
+                methods = vec![(34, method.clone(), at - SignedDuration::from_millis(250))];
             } else {
                 state["arkret_governance"] =
                     json!({"threshold":{"min_signature_count":1,"allowed_kids":[method]}});
             }
         }
-        fixture.append_organization_state(state, at - Duration::milliseconds(500));
+        fixture.append_organization_state(state, at - SignedDuration::from_millis(500));
         fixture.retain_current_histories(&pool).await;
         let submission = author_change(
             &fixture,
@@ -293,7 +293,7 @@ async fn private_preparation_preserves_the_exact_complete_change_source_and_refu
     let old = old_lease.pool();
     let fixture = OrganizationFixture::new(false, true);
     native_create(&old, &fixture).await;
-    let at = fixture.write.queued_at + Duration::seconds(5);
+    let at = fixture.write.queued_at + SignedDuration::from_secs(5);
     let submission = author_change(
         &fixture,
         fixture.write.transaction.event.event_id.clone(),
@@ -347,7 +347,7 @@ async fn one_complete_change_source_owns_all_original_nonces_and_missing_any_vot
         let pool = lease.pool();
         let fixture = OrganizationFixture::new(false, true);
         native_create(&pool, &fixture).await;
-        let at = fixture.write.queued_at + Duration::seconds(5);
+        let at = fixture.write.queued_at + SignedDuration::from_secs(5);
         let submission = author_change(
             &fixture,
             fixture.write.transaction.event.event_id.clone(),
@@ -526,12 +526,12 @@ async fn private_command_replay_revalidates_accepted_origin_and_approval_consump
             display_name: None,
             biography: None,
             avatar_blob_ref: None,
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         })
         .await
         .unwrap();
-    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-    let request:ConsentPrivateProxyRequestBody=serde_json::from_value(json!({"holder_account_id":holder,"realm_id":fixture.write.transaction.event.require_realm_id().expect("Realm fixture"),"governance_generation":"0","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","expires_at":arkret_canonical::format_timestamp_canonical(now+Duration::seconds(25)),"context":{"kind":"station","actor_id":ActorId::service(holder.station_id.clone())},"command":{"kind":"request","body":{"requester_actor_id":fixture.write.transaction.event.actor_id,"request":{"holder_account_id":holder,"consent_scope":"voice_call"}}}})).unwrap();
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    let request:ConsentPrivateProxyRequestBody=serde_json::from_value(json!({"holder_account_id":holder,"realm_id":fixture.write.transaction.event.require_realm_id().expect("Realm fixture"),"governance_generation":"0","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","expires_at":arkret_canonical::format_timestamp_canonical(now+SignedDuration::from_secs(25)),"context":{"kind":"station","actor_id":ActorId::service(holder.station_id.clone())},"command":{"kind":"request","body":{"requester_actor_id":fixture.write.transaction.event.actor_id,"request":{"holder_account_id":holder,"consent_scope":"voice_call"}}}})).unwrap();
     let store = PgConsentCurrentStore { pool: pool.clone() };
     let quota = Default::default();
     let mut stale = request.clone();
@@ -635,7 +635,7 @@ async fn locator_governance_receipt_loss() {
             display_name: None,
             biography: None,
             avatar_blob_ref: None,
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         })
         .await
         .unwrap();
@@ -661,7 +661,7 @@ async fn locator_governance_receipt_loss() {
         arkret_wire::test_support::raw_event_at(EventKind::InviteCreate.as_str(),
            ScopeRef::Realm{realm_id:chain.realm_id.clone()},history.account.principal_id.clone(),source.clone(),
            json!({"invitee_account_id":holder,"introduction_evidence_digest":arkret_canonical::canonical_sha256(&evidence).unwrap(),
-             "expires_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now()+Duration::minutes(10))}),
+             "expires_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()+SignedDuration::from_mins(10))}),
            chain.head.committed_at).unwrap(),
         history.device_verification_method.clone(),history.founding_device_signing_seed);
     let mut commit = chain.commit_next(&event, GovernanceSigner::CurrentStation);
@@ -707,13 +707,13 @@ async fn locator_governance_receipt_loss() {
         None,
     )
     .unwrap();
-    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let original = ConsentPrivateProxyRequestBody {
         holder_account_id: holder.clone(),
         realm_id: org.write.transaction.event.require_realm_id().unwrap(),
         governance_generation: 0,
         nonce: arkret_canonical::base64url_encode([1; 32]),
-        expires_at: now + Duration::seconds(25),
+        expires_at: now + SignedDuration::from_secs(25),
         context: ConsentPrivateContext::Station(ConsentPrivateStationContext {
             kind: ConsentPrivateStationContextKind::Station,
             actor_id: ActorId::service(holder.station_id.clone()),

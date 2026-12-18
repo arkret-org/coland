@@ -38,7 +38,7 @@ pub(super) async fn process_verified_transaction(
                 .clone(),
             request_digest: verified.request_digest.clone(),
             outcome: None,
-            received_at: chrono::Utc::now(),
+            received_at: arkret_canonical::Timestamp::now(),
             completed_at: None,
         })
         .await

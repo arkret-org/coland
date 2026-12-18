@@ -10,9 +10,9 @@ use arkret_models_collaboration::authority_commit::{
     PeerAuthoritySubmitRequestBody, PeerAuthoritySubmitResponseBody,
 };
 use arkret_wire::AuthoritySubmitResponseBody;
-use chrono::{Duration, Utc};
 use coland_storage_postgres::{PgPersistenceStore, PgPool};
 use coland_test_support::AppStateTestExt as _;
+use jiff::SignedDuration;
 use organization_origin::OrganizationFixture;
 use salvo::conn::{Acceptor as _, Listener as _};
 use salvo::http::StatusCode;
@@ -263,7 +263,7 @@ async fn submit_peer_source(
             ],
             "sig1",
             method.as_str(),
-            Utc::now().timestamp(),
+            arkret_canonical::Timestamp::now().as_second(),
             signing_key.as_ref(),
         )
         .unwrap();
@@ -385,7 +385,7 @@ async fn current_origin_revocation_overrides_retained_prefix_and_origin_rollback
         revoked["arkret_governance"]["delegations"] = serde_json::json!([]);
         fixture.append_organization_state(
             revoked,
-            fixture.write.queued_at - Duration::milliseconds(500),
+            fixture.write.queued_at - SignedDuration::from_millis(500),
         );
         origin.publish_fixture(&fixture);
         let mut before = sql_fault_matrix::snapshot(&pool).await;
@@ -516,13 +516,13 @@ fn live_change(
     fixture: &OrganizationFixture,
     genesis: &arkret_wire::StreamCommit,
 ) -> arkret_wire::EventAdmissionSubmission {
-    let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     organization_change::author_change(
         fixture,
         fixture.write.transaction.event.event_id.clone(),
         genesis.commit_id.clone(),
-        &organization_change::votes(fixture, now + Duration::seconds(1)),
-        now + Duration::seconds(2),
+        &organization_change::votes(fixture, now + SignedDuration::from_secs(1)),
+        now + SignedDuration::from_secs(2),
     )
 }
 
@@ -606,7 +606,7 @@ async fn finite_device_successor_uses_its_accepted_device_station_and_exact_comp
                 human.history.device_verification_method.as_str()),
             arkret_signatures::SignEventOptions::new().with_created_at(created_at)).unwrap();
         let submission=organization_change::approve_event(&fixture,authored.into_event(),
-            &organization_change::votes(&fixture,created_at+Duration::seconds(1)));
+            &organization_change::votes(&fixture,created_at+SignedDuration::from_secs(1)));
         let mut request=PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
             arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody {
             endpoint_auth_bundles:Vec::new(),

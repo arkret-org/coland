@@ -130,7 +130,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
                 conn,
                 &producer.account_id,
                 &producer.device_id,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await?
             .ok_or_else(|| {
@@ -424,7 +424,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
             };
             crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm_id).await?;
 
-            if crate::realm_actor_device_authority::for_event_in_connection(conn, event, chrono::Utc::now()).await?.is_some() {
+            if crate::realm_actor_device_authority::for_event_in_connection(conn, event, arkret_canonical::Timestamp::now()).await?.is_some() {
                 return Err(PersistenceError::Conflict("invalid_request: this branch forbids managed producer provenance".into()).into());
             }
 

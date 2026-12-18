@@ -11,14 +11,14 @@ pub(super) fn claim_outcome(
     method: &arkret_wire::DidUrl,
     authorization: &arkret_wire::EventId,
     scope: &arkret_wire::ScopeRef,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     signed_request: Option<&arkret_models_crypto::KeyPackagesClaimRequestBody>,
 ) -> arkret_models_crypto::KeyPackagesClaimResponseBody {
     use arkret_models_crypto::{
         KeyPackageClaimRecord, KeyPackagesClaimResponseBody, PeerKeyPackageClaimReceipt,
         PeerKeyPackagesClaimFields,
     };
-    let expires_at = signed_request.map_or(at + chrono::TimeDelta::minutes(50), |request| {
+    let expires_at = signed_request.map_or(at + jiff::SignedDuration::from_mins(50), |request| {
         request.expires_at
     });
     let kid = format!("{station_did}#authority");

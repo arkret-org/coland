@@ -179,7 +179,7 @@ pub(crate) async fn actor_governs_realm(
     realm_id: &str,
     actor: &arkret_wire::ActorId,
     actions: &[&str],
-    evaluation_basis: chrono::DateTime<chrono::Utc>,
+    evaluation_basis: arkret_canonical::Timestamp,
 ) -> Result<bool, &'static str> {
     crate::authz::actor_may(state, realm_id, actor, actions, realm_id, evaluation_basis).await
 }
@@ -333,7 +333,7 @@ mod actor_membership_context_tests {
         directory.members.insert(principal);
         state.realm_directory().upsert(directory);
         assert!(realm_members(&state, realm_id).is_empty());
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         state.test_projection().lock().members.insert(
             (realm_id.to_owned(), actor.to_string()),
             coland_domain::reducer::ColandMembershipState {

@@ -32,11 +32,12 @@ pub(super) async fn history_custody(
             .unwrap()
     } else {
         let at = arkret_canonical::normalize_timestamp_canonical(
-            head.committed_at + chrono::TimeDelta::seconds(1),
+            head.committed_at + jiff::SignedDuration::from_secs(1),
         );
         let timestamp = arkret_canonical::format_timestamp_canonical(at);
-        let expires =
-            arkret_canonical::format_timestamp_canonical(at + chrono::TimeDelta::days(3650));
+        let expires = arkret_canonical::format_timestamp_canonical(
+            at + jiff::SignedDuration::from_hours((3650) * 24),
+        );
         let material =
             arkret_crypto::identity_root::derive_identity_recovery_key_material(&[149; 32], 0)
                 .unwrap();
@@ -137,7 +138,7 @@ pub(super) fn station_successor(
     commit.stream_position = previous.stream_position + 1;
     commit.previous_commit_ref = Some(previous.commit_id.clone());
     commit.event_ref = event.event_id.clone();
-    commit.committed_at = previous.committed_at + chrono::TimeDelta::seconds(offset_seconds);
+    commit.committed_at = previous.committed_at + jiff::SignedDuration::from_secs(offset_seconds);
     commit.producer_signer_fact_digest = None;
     let identity =
         arkret_canonical::canonical::unsigned_value(&commit, &["commit_id", "signature"]).unwrap();
@@ -160,7 +161,7 @@ pub(super) fn station_genesis_commit(
     template: &arkret_wire::StreamCommit,
     event: &arkret_wire::Event,
     station_did: &arkret_wire::Did,
-    committed_at: chrono::DateTime<chrono::Utc>,
+    committed_at: arkret_canonical::Timestamp,
 ) -> arkret_wire::StreamCommit {
     let realm_id = RealmId::from_event_id(&event.event_id);
     let mut commit = template.clone();
@@ -202,7 +203,7 @@ pub(super) fn agent_provision_event(
     agent_id: &DidCoreId,
     agent_pcr_id: &RealmId,
     _legacy_reference: &str,
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
     let event = arkret_wire::test_support::raw_event_at(
         EventKind::AgentProvision.as_str(),
@@ -234,7 +235,7 @@ pub(super) fn agent_control_event(
     agent_pcr: &RealmId,
     authorization_ref: &str,
     payload: serde_json::Value,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
     let mut event = arkret_wire::test_support::raw_event_for_actor_at(
         EventKind::AgentKeyAuthorize.as_str(),
@@ -264,7 +265,7 @@ pub(super) fn runtime_key_authorization(
     agent_did: &arkret_wire::Did,
     controller: &AccountId,
     expected_control_commit_id: &arkret_wire::StreamCommitId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> serde_json::Value {
     let mut payload = coland_test_support::agent_origin::agent_key_authorization(
         agent_did,
@@ -290,7 +291,7 @@ pub(super) fn certify_runtime(
         capability_candidate_pop_input, countersign_endpoint_capability, sign_endpoint_input,
     };
     let payload: AgentKeyAuthorizePayload = serde_json::from_value(authorization.clone()).unwrap();
-    let expires_at = payload.issued_at + chrono::Duration::days(7);
+    let expires_at = payload.issued_at + jiff::SignedDuration::from_hours((7) * 24);
     let empty =
         arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([0; 64])).unwrap();
     let mut cert = arkret_wire::EndpointCapabilityCert {
@@ -330,7 +331,7 @@ pub(super) fn first_runtime_key_claim(
     agent: &AccountId,
     controller: &AccountId,
     agent_pcr_id: &RealmId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> arkret_wire::agent_runtime_key_claim::AgentRuntimeKeyClaim {
     arkret_signatures::agent::build_agent_runtime_key_claim(
         &ed25519_dalek::SigningKey::from_bytes(&AUTHORIZED_RUNTIME_SEED),
@@ -339,7 +340,7 @@ pub(super) fn first_runtime_key_claim(
         agent_pcr_id.clone(),
         None,
         at,
-        at + chrono::TimeDelta::minutes(5),
+        at + jiff::SignedDuration::from_mins(5),
     )
     .unwrap()
 }

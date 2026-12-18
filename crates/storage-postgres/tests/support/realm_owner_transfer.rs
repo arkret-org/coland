@@ -3,6 +3,7 @@
 //! This exercises the PostgreSQL boundary. It does not replace an
 //! independently deployed peer/HTTP source acquisition test.
 
+use arkret_canonical::Timestamp;
 use arkret_models_crypto::realm_owner_transfer::{
     RealmOwnerTransferAcceptance, RealmOwnerTransferAcceptanceIntent, RealmOwnerTransferPatch,
     RealmOwnerTransferUnsignedPayload,
@@ -18,7 +19,6 @@ use arkret_wire::{
     AccountId, ActorId, Did, DidCoreId, DidUrl, Event, EventKind, Hash, RealmId, ScopeRef,
     ServiceKind, StreamCommit,
 };
-use chrono::{DateTime, Utc};
 use coland_storage::{
     AccountDeviceSignerEvidenceStore, AccountPk, AccountRecord, AccountStore,
     AuthorityCommitTransaction, EventCommitRequest, EventCommitUnitOfWork,
@@ -37,8 +37,8 @@ use serde_json::{Value, json};
 
 use super::ordinary_realm::{self, human_profile};
 
-pub fn now() -> DateTime<Utc> {
-    arkret_canonical::normalize_timestamp_canonical(Utc::now())
+pub fn now() -> Timestamp {
+    arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
 }
 
 #[derive(Clone)]
@@ -328,7 +328,7 @@ async fn request(
 }
 
 pub async fn prepared(pool: &PgPool, label: &str) -> NativeOwnerTransfer {
-    let inception_at: DateTime<Utc> = "2026-09-11T00:00:00Z".parse().unwrap();
+    let inception_at: Timestamp = "2026-09-11T00:00:00Z".parse().unwrap();
     let mut rng = ChaCha20Rng::from_seed(arkret_canonical::sha256_bytes(label.as_bytes()));
     let registration = ServiceRegistrationKey::new(
         ServiceKind::Station,

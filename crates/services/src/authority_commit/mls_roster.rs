@@ -1,5 +1,6 @@
 //! Signed, complete MLS roster pages over one governing read cut.
 
+use arkret_canonical::Timestamp;
 use arkret_models_crypto::KeyOperationSignature;
 use arkret_models_kernel::mls_roster_authority::{
     MlsRosterAuthorityManifest, MlsRosterAuthorityReadRequestBody,
@@ -10,7 +11,6 @@ use arkret_wire::{
     ActorId, Base64UrlString, Did, DidCoreId, DidUrl, EventId, Hash, NonEmptyString,
     project_did_to_core_id,
 };
-use chrono::{DateTime, Utc};
 use coland_storage::{MlsRosterAuthorityFacts, MlsRosterAuthorityRead};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
@@ -60,7 +60,7 @@ struct Cursor {
     page_index: u64,
     next_record_offset: u64,
     #[serde(with = "arkret_canonical::serde_helpers::canonical_timestamp")]
-    issued_at: DateTime<Utc>,
+    issued_at: Timestamp,
 }
 
 fn invalid(detail: impl Into<String>) -> ServiceError {
@@ -183,7 +183,7 @@ impl AuthorityCommitApplication {
         preflight_head_commit_event_ref: &EventId,
         verification_method: &DidUrl,
         signing_key: &SigningKey,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<MlsRosterAuthorityApplicationRead> {
         request
             .validate()
@@ -569,7 +569,7 @@ fn sign_page(
     issuer: &DidCoreId,
     verification_method: &DidUrl,
     signing_key: &SigningKey,
-    now: DateTime<Utc>,
+    now: Timestamp,
     facts: MlsRosterAuthorityFacts,
 ) -> ServiceResult<MlsRosterAuthorityApplicationRead> {
     sign_selected(
@@ -591,7 +591,7 @@ fn sign_selected(
     issuer: &DidCoreId,
     verification_method: &DidUrl,
     signing_key: &SigningKey,
-    now: DateTime<Utc>,
+    now: Timestamp,
     facts: MlsRosterAuthorityFacts,
     selection: Selection,
 ) -> ServiceResult<MlsRosterAuthorityApplicationRead> {
@@ -904,7 +904,7 @@ mod tests {
             DidCoreId::new("ak:did_core:web:member.example".to_owned()).unwrap(),
             station.clone(),
         ));
-        let at: DateTime<Utc> = "2026-09-29T00:00:00Z".parse().unwrap();
+        let at: Timestamp = "2026-09-29T00:00:00Z".parse().unwrap();
         let claim_id = arkret_wire::KeypackageClaimId::new(
             "ak:keypackage_claim:01904100-0000-7000-8000-000000000073".to_owned(),
         )
@@ -946,7 +946,7 @@ mod tests {
             .unwrap(),
             claim_authority_ref: None,
             claimed_at: at,
-            expires_at: at + chrono::Duration::hours(1),
+            expires_at: at + jiff::SignedDuration::from_hours(1),
             leaf_allocation_digest: None,
             signature: KeyOperationSignature {
                 kid: NonEmptyString::new(method.as_str()).unwrap(),
@@ -1081,9 +1081,9 @@ mod tests {
                 .collect(),
         };
         let key = SigningKey::from_bytes(&[0x44; 32]);
-        let now = DateTime::parse_from_rfc3339("2026-09-29T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = "2026-09-29T00:00:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let first = page(sign_page(&request, &issuer, &method, &key, now, facts.clone()).unwrap());
         assert_eq!((first.page_index, first.records.len()), (0, 256));
         assert_eq!(
@@ -1201,7 +1201,7 @@ mod tests {
                 &issuer,
                 &method,
                 &key,
-                now + chrono::Duration::hours(1),
+                now + jiff::SignedDuration::from_hours(1),
                 facts,
                 Selection {
                     frozen: Some(selected.manifest.clone()),

@@ -20,13 +20,13 @@ fn unavailable(detail: impl std::fmt::Display) -> PersistenceError {
 
 struct HistoryGuard {
     held: Box<DeliveryGuard>,
-    checked_at: chrono::DateTime<chrono::Utc>,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    checked_at: arkret_canonical::Timestamp,
+    expires_at: arkret_canonical::Timestamp,
 }
 
 pub(crate) fn guarded<T>(
     held: Box<DeliveryGuard>,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
     value: T,
 ) -> HumanPcrHistoryRead<T> {
     HumanPcrHistoryRead::Ready {
@@ -37,11 +37,11 @@ pub(crate) fn guarded<T>(
 
 pub(crate) fn delivery_guard(
     held: Box<DeliveryGuard>,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
 ) -> Box<dyn AccountContentDeliveryGuard> {
     Box::new(HistoryGuard {
         held,
-        checked_at: chrono::Utc::now(),
+        checked_at: arkret_canonical::Timestamp::now(),
         expires_at,
     })
 }
@@ -49,7 +49,7 @@ pub(crate) fn delivery_guard(
 #[async_trait::async_trait]
 impl AccountContentDeliveryGuard for HistoryGuard {
     fn permits_handoff(&self) -> bool {
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         self.held.private_clock_permits() && self.checked_at <= now && now < self.expires_at
     }
 
@@ -98,7 +98,7 @@ pub(crate) async fn qualify(
     reader: &HumanPcrHistoryReader,
     realm: &arkret_wire::RealmId,
     station: &arkret_wire::DidCoreId,
-) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
+) -> PersistenceResult<arkret_canonical::Timestamp> {
     let authority = crate::authority_commit::locked_authority(conn, realm)
         .await
         .map_err(crate::PgTransactionError::into_persistence)?
@@ -127,7 +127,7 @@ pub(crate) async fn qualify(
         reader.account_status_observation.as_ref(),
     )
     .await?;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let cut = crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
         conn,
         &reader.account_id,
@@ -184,7 +184,7 @@ async fn archive_reader(
     conn: &mut AsyncPgConnection,
     reader: &HumanPcrHistoryReader,
     realm: &arkret_wire::RealmId,
-) -> PersistenceResult<Option<(arkret_wire::RealmId, chrono::DateTime<chrono::Utc>)>> {
+) -> PersistenceResult<Option<(arkret_wire::RealmId, arkret_canonical::Timestamp)>> {
     if own_control_origin(conn, reader, realm).await? {
         return Ok(Some((realm.clone(), reader.credential_expires_at)));
     }
@@ -257,7 +257,7 @@ pub(crate) async fn page(
         value,
         guard: Box::new(HistoryGuard {
             held,
-            checked_at: chrono::Utc::now(),
+            checked_at: arkret_canonical::Timestamp::now(),
             expires_at,
         }),
     })
@@ -330,7 +330,7 @@ pub(crate) async fn event(
         value: CommittedEventView::Full(original),
         guard: Box::new(HistoryGuard {
             held,
-            checked_at: chrono::Utc::now(),
+            checked_at: arkret_canonical::Timestamp::now(),
             expires_at,
         }),
     })

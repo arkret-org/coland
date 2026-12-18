@@ -327,7 +327,7 @@ pub(crate) async fn admit(
                         != *answer
                     || !invitation.media.permits(&media)
                     || answer.expires_at <= commit.committed_at
-                    || answer.expires_at <= chrono::Utc::now()
+                    || answer.expires_at <= arkret_canonical::Timestamp::now()
                 {
                     return Err(conflict("private invitation or participation changed"));
                 }
@@ -390,7 +390,7 @@ pub(crate) async fn admit(
 pub(super) async fn require_owner_recipient(
     conn: &mut AsyncPgConnection,
     owner: &arkret_wire::AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<arkret_models_crypto::RecoveryKeyEntry> {
     use arkret_models_crypto::RecoveryPolicy;
     let unavailable = || conflict("failed_precondition: controller recovery recipient unavailable");

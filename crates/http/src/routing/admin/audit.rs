@@ -290,9 +290,9 @@ mod tests {
 
     #[test]
     fn erasure_receipt_audit_item_is_derived_from_the_durable_event_payload() {
-        let recorded_at = chrono::DateTime::parse_from_rfc3339("2026-09-19T12:00:00.000Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let recorded_at = "2026-09-19T12:00:00.000Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let receipt = ErasureReceipt {
             receipt_id: "ak:receipt:019b5c20-0000-7000-8000-000000000030".to_owned(),
             trigger: ErasureTrigger::AccountStatusRecord {

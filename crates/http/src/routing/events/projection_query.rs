@@ -32,6 +32,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use arkret_canonical::Timestamp;
 use arkret_identifiers::RealmId;
 #[cfg(test)]
 use arkret_identifiers::RelationId;
@@ -39,7 +40,6 @@ use arkret_identifiers::RelationId;
 use arkret_models_collaboration::objects::query_projection::ProjectionAssignedToRelation;
 use arkret_models_collaboration::objects::query_projection::{SpacePage, StrandPage};
 use arkret_models_collaboration::objects::relation::RelationEndpoint;
-use chrono::{DateTime, Utc};
 use coland_domain::reducer::ColandRelationState;
 #[cfg(test)]
 use coland_domain::reducer::ProjectionState;
@@ -120,7 +120,7 @@ fn projection_row_visible_to_session(
     realm_id: &str,
     session: &SessionRecord,
     sender: &str,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
     history_access: &str,
 ) -> bool {
     let Ok(actor) =
@@ -141,7 +141,7 @@ fn projection_realm_history_allows(
     realm_id: &str,
     actor: &arkret_wire::ActorId,
     history_access: &str,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
 ) -> bool {
     let Some(member) = projection.member(realm_id, &actor.to_string()) else {
         return false;
@@ -320,9 +320,9 @@ struct RelationEdgeView {
     fields: BTreeMap<String, Value>,
     state: String,
     #[serde(serialize_with = "arkret_canonical::serde_helpers::serialize_canonical_timestamp")]
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
     #[serde(serialize_with = "arkret_canonical::serde_helpers::serialize_canonical_timestamp")]
-    updated_at: DateTime<Utc>,
+    updated_at: Timestamp,
     /// Present only for the current value of a directly writable primary
     /// domain. Historical/derived edges have no Relation CAS revision.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -493,7 +493,7 @@ mod relation_actor_endpoint_tests {
             principal.clone(),
             DidCoreId::new("ak:did_core:web:other.example").unwrap(),
         ));
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let session = SessionRecord {
             token_hash: "test".into(),
             account_pk: None,
@@ -504,7 +504,7 @@ mod relation_actor_endpoint_tests {
             audience: state.service_id().clone(),
             session_public_key: None,
             session_grant: None,
-            expires_at: now + chrono::Duration::hours(1),
+            expires_at: now + jiff::SignedDuration::from_hours(1),
             created_at: now,
             revoked_at: None,
         };
@@ -600,8 +600,8 @@ mod relation_actor_endpoint_tests {
                     state: "active".to_owned(),
                     source_event_id: Some(event.to_string()),
                     source_event_digest: None,
-                    created_at: Utc::now(),
-                    updated_at: Utc::now(),
+                    created_at: arkret_canonical::Timestamp::now(),
+                    updated_at: arkret_canonical::Timestamp::now(),
                 },
             );
         }

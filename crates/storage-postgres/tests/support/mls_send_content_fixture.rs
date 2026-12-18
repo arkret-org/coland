@@ -71,7 +71,7 @@ pub async fn enroll(
                     recipient.station_id.clone(),
                 ),
                 &recipient.authorization_ref.event_id,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await
             .unwrap(),
@@ -196,7 +196,7 @@ pub struct PublishedContent {
     current: Epoch,
     stale: Epoch,
     packages: BTreeMap<String, KeyBackup>,
-    published_at: chrono::DateTime<chrono::Utc>,
+    published_at: arkret_canonical::Timestamp,
     local_states: BTreeMap<(ActorId, String, u64), MlsGroupStateRecord>,
     originals: BTreeMap<arkret_wire::BackupId, serde_json::Value>,
     pub founder: Author,
@@ -463,7 +463,7 @@ pub async fn prepare(
             ActorId::account(principal.history.account.clone())
         );
         let created_at = arkret_canonical::normalize_timestamp_canonical(
-            chrono::Utc::now().max(head.committed_at),
+            arkret_canonical::Timestamp::now().max(head.committed_at),
         );
         let recovery =
             arkret_crypto::identity_root::derive_identity_recovery_key_material(&[149; 32], 0)
@@ -621,10 +621,10 @@ impl PublishedContent {
             .unwrap();
         let group = arkret_mls::ArkretMlsGroup::restore_from_state_record(private).unwrap();
         let created_at = arkret_canonical::normalize_timestamp_canonical(
-            chrono::Utc::now()
+            arkret_canonical::Timestamp::now()
                 .max(previous.commit.committed_at)
                 .max(self.published_at)
-                + chrono::TimeDelta::milliseconds(1),
+                + jiff::SignedDuration::from_millis(1),
         );
         let method =
             arkret_wire::DidUrl::new(format!("{}#{}", author.did, author.selector.device_id))

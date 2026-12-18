@@ -3,7 +3,7 @@ use diesel_async::AsyncConnection;
 use super::{
     JsonPayloadRow, Jsonb, KeyBackupDeleteChallengeRecord, KeyBackupStore, Nullable,
     OptionalExtension, PersistenceError, PersistenceResult, PgPool, QueryableByName, RunQueryDsl,
-    Text, Timestamptz, Utc, Value, async_trait, ids, pg_conn, sql_query, sql_types,
+    Text, Timestamptz, Value, async_trait, ids, pg_conn, sql_query, sql_types,
 };
 
 #[derive(QueryableByName)]
@@ -21,11 +21,11 @@ struct KeyBackupDeleteChallengeRow {
     #[diesel(sql_type = Jsonb)]
     challenge: Value,
     #[diesel(sql_type = Timestamptz)]
-    issued_at: chrono::DateTime<Utc>,
+    issued_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
-    expires_at: chrono::DateTime<Utc>,
+    expires_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    consumed_at: Option<chrono::DateTime<Utc>>,
+    consumed_at: Option<arkret_canonical::Timestamp>,
 }
 
 impl From<KeyBackupDeleteChallengeRow> for KeyBackupDeleteChallengeRecord {
@@ -100,7 +100,7 @@ struct BackupIdentityRow {
     #[diesel(sql_type = super::BigInt)]
     series_sequence: i64,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    deleted_at: Option<chrono::DateTime<Utc>>,
+    deleted_at: Option<arkret_canonical::Timestamp>,
 }
 
 const IDENTITY_COLUMNS: &str = "'ak:backup:' || id::text AS backup_id, actor_id, envelope_digest, signing_payload_digest, series_sequence, deleted_at";
@@ -490,7 +490,7 @@ pub(crate) async fn agent_catalog_page(
     agent: &arkret_wire::AccountId,
     realm: &arkret_wire::RealmId,
     provision: &arkret_wire::EventId,
-    until: chrono::DateTime<chrono::Utc>,
+    until: arkret_canonical::Timestamp,
     query: &coland_storage::KeyBackupListQuery,
 ) -> PersistenceResult<coland_storage::AgentKeyBackupListPage> {
     if query.actor_id != arkret_wire::ActorId::account(agent.clone()).to_string() {
@@ -662,7 +662,7 @@ impl KeyBackupStore for PgKeyBackupStore {
         backup: &arkret_models_crypto::KeyBackup,
         credential: &coland_storage::AppletManagedDeviceAuthority,
         effective_scope: &arkret_wire::ScopeRef,
-        credential_expires_at: chrono::DateTime<Utc>,
+        credential_expires_at: arkret_canonical::Timestamp,
         idempotency_key: &str,
     ) -> PersistenceResult<Option<arkret_models_crypto::RealmActorBackupPutResponseBody>> {
         crate::realm_actor_content_backup::recover_put(
@@ -775,7 +775,7 @@ impl KeyBackupStore for PgKeyBackupStore {
         &self,
         account_id: &arkret_wire::AccountId,
         device_id: &arkret_wire::DeviceId,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
         query: &coland_storage::KeyBackupListQuery,
     ) -> PersistenceResult<coland_storage::ConfirmedKeyBackupListPage> {
         let expected_actor = arkret_wire::ActorId::account(account_id.clone()).to_string();
@@ -835,7 +835,7 @@ impl KeyBackupStore for PgKeyBackupStore {
         &self,
         account_id: &arkret_wire::AccountId,
         device_id: &arkret_wire::DeviceId,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Option<arkret_models_crypto::BackupActiveSeriesState>> {
         crate::key_backup_current_states::confirmed_key_backup_pointer_for_active_device(
             &self.pool, account_id, device_id, now,
@@ -859,7 +859,7 @@ impl KeyBackupStore for PgKeyBackupStore {
     async fn issue_unlock_challenge(
         &self,
         challenge: Value,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Value> {
         self.issue_unlock(challenge, now).await
     }
@@ -868,7 +868,7 @@ impl KeyBackupStore for PgKeyBackupStore {
         authority_id: &str,
         holder: &str,
         request_digest: &str,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         self.reserve_recovery_attempt(authority_id, holder, request_digest, now)
             .await
@@ -1005,7 +1005,7 @@ impl KeyBackupStore for PgKeyBackupStore {
     async fn issue_delete_challenge(
         &self,
         record: KeyBackupDeleteChallengeRecord,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<KeyBackupDeleteChallengeRecord> {
         let challenge: arkret_models_crypto::KeysBackupsDeleteChallenge =
             serde_json::from_value(record.challenge.clone())
@@ -1060,7 +1060,7 @@ impl KeyBackupStore for PgKeyBackupStore {
         .await
         .map_err(PersistenceError::database)?
         };
-        if held.consumed_at.is_some() || held.expires_at <= Utc::now().max(now) {
+        if held.consumed_at.is_some() || held.expires_at <= arkret_canonical::Timestamp::now().max(now) {
             return Err(PersistenceError::Conflict("duplicate_conflict: delete issuance is terminal".into()));
         }
         Ok(KeyBackupDeleteChallengeRecord::from(held))
@@ -1091,7 +1091,7 @@ impl KeyBackupStore for PgKeyBackupStore {
         challenge_id: &str,
         backup: Value,
         recovery_session_id: Option<&str>,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         let mut conn = pg_conn(&self.pool)
             .await
@@ -1108,13 +1108,13 @@ impl KeyBackupStore for PgKeyBackupStore {
                 let current=sql_query("SELECT p.raw_payload AS payload FROM recovery_policies p JOIN policy_current_states c ON c.policy_id=('ak:policy:' || p.id::text) AND c.current_commit_id=(p.acceptance_basis #>> '{}') AND c.value=p.raw_payload WHERE p.principal_id=$1 AND p.station_id=$2 ORDER BY p.version DESC LIMIT 1 FOR SHARE OF p")
                     .bind::<Text,_>(account["principal_id"].as_str().unwrap_or_default()).bind::<Text,_>(account["station_id"].as_str().unwrap_or_default())
                     .get_result::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?.payload;
-                let now=chrono::Utc::now();
+                let now=arkret_canonical::Timestamp::now();
                 if &current!=expected {return Err(PersistenceError::Conflict("device quorum policy changed".into()).into());}
                 super::key_backup_unlock::ensure_policy_payload_active(&current, now)?;
             }
             if let Some(id)=recovery_session_id {
                 super::key_backup_unlock::lock_recovery_policy_for_session(conn,id,now).await?;
-                let now=chrono::Utc::now();
+                let now=arkret_canonical::Timestamp::now();
                 let session=sql_query("SELECT to_jsonb(s) AS payload FROM recovery_sessions s WHERE id=$1 AND state='verified' AND expires_at>$2 AND transaction_id IS NULL FOR SHARE")
                     .bind::<sql_types::Uuid,_>(ids::typed_uuid_part_expect_internal(id)).bind::<Timestamptz,_>(now)
                     .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
@@ -1128,7 +1128,7 @@ impl KeyBackupStore for PgKeyBackupStore {
             let typed: arkret_models_crypto::KeyBackup = serde_json::from_value(backup.clone()).map_err(PersistenceError::database)?;
             if typed.actor_id != actor { return Err(PersistenceError::SchemaViolation("backup deletion actor mismatch".into()).into()); }
             crate::content_dependencies::guard_delete_in_connection(conn, &typed).await?;
-            let now=chrono::Utc::now();
+            let now=arkret_canonical::Timestamp::now();
             let row=sql_query(format!("SELECT {DELETE_CHALLENGE_COLUMNS} FROM key_backup_delete_challenges WHERE challenge_id=$1 AND consumed_at IS NULL AND expires_at>$2 FOR UPDATE"))
                 .bind::<Text,_>(challenge_id).bind::<Timestamptz,_>(now)
                 .get_result::<KeyBackupDeleteChallengeRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
@@ -1155,7 +1155,7 @@ impl KeyBackupStore for PgKeyBackupStore {
 
     async fn prune_expired_delete_challenges(
         &self,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<usize> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query("UPDATE key_backup_delete_challenges SET challenge = '{}'::jsonb WHERE expires_at <= $1 AND challenge <> '{}'::jsonb")

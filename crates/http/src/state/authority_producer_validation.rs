@@ -427,7 +427,7 @@ pub(super) async fn account_device_producer_key(
         })?;
     let admission = state
         .persistence()
-        .pcr_device_admission(account, &device_id, chrono::Utc::now())
+        .pcr_device_admission(account, &device_id, arkret_canonical::Timestamp::now())
         .await?;
     if let Some(refusal) = ServiceError::device_admission_refusal(
         admission,
@@ -513,7 +513,7 @@ mod tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
             arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
         );
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let session = SessionIdentityState {
             token_hash: "local-only".to_owned(),
             account_pk: None,
@@ -524,7 +524,7 @@ mod tests {
             audience: account.station_id.as_str().to_owned(),
             session_public_key: None,
             session_grant: None,
-            expires_at: now + chrono::Duration::hours(1),
+            expires_at: now + jiff::SignedDuration::from_hours(1),
             created_at: now,
             revoked_at: None,
         };
@@ -536,7 +536,7 @@ mod tests {
         device_id: &DeviceId,
         authorization_event_id: &arkret_wire::EventId,
     ) -> SessionIdentityState {
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         SessionIdentityState {
             token_hash: "human-session".to_owned(),
             account_pk: None,
@@ -564,7 +564,7 @@ mod tests {
                     });
                 grant
             }),
-            expires_at: now + chrono::Duration::hours(1),
+            expires_at: now + jiff::SignedDuration::from_hours(1),
             created_at: now,
             revoked_at: None,
         }

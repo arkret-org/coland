@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use arkret_identity::test_material::{PublicKeyFingerprintInput, reserved_identifier_matches};
 use arkret_wire::{Did, DidUrl, TrustDomainId};
-use chrono::Utc;
 use coland_services::identity::{DidDocumentState, DidLogEvent};
 use ed25519_dalek::{Signer as _, SigningKey};
 
@@ -112,7 +111,7 @@ fn reserved_material_and_identifiers_leave_no_pg_cache_binding_or_auth_state() {
                 original.service_resolution_commitment().as_ref().clone(),
                 [83; 32],
             );
-            let now = Utc::now();
+            let now = arkret_canonical::Timestamp::now();
             let document = arkret_identity::W3cDidDocument {
                 id: did.clone(),
                 verification_methods: BTreeMap::from([(
@@ -130,7 +129,7 @@ fn reserved_material_and_identifiers_leave_no_pg_cache_binding_or_auth_state() {
                 sequence: 1,
                 method_evidence: serde_json::json!({"mode":"verified-production-resolution"}),
                 fetched_at: now,
-                expires_at: now + chrono::Duration::minutes(5),
+                expires_at: now + jiff::SignedDuration::from_mins(5),
                 updated_at: now,
             };
             let event = DidLogEvent {
@@ -179,7 +178,7 @@ fn reserved_material_and_identifiers_leave_no_pg_cache_binding_or_auth_state() {
             }
         }
         let did = Did::new("did:web:unlisted-positive.company").unwrap();
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let document = arkret_identity::W3cDidDocument {
             id: did.clone(),
             verification_methods: BTreeMap::from([(
@@ -199,7 +198,7 @@ fn reserved_material_and_identifiers_leave_no_pg_cache_binding_or_auth_state() {
             sequence: 1,
             method_evidence: serde_json::json!({"mode":"verified-production-resolution"}),
             fetched_at: now,
-            expires_at: now + chrono::Duration::minutes(5),
+            expires_at: now + jiff::SignedDuration::from_mins(5),
             updated_at: now,
         };
         original

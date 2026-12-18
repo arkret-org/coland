@@ -103,9 +103,9 @@ fn signed_account_data_event(
             "key": key,
             "expected_server_revision": 0,
             "body": encrypted,
-            "updated_at": arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
+            "updated_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),
         }),
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .expect("typed account data Event");
     coland_test_support::signed_event::sign_fixture_event(
@@ -137,7 +137,7 @@ fn signed_account_data_tombstone(
             "expected_server_revision": expected_revision,
             "tombstone": true,
         }),
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .expect("typed account data tombstone Event");
     coland_test_support::signed_event::sign_fixture_event(
@@ -222,7 +222,7 @@ async fn sdk_lists_live_cas_only_and_encrypted_registers_without_disclosing_inte
     admit_local_holder(&session.state, &other_fixture).await;
     let other = arkret_wire::ActorId::account(other_fixture.history.account.clone()).to_string();
     assert_ne!(holder, other);
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     for (actor, key, tombstone) in [
         (holder.as_str(), "ak.account.invite_delivery", false),
         (holder.as_str(), "ak.account.holder_quarantine", true),
@@ -328,7 +328,7 @@ async fn account_data_pages_keep_the_frozen_cut_and_require_an_explicit_restart(
     );
     let session = account_grant_session(&fixture).await;
     let holder = arkret_wire::ActorId::account(fixture.history.account.clone()).to_string();
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     session
         .state
         .test_persistence()
@@ -421,7 +421,7 @@ async fn account_data_pages_keep_the_frozen_cut_and_require_an_explicit_restart(
         .state
         .test_persistence()
         .sync_cursors()
-        .prune_expired(now.timestamp_millis() + 7_200_000)
+        .prune_expired(now.as_millisecond() + 7_200_000)
         .await
         .unwrap();
     let (status, missing_cut) = session
@@ -892,7 +892,7 @@ async fn signed_read_cursor_round_trip_replays_without_entering_the_realm_log() 
             "read_scope":{"kind":"realm"},
             "position":{"event_id":initial.event.event_id,"hlc":"019041000000-0001-1dae0001"},
         }),
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .unwrap();
     let event = coland_test_support::signed_event::sign_fixture_event(

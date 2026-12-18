@@ -961,7 +961,7 @@ async fn peer_holds_full_event(
     row: &arkret_wire::CommittedEventFullView,
     peer: &DidCoreId,
     joined: &[ActorId],
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<bool> {
     let event = &row.event;
     if crate::realm_fanout::plaintext_message(event) {
@@ -1095,7 +1095,14 @@ pub(crate) async fn committed_event_for_peer(
         if !intervals
             .iter()
             .any(|interval| interval.covers(full.commit.stream_position))
-            || !peer_holds_full_event(conn, &full, peer, &joined, chrono::Utc::now()).await?
+            || !peer_holds_full_event(
+                conn,
+                &full,
+                peer,
+                &joined,
+                arkret_canonical::Timestamp::now(),
+            )
+            .await?
         {
             return Ok(None);
         }
@@ -1476,7 +1483,7 @@ pub(crate) async fn scan_stream_for_peer(
             page.committed_events.truncate(cut);
             page.truncated = false;
         }
-        let at = chrono::Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         let mut full = Vec::new();
         let mut withheld = std::collections::BTreeSet::new();
         for item in &page.committed_events {

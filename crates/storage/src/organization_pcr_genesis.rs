@@ -10,5 +10,5 @@ pub struct OrganizationPcrGenesisAdmissionWrite {
     pub organization_log_entries: Vec<serde_json::Value>,
     pub organization_witness_records: Vec<serde_json::Value>,
     pub producer_service_resolution: Option<arkret_models_identity::AuthenticatedServiceResolution>,
-    pub queued_at: chrono::DateTime<chrono::Utc>,
+    pub queued_at: arkret_canonical::Timestamp,
 }

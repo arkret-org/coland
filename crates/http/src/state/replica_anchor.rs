@@ -324,7 +324,8 @@ async fn refresh_project_batch(
     .map_err(temporary)?;
     // Charge the whole round trip against the remaining remote lease.
     // A replay cannot extend it: the nonce exists only in this exchange.
-    let deadline = start + (response.expires_at - now).to_std().map_err(temporary)?;
+    let deadline =
+        start + std::time::Duration::try_from(response.expires_at - now).map_err(temporary)?;
     if std::time::Instant::now() >= deadline {
         return Err("project head lease expired in flight".into());
     }
@@ -1728,8 +1729,10 @@ async fn ensure_call_issuer_history(
         if projection.service_id != issuer || projection.did != did {
             return Err("local media issuer history has a different identity".into());
         }
-        let route =
-            arkret_models_identity::VerifiedServiceRoute::new(projection, chrono::Utc::now());
+        let route = arkret_models_identity::VerifiedServiceRoute::new(
+            projection,
+            arkret_canonical::Timestamp::now(),
+        );
         return match coland_storage::ServiceRouteStore::publish_route_cache(
             state.persistence(),
             evidence,

@@ -16,7 +16,7 @@ impl HandleReleaseStore for PgHandleReleaseStore {
     async fn put(
         &self,
         localpart: &str,
-        released_at: chrono::DateTime<chrono::Utc>,
+        released_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query(
@@ -32,9 +32,7 @@ impl HandleReleaseStore for PgHandleReleaseStore {
         .map_err(PersistenceError::database)
     }
 
-    async fn snapshot_all(
-        &self,
-    ) -> PersistenceResult<Vec<(String, chrono::DateTime<chrono::Utc>)>> {
+    async fn snapshot_all(&self) -> PersistenceResult<Vec<(String, arkret_canonical::Timestamp)>> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query("SELECT localpart, released_at FROM handle_releases ORDER BY localpart")
             .load::<HandleReleaseRow>(&mut conn)
@@ -52,7 +50,7 @@ struct HandleReleaseRow {
     #[diesel(sql_type = Text)]
     localpart: String,
     #[diesel(sql_type = Timestamptz)]
-    released_at: chrono::DateTime<chrono::Utc>,
+    released_at: arkret_canonical::Timestamp,
 }
 pub struct PgRetentionPolicyStore {
     pub pool: PgPool,
@@ -114,7 +112,7 @@ struct RetentionPolicyRow {
     #[diesel(sql_type = Jsonb)]
     updated_by: arkret_wire::ActorId,
     #[diesel(sql_type = Timestamptz)]
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
 }
 impl From<RetentionPolicyRow> for RetentionPolicyRecord {
     fn from(row: RetentionPolicyRow) -> Self {
@@ -247,9 +245,9 @@ struct RetentionTombstoneRow {
     #[diesel(sql_type = BigInt)]
     policy_ttl_seconds: i64,
     #[diesel(sql_type = Timestamptz)]
-    expired_at: chrono::DateTime<chrono::Utc>,
+    expired_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
-    tombstoned_at: chrono::DateTime<chrono::Utc>,
+    tombstoned_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Bool)]
     sealed: bool,
 }
@@ -365,9 +363,9 @@ struct OrganizationRow {
     #[diesel(sql_type = Jsonb)]
     created_by: Value,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
 }
 impl From<OrganizationRow> for OrganizationRecord {
     fn from(row: OrganizationRow) -> Self {
@@ -455,7 +453,7 @@ impl RealmOrganizationStatementStore for PgRealmOrganizationStatementStore {
     async fn accepted_relationships(
         &self,
         realm_id: &arkret_wire::RealmId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<
         Vec<arkret_models_kernel::governance::realm_governance::RealmOrganizationRelationshipView>,
     > {
@@ -477,7 +475,7 @@ impl RealmOrganizationStatementStore for PgRealmOrganizationStatementStore {
     async fn require_moderation_authority(
         &self,
         realm_id: &arkret_wire::RealmId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         use diesel_async::AsyncConnection as _;
         let mut conn = pg_conn(&self.pool)
@@ -572,11 +570,11 @@ struct RealmOrganizationStatementRow {
     #[diesel(sql_type = Jsonb)]
     control_scopes: Value,
     #[diesel(sql_type = Timestamptz)]
-    issued_at: chrono::DateTime<chrono::Utc>,
+    issued_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    not_before: Option<chrono::DateTime<chrono::Utc>>,
+    not_before: Option<arkret_canonical::Timestamp>,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    expires_at: Option<arkret_canonical::Timestamp>,
     #[diesel(sql_type = Nullable<Text>)]
     supersedes_statement_id: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
@@ -590,7 +588,7 @@ struct RealmOrganizationStatementRow {
     #[diesel(sql_type = Text)]
     issuer_role: String,
     #[diesel(sql_type = Timestamptz)]
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
 }
 impl From<RealmOrganizationStatementRow> for RealmOrganizationStatementRecord {
     fn from(row: RealmOrganizationStatementRow) -> Self {

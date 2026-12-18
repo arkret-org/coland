@@ -532,7 +532,7 @@ fn external_identity_material(
                 provider_endpoint: &provider.endpoint.as_url(),
                 registration_key,
                 also_known_as: &[],
-                version_created_at: chrono::Utc::now(),
+                version_created_at: arkret_canonical::Timestamp::now(),
                 did_key_fragment: Some("station-signing"),
             },
             &signing_seed,
@@ -574,7 +574,7 @@ fn stored_external_identity_from_outcome(
     outcome
         .validate_for(registration_key)
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let stored = StoredDidCoreIdentity {
         identity: LocalDidCoreIdentity {
             service_id: outcome.service_id().clone(),
@@ -743,8 +743,8 @@ fn waiting_provider(registration_key: ServiceRegistrationKey) -> DidCoreIdentity
     }
 }
 
-fn service_identity_retry_at() -> chrono::DateTime<chrono::Utc> {
-    chrono::Utc::now() + chrono::Duration::seconds(5)
+fn service_identity_retry_at() -> arkret_canonical::Timestamp {
+    arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(5)
 }
 
 fn provider_unavailable(error: &arkret_http_client::Error) -> bool {
@@ -802,7 +802,7 @@ async fn ensure_identity_bundle(
             prior_receipts.extend(bundle.receipt_chains);
         }
     }
-    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut receipts = Vec::with_capacity(history.len());
     for entry in &history {
         let version_id = entry
@@ -901,7 +901,7 @@ async fn restore_identity_bundle(
     outcome
         .validate_ensure_response(&request)
         .map_err(|error| anyhow::anyhow!("identity bundle outcome is invalid: {error}"))?;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let event_digest = outcome.registration_receipt.log_head_digest.clone();
     let document = WebvhDocumentRecord {
         did: inception.state.id.to_string(),
@@ -954,7 +954,7 @@ async fn restore_identity_bundle(
             .get("versionTime")
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow::anyhow!("identity bundle WebVH entry has no versionTime"))?
-            .parse::<chrono::DateTime<chrono::Utc>>()
+            .parse::<arkret_canonical::Timestamp>()
             .map_err(|error| anyhow::anyhow!("identity bundle versionTime is invalid: {error}"))?;
         let entry_did = state
             .get("id")
@@ -1158,7 +1158,7 @@ fn stored_identity_from_outcome(
         .map_err(|error| anyhow::anyhow!("stored service registration is invalid: {error}"))?;
     let signing_key_ref = signing_key_ref(config, outcome.did(), key_store)?;
     let generation = webvh_version_number(outcome.version_id())?;
-    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let identity = LocalDidCoreIdentity {
         service_id: outcome.service_id().clone(),
         did: outcome.did().clone(),
@@ -1386,9 +1386,11 @@ async fn reconcile_pending_local_rotation(
         .get("state")
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("service WebVH head has no DID document state"))?;
-    let now = chrono::Utc::now()
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-        .parse::<chrono::DateTime<chrono::Utc>>()
+    let now = arkret_canonical::Timestamp::now()
+        .utc_datetime()
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
+        .parse::<arkret_canonical::Timestamp>()
         .expect("canonical RFC3339 timestamp parses");
     stored.registration_receipt = reissue_registration_receipt(
         &stored,
@@ -1465,36 +1467,37 @@ fn control_seed_hash(seed: &[u8; 32]) -> anyhow::Result<String> {
         .map_err(|error| anyhow::anyhow!("deriving next WebVH control-key hash failed: {error}"))
 }
 
-fn next_webvh_version_time(head: &Value) -> anyhow::Result<chrono::DateTime<chrono::Utc>> {
+fn next_webvh_version_time(head: &Value) -> anyhow::Result<arkret_canonical::Timestamp> {
     let previous = head
         .get("versionTime")
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow::anyhow!("service WebVH head has no versionTime"))?
-        .parse::<chrono::DateTime<chrono::Utc>>()
+        .parse::<arkret_canonical::Timestamp>()
         .map_err(|error| anyhow::anyhow!("service WebVH head versionTime is invalid: {error}"))?;
-    let now = chrono::Utc::now()
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-        .parse::<chrono::DateTime<chrono::Utc>>()
+    let now = arkret_canonical::Timestamp::now()
+        .utc_datetime()
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
+        .parse::<arkret_canonical::Timestamp>()
         .expect("canonical RFC3339 timestamp parses");
     Ok(if now <= previous {
-        previous + chrono::Duration::seconds(1)
+        previous + jiff::SignedDuration::from_secs(1)
     } else {
         now
     })
 }
 
 async fn wait_for_service_webvh_version_time(
-    version_created_at: chrono::DateTime<chrono::Utc>,
+    version_created_at: arkret_canonical::Timestamp,
 ) -> anyhow::Result<()> {
     const MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
     let deadline = tokio::time::Instant::now() + MAX_WAIT;
     loop {
-        let wall_now = chrono::Utc::now();
+        let wall_now = arkret_canonical::Timestamp::now();
         if wall_now >= version_created_at {
             return Ok(());
         }
-        let remaining = (version_created_at - wall_now)
-            .to_std()
+        let remaining = std::time::Duration::try_from(version_created_at - wall_now)
             .map_err(|error| anyhow::anyhow!("invalid service WebVH versionTime wait: {error}"))?;
         if remaining > MAX_WAIT || tokio::time::Instant::now() >= deadline {
             anyhow::bail!(
@@ -1699,7 +1702,7 @@ fn reissue_registration_receipt(
     log_head_digest: &str,
     control_key_multibase: &str,
     signing_seed: &[u8; 32],
-    issued_at: chrono::DateTime<chrono::Utc>,
+    issued_at: arkret_canonical::Timestamp,
 ) -> anyhow::Result<ServiceRegistrationReceipt> {
     let issued_at = arkret_canonical::normalize_timestamp_canonical(issued_at);
     let mut receipt = stored.registration_receipt.clone();
@@ -2032,7 +2035,7 @@ async fn publish_service_document_successor_impl(
     // second ahead of the wall clock; wait before signing its receipt or
     // committing the new active signer, rather than backdating evidence.
     wait_for_service_webvh_version_time(version_created_at).await?;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let document = WebvhDocumentRecord {
         did: did.to_string(),
         did_document: state.clone(),
@@ -2154,7 +2157,7 @@ async fn mint_local_service_identity(
                 provider_endpoint: &provider_endpoint,
                 registration_key: &registration_key,
                 also_known_as: &[],
-                version_created_at: chrono::Utc::now(),
+                version_created_at: arkret_canonical::Timestamp::now(),
                 did_key_fragment: Some("station-signing"),
             },
             &service_signing_seed,
@@ -2185,7 +2188,7 @@ async fn mint_local_service_identity(
         None,
     )
     .map_err(|error| anyhow::anyhow!("building service registration failed: {error}"))?;
-    let issued_at = chrono::Utc::now();
+    let issued_at = arkret_canonical::Timestamp::now();
     let receipt = sign_registration_receipt(
         &registration_key,
         &request,
@@ -2251,7 +2254,9 @@ async fn mint_local_service_identity(
             identity: stored.clone(),
             webvh_history_entries: vec![serde_json::to_value(&request.inception_operation)?],
             receipt_chains: vec![stored.registration_receipt.clone()],
-            exported_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+            exported_at: arkret_canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::now(),
+            ),
         };
         backend.store(&bundle).map_err(|error| {
             anyhow::anyhow!("persisting service identity bundle failed: {error}")
@@ -2266,7 +2271,7 @@ fn sign_registration_receipt(
     request: &ServiceRegistrationEnsureRequestBody,
     provider_did: &Did,
     signing_seed: &[u8; 32],
-    issued_at: chrono::DateTime<chrono::Utc>,
+    issued_at: arkret_canonical::Timestamp,
 ) -> anyhow::Result<ServiceRegistrationReceipt> {
     let issued_at = arkret_canonical::normalize_timestamp_canonical(issued_at);
     let log_head_digest = request.inception_operation.log_head_digest()?;
@@ -2718,7 +2723,7 @@ mod tests {
         );
 
         let mut divergent = next.clone();
-        divergent.identity.last_verified_at += chrono::TimeDelta::seconds(1);
+        divergent.identity.last_verified_at += jiff::SignedDuration::from_secs(1);
         let stale = persistence_store
             .webvh()
             .commit_log_operation(
@@ -3019,14 +3024,14 @@ mod tests {
         let successor_time = history[1].operation["versionTime"]
             .as_str()
             .unwrap()
-            .parse::<chrono::DateTime<chrono::Utc>>()
+            .parse::<arkret_canonical::Timestamp>()
             .unwrap();
         assert!(
             after.registration_receipt.issued_at >= successor_time,
             "the new receipt must not be signed in the old assertion-key interval"
         );
         assert!(
-            chrono::Utc::now() >= successor_time,
+            arkret_canonical::Timestamp::now() >= successor_time,
             "the runtime must not serve the new signer before its WebVH versionTime"
         );
         let rotated_bundle = bundle_backend
@@ -3086,7 +3091,7 @@ mod tests {
 
     #[tokio::test]
     async fn successor_refuses_version_time_far_ahead_of_local_clock() {
-        let future = chrono::Utc::now() + chrono::TimeDelta::seconds(20);
+        let future = arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(20);
         let started = tokio::time::Instant::now();
         let error = wait_for_service_webvh_version_time(future)
             .await
@@ -3207,7 +3212,7 @@ mod tests {
                 .unwrap(),
             first_log.into_iter().map(|e| e.operation).collect(),
             vec![],
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap();
         let cache_from = |e: &arkret_models_identity::AuthenticatedServiceResolution, at| {
@@ -3217,7 +3222,7 @@ mod tests {
             .service_routes()
             .publish_route_cache(
                 first_evidence.clone(),
-                cache_from(&first_evidence, chrono::Utc::now()),
+                cache_from(&first_evidence, arkret_canonical::Timestamp::now()),
             )
             .await
             .unwrap();
@@ -3338,13 +3343,16 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&latest.did_document).unwrap()).unwrap(),
             logs.into_iter().map(|e| e.operation).collect(),
             vec![],
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap();
         assert!(matches!(
             store
                 .service_routes()
-                .publish_route_cache(latest.clone(), cache_from(&latest, chrono::Utc::now()))
+                .publish_route_cache(
+                    latest.clone(),
+                    cache_from(&latest, arkret_canonical::Timestamp::now())
+                )
                 .await
                 .unwrap(),
             coland_storage::MonotonicRouteWrite::Applied
@@ -3355,7 +3363,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let earlier = retained.verified_at - chrono::Duration::nanoseconds(1);
+        let earlier = retained.verified_at - jiff::SignedDuration::from_nanos(1);
         assert!(
             matches!(
                 store
@@ -3388,7 +3396,7 @@ mod tests {
                     first_evidence.clone(),
                     cache_from(
                         &first_evidence,
-                        chrono::Utc::now() + chrono::Duration::minutes(15)
+                        arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(15)
                     )
                 )
                 .await
@@ -3467,7 +3475,7 @@ mod tests {
             &head,
             &seed_public_multibase(&seed),
             &config.station_signing_key_seed.unwrap(),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap();
         let bundle = DidCoreIdentityBundle {
@@ -3478,7 +3486,9 @@ mod tests {
                 first.registration_receipt,
                 latest.registration_receipt.clone(),
             ],
-            exported_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+            exported_at: arkret_canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::now(),
+            ),
         };
         let destination = leased_store().await;
         let restored_persistence = PersistenceHandle::new(destination.clone());

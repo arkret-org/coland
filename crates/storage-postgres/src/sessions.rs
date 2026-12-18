@@ -107,7 +107,7 @@ impl SessionStore for PgSessionStore {
         &self,
         account: &arkret_wire::AccountId,
         device_id: Option<&str>,
-        revoked_at: chrono::DateTime<chrono::Utc>,
+        revoked_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<usize> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query("UPDATE sessions s SET revoked_at=$4,updated_at=GREATEST(s.updated_at,$4) FROM accounts a WHERE s.account_pk=a.pk AND a.principal_id=$1 AND a.station_id=$2 AND s.actor_id=$1 AND ($3::text IS NULL OR s.device_id=$3) AND s.revoked_at IS NULL")
@@ -144,7 +144,7 @@ impl SessionStore for PgSessionStore {
     async fn record_dpop_jti_replay(
         &self,
         replay_key: &str,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query("DELETE FROM dpop_jti_replays WHERE expires_at <= NOW()")
@@ -194,11 +194,11 @@ struct SessionRow {
     #[diesel(sql_type = Jsonb)]
     payload: Value,
     #[diesel(sql_type = Timestamptz)]
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    revoked_at: Option<arkret_canonical::Timestamp>,
 }
 impl TryFrom<SessionRow> for SessionRecord {
     type Error = PersistenceError;
@@ -240,7 +240,8 @@ mod account_revocation_tests {
         };
         let home = account("ak:did_core:web:session-home.example");
         let foreign = account("ak:did_core:web:session-foreign.example");
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let profile = |account: &arkret_wire::AccountId| AccountRecord {
             pk: AccountPk(0),
             principal_id: account.principal_id.clone(),
@@ -272,7 +273,7 @@ mod account_revocation_tests {
                     audience: home.station_id.to_string(),
                     session_public_key: None,
                     agent_session: None,
-                    expires_at: at + chrono::Duration::hours(1),
+                    expires_at: at + jiff::SignedDuration::from_hours(1),
                     created_at: at,
                     revoked_at: None,
                 })

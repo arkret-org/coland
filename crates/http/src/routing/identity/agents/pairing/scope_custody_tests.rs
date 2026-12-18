@@ -38,7 +38,9 @@ fn encrypted_receipt_reopens_after_presentation_expiry_without_material_keystore
     crate::config::provision_service_custody_key(store.as_ref()).unwrap();
     let state = state_with_store(store.clone());
     let material = imported_material(&state);
-    assert!(material.command.requested_scope_disclosure.expires_at < chrono::Utc::now());
+    assert!(
+        material.command.requested_scope_disclosure.expires_at < arkret_canonical::Timestamp::now()
+    );
     let plaintext = custody_bytes(&material).unwrap();
     let prepared = seal_scope_custody(&state, &material).unwrap();
     let ciphertext =
@@ -130,7 +132,7 @@ fn first_receipt_keeps_original_verified_time_and_nonce_is_not_a_business_identi
     let first = seal_scope_custody(&state, &original).unwrap();
     let mut later: AgentScopeCustodyMaterial =
         serde_json::from_slice(&custody_bytes(&original).unwrap()).unwrap();
-    later.accepted_binding.verified_at += chrono::TimeDelta::milliseconds(1);
+    later.accepted_binding.verified_at += jiff::SignedDuration::from_millis(1);
     validate_custody_material(&later, &state).unwrap();
     let second = seal_scope_custody(&state, &later).unwrap();
     assert_eq!(first.reference.key_ref, second.reference.key_ref);

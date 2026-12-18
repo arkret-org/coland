@@ -165,7 +165,9 @@ async fn private_inventory_scenario() {
         .device_projection_attestation
         .attestation
         .expires_at;
-    if let Ok(remaining) = (expiry - chrono::Utc::now()).to_std() {
+    if let Ok(remaining) =
+        std::time::Duration::try_from(expiry - arkret_canonical::Timestamp::now())
+    {
         tokio::time::sleep(remaining + std::time::Duration::from_millis(2)).await;
     }
     assert!(native_owner::now() >= expiry);

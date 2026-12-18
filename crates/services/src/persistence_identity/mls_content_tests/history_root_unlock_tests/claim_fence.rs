@@ -175,7 +175,7 @@ fn sign_request(request: &mut KeyPackagesClaimRequestBody, seed: u8) {
 
 async fn exercise_origin(pool: &PgPool, request: &KeyPackagesClaimRequestBody) {
     let store = PgMlsKeyPackageStore { pool: pool.clone() };
-    let deadline = chrono::Utc::now() + chrono::Duration::minutes(5);
+    let deadline = arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(5);
     let digest = arkret_canonical::canonical_sha256(request).unwrap();
     assert!(
         store
@@ -265,7 +265,7 @@ async fn exercise_origin(pool: &PgPool, request: &KeyPackagesClaimRequestBody) {
         store
             .prepare_ordinary_claim_source(
                 request,
-                chrono::Utc::now() - chrono::Duration::seconds(1)
+                arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1)
             )
             .await
             .is_err()
@@ -299,7 +299,7 @@ async fn exercise_origin(pool: &PgPool, request: &KeyPackagesClaimRequestBody) {
         arkret_canonical::canonical_json_bytes(request).unwrap()
     );
     let mut conflict = request.clone();
-    conflict.expires_at -= chrono::Duration::seconds(1);
+    conflict.expires_at -= jiff::SignedDuration::from_secs(1);
     sign_request(&mut conflict, 81);
     let error = store
         .prepare_ordinary_claim_source(&conflict, deadline)
@@ -409,19 +409,19 @@ async fn prepare(
         capabilities_digest: arkret_canonical::canonical_sha256(&package.capabilities).unwrap(),
         last_resort: false,
         last_resort_realm_id: None,
-        lifetime_not_before: package.created_at.timestamp(),
-        lifetime_not_after: package.expires_at.unwrap().timestamp(),
+        lifetime_not_before: package.created_at.as_second(),
+        lifetime_not_after: package.expires_at.unwrap().as_second(),
         claimed_by_mls_group_id: None,
         device_authorize_event_id: Some(authorize.to_string()),
         agent_key_authorize_event_id: None,
         claimed_at: None,
         claim_expires_at_unix_ms: None,
         consumed_at: None,
-        created_at: package.created_at.timestamp(),
+        created_at: package.created_at.as_second(),
     };
     let store = PgMlsKeyPackageStore { pool: pool.clone() };
     assert!(store.put(&row).await.unwrap());
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let method = history.device_verification_method.clone();
     let mut request = KeyPackagesClaimRequestBody {
         leaf_allocation: None,
@@ -440,7 +440,7 @@ async fn prepare(
             .iter()
             .map(|cap| NonEmptyString::new(cap).unwrap())
             .collect(),
-        expires_at: at + chrono::Duration::minutes(4),
+        expires_at: at + jiff::SignedDuration::from_mins(4),
         target_device_ids: vec![device.clone()],
         target_keypackage_ref: Some(KeyPackageRef::new(row.keypackage_ref.clone()).unwrap()),
         target_agent_id: None,
@@ -576,10 +576,10 @@ async fn prepare(
         outcome: Some(serde_json::to_value(outcome).unwrap()),
         terminal_receipt: None,
         consume_receipt: None,
-        claim_expires_at_unix_ms: Some(request.expires_at.timestamp_millis()),
-        expires_at: (request.expires_at + chrono::Duration::minutes(10)).timestamp(),
+        claim_expires_at_unix_ms: Some(request.expires_at.as_millisecond()),
+        expires_at: (request.expires_at + jiff::SignedDuration::from_mins(10)).as_second(),
         state: "claimed".into(),
-        updated_at: at.timestamp(),
+        updated_at: at.as_second(),
     };
     PreparedClaim {
         row,
@@ -675,7 +675,7 @@ async fn join_remote_target(
         EventKind::MemberState,
         target.clone(),
         serde_json::json!({"member_actor_id":target,"membership":"join"}),
-        arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
     );
     let mut join = Box::pin(ordinary_realm::source_request(home, request)).await;
     let groups = coland_storage_postgres::PgMlsGroupCurrentStore { pool: pool.clone() };
@@ -813,7 +813,7 @@ pub(super) async fn recover(
             PgMlsKeyPackageStore { pool: origin_pool }
                 .prepare_ordinary_claim_source(
                     &original,
-                    chrono::Utc::now() + chrono::Duration::minutes(5),
+                    arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(5),
                 )
                 .await
         });
@@ -873,7 +873,7 @@ pub(super) async fn recover(
         store
             .prepare_ordinary_claim_source(
                 &retained_origin,
-                chrono::Utc::now() + chrono::Duration::minutes(5)
+                arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(5)
             )
             .await
             .is_err(),

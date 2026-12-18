@@ -114,7 +114,7 @@ impl ProjectionState {
     pub fn message_origin(
         &self,
         target_ref: &str,
-    ) -> Option<(chrono::DateTime<chrono::Utc>, String, String)> {
+    ) -> Option<(arkret_canonical::Timestamp, String, String)> {
         let msg = self.message_by_target_ref(target_ref)?;
         Some((msg.created_at, msg.sender.clone(), msg.thread_id.clone()))
     }
@@ -516,7 +516,7 @@ impl ProjectionState {
         hard_gates_only: bool,
         is_self_authored: bool,
         raw_proofs: &[Value],
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
         parent_membership_allows: bool,
     ) -> Result<(), &'static str> {
         let join_rule = (!hard_gates_only).then(|| self.realm_default_join_rule(realm_id));
@@ -694,20 +694,20 @@ impl ProjectionState {
         gate: &serde_json::Map<String, Value>,
         realm_id: &str,
         member: &str,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> bool {
         let Some(min_interval) = gate
             .get("min_interval_since_leave_ms")
             .and_then(Value::as_u64)
             .and_then(|ms| i64::try_from(ms).ok())
-            .and_then(chrono::Duration::try_milliseconds)
+            .map(jiff::SignedDuration::from_millis)
         else {
             return true;
         };
         let Some(previous) = self.member(realm_id, member) else {
             return false;
         };
-        previous.state == "leave" && now.signed_duration_since(previous.updated_at) < min_interval
+        previous.state == "leave" && now.duration_since(previous.updated_at) < min_interval
     }
 
     /// One automatic gate's verdict.
@@ -728,7 +728,7 @@ impl ProjectionState {
         applicant_actor_id: &arkret_wire::ActorId,
         policy_digest: &arkret_wire::Hash,
         realm_id: &str,
-        event_created_at: chrono::DateTime<chrono::Utc>,
+        event_created_at: arkret_canonical::Timestamp,
         parent_membership_allows: bool,
     ) -> bool {
         let kind = gate.get("kind").and_then(Value::as_str);

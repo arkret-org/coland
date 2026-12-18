@@ -6,12 +6,12 @@ pub struct InviteCurrent {
     pub realm_id: arkret_wire::RealmId,
     pub invite_id: arkret_wire::InviteId,
     pub state: arkret_wire::InviteState,
-    pub state_updated_at: chrono::DateTime<chrono::Utc>,
+    pub state_updated_at: arkret_canonical::Timestamp,
     pub inviter: arkret_wire::ActorId,
     pub invitee_account_id: arkret_wire::AccountId,
     pub introduction_evidence_digest: arkret_wire::Hash,
-    pub expires_at: chrono::DateTime<chrono::Utc>,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: arkret_canonical::Timestamp,
+    pub created_at: arkret_canonical::Timestamp,
 }
 
 #[async_trait]
@@ -24,7 +24,7 @@ pub trait InviteCurrentStateStore: Send + Sync {
     async fn check_realm_invite_link_preview(
         &self,
         request: &arkret_models_kernel::governance::realm_join_intake::PeerRealmJoinPreviewRequestBody,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()>;
 
     async fn invites_in_realm(

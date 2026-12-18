@@ -143,7 +143,7 @@ pub(super) async fn accepted_agent_key_authorization_snapshot(
                     })?;
                     if payload
                         .expires_at
-                        .is_some_and(|expiry| expiry <= chrono::Utc::now())
+                        .is_some_and(|expiry| expiry <= arkret_canonical::Timestamp::now())
                     {
                         continue;
                     }
@@ -254,7 +254,7 @@ pub(super) async fn reconcile_accepted_agent_authorization(
     crate::routing::identity::agent_pcr::validate_agent_controller_binding(
         state,
         &agent_record,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await?;
     let expected_realm_id = agent_record.principal_control_realm_id.clone();
@@ -598,7 +598,7 @@ async fn validate_requested_scope_disclosure(
             "requested_scope_disclosure request or challenge does not match the open pairing request",
         ));
     }
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     if disclosure.validate_at(now).is_err() {
         return Err(AppError::param_invalid(
             "requested_scope_disclosure presentation window is not active",
@@ -736,7 +736,7 @@ fn ensure_controller_pairing_authorization(
     }
     if payload
         .expires_at
-        .is_some_and(|expiry| expiry <= chrono::Utc::now())
+        .is_some_and(|expiry| expiry <= arkret_canonical::Timestamp::now())
     {
         return Err(pairing_failed_precondition(
             "authorize_event payload has expired",
@@ -885,11 +885,11 @@ pub(super) fn ensure_key_authorize_event_matches_request(
     if let Some(expires_at) = payload.get("expires_at") {
         let expires_at = expires_at
             .as_str()
-            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+            .and_then(|value| value.parse::<arkret_canonical::Timestamp>().ok())
             .ok_or_else(|| {
                 AppError::param_invalid("authorize_event.payload.expires_at must be rfc3339")
             })?;
-        if expires_at.with_timezone(&chrono::Utc) <= chrono::Utc::now() {
+        if expires_at <= arkret_canonical::Timestamp::now() {
             return Err(pairing_failed_precondition(
                 "authorize_event payload has expired",
             ));
@@ -983,7 +983,7 @@ pub(super) fn ensure_pairing_request_open(
         ));
     }
     let expires_at = required_pairing_expires_at(agent_record)?;
-    if expires_at <= chrono::Utc::now() {
+    if expires_at <= arkret_canonical::Timestamp::now() {
         return Err(pairing_failed_precondition("pairing request has expired"));
     }
     Ok(())
@@ -1002,7 +1002,7 @@ pub(super) fn agent_pairing_handle_is_open(agent_record: &AgentPrincipalRecord) 
 
 pub(super) fn agent_record_reserves_selector_slug(
     agent_record: &AgentPrincipalRecord,
-    _now: &chrono::DateTime<chrono::Utc>,
+    _now: &arkret_canonical::Timestamp,
 ) -> bool {
     // Pairing expiry, unbinding and missing keys do not end the identity:
     // active/paused Agents can still renew pairing. Only terminal lifecycle
@@ -1075,7 +1075,7 @@ fn verify_runtime_approval_proof_of_possession(
     agent_record: &AgentPrincipalRecord,
     agent_id: &str,
     service_id: &str,
-    proof_verified_at: chrono::DateTime<chrono::Utc>,
+    proof_verified_at: arkret_canonical::Timestamp,
 ) -> Result<(), AppError> {
     verify_runtime_key_proof_of_possession(
         &body.pairing_request_id,
@@ -1098,10 +1098,10 @@ fn verify_runtime_key_proof_of_possession(
     proof_of_possession: &arkret_models_collaboration::agent_scope::AgentRuntimeKeyPossessionProof,
     runtime_attestation: Option<&arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayloadRuntimeAttestation>,
     pairing_code: &str,
-    pairing_expires_at: chrono::DateTime<chrono::Utc>,
+    pairing_expires_at: arkret_canonical::Timestamp,
     agent_id: &str,
     service_id: &str,
-    proof_verified_at: chrono::DateTime<chrono::Utc>,
+    proof_verified_at: arkret_canonical::Timestamp,
 ) -> Result<(), AppError> {
     let agent_id = arkret_wire::DidCoreId::new(agent_id.to_owned())
         .map_err(|error| AppError::param_invalid(format!("agent_id invalid: {error}")))?;
@@ -1175,7 +1175,7 @@ fn required_pairing_code(record: &AgentPrincipalRecord) -> Result<&str, AppError
 
 fn required_pairing_expires_at(
     record: &AgentPrincipalRecord,
-) -> Result<chrono::DateTime<chrono::Utc>, AppError> {
+) -> Result<arkret_canonical::Timestamp, AppError> {
     record
         .pairing_expires_at
         .ok_or_else(|| incomplete_pairing_metadata("pairing_expires_at"))
@@ -1314,7 +1314,7 @@ mod requested_scope_tests {
             "ak:did_core:web:controller.example".to_owned(),
             "ak:realm:ASt7OPzypn1OkvoZOKtcz8H8ydfZ7fLDhL3nI1jLWTfX".to_owned(),
             AgentLifecycleState::Active,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         );
         record.requested_scope = requested_scope;
         record
@@ -1341,11 +1341,11 @@ mod requested_scope_tests {
 
     #[test]
     fn active_and_paused_agents_complete_pairing_without_forced_pause() {
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let mut record = agent_record(None);
         record.pairing_request_id =
             Some(arkret_wire::OpaqueLocalId::new("agent_pairing_request:open").unwrap());
-        record.pairing_expires_at = Some(now + chrono::Duration::minutes(5));
+        record.pairing_expires_at = Some(now + jiff::SignedDuration::from_mins(5));
 
         // Both active and paused agents may complete an open bootstrap or
         // replacement handle; there is no forced pause (key-management.md
@@ -1366,7 +1366,7 @@ mod requested_scope_tests {
 
         // An expired handle is rejected.
         record.paired_pairing_request_id = None;
-        record.pairing_expires_at = Some(now - chrono::Duration::seconds(1));
+        record.pairing_expires_at = Some(now - jiff::SignedDuration::from_secs(1));
         assert!(ensure_pairing_request_open(&record).is_err());
     }
 }
@@ -1507,7 +1507,7 @@ async fn recheck_pending_scope(
         state,
         record,
         &binding.requested_scope_digest,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await?;
     if normalized_scope_binding(&current)? != normalized_scope_binding(binding)? {

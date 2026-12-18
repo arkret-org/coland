@@ -67,8 +67,9 @@ async fn prepare_challenge(
 ) -> Result<WebSocketChallengeRecord, WebSocketCloseCode> {
     // JWT NumericDate is an integer second. Use its precision for the
     // challenge lower bound so an immediate proof is representable.
-    let issued_at = DateTime::<Utc>::from_timestamp(Utc::now().timestamp(), 0)
-        .ok_or(WebSocketCloseCode::InternalError)?;
+    let issued_at =
+        arkret_canonical::Timestamp::from_parts(arkret_canonical::Timestamp::now().as_second(), 0)
+            .ok_or(WebSocketCloseCode::InternalError)?;
     let record = WebSocketChallengeRecord {
         connection_id: connection_id.to_owned(),
         nonce: opaque(),
@@ -76,7 +77,7 @@ async fn prepare_challenge(
             .map_err(|_| WebSocketCloseCode::PolicyViolation)?,
         canonical_base_url: base_url.to_owned(),
         issued_at,
-        expires_at: issued_at + chrono::Duration::seconds(5),
+        expires_at: issued_at + jiff::SignedDuration::from_secs(5),
         consumed: false,
     };
     record
@@ -93,7 +94,7 @@ async fn prepare_challenge(
             issued_at: record.issued_at,
             expires_at: record.expires_at,
             consumed: false,
-            retain_until: record.expires_at + chrono::Duration::seconds(300),
+            retain_until: record.expires_at + jiff::SignedDuration::from_secs(300),
         })
         .await
         .map_err(|_| WebSocketCloseCode::InternalError)?;
@@ -114,7 +115,9 @@ async fn authenticate(
     else {
         return Err(WebSocketCloseCode::ProtocolError);
     };
-    if connection_id != &challenge.connection_id || Utc::now() > challenge.expires_at {
+    if connection_id != &challenge.connection_id
+        || arkret_canonical::Timestamp::now() > challenge.expires_at
+    {
         return Err(WebSocketCloseCode::PolicyViolation);
     }
     let protected = dpop_proof
@@ -140,7 +143,7 @@ async fn authenticate(
         challenge,
         grant_cnf_jkt: &claimed_jkt,
         replay_ledger_hit: false,
-        now: Utc::now(),
+        now: arkret_canonical::Timestamp::now(),
     })
     .map_err(|_| WebSocketCloseCode::PolicyViolation)?;
     let stored = state
@@ -172,7 +175,7 @@ async fn authenticate(
         challenge,
         grant_cnf_jkt: jkt,
         replay_ledger_hit: false,
-        now: Utc::now(),
+        now: arkret_canonical::Timestamp::now(),
     })
     .map_err(|_| WebSocketCloseCode::PolicyViolation)?;
     let key = verified.replay_ledger_key;
@@ -186,8 +189,9 @@ async fn authenticate(
                 cnf_jkt: key.cnf_jkt,
                 jti: key.jti,
                 proof_context: key.context,
-                consumed_at: Utc::now(),
-                retain_until: Utc::now() + chrono::Duration::seconds(300),
+                consumed_at: arkret_canonical::Timestamp::now(),
+                retain_until: arkret_canonical::Timestamp::now()
+                    + jiff::SignedDuration::from_secs(300),
             },
         )
         .await
@@ -598,7 +602,7 @@ async fn current_delivery(
                         state,
                         Some(&credential.session),
                         filter.as_ref(),
-                        chrono::Utc::now().timestamp_millis(),
+                        arkret_canonical::Timestamp::now().as_millisecond(),
                         false,
                     )
                     .await
@@ -1142,7 +1146,8 @@ fn connection_lease(
             grant.holder_binding
         ]))?,
         expires_at: arkret_canonical::normalize_timestamp_canonical(
-            (Utc::now() + chrono::Duration::seconds(30)).min(credential.session.expires_at),
+            (arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(30))
+                .min(credential.session.expires_at),
         ),
     })
 }
@@ -1206,9 +1211,9 @@ async fn connection_inner(
             if let Err(code) = send(socket, &mut outgoing, &frame).await {
                 return code;
             }
-            let remaining = (notice.deadline - Utc::now())
-                .to_std()
-                .unwrap_or(Duration::ZERO);
+            let remaining =
+                std::time::Duration::try_from(notice.deadline - arkret_canonical::Timestamp::now())
+                    .unwrap_or(Duration::ZERO);
             let target = tokio::time::Instant::now() + remaining;
             drain_deadline = Some(drain_deadline.map_or(target, |existing| existing.min(target)));
         }
@@ -1227,8 +1232,8 @@ async fn connection_inner(
                 return WebSocketCloseCode::GoingAway;
             }
             _=maintenance.tick()=>{
-                if challenge.as_ref().is_some_and(|c|Utc::now()>c.expires_at) {return WebSocketCloseCode::PolicyViolation;}
-                if credential.as_ref().is_some_and(|c|Utc::now()>=c.session.expires_at) {return WebSocketCloseCode::PolicyViolation;}
+                if challenge.as_ref().is_some_and(|c|arkret_canonical::Timestamp::now()>c.expires_at) {return WebSocketCloseCode::PolicyViolation;}
+                if credential.as_ref().is_some_and(|c|arkret_canonical::Timestamp::now()>=c.session.expires_at) {return WebSocketCloseCode::PolicyViolation;}
                 if let Some(current)=credential.as_ref() {
                     if lease_renewed.elapsed()>=Duration::from_secs(10) {
                         if crate::routing::identity::auth::websocket_session(&state,current.grant.as_str()).await.is_err() {
@@ -1239,7 +1244,7 @@ async fn connection_inner(
                         match state.sync().websocket_auth().reserve_connection(&lease).await {Ok(true)=>{},_=>return WebSocketCloseCode::InternalError}
                         lease_renewed=tokio::time::Instant::now();
                     }
-                    if challenge.is_none() && current.session.expires_at-Utc::now()<=chrono::Duration::seconds(5) {
+                    if challenge.is_none() && current.session.expires_at-arkret_canonical::Timestamp::now()<=jiff::SignedDuration::from_secs(5) {
                         let c=match prepare_challenge(&state,&id,&origin,&base_url).await {Ok(c)=>c,Err(code)=>return code};
                         if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::ReauthRequired {nonce:c.nonce.clone(),expires_at:c.expires_at}).await {return code;}
                         challenge=Some(c);
@@ -1249,7 +1254,7 @@ async fn connection_inner(
                     return WebSocketCloseCode::GoingAway;
                 }
                 if drain_deadline.is_none() && started.elapsed().as_secs()>=state.config().websocket_max_lifetime_seconds {
-                    let frame=WebSocketServerFrame::ConnectionControl {payload:WebSocketConnectionDrainPayload {kind:WebSocketDrainMarker::Drain,reconnect_after_ms:250,close_at:Utc::now()+chrono::Duration::seconds(1),reason:None}};
+                    let frame=WebSocketServerFrame::ConnectionControl {payload:WebSocketConnectionDrainPayload {kind:WebSocketDrainMarker::Drain,reconnect_after_ms:250,close_at:arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_secs(1),reason:None}};
                     if let Err(code)=send(socket,&mut outgoing,&frame).await {return code;}
                     drain_deadline=Some(tokio::time::Instant::now()+Duration::from_secs(1));
                 }
@@ -1258,7 +1263,7 @@ async fn connection_inner(
             _=heartbeat.tick(),if credential.is_some()=>{
                 if outstanding_ping.is_some(){return WebSocketCloseCode::PolicyViolation;}
                 let ping=opaque();
-                if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Ping {ping_id:ping.clone(),sent_at:Utc::now()}).await{return code;}
+                if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Ping {ping_id:ping.clone(),sent_at:arkret_canonical::Timestamp::now()}).await{return code;}
                 outstanding_ping=Some(ping);
             }
             Some((channel_id,code))=failure_rx.recv()=>{

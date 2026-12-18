@@ -45,8 +45,8 @@ struct ReadOperation {
 }
 struct ReadContext {
     realm: arkret_wire::RealmId,
-    checked_at: chrono::DateTime<chrono::Utc>,
-    credential_expiry: chrono::DateTime<chrono::Utc>,
+    checked_at: arkret_canonical::Timestamp,
+    credential_expiry: arkret_canonical::Timestamp,
     endpoint: AppletManagedDeviceScopeGuard,
     registration: arkret_models_applet::AppletRegistrationPayload,
     role: ManagedActorRole,
@@ -70,7 +70,7 @@ impl ReadContext {
     }
 }
 impl ReadProof {
-    pub(crate) fn permits_at(&self, at: chrono::DateTime<chrono::Utc>) -> bool {
+    pub(crate) fn permits_at(&self, at: arkret_canonical::Timestamp) -> bool {
         at >= self.context.checked_at
             && at >= self.context.endpoint.authority.not_before
             && at < self.context.endpoint.authority.expires_at
@@ -88,7 +88,7 @@ impl ReadProof {
     fn operation_permitted(
         &self,
         operation: &ReadOperation,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         if !self
             .context
@@ -295,7 +295,7 @@ impl AccountContentDeliveryGuard for NativeDeliveryGuard {
         blobs::commit_upload(self, reference, record, max_actor_bytes, max_realm_bytes).await
     }
     fn permits_handoff(&self) -> bool {
-        let at = chrono::Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         self.proofs.iter().all(|proof| proof.permits_at(at))
             && self
                 .endpoint_windows
@@ -438,7 +438,7 @@ pub(crate) async fn acquire(
             ));
         }
     }
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let current = crate::realm_actor_device_authority::current_in_connection(
         held.connection(),
         actor,
@@ -462,7 +462,7 @@ pub(crate) async fn acquire(
             input,
         )
         .await?;
-        if !proof.permits_at(chrono::Utc::now()) {
+        if !proof.permits_at(arkret_canonical::Timestamp::now()) {
             return Err(refused("native Blob current permission expired"));
         }
         return Ok(Some(Box::new(NativeDeliveryGuard {
@@ -532,7 +532,7 @@ pub(crate) async fn acquire(
         None
     };
     if let Some(proof) = material_proof {
-        if !proof.permits_at(chrono::Utc::now()) {
+        if !proof.permits_at(arkret_canonical::Timestamp::now()) {
             return Err(refused("native MLS material permission expired"));
         }
         return Ok(Some(Box::new(NativeDeliveryGuard {
@@ -591,7 +591,11 @@ pub(crate) async fn acquire(
                 .await?,
             );
         }
-        if proofs.is_empty() || !proofs.iter().all(|p| p.permits_at(chrono::Utc::now())) {
+        if proofs.is_empty()
+            || !proofs
+                .iter()
+                .all(|p| p.permits_at(arkret_canonical::Timestamp::now()))
+        {
             return Err(refused("claim delivery expired"));
         }
         return Ok(Some(Box::new(NativeDeliveryGuard {
@@ -690,8 +694,8 @@ async fn read_context(
     conn: &mut diesel_async::AsyncPgConnection,
     endpoint: &AppletManagedDeviceScopeGuard,
     current: &coland_storage::AppletManagedDeviceAuthority,
-    at: chrono::DateTime<chrono::Utc>,
-    credential_expiry: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
+    credential_expiry: arkret_canonical::Timestamp,
 ) -> PersistenceResult<ReadContext> {
     operation_context(
         conn,
@@ -708,8 +712,8 @@ async fn operation_context(
     conn: &mut diesel_async::AsyncPgConnection,
     endpoint: &AppletManagedDeviceScopeGuard,
     current: &coland_storage::AppletManagedDeviceAuthority,
-    at: chrono::DateTime<chrono::Utc>,
-    credential_expiry: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
+    credential_expiry: arkret_canonical::Timestamp,
     actions: &[CapabilityActionId],
 ) -> PersistenceResult<ReadContext> {
     let actor = endpoint.authority.actor_id.clone();
@@ -951,10 +955,10 @@ fn source_read_proof(
 pub(crate) async fn mls_scope_read_proof(
     conn: &mut diesel_async::AsyncPgConnection,
     endpoint: &AppletManagedDeviceScopeGuard,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
     strand: Option<&arkret_wire::StrandId>,
 ) -> PersistenceResult<ReadProof> {
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     if at >= expires_at {
         return Err(refused("native MLS read request expired"));
     }
@@ -1011,7 +1015,7 @@ pub(crate) async fn mls_scope_read_proof(
         target.strand_id = Some(strand.clone());
         proof.operations[0].targets.push(target);
     }
-    if !proof.permits_at(chrono::Utc::now()) {
+    if !proof.permits_at(arkret_canonical::Timestamp::now()) {
         return Err(refused("native MLS read has no current complete source"));
     }
     Ok(proof)
@@ -1020,7 +1024,7 @@ pub(crate) async fn mls_scope_read_proof(
 pub(crate) async fn require_mls_scope_read(
     conn: &mut diesel_async::AsyncPgConnection,
     endpoint: &AppletManagedDeviceScopeGuard,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
     strand: Option<&arkret_wire::StrandId>,
 ) -> PersistenceResult<()> {
     crate::boxed_future(|| mls_scope_read_proof(conn, endpoint, expires_at, strand))
@@ -1033,7 +1037,7 @@ pub(crate) async fn snapshot_material_for_device(
     conn: &mut diesel_async::AsyncPgConnection,
     station: &DidCoreId,
     endpoint: &AppletManagedDeviceScopeGuard,
-    expiry: chrono::DateTime<chrono::Utc>,
+    expiry: arkret_canonical::Timestamp,
     material: coland_storage::RealmStateSnapshotMaterial,
 ) -> PersistenceResult<(coland_storage::RealmStateSnapshotMaterial, Vec<ReadProof>)> {
     snapshots::restrict_material(conn, station, endpoint, expiry, material).await

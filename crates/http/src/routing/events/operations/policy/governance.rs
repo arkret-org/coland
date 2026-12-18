@@ -248,7 +248,7 @@ async fn has_active_accountability_grant(
         .accountability_verified_at(
             controller_actor_id.signing_principal_id(),
             agent_id.signing_principal_id(),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap_or(false)
@@ -396,7 +396,7 @@ pub(super) async fn validate_realm_organization_policy(
     arkret_policy::verify_realm_organization_statement(
         &payload,
         &operation_realm_id,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
         &arkret_policy::NoDelegationResolver,
     )
     .map_err(|_| "organization_statement_unverified")?;

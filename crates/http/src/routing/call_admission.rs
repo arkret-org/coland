@@ -4,9 +4,9 @@ use arkret_models_collaboration::call_invitation::*;
 use arkret_models_kernel::events_payloads::consent::ConsentPeer;
 use arkret_signatures::proof::{PublicKeyMaterial, verify_detached_ed25519_signature};
 use arkret_wire::{AccountId, ActorId, DidUrl};
-use chrono::{Duration, Utc};
 use coland_http::error::AppError;
 use ed25519_dalek::Signer as _;
+use jiff::SignedDuration;
 use salvo::prelude::*;
 
 use crate::routing::system::extract::AuthArgs;
@@ -181,8 +181,8 @@ fn human_current_from_cut(
     request: &ConsentCurrentReadRequestBody,
     realm: &arkret_wire::RealmId,
     cut: coland_storage::ConsentCurrentCut,
-    session_expires_at: chrono::DateTime<Utc>,
-    now: chrono::DateTime<Utc>,
+    session_expires_at: arkret_canonical::Timestamp,
+    now: arkret_canonical::Timestamp,
 ) -> Result<HumanSelfConsentCurrentReadResponseBody, AppError> {
     if !cut.device_admitted {
         return Err(AppError::capability_denied(
@@ -204,7 +204,7 @@ fn human_current_from_cut(
         effective_stream_head: cut.head,
         current: current_value(cut.records)?,
         evaluated_at: cut.evaluated_at,
-        expires_at: (cut.evaluated_at + Duration::seconds(30)).min(session_expires_at),
+        expires_at: (cut.evaluated_at + SignedDuration::from_secs(30)).min(session_expires_at),
     };
     outcome
         .validate_for_request(request, now)
@@ -227,7 +227,7 @@ async fn current_at_authority(
         effective_stream_head: cut.head,
         current: current_value(cut.records)?,
         evaluated_at: cut.evaluated_at,
-        expires_at: cut.evaluated_at + Duration::seconds(30),
+        expires_at: cut.evaluated_at + SignedDuration::from_secs(30),
         proof: ConsentCurrentReadProof {
             verification_method: method(state)?,
             signature: String::new(),
@@ -285,7 +285,7 @@ async fn verify_verdict(
     realm: &arkret_wire::RealmId,
     service: &arkret_wire::DidCoreId,
     generation: u64,
-    signed_at: chrono::DateTime<Utc>,
+    signed_at: arkret_canonical::Timestamp,
     method: &DidUrl,
     signature: &str,
     bytes: &[u8],
@@ -360,9 +360,9 @@ async fn read_signed_current(
         remote_post(state, &service, "/_arkret/peer/consents/current", request).await?
     };
     if outcome.request_digest != canonical_request_digest(request).map_err(invalid)?
-        || outcome.expires_at <= Utc::now()
-        || outcome.evaluated_at > Utc::now()
-        || outcome.expires_at > outcome.evaluated_at + Duration::seconds(30)
+        || outcome.expires_at <= arkret_canonical::Timestamp::now()
+        || outcome.evaluated_at > arkret_canonical::Timestamp::now()
+        || outcome.expires_at > outcome.evaluated_at + SignedDuration::from_secs(30)
     {
         return Err(unavailable(
             "current response does not bind the outstanding holder request",
@@ -372,7 +372,11 @@ async fn read_signed_current(
         return Err(unavailable("current result names another holder PCR"));
     }
     outcome
-        .validate_for_request(request, outcome.governance_generation, Utc::now())
+        .validate_for_request(
+            request,
+            outcome.governance_generation,
+            arkret_canonical::Timestamp::now(),
+        )
         .map_err(unavailable)?;
     verify_verdict(
         state,
@@ -425,7 +429,7 @@ async fn self_current(
             &location.realm_id,
             cut,
             session.expires_at,
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )?)
     } else {
         SelfConsentCurrentReadResponseBody::Signed(
@@ -500,7 +504,8 @@ async fn admission_at_authority(
         admitted,
         authority_generation: cut.generation,
         evaluated_at: cut.evaluated_at,
-        expires_at: (cut.evaluated_at + Duration::seconds(30)).min(request.invitation.expires_at),
+        expires_at: (cut.evaluated_at + SignedDuration::from_secs(30))
+            .min(request.invitation.expires_at),
         proof: CallInvitationAdmissionProof {
             verification_method: method(state)?.to_string(),
             signature: String::new(),
@@ -578,7 +583,7 @@ pub(crate) async fn media_admission(
         || body.actor_id.as_account_id() != Some(holder)
         || invitation.call_id != body.call_id
         || invitation.scope_ref != body.scope_ref
-        || invitation.expires_at <= Utc::now()
+        || invitation.expires_at <= arkret_canonical::Timestamp::now()
         || !desired.is_subset_of(&invitation.media)
     {
         return Err(AppError::capability_denied(
@@ -627,7 +632,7 @@ pub(crate) async fn media_admission(
                 &body.actor_id,
                 &[action],
                 resource,
-                Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await?
             .allowed()
@@ -694,9 +699,9 @@ pub(crate) async fn media_admission(
     }
     let cut = arkret_models_collaboration::objects::media::ConsentAdmissionCut {
         evaluated_at: cut.evaluated_at,
-        expires_at: (cut.evaluated_at + Duration::seconds(10)).min(invitation.expires_at),
+        expires_at: (cut.evaluated_at + SignedDuration::from_secs(10)).min(invitation.expires_at),
     };
-    cut.validate(Utc::now(), invitation.expires_at)
+    cut.validate(arkret_canonical::Timestamp::now(), invitation.expires_at)
         .map_err(invalid)?;
     Ok(Some(cut))
 }
@@ -717,7 +722,11 @@ pub(crate) async fn fresh_admission(
         )
         .await?;
         outcome
-            .validate_for_request(request, outcome.authority_generation, Utc::now())
+            .validate_for_request(
+                request,
+                outcome.authority_generation,
+                arkret_canonical::Timestamp::now(),
+            )
             .map_err(unavailable)?;
         let origin = state
             .persistence()
@@ -780,7 +789,11 @@ pub(crate) async fn fresh_admission(
         .await?
     };
     outcome
-        .validate_for_request(request, outcome.authority_generation, Utc::now())
+        .validate_for_request(
+            request,
+            outcome.authority_generation,
+            arkret_canonical::Timestamp::now(),
+        )
         .map_err(unavailable)?;
     verify_verdict(
         state,
@@ -980,7 +993,7 @@ pub(crate) async fn check_answer_at_origin(
         || event.executed_by.is_some()
         || event.applet_id.is_some()
         || participant.actor_id != event.actor_id
-        || binding.expires_at <= Utc::now()
+        || binding.expires_at <= arkret_canonical::Timestamp::now()
     {
         return Err(denied());
     }
@@ -1013,7 +1026,7 @@ pub(crate) async fn check_answer_at_origin(
     let decision = fresh_admission(state, &request)
         .await
         .map_err(|_| denied())?;
-    if !decision.admitted || decision.expires_at <= Utc::now() {
+    if !decision.admitted || decision.expires_at <= arkret_canonical::Timestamp::now() {
         return Err(denied());
     }
     Ok(Some(request.invitation))
@@ -1056,10 +1069,12 @@ async fn accept_local_invitation(
                 if awaiting_basis
                     && error.wire_code() == arkret_wire::ErrorCode::SIGNAL_CLASS_DENIED =>
             {
-                if (envelope.expires_at.min(request.invitation.expires_at) - Utc::now())
-                    .to_std()
-                    .ok()
-                    .is_none_or(|remaining| remaining <= delay)
+                if std::time::Duration::try_from(
+                    envelope.expires_at.min(request.invitation.expires_at)
+                        - arkret_canonical::Timestamp::now(),
+                )
+                .ok()
+                .is_none_or(|remaining| remaining <= delay)
                 {
                     return Err(error);
                 }
@@ -1076,7 +1091,7 @@ async fn accept_local_invitation(
     );
     {
         let mut invitations = state.call_invitations.lock();
-        invitations.retain(|_, v| v.invitation.expires_at > Utc::now());
+        invitations.retain(|_, v| v.invitation.expires_at > arkret_canonical::Timestamp::now());
         invitations.insert(key, request.clone());
     }
     super::events::sync::signal::accept_peer_signal(state, source, &request.envelope).await
@@ -1199,7 +1214,7 @@ pub(crate) async fn delivery_for_device(
 pub(in crate::routing) async fn verify_verdict_signature(
     state: &AppState,
     service: &arkret_wire::DidCoreId,
-    signed_at: chrono::DateTime<Utc>,
+    signed_at: arkret_canonical::Timestamp,
     method: &DidUrl,
     signature: &str,
     bytes: &[u8],
@@ -1256,8 +1271,8 @@ mod verdict_tests {
             arkret_canonical::DigestSuite::Sha256,
             [3; 32],
         ));
-        let now: chrono::DateTime<Utc> = "2026-12-17T00:00:00Z".parse().unwrap();
-        let expiry = now + Duration::seconds(15);
+        let now: arkret_canonical::Timestamp = "2026-12-17T00:00:00Z".parse().unwrap();
+        let expiry = now + SignedDuration::from_secs(15);
         let cut = coland_storage::ConsentCurrentCut {
             realm_id: realm.clone(),
             generation: 0,
@@ -1324,7 +1339,7 @@ mod verdict_tests {
         );
         let service = state.service_core_id();
         let method = method(&state).unwrap();
-        let at = Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         let bytes = b"exact outstanding consent read";
         let signature =
             arkret_canonical::base64url_encode(state.station_signing_key().sign(bytes).to_bytes());
@@ -1348,9 +1363,9 @@ mod verdict_tests {
                 .await
                 .is_err()
         );
-        let before_inception = chrono::DateTime::parse_from_rfc3339("2025-12-31T23:59:59Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let before_inception = "2025-12-31T23:59:59Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         assert!(
             verify_verdict_signature(
                 &state,

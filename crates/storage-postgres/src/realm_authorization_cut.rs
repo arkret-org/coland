@@ -173,7 +173,7 @@ pub(crate) async fn owned_controller_in_connection(
     conn: &mut AsyncPgConnection,
     realm_id: &RealmId,
     actor: &ActorId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<ActorId>> {
     Box::pin(read_owned_controller_in_connection(
         conn, realm_id, actor, at, true,
@@ -187,7 +187,7 @@ pub(crate) async fn foreign_project_read_pair(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     actor: &ActorId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<crate::agent_interaction_current_states::GovernedJoinPair>> {
     let Some(account) = actor.as_account_id() else {
         return Ok(None);
@@ -222,7 +222,7 @@ pub(crate) async fn owned_controller_snapshot_in_connection(
     conn: &mut AsyncPgConnection,
     realm_id: &RealmId,
     actor: &ActorId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<ActorId>> {
     if let Some(pair) = foreign_project_read_pair(conn, realm_id, actor, at).await? {
         return Ok(Some(ActorId::account(pair.controller)));
@@ -234,7 +234,7 @@ async fn read_owned_controller_in_connection(
     conn: &mut AsyncPgConnection,
     realm_id: &RealmId,
     actor: &ActorId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     lock: bool,
 ) -> PersistenceResult<Option<ActorId>> {
     let Some(agent) = actor.as_account_id() else {
@@ -309,7 +309,7 @@ pub(crate) async fn owned_source_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     agent: &ActorId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     lock: bool,
 ) -> PersistenceResult<Option<IssuerAuthorityRef>> {
     let Some(controller) =
@@ -529,7 +529,7 @@ pub(crate) async fn governed_content_intent(
     request.validate_selectors().map_err(|_| denied())?;
     let intent = request.content_intent.as_ref().ok_or_else(denied)?;
     let realm = &request.realm_id;
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let governed = sql_query("SELECT EXISTS(SELECT 1 FROM realm_authorities WHERE realm_id=$1 AND service_id=$2) AS present")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(governor.as_str())
         .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -714,7 +714,7 @@ pub(crate) async fn owned_agent_current_read_allowed(
     let Some(realm) = target.realm_id.as_ref() else {
         return Ok(false);
     };
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let source = owned_source_in_connection(conn, realm, actor, at, true)
         .await?
         .ok_or_else(|| capability_denied("current owned Agent source is unavailable"))?;
@@ -811,7 +811,7 @@ pub(crate) struct RealmAuthorizationCut {
     root: Option<RealmAuthorityRootCurrent>,
     grants: BTreeMap<GrantId, CapabilityGrant>,
     revisions: BTreeMap<GrantId, CurrentRevision>,
-    grant_accepted_at: std::sync::Arc<BTreeMap<GrantId, chrono::DateTime<chrono::Utc>>>,
+    grant_accepted_at: std::sync::Arc<BTreeMap<GrantId, arkret_canonical::Timestamp>>,
     policy_bundle: Option<RealmPolicyBundlePayload>,
     actor_membership: Option<String>,
     lifecycle: RealmLifecycleGates,
@@ -897,8 +897,8 @@ impl RealmAuthorizationCut {
 
     pub(crate) fn time_sources_unchanged(
         &self,
-        checked_at: chrono::DateTime<chrono::Utc>,
-        now: chrono::DateTime<chrono::Utc>,
+        checked_at: arkret_canonical::Timestamp,
+        now: arkret_canonical::Timestamp,
     ) -> bool {
         now >= checked_at
             && self.grants.values().all(|grant| {
@@ -910,7 +910,7 @@ impl RealmAuthorizationCut {
         &self,
         actions: &[&str],
         target: &WireResourceSelector,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> bool {
         let facts = OperationFacts::default();
         let evaluation = self.evaluate(actions, target, &facts, at);
@@ -978,7 +978,7 @@ impl RealmAuthorizationCut {
                 #[diesel(sql_type = Text)]
                 event_id: String,
                 #[diesel(sql_type = diesel::sql_types::Timestamptz)]
-                committed_at: chrono::DateTime<chrono::Utc>,
+                committed_at: arkret_canonical::Timestamp,
             }
             let originals = sql_query("SELECT g.grant_id, g.current_event_id AS event_id, c.committed_at
                 FROM capability_grant_current_states g JOIN stream_commits c ON c.commit_id=g.current_commit_id
@@ -1132,7 +1132,7 @@ impl RealmAuthorizationCut {
     }
 
     /// A current but unresolved management path prevents fallback.
-    pub(crate) fn excludes_member_management(&self, at: chrono::DateTime<chrono::Utc>) -> bool {
+    pub(crate) fn excludes_member_management(&self, at: arkret_canonical::Timestamp) -> bool {
         if self.root.is_none()
             || self.actor_is_root_controller()
             || self.permits_unreserved_current_actions(
@@ -1161,7 +1161,7 @@ impl RealmAuthorizationCut {
         actions: &'a [&'a str],
         target: &'a WireResourceSelector,
         facts: &'a OperationFacts,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> GrantEvaluation<'a> {
         self.evaluate_current_sources(
             &AuthorizationOperation {
@@ -1278,7 +1278,7 @@ impl RealmAuthorizationCut {
     fn controller_source_authorization(
         &self,
         controller: &Self,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
         owned_source: Option<IssuerAuthorityRef>,
     ) -> PersistenceResult<ActorRealmAuthorization> {
         self.require_same_grant_cut(controller)?;
@@ -1305,7 +1305,7 @@ impl RealmAuthorizationCut {
         action: CapabilityActionId,
         target: &WireResourceSelector,
         facts: &OperationFacts,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Vec<coland_storage::QuotaReservation>> {
         self.require_open_lifecycle(event)?;
         self.require_governed_member(&event.kind)?;
@@ -1348,7 +1348,7 @@ impl RealmAuthorizationCut {
     pub(crate) fn grants_cover_any(
         &self,
         actions: &[&str],
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> bool {
         let realm = WireResourceSelector::realm(self.realm_id.clone());
         !self
@@ -1360,15 +1360,15 @@ impl RealmAuthorizationCut {
     pub(crate) fn audit_material_expiry(
         &self,
         target: &WireResourceSelector,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> chrono::DateTime<chrono::Utc> {
+        at: arkret_canonical::Timestamp,
+    ) -> arkret_canonical::Timestamp {
         // Include future temporal refusals as well as today's positive paths.
         // Permanently revoked grants cannot acquire a future effect.
         self.audit_grant_dependencies(target)
             .iter()
             .filter_map(|id| self.grants.get(id))
             .filter(|grant| grant.status == arkret_models_kernel::governance::grant_constraint::CapabilityGrantStatus::Active)
-            .fold(at + chrono::Duration::seconds(60), |horizon, grant| {
+            .fold(at + jiff::SignedDuration::from_secs(60), |horizon, grant| {
                 arkret_policy::grant_evaluation::capability_grant_temporal_horizon(
                     grant, at, horizon,
                 )
@@ -1385,7 +1385,7 @@ impl RealmAuthorizationCut {
         &mut self,
         conn: &mut AsyncPgConnection,
         target: &WireResourceSelector,
-        signed_at: chrono::DateTime<chrono::Utc>,
+        signed_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         if self.lifecycle.terminal {
             return Err(PersistenceError::NotFound(
@@ -1399,7 +1399,7 @@ impl RealmAuthorizationCut {
             #[diesel(sql_type = Jsonb)]
             value: serde_json::Value,
             #[diesel(sql_type = diesel::sql_types::Timestamptz)]
-            updated_at: chrono::DateTime<chrono::Utc>,
+            updated_at: arkret_canonical::Timestamp,
         }
         // Member Stations keep signed authorization rows, not the governor's
         // private admission tables. These observations may refuse a receipt;
@@ -1435,7 +1435,7 @@ impl RealmAuthorizationCut {
             }
             self.grants.insert(grant.id.clone(), grant);
         }
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         if coland_storage::evaluate_grants(&AuthorizationOperation {
             actor: &self.actor, actions: &[material_audit_action(target)],
             target, at: now, facts: &OperationFacts::default(),
@@ -1520,7 +1520,7 @@ impl RealmAuthorizationCut {
         facts: &OperationFacts,
         owner_covers: bool,
         event: &arkret_wire::Event,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<ActionAdmission> {
         let operation = AuthorizationOperation {
             actor: &self.actor,
@@ -1547,7 +1547,7 @@ impl RealmAuthorizationCut {
     async fn actor_owned_source(
         &self,
         conn: &mut AsyncPgConnection,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
         lock: bool,
     ) -> PersistenceResult<Option<IssuerAuthorityRef>> {
         if let Some(source) = &self.forwarded_message_source {
@@ -1559,7 +1559,7 @@ impl RealmAuthorizationCut {
     pub(crate) async fn owned_controller_in_connection(
         &self,
         conn: &mut AsyncPgConnection,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Option<ActorId>> {
         if let Some(IssuerAuthorityRef::OwnedAgent {
             controller_account_id,
@@ -1848,14 +1848,14 @@ impl RealmAuthorizationCut {
     #[cfg(test)]
     fn effective_grants(
         &self,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<impl Iterator<Item = (&GrantId, &CapabilityGrant)> + '_> {
         self.effective_grants_with_owned_source(at, None)
     }
 
     fn effective_grants_with_owned_source(
         &self,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
         owned_source: Option<IssuerAuthorityRef>,
     ) -> PersistenceResult<impl Iterator<Item = (&GrantId, &CapabilityGrant)> + '_> {
         let mut effective = Vec::new();
@@ -1957,7 +1957,7 @@ impl RealmAuthorizationCut {
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
         body: &arkret_models_kernel::events_payloads::capability::CapabilityGrantCreateBody,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         let event_realm_id = event
             .require_realm_id()
@@ -2122,7 +2122,7 @@ impl RealmAuthorizationCut {
         &self,
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         let source = self.actor_owned_source(conn, at, false).await?;
         self.require_membership_read_constraints(event, at, source)
@@ -2131,7 +2131,7 @@ impl RealmAuthorizationCut {
     pub(crate) fn require_membership_read_constraints(
         &self,
         event: &arkret_wire::Event,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
         source: Option<IssuerAuthorityRef>,
     ) -> PersistenceResult<()> {
         self.require_content_read_constraints(event, at, source, CapabilityActionId::EventRead)
@@ -2140,7 +2140,7 @@ impl RealmAuthorizationCut {
     pub(crate) fn require_content_read_constraints(
         &self,
         event: &arkret_wire::Event,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
         source: Option<IssuerAuthorityRef>,
         action: CapabilityActionId,
     ) -> PersistenceResult<()> {
@@ -2150,7 +2150,7 @@ impl RealmAuthorizationCut {
     pub(crate) fn require_content_read_constraints_with_approvals(
         &self,
         event: &arkret_wire::Event,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
         source: Option<IssuerAuthorityRef>,
         action: CapabilityActionId,
         approvals: &[coland_storage::VerifiedGrantApproval],
@@ -2289,7 +2289,7 @@ impl RealmAuthorizationCut {
         controller: &Self,
         event: &arkret_wire::Event,
         source: &IssuerAuthorityRef,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         if event.kind != EventKind::MessageCreate
             || event
@@ -2356,7 +2356,7 @@ impl RealmAuthorizationCut {
         target: &WireResourceSelector,
         facts: &OperationFacts,
         source: &IssuerAuthorityRef,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         target.validate().map_err(PersistenceError::database)?;
         let IssuerAuthorityRef::OwnedAgent {
@@ -2493,14 +2493,14 @@ impl RealmAuthorizationCut {
     /// revision of its current result.
     pub(crate) fn actor_authorization(
         &self,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<ActorRealmAuthorization> {
         self.actor_authorization_with_owned_source(at, None)
     }
 
     fn actor_authorization_with_owned_source(
         &self,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
         owned_source: Option<IssuerAuthorityRef>,
     ) -> PersistenceResult<ActorRealmAuthorization> {
         self.actor_authorization_on_source_cut(at, owned_source, self.grant_source_cut()?)
@@ -2535,7 +2535,7 @@ impl RealmAuthorizationCut {
 
     fn actor_authorization_on_source_cut(
         &self,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
         owned_source: Option<IssuerAuthorityRef>,
         source_cut: std::sync::Arc<GrantAuthorityCut>,
     ) -> PersistenceResult<ActorRealmAuthorization> {
@@ -2557,7 +2557,7 @@ impl RealmAuthorizationCut {
     pub(crate) async fn bounded_actor_authorization_in_connection(
         &self,
         conn: &mut AsyncPgConnection,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<ActorRealmAuthorization> {
         self.bounded_actor_authorization_at_cut(conn, at, false)
             .await
@@ -2566,7 +2566,7 @@ impl RealmAuthorizationCut {
     pub(crate) async fn enforcing_actor_authorization_in_connection(
         &self,
         conn: &mut AsyncPgConnection,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<ActorRealmAuthorization> {
         self.bounded_actor_authorization_at_cut(conn, at, true)
             .await
@@ -2575,7 +2575,7 @@ impl RealmAuthorizationCut {
     async fn bounded_actor_authorization_at_cut(
         &self,
         conn: &mut AsyncPgConnection,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
         lock: bool,
     ) -> PersistenceResult<ActorRealmAuthorization> {
         let mut authorization = self.actor_authorization(at)?;
@@ -2636,14 +2636,14 @@ impl RealmAuthorizationCut {
     /// Global grant refusals apply even though no historical Event is exposed.
     pub(crate) fn require_realm_projection_read(
         &self,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         self.require_projection_read_for_source(at, None)
     }
 
     pub(crate) fn require_projection_read_for_source(
         &self,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
         source: Option<IssuerAuthorityRef>,
     ) -> PersistenceResult<()> {
         // The caller proves accepted_realm_reader on the same held cut.
@@ -2799,7 +2799,7 @@ impl RealmAuthorizationCut {
         &self,
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         let kind = &event.kind;
         self.require_open_lifecycle(event)?;
@@ -2911,8 +2911,8 @@ impl RealmAuthorizationCut {
     pub(crate) fn invitation_horizon(
         &self,
         event: &arkret_wire::Event,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> chrono::DateTime<chrono::Utc> {
+        at: arkret_canonical::Timestamp,
+    ) -> arkret_canonical::Timestamp {
         let (target, _) = self.event_operation(event);
         self.audit_material_expiry(&target, at)
     }
@@ -2922,7 +2922,7 @@ impl RealmAuthorizationCut {
     pub(crate) fn require_live_invitation_creator(
         &self,
         create: &arkret_wire::Event,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         self.require_open_lifecycle(create)?;
         self.require_governed_member(&create.kind)?;
@@ -4104,7 +4104,7 @@ impl RealmAuthorizationCut {
                     let authority = crate::realm_actor_device_authority::for_event_in_connection(
                         conn,
                         event,
-                        chrono::Utc::now(),
+                        arkret_canonical::Timestamp::now(),
                     )
                     .await
                     .map_err(crate::PgTransactionError::into_persistence)?
@@ -4670,7 +4670,7 @@ const ACTOR_EQ_TARGET_AUTHOR: &str = "actor_eq_target_author";
 /// The author and creation time of the object a `.own` action targets.
 pub(crate) struct AuthoredTarget<'a> {
     pub(crate) author: &'a ActorId,
-    pub(crate) created_at: chrono::DateTime<chrono::Utc>,
+    pub(crate) created_at: arkret_canonical::Timestamp,
     pub(crate) strand_id: &'a StrandId,
 }
 
@@ -5217,9 +5217,9 @@ mod operation_fact_tests {
         cut.grants.get_mut(&child).unwrap().actions =
             vec![CapabilityActionId::REALM_ACTOR_MANAGE.into()];
         assert!(cut.audit_grant_dependencies(&target).is_empty());
-        let at = chrono::DateTime::parse_from_rfc3339("2026-10-20T00:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let at = "2026-10-20T00:00:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let mut fresh = cut.grants[&child].clone();
         fresh.id = id(24);
         fresh.actions = vec![CapabilityActionId::REALM_ACTOR_AUDIT.into()];
@@ -5243,7 +5243,7 @@ mod operation_fact_tests {
         });
         assert_eq!(
             cut.audit_material_expiry(&target, at),
-            at + chrono::Duration::seconds(60),
+            at + jiff::SignedDuration::from_secs(60),
             "a revoked grant cannot shorten a fresh authorized audit path"
         );
         let mut future = cut.grants[&id(24)].clone();
@@ -5255,7 +5255,7 @@ mod operation_fact_tests {
         .unwrap();
         cut.grants.insert(future.id.clone(), future);
         assert!(
-            cut.audit_material_expiry(&target, at) <= at + chrono::Duration::seconds(20),
+            cut.audit_material_expiry(&target, at) <= at + jiff::SignedDuration::from_secs(20),
             "a future refusal bounds a receipt even if another grant allows it today"
         );
     }
@@ -5277,7 +5277,7 @@ mod operation_fact_tests {
             },
             actor.clone(),
             json!({"strand_id":strand_id,"patch":{"metadata.title":{"$op":"set","value":"Title"}}}),
-            arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
         )
         .unwrap();
         let cut = RealmAuthorizationCut {
@@ -5349,7 +5349,7 @@ mod operation_fact_tests {
             },
             actor.clone(),
             json!({"schema":"ak.schema.realm_profile.v1","title":"Only a title"}),
-            arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
         )
         .unwrap();
         let cut = RealmAuthorizationCut {

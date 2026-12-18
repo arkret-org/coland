@@ -98,15 +98,16 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
         serde_json::from_value(inception.log_entry["state"].clone()).unwrap(),
         vec![inception.log_entry.clone()],
         vec![],
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .unwrap();
     let calls = AtomicUsize::new(0);
     let key = ed25519_dalek::SigningKey::from_bytes(&inception.did_key_seed);
     let issue = |r: &RecoveryScopeCleanupReservation| {
         calls.fetch_add(1, Ordering::SeqCst);
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-        let expires = at + chrono::Duration::seconds(240);
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+        let expires = at + jiff::SignedDuration::from_secs(240);
         let fields = Unsigned {
             replacement: &r.replacement,
             inventory_digest: &request.inventory_digest,
@@ -191,7 +192,8 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
             .generation,
         method: &method,
         resolution: &history,
-        assertion_expires_at: chrono::Utc::now() + chrono::Duration::seconds(240),
+        assertion_expires_at: arkret_canonical::Timestamp::now()
+            + jiff::SignedDuration::from_secs(240),
         sign: &signer,
     };
     for source in [&first, &retry] {

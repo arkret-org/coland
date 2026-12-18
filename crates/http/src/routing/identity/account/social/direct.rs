@@ -98,7 +98,7 @@ pub(crate) async fn fresh_direct_contact_evidence(
     crate::routing::identity::contact_federation::verify_contact_bundle(state, &bundle).await?;
     if bundle.current_proofs.iter().any(|proof|proof.contact_round_id.as_ref()!=Some(&bundle.contact_round_id) || proof.closed_round.as_ref().is_some_and(|c|c.contact_round_id==bundle.contact_round_id) || !proof.scope_instances.iter().any(|i|i.contact_scope==arkret_models_collaboration::contact_operations::ContactScope::DirectMessage)) {return Ok(None);}
     updated.contact_round_evidence = Some(bundle.clone());
-    updated.updated_at = now().max(record.updated_at + chrono::Duration::microseconds(1));
+    updated.updated_at = now().max(record.updated_at + jiff::SignedDuration::from_micros(1));
     if !state
         .contacts()
         .save_contact_if_updated_at(record.updated_at, updated)

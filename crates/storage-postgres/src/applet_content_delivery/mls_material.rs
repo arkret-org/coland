@@ -21,7 +21,7 @@ pub(super) async fn group_state(
     conn: &mut diesel_async::AsyncPgConnection,
     station: &DidCoreId,
     endpoint: &AppletManagedDeviceScopeGuard,
-    expiry: chrono::DateTime<chrono::Utc>,
+    expiry: arkret_canonical::Timestamp,
     request: &MlsMemberGroupStateMaterialReadRequestBody,
 ) -> PersistenceResult<ReadProof> {
     request.validate().map_err(PersistenceError::database)?;
@@ -84,7 +84,7 @@ pub(super) async fn roster(
     conn: &mut diesel_async::AsyncPgConnection,
     station: &DidCoreId,
     endpoint: &AppletManagedDeviceScopeGuard,
-    expiry: chrono::DateTime<chrono::Utc>,
+    expiry: arkret_canonical::Timestamp,
     request: &MlsMemberRosterAuthorityReadRequestBody,
 ) -> PersistenceResult<ReadProof> {
     request.validate().map_err(PersistenceError::database)?;

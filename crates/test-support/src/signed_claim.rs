@@ -1,7 +1,7 @@
 //! A portable claim signed by the same fixture issuer as its batch.
+use arkret_canonical::Timestamp;
 use arkret_models_crypto::{KeyOperationSignature, KeyPackageClaimAttestation};
 use arkret_wire::*;
-use chrono::{DateTime, Utc};
 
 #[allow(clippy::too_many_arguments)]
 pub fn issue(
@@ -16,8 +16,8 @@ pub fn issue(
     claim_id: &KeypackageClaimId,
     package_ref: &str,
     leaf: Base64UrlString,
-    at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
+    at: Timestamp,
+    expires_at: Timestamp,
     method: &str,
     seed: &[u8; 32],
 ) -> KeyPackageClaimAttestation {

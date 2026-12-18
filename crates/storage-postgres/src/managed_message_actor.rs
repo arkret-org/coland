@@ -188,7 +188,7 @@ pub(crate) fn prepare_applet_producer_in_connection<'a>(
     conn: &'a mut AsyncPgConnection,
     event: &'a Event,
     guard: &'a AppletEventProducerGuard,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> std::pin::Pin<
     Box<
         dyn std::future::Future<
@@ -289,7 +289,7 @@ async fn call_media_service_fact(
     conn: &mut AsyncPgConnection,
     event: &Event,
     guard: &AppletEventProducerGuard,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     expected_generation: Option<u64>,
 ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact> {
     use arkret_models_identity::CallServiceHistoricalSigningKey;
@@ -442,7 +442,7 @@ async fn require_applet_producer_inner(
     conn: &mut AsyncPgConnection,
     event: &Event,
     guard: &AppletEventProducerGuard,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     acceptance: Option<(
         &arkret_wire::StreamCommit,
         Option<&coland_storage::EventApprovalCommit>,
@@ -1166,7 +1166,7 @@ pub(crate) async fn require_source_global_refusals(
 pub(crate) async fn require_managed_actor_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let registration = registration(conn, event).await?;
     let service = ActorId::service(registration.service_id.clone());
@@ -1208,7 +1208,7 @@ pub(crate) async fn require_managed_identity_in_connection(
     actor_id: &ActorId,
     applet_id: &arkret_wire::AppletId,
     registration: &AppletRegistrationPayload,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let subject = actor_id
         .as_realm_actor_id()

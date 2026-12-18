@@ -49,7 +49,7 @@ async fn prepare_policy(
         crate::persistence::PersistenceHandle::new(Arc::new(PgPersistenceStore::new(pool.clone()))),
         64,
     );
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let commit = app
         .prepare_self_event_transaction(
             &event,
@@ -76,7 +76,8 @@ fn next_policy(fixture: &RootFixture) -> RecoveryPolicy {
         arkret_wire::PolicyId::new(format!("ak:policy:{}", uuid::Uuid::now_v7())).unwrap();
     policy.policy_revision += 1;
     policy.supersedes_id = Some(fixture.policy.policy_id.clone());
-    policy.issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    policy.issued_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     policy
 }
 
@@ -202,7 +203,8 @@ pub(super) async fn exercise(
     keys.push(new_key.clone());
     publish(pool, fixture, overlap, method, seed).await;
     let mut replacement = successor(original);
-    replacement.created_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    replacement.created_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     replacement.recovery_policy_ref = Some(RecoveryPolicyRef {
         policy_id: fixture.policy.policy_id.clone(),
         policy_revision: fixture.policy.policy_revision,
@@ -289,7 +291,7 @@ pub(super) async fn exercise(
         .confirmed_list_page_for_device(
             &reader.account_id,
             &reader.device_id,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
             &coland_storage::KeyBackupListQuery {
                 actor_id: replacement.actor_id.to_string(),
                 backup_kind: None,
@@ -323,7 +325,7 @@ pub(super) async fn exercise(
             .unwrap(),
         content_history: previous_proof.content_history.clone(),
         issued_at: replacement.created_at,
-        expires_at: replacement.created_at + chrono::Duration::seconds(300),
+        expires_at: replacement.created_at + jiff::SignedDuration::from_secs(300),
     };
     let issued = store
         .issue_human_pcr_history_unlock_challenge(reader, &challenge)
@@ -346,7 +348,7 @@ pub(super) async fn exercise(
         unreachable!()
     };
     keys[0].revoked_at = Some(arkret_canonical::normalize_timestamp_canonical(
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     ));
     publish(pool, fixture, disable_factor, method, seed).await;
     let (_, guard) = store

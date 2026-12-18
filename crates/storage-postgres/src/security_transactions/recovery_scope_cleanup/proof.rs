@@ -47,7 +47,7 @@ pub(super) fn retire(
         "genesis_event_id":entry.genesis_event_ref,"governance_station_id":governor.service,
         "governance_generation":governor.generation,"scope_cut":scope_cut,"group_state_ref":group_state,
         "epoch":epoch.to_string(),"nonce_base64url":auth.nonce_base64url,
-        "attested_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),"verification_method":governor.method});
+        "attested_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),"verification_method":governor.method});
     if let Some(terminal_ref) = terminal {
         let mut bytes = b"ak.mls.scope_terminal_source.v1\n".to_vec();
         bytes.extend(arkret_canonical::canonical_json_bytes(&json!({"effective_scope":entry.effective_scope,
@@ -78,7 +78,7 @@ pub(super) fn deliver(
             "proof_digest":arkret_canonical::canonical_sha256(&cleanup.retirement_proof).map_err(unavailable)?,
             "recipient_service_id":recipient,"governance_station_id":governor.service,"governance_generation":governor.generation,
             "nonce_base64url":auth.nonce_base64url,"delivery_challenge_base64url":auth.delivery_challenge_base64url,
-            "attested_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
+            "attested_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),
             "expires_at":arkret_canonical::format_timestamp_canonical(auth.expires_at.min(governor.assertion_expires_at)),
             "verification_method":governor.method
         }),

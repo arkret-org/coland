@@ -512,11 +512,12 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
     // Already accepted exact retries returned their original Commit above.
     // Only new publications need a usable window at the current clock.
     if !policy.revokes_recovery() {
-        let start = chrono::Utc::now()
+        let start = arkret_canonical::Timestamp::now()
             .max(policy.issued_at)
             .max(policy.not_before.unwrap_or(policy.issued_at));
-        let lifetime =
-            chrono::Duration::seconds(arkret_models_crypto::RECOVERY_SESSION_DEFAULT_TTL_SECONDS);
+        let lifetime = jiff::SignedDuration::from_secs(
+            arkret_models_crypto::RECOVERY_SESSION_DEFAULT_TTL_SECONDS,
+        );
         let available = policy
             .expires_at
             .map_or(lifetime, |end| (end - start).min(lifetime));
@@ -685,7 +686,7 @@ async fn check_quorum_members_active(
     account: &arkret_wire::AccountId,
     policy: &RecoveryPolicy,
     head: &arkret_wire::StreamCommitId,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> Result<(), PgTransactionError> {
     for method in &policy.methods {
         let RecoveryMethod::DeviceQuorum {

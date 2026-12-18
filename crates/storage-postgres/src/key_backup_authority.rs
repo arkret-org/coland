@@ -35,7 +35,7 @@ pub(crate) struct BackupWriterAdmission {
     generation: Option<u64>,
     public_key_did: String,
     #[serde(with = "arkret_canonical::serde_helpers::canonical_timestamp")]
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
 }
 
 impl BackupWriterAdmission {
@@ -44,7 +44,7 @@ impl BackupWriterAdmission {
         actor: &arkret_wire::ActorId,
         endpoint: &coland_storage::AgentEndpointGuard,
         key: &[u8; 32],
-        accepted_at: chrono::DateTime<chrono::Utc>,
+        accepted_at: arkret_canonical::Timestamp,
     ) -> crate::PersistenceResult<Self> {
         let admission = Self {
             envelope_digest: arkret_canonical::canonical_sha256(backup)
@@ -186,7 +186,7 @@ impl BackupWriterAdmission {
 pub(crate) fn verify_realm_device_backup_signature(
     backup: &KeyBackup,
     authority: &coland_storage::AppletManagedDeviceAuthority,
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
 ) -> crate::PersistenceResult<BackupWriterAdmission> {
     let invalid = || {
         PersistenceError::Conflict(
@@ -370,7 +370,7 @@ pub(crate) async fn verify_human_backup_signature(
             "backup signature does not match the authorizing device key",
         ));
     }
-    let accepted_at = chrono::Utc::now();
+    let accepted_at = arkret_canonical::Timestamp::now();
     if [backup.created_at, accepted_at].into_iter().any(|at| {
         at < authorization.payload.not_before
             || authorization
@@ -408,9 +408,9 @@ pub(crate) async fn verify_human_backup_signature(
 pub(crate) async fn verify_current_backup_recipient(
     conn: &mut AsyncPgConnection,
     backup: &KeyBackup,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Result<(), PgTransactionError> {
-    let at = at.max(chrono::Utc::now());
+    let at = at.max(arkret_canonical::Timestamp::now());
     if backup.encryption.recipient_method != KeyBackupRecipientMethod::RecoveryPublicKey {
         return Ok(());
     }
@@ -444,9 +444,9 @@ pub(crate) async fn verify_current_backup_recipient(
 pub(crate) async fn verify_current_recipient_view(
     conn: &mut AsyncPgConnection,
     recipient: arkret_models_crypto::key_backup::BackupRecoveryRecipient<'_>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Result<(), PgTransactionError> {
-    let at = at.max(chrono::Utc::now());
+    let at = at.max(arkret_canonical::Timestamp::now());
     let account = recipient.subject.as_account_id().ok_or_else(|| {
         rejected(
             ConflictCode::RecoveryPolicyMismatch,
@@ -514,7 +514,7 @@ pub(crate) async fn verify_backup_writer(
         .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str())
         .get_result::<Realm>(&mut *conn).await.optional()?
         .ok_or_else(|| rejected(ConflictCode::DeviceUnauthorized, "backup writer has no accepted PCR"))?;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let cut = crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
         conn, account, device, now,
     )

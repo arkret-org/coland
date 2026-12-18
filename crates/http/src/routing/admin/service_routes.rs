@@ -120,7 +120,7 @@ async fn load_detail(
     service_id: arkret_wire::DidCoreId,
     service_kind: String,
 ) -> Result<AdminServiceRouteDetail, AppError> {
-    let observed_at = chrono::Utc::now();
+    let observed_at = arkret_canonical::Timestamp::now();
     let floor = state
         .persistence()
         .service_route_method_state(&service_id, &service_kind)

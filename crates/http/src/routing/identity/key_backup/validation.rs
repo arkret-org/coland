@@ -342,7 +342,7 @@ pub(super) fn validate_series_genesis_shape_typed(backup: &KeyBackup) -> Result<
 pub(super) async fn validate_current_recovery_recipient(
     state: &AppState,
     backup: &KeyBackup,
-    evaluated_at: DateTime<Utc>,
+    evaluated_at: Timestamp,
 ) -> Result<(), AppError> {
     let account_id = backup.actor_id.as_account_id().ok_or_else(|| {
         failed_precondition(

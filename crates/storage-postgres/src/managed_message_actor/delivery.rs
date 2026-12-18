@@ -164,7 +164,7 @@ pub(crate) async fn preflight_transaction(
         .first()
         .ok_or_else(|| denied("delivery has no Event"))?;
     let mut grants = None;
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut selected = None;
     for event in events {
         if event

@@ -145,7 +145,7 @@ fn signed_consent_event(
         fixture.history.account.principal_id.clone(),
         fixture.history.account.station_id.clone(),
         payload,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .unwrap();
     event.authorization_ref = Some(fixture.unit.transactions[0].event.event_id.clone().into());
@@ -279,7 +279,7 @@ fn signed_mimi_consent_wire_request(
             .service_verification_method("station-signing")
             .unwrap()
             .as_str(),
-        chrono::Utc::now().timestamp(),
+        arkret_canonical::Timestamp::now().as_second(),
         &state.station_signing_key(),
     )
     .unwrap();

@@ -223,7 +223,7 @@ pub(crate) async fn advance_origin(
     conn: &mut AsyncPgConnection,
     predecessor: &arkret_wire::UuidV7,
     request: &PeerAuthorityForwardMlsRequestBody,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     request
         .validate()

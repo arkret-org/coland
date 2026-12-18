@@ -1,9 +1,9 @@
+use arkret_canonical::Timestamp;
 use arkret_wire::{
     AcceptedDevicePossessionProof, AccountDeviceRevocationAdmissionDecision,
     AccountDeviceRevocationAdmissionInput, AccountId, CommittedEventRef, DeviceId,
     DeviceRevocationDeniedAction, EventId, Hash, StreamCommitId,
 };
-use chrono::{DateTime, Utc};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::ServiceErrorKind;
@@ -105,7 +105,7 @@ pub(super) struct CurrentDeviceCheckRequest {
     action_class: DeviceRevocationDeniedAction,
     intent_digest: Hash,
     accepted_device_possession_proof: Option<AcceptedDevicePossessionProof>,
-    requested_at: DateTime<Utc>,
+    requested_at: Timestamp,
 }
 
 impl CurrentDeviceCheckRequest {
@@ -180,8 +180,8 @@ pub(super) struct CurrentDeviceCheckOutcome {
     accepted_device_possession_proof_digest: Option<Hash>,
     decision: AccountDeviceRevocationAdmissionDecision,
     linearization_seq: u64,
-    linearized_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
+    linearized_at: Timestamp,
+    expires_at: Timestamp,
     accepted_commit_id: Option<StreamCommitId>,
 }
 
@@ -299,7 +299,7 @@ pub(super) async fn check_private_current_device(
                 (proof.issued_at, proof.expires_at, proof.signature.as_str())
             }
         };
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         if request.requested_at < issued_at
             || request.requested_at >= expires_at
             || now < issued_at
@@ -498,7 +498,7 @@ mod tests {
             action_class,
             intent_digest: Hash::new(format!("sha256:{}", "d".repeat(64))).unwrap(),
             accepted_device_possession_proof: None,
-            requested_at: Utc::now(),
+            requested_at: arkret_canonical::Timestamp::now(),
         }
     }
 
@@ -518,7 +518,7 @@ mod tests {
             holder_jkt: "A".repeat(43),
             session_intent_digest: request.intent_digest.clone(),
             issued_at: request.requested_at,
-            expires_at: request.requested_at + chrono::Duration::seconds(300),
+            expires_at: request.requested_at + jiff::SignedDuration::from_secs(300),
             verification_method: arkret_wire::DidUrl::new("did:web:alice.example#device-1")
                 .unwrap(),
             signature: arkret_wire::Base64UrlString::new("A".repeat(86)).unwrap(),
@@ -542,7 +542,7 @@ mod tests {
             holder_jkt: "A".repeat(43),
             session_intent_digest: request.intent_digest.clone(),
             issued_at: request.requested_at,
-            expires_at: request.requested_at + chrono::Duration::seconds(300),
+            expires_at: request.requested_at + jiff::SignedDuration::from_secs(300),
             verification_method: arkret_wire::DidUrl::new("did:web:alice.example#device-1")
                 .unwrap(),
             signature: arkret_wire::Base64UrlString::new("A".repeat(86)).unwrap(),
@@ -618,7 +618,7 @@ mod tests {
             action_class: DeviceRevocationDeniedAction::SessionGrantIssueOrRefresh,
             intent_digest: Hash::new(format!("sha256:{}", "d".repeat(64))).unwrap(),
             accepted_device_possession_proof: None,
-            requested_at: Utc::now(),
+            requested_at: arkret_canonical::Timestamp::now(),
         };
         request.accepted_device_possession_proof = Some(issue_proof(&request));
         let verified = crate::jws_verify::VerifiedPrincipalDeviceSignatureBinding {
@@ -690,7 +690,7 @@ mod tests {
             action_class: DeviceRevocationDeniedAction::SessionGrantIssueOrRefresh,
             intent_digest: Hash::new(format!("sha256:{}", "c".repeat(64))).unwrap(),
             accepted_device_possession_proof: None,
-            requested_at: Utc::now(),
+            requested_at: arkret_canonical::Timestamp::now(),
         };
         let adopted = initial_issue_authorization_ref(&request, Some(&current));
         assert_eq!(adopted, Some(current.authorization_ref.clone()));
@@ -732,7 +732,8 @@ mod tests {
     }
 
     fn allow_outcome() -> CurrentDeviceCheckOutcome {
-        let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let now =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         CurrentDeviceCheckOutcome {
             account_id: arkret_wire::AccountId::new(
                 arkret_wire::DidCoreId::new(PRINCIPAL).unwrap(),
@@ -749,7 +750,7 @@ mod tests {
             decision: AccountDeviceRevocationAdmissionDecision::Allow,
             linearization_seq: 9,
             linearized_at: now,
-            expires_at: now + chrono::Duration::seconds(30),
+            expires_at: now + jiff::SignedDuration::from_secs(30),
             accepted_commit_id: Some(StreamCommitId::from_digest([0xee; 32])),
         }
     }
@@ -911,7 +912,7 @@ mod tests {
             (
                 DeviceRevocationGateStatus::Revoked {
                     revoke_ref: selector.authorization_ref.clone(),
-                    committed_at: Utc::now(),
+                    committed_at: arkret_canonical::Timestamp::now(),
                 },
                 AccountDeviceRevocationAdmissionDecision::Revoked,
             ),

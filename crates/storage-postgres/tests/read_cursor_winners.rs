@@ -36,7 +36,7 @@ fn advance(
     let owner = owner(principal);
     let actor = arkret_wire::ActorId::account(owner.clone());
     let realm_id = discussion.realm_id();
-    let at = discussion.committed_at() + chrono::Duration::milliseconds(offset_ms);
+    let at = discussion.committed_at() + jiff::SignedDuration::from_millis(offset_ms);
     let event = event_for_actor(
         arkret_wire::EventKind::ReadCursorAdvance,
         arkret_wire::ScopeRef::Realm {
@@ -353,7 +353,7 @@ async fn read_cursor_uses_the_same_readable_floor_as_stream_scans() {
         "read-cursor-late-member",
     ))
     .await;
-    let joined_at = chrono::Utc::now();
+    let joined_at = arkret_canonical::Timestamp::now();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let joined = Box::pin(ordinary_realm::source_request(&pool,ordinary_realm::next_request(
         &discussion.head.authority_commit,arkret_wire::EventKind::MemberState,&member.principal_id,
@@ -430,7 +430,7 @@ async fn all_history_positions_are_admitted_until_policy_tightens_without_rewrit
         "read-cursor-history-member",
     ))
     .await;
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let joined = Box::pin(ordinary_realm::source_request(&pool,ordinary_realm::next_request(
         &discussion.head.authority_commit,arkret_wire::EventKind::MemberState,&member.principal_id,
         serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(member.clone()),"membership":"join"}),at,
@@ -464,7 +464,7 @@ async fn all_history_positions_are_admitted_until_policy_tightens_without_rewrit
             arkret_wire::EventKind::RealmHistoryAccess,
             founder,
             serde_json::json!({"from":"all_history_for_current_members","to":"since_join"}),
-            at + chrono::Duration::milliseconds(1),
+            at + jiff::SignedDuration::from_millis(1),
         ),
     ))
     .await;
@@ -766,7 +766,7 @@ async fn read_cursor_origin_and_revoked_sibling_are_not_delivery_targets() {
         .commit_revocation(&DeviceRevocationTransition {
             selector,
             revoke_ref,
-            committed_at: chrono::Utc::now(),
+            committed_at: arkret_canonical::Timestamp::now(),
         })
         .await
         .unwrap();

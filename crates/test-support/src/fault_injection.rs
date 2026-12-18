@@ -132,7 +132,7 @@ impl PersistenceStore for FaultInjectingStore {
         account: &'a arkret_wire::AccountId,
         device: &'a arkret_wire::DeviceId,
         authorization: &'a arkret_wire::EventId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = coland_storage::PersistenceResult<()>> + Send + 'a>,
     > {
@@ -162,7 +162,7 @@ impl PersistenceStore for FaultInjectingStore {
     fn register_endpoint_reconfirmation<'a>(
         &'a self,
         candidate: &'a arkret_wire::EndpointCapabilityProposal,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -181,7 +181,7 @@ impl PersistenceStore for FaultInjectingStore {
         subject: &'a arkret_wire::EndpointSubject,
         candidate_digest: Option<&'a arkret_wire::Hash>,
         candidate_pop_signature: Option<&'a arkret_wire::Base64UrlString>,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -203,7 +203,7 @@ impl PersistenceStore for FaultInjectingStore {
     fn current_endpoint_auth_bundle<'a>(
         &'a self,
         account: &'a arkret_wire::AccountId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -218,7 +218,7 @@ impl PersistenceStore for FaultInjectingStore {
         &'a self,
         account: &'a arkret_wire::AccountId,
         authorization: &'a arkret_wire::EventId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -501,8 +501,8 @@ impl AgentStore for FaultAgentStore {
     async fn page_for_controller(
         &self,
         controller_principal_id: &str,
-        created_through: chrono::DateTime<chrono::Utc>,
-        after: Option<(chrono::DateTime<chrono::Utc>, &str)>,
+        created_through: arkret_canonical::Timestamp,
+        after: Option<(arkret_canonical::Timestamp, &str)>,
         limit: u16,
     ) -> PersistenceResult<Vec<AgentPrincipalRecord>> {
         self.inner
@@ -524,7 +524,7 @@ impl AgentStore for FaultAgentStore {
         &self,
         agent_id: &str,
         state: arkret_models_collaboration::agent_operations::AgentLifecycleState,
-        changed_at: chrono::DateTime<chrono::Utc>,
+        changed_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         self.inner
             .agents()

@@ -17,6 +17,7 @@
 #[cfg(feature = "conformance-harness")]
 mod release_probe;
 
+use arkret_canonical::Timestamp;
 use arkret_identifiers::{CallId, DeviceId, RealmId};
 use arkret_models_collaboration::objects::media::{
     ArkretNativeMediaBackendToken, ArkretNativeMediaPermissions, ArkretNativeMediaTokenPayload,
@@ -30,11 +31,11 @@ use arkret_models_kernel::objects::media_types::MediaBackendKind;
 use arkret_wire::{CapabilityActionId, DidUrl, XExtensionMap};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Duration, Utc};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::identity::SessionIdentityState as SessionRecord;
 use ed25519_dalek::Signer as _;
+use jiff::SignedDuration;
 use salvo::extract::JsonBody;
 use salvo::http::HeaderValue;
 use salvo::prelude::*;
@@ -474,7 +475,7 @@ async fn issue_ice_config(
     let refresh_lead_seconds: u32 =
         clamp_refresh_lead_seconds(state.config().ice.refresh_lead_seconds, ttl_seconds);
     let credential_expires_at = issued_at
-        .checked_add_signed(Duration::seconds(i64::from(ttl_seconds)))
+        .checked_add(SignedDuration::from_secs(i64::from(ttl_seconds)))
         .ok_or_else(|| AppError::internal("ICE credential expiry overflow"))?;
     // `webrtc-signaling.md` §4.1 — the TURN pseudonym binds the fixed v1
     // `ice_bucket(issued_at)`. The bucket is derived from the signed issuance
@@ -492,7 +493,7 @@ async fn issue_ice_config(
         &body.endpoint,
         ice_bucket,
     )?;
-    let turn_username = format!("{}:{}", credential_expires_at.timestamp(), pseudonym);
+    let turn_username = format!("{}:{}", credential_expires_at.as_second(), pseudonym);
     // credential = base64( HMAC-SHA256(turn_shared_secret, username) ) — the
     // HMAC is taken over the full REST-style username (SHA256, never SHA1).
     let turn_credential = turn_rest_credential(state, &turn_username)?;
@@ -563,10 +564,10 @@ fn clamp_refresh_lead_seconds(configured: u32, ttl_seconds: u32) -> u32 {
 }
 
 /// Fixed v1 `ice_bucket(t) = floor(unix_seconds(t) / 300) * 300`.
-fn ice_bucket(timestamp: DateTime<Utc>) -> DateTime<Utc> {
+fn ice_bucket(timestamp: Timestamp) -> Timestamp {
     let bucket = i64::from(ICE_PSEUDONYM_BUCKET_SECONDS);
-    let floored = timestamp.timestamp().div_euclid(bucket) * bucket;
-    DateTime::<Utc>::from_timestamp(floored, 0).unwrap_or(timestamp)
+    let floored = timestamp.as_second().div_euclid(bucket) * bucket;
+    arkret_canonical::Timestamp::from_parts(floored, 0).unwrap_or(timestamp)
 }
 
 /// Issuer-private pairwise tag with a fresh 256-bit CSPRNG nonce per issuance.
@@ -577,7 +578,7 @@ fn pairwise_turn_username(
     call_id: &str,
     actor_id: &arkret_wire::ActorId,
     endpoint: &arkret_wire::EndpointId,
-    ice_bucket: DateTime<Utc>,
+    ice_bucket: Timestamp,
 ) -> Result<String, AppError> {
     let secret = state.turn_pseudonym_key();
     let nonce = rand::random::<[u8; 32]>();
@@ -726,8 +727,8 @@ struct MediaTokenIssueRequestBody<'a> {
     /// Whether the caller carries `ak.call.screen_share` (gates the
     /// `screen_share` publish source per `bindings/livekit.md` §5).
     allow_screen_share: bool,
-    issued_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
+    issued_at: Timestamp,
+    expires_at: Timestamp,
 }
 
 struct IssuedMediaToken {
@@ -899,7 +900,7 @@ async fn handle_rtc_token_with_original(
         .token_ttl_seconds
         .clamp(1, arkret_wire::MEDIA_TOKEN_TTL_MAX_SECS);
     let issued_at = now();
-    let expires_at = issued_at + Duration::seconds(ttl_secs as i64);
+    let expires_at = issued_at + SignedDuration::from_secs(ttl_secs as i64);
 
     // `media-service-binding.md` §3 — participant_id is an SFU-local
     // handle that MUST NOT be a deterministic function of the public principal
@@ -1089,7 +1090,7 @@ async fn validate_token_join_context(
                     "invitation is not this exact first-contact request",
                 ));
             }
-            if context.invitation.expires_at <= Utc::now() {
+            if context.invitation.expires_at <= arkret_canonical::Timestamp::now() {
                 return Err(crate::app_error!(
                     CallExpired,
                     "matching invitation has expired"
@@ -1104,10 +1105,10 @@ async fn validate_token_join_context(
             Ok(None)
         }
         CallMediaJoinContext::Voluntary(intent) => {
-            let now = Utc::now();
+            let now = arkret_canonical::Timestamp::now();
             if intent.created_at > now
                 || intent.expires_at <= now
-                || intent.expires_at > intent.created_at + Duration::seconds(60)
+                || intent.expires_at > intent.created_at + SignedDuration::from_secs(60)
                 || !valid_nonce(&intent.nonce)
             {
                 return Err(invalid("voluntary join intent is stale"));
@@ -1261,7 +1262,10 @@ fn validate_media_cut(
     use arkret_models_collaboration::call_invitation::CallMediaJoinContext;
     match (&body.join_context, cut) {
         (CallMediaJoinContext::Invitation(context), Some(cut)) => cut
-            .validate(Utc::now(), context.invitation.expires_at)
+            .validate(
+                arkret_canonical::Timestamp::now(),
+                context.invitation.expires_at,
+            )
             .map_err(|e| AppError::capability_denied(e.to_string())),
         (CallMediaJoinContext::Invitation(_), None) | (_, Some(_)) => Err(
             AppError::capability_denied("media invitation and consent cut must occur together"),
@@ -1653,9 +1657,9 @@ fn issue_livekit_backend_token(
     );
     // LiveKit JWT registered claims (`iat`/`nbf`/`exp`) are NumericDate —
     // seconds since the Unix epoch — not RFC3339 strings.
-    let iat = request.issued_at.timestamp();
+    let iat = request.issued_at.as_second();
     let nbf = iat;
-    let exp = request.expires_at.timestamp();
+    let exp = request.expires_at.as_second();
     let token_payload = json!({
         "iss": api_key,
         "sub": request.participant_id,
@@ -1926,7 +1930,7 @@ pub(crate) async fn peer_rtc_token(
     }
     validate_media_cut(&relay.request, relay.consent_admission_cut.as_ref())?;
     let operation = arkret_wire::ServiceOperationId::PeerCallMediaTokenExchangeIssueV1.as_str();
-    let received = Utc::now();
+    let received = arkret_canonical::Timestamp::now();
     let receipt = coland_storage::IdempotencyRecord {
         authenticated_actor: arkret_wire::ActorId::service(peer.source_service_id),
         operation_id: operation.to_owned(),
@@ -1939,7 +1943,7 @@ pub(crate) async fn peer_rtc_token(
         response_status: 200,
         response_body: serde_json::json!({"receipt":crate::routing::call_admission::nonce()}),
         created_at: received,
-        expires_at: received + Duration::hours(24),
+        expires_at: received + SignedDuration::from_hours(24),
     };
     state
         .persistence()
@@ -2009,7 +2013,7 @@ mod tests {
                 desired_media: (true, false, false),
                 allow_screen_share: false,
                 issued_at,
-                expires_at: issued_at + Duration::seconds(300),
+                expires_at: issued_at + SignedDuration::from_secs(300),
             };
             let issued = issue_livekit_backend_token(&request, &config).unwrap();
             let MediaBackendToken::Opaque(token) = issued.backend_token else {
@@ -2108,7 +2112,7 @@ mod tests {
             token_endpoint: "https://media.example/_arkret/self/rtc/media-tokens/issue".to_owned(),
             connect_url: "https://media.example".to_owned(),
         };
-        let issued_at = Utc::now();
+        let issued_at = arkret_canonical::Timestamp::now();
         let request = MediaTokenIssueRequestBody {
             focus: &focus,
             issuer_kid: "did:webvh:z6mkfixture:media.example#media-1",
@@ -2118,7 +2122,7 @@ mod tests {
             desired_media: (false, true, true),
             allow_screen_share: false,
             issued_at,
-            expires_at: issued_at + Duration::seconds(300),
+            expires_at: issued_at + SignedDuration::from_secs(300),
         };
 
         assert_eq!(token_media_permissions(&request), (false, true, false));
@@ -2199,7 +2203,7 @@ mod tests {
     #[test]
     fn media_token_issuer_enforces_the_narrow_focus_carrier_before_signing() {
         let signing_key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
-        let issued_at = Utc::now();
+        let issued_at = arkret_canonical::Timestamp::now();
         for length in [64, 65] {
             let focus = MediaProviderConfig {
                 provider: MediaProviderKind::ArkretNative,
@@ -2217,7 +2221,7 @@ mod tests {
                 desired_media: (true, true, false),
                 allow_screen_share: false,
                 issued_at,
-                expires_at: issued_at + Duration::seconds(300),
+                expires_at: issued_at + SignedDuration::from_secs(300),
             };
             assert_eq!(
                 issue_arkret_native_backend_token(&request, &signing_key).is_ok(),

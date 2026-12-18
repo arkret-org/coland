@@ -206,7 +206,7 @@ pub(crate) async fn freeze_source(
         .map_err(invalid)?;
     arkret_identity::content_scope_cleanup::verify_mls_recovery_source(candidate)
         .map_err(invalid)?;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     crate::authority_commit::queue_event_in_connection(conn, event, now).await?;
     let original =
         arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::MlsCommit(

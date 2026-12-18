@@ -318,7 +318,8 @@ pub(super) async fn put_key_backup(
     }
     enforce_recovery_policy_ref_typed(state, &session.actor, &backup).await?;
     if backup.encryption.recipient_method == KeyBackupRecipientMethod::RecoveryPublicKey {
-        validate_current_recovery_recipient(state, &backup, chrono::Utc::now()).await?;
+        validate_current_recovery_recipient(state, &backup, arkret_canonical::Timestamp::now())
+            .await?;
     }
     let ciphertext_digest = backup.ciphertext_digest.clone();
     let existing = state
@@ -457,7 +458,7 @@ async fn persist_key_backup_idempotency(
     request_hash: &str,
     outcome: &KeysBackupsReplaceResponseBody,
 ) {
-    let created_at = chrono::Utc::now();
+    let created_at = arkret_canonical::Timestamp::now();
     let response_body = match serde_json::to_value(outcome) {
         Ok(value) => value,
         Err(error) => {
@@ -476,7 +477,7 @@ async fn persist_key_backup_idempotency(
         response_status: StatusCode::OK.as_u16() as i32,
         response_body,
         created_at,
-        expires_at: created_at + chrono::Duration::hours(24),
+        expires_at: created_at + jiff::SignedDuration::from_hours(24),
     };
     if let Err(error) = state.jobs().store_idempotency_record(record).await {
         tracing::warn!(%error, idempotency_key, "key-backup idempotency outcome persist failed");
@@ -544,7 +545,7 @@ pub(super) async fn unlock_key_backup(
                 recovery_session_id.as_str(),
                 &holder,
                 &request_digest,
-                Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await
             .map_err(|error| AppError::capability_denied(error.to_string()))?
@@ -631,7 +632,7 @@ pub(super) async fn unlock_key_backup(
             request_digest: &request_digest,
             holder: &holder,
             ip: &unlock_client_ip(req),
-            now: Utc::now(),
+            now: arkret_canonical::Timestamp::now(),
             daily_limit: state.config().key_backup_daily_download_limit,
         })
         .await
@@ -745,7 +746,7 @@ pub(super) async fn delete_key_backup(
         }
         return Err(AppError::not_found("key backup not found"));
     };
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let replay = coland_storage::IdempotencyRecord {
         authenticated_actor: authenticated_actor.clone(),
         operation_id: "ak.self.keys.backups.command.erase".to_owned(),
@@ -754,7 +755,8 @@ pub(super) async fn delete_key_backup(
         response_status: 200,
         response_body: Value::Null,
         created_at: now,
-        expires_at: now + chrono::Duration::seconds(KEY_BACKUP_DELETE_IDEMPOTENCY_TTL_SECONDS),
+        expires_at: now
+            + jiff::SignedDuration::from_secs(KEY_BACKUP_DELETE_IDEMPOTENCY_TTL_SECONDS),
     };
     let authorized =
         match authorize_key_backup_delete(state, &body, &backup_id, &session.actor, replay, now)

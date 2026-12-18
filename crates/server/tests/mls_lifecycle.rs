@@ -177,7 +177,7 @@ impl Member {
         kind: EventKind,
         scope_ref: ScopeRef,
         payload: Value,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> arkret_wire::Event {
         let event = arkret_wire::test_support::raw_event_for_actor_at(
             kind.as_str(),
@@ -306,7 +306,7 @@ impl Response {
 /// The governing Station's detached signature over one fixture StreamCommit.
 fn commit_signature(
     station_did: &arkret_wire::Did,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> arkret_wire::DetachedObjectSignature {
     arkret_wire::DetachedObjectSignature {
         verification_method: arkret_wire::DidUrl::new(format!("{station_did}#authority"))
@@ -340,8 +340,11 @@ fn bootstrap(
     station: &arkret_wire::DidCoreId,
     station_did: &arkret_wire::Did,
 ) -> OrdinaryRealmBootstrapCommitUnit {
-    let at = chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis())
-        .expect("fixture time");
+    let at = arkret_canonical::Timestamp::from_millisecond(
+        arkret_canonical::Timestamp::now().as_millisecond(),
+    )
+    .ok()
+    .expect("fixture time");
     let salt = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
         arkret_canonical::sha256_bytes(uuid::Uuid::now_v7().as_bytes()),
     );
@@ -558,7 +561,7 @@ fn first_leaf_allocation(
         authorization_event_ref: member.authorize_event_id.clone(),
         verification_method: member.method.clone(),
     };
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut grant = arkret_wire::MlsLeafAllocation {
         nonce: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([0x51; 32]))
             .unwrap(),
@@ -568,7 +571,7 @@ fn first_leaf_allocation(
         target: signer(target),
         committer: signer(committer),
         issued_at: at,
-        expires_at: at + chrono::Duration::minutes(5),
+        expires_at: at + jiff::SignedDuration::from_mins(5),
         replaced_leaf: None,
         maintenance_authority_event_ref: None,
         signature: None,
@@ -592,9 +595,10 @@ fn claim_request(
     station: &arkret_wire::DidCoreId,
     grant: &arkret_wire::MlsLeafAllocation,
     claim_request_id: [u8; 16],
-    lifetime: chrono::Duration,
+    lifetime: jiff::SignedDuration,
 ) -> KeyPackagesClaimRequestBody {
-    let signed_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let signed_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut body: KeyPackagesClaimRequestBody = serde_json::from_value(json!({
         "claim_request_id": base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(claim_request_id),
@@ -937,7 +941,7 @@ async fn mls_lifecycle_body() {
         &station,
         &grant,
         [0x51; 16],
-        chrono::Duration::minutes(4),
+        jiff::SignedDuration::from_mins(4),
     );
     let claimed = alice.claim(&state, &request).await;
     assert_eq!(
@@ -996,7 +1000,7 @@ async fn mls_lifecycle_body() {
         &station,
         &grant,
         [0x51; 16],
-        chrono::Duration::minutes(3),
+        jiff::SignedDuration::from_mins(3),
     );
     let conflict = alice.claim(&state, &conflicting).await;
     assert_eq!(conflict.status, StatusCode::CONFLICT);
@@ -1302,7 +1306,7 @@ async fn mls_lifecycle_body() {
             mls_epoch,
             welcome_ref: welcome.welcome_id.clone(),
             welcome_digest,
-            durable_at: chrono::Utc::now(),
+            durable_at: arkret_canonical::Timestamp::now(),
             signature: arkret_models_crypto::KeyOperationSignature {
                 kid: arkret_wire::NonEmptyString::new(bob.method.to_string()).unwrap(),
                 signature_algorithm: None,
@@ -1419,7 +1423,7 @@ async fn mls_lifecycle_body() {
     // Re-signing a changed durable timestamp under the same claim_id is
     // authenticated but cannot replace the first receipt.
     let mut changed = exact.clone();
-    changed.durable_at -= chrono::Duration::milliseconds(1);
+    changed.durable_at -= jiff::SignedDuration::from_millis(1);
     let changed = signer.sign_recipient_mls_durable_receipt(changed).unwrap();
     let conflicting_consume = bob
         .post(

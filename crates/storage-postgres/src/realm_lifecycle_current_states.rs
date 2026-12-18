@@ -145,7 +145,7 @@ mod tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:holder.example").unwrap(),
             arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
         ));
-        let at = chrono::Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         let event = |kind: &str| {
             arkret_wire::test_support::raw_event_for_actor_at(
                 kind,

@@ -115,7 +115,7 @@ pub trait BlobPort: Send + Sync {
     async fn complete_resumable_blob_upload(
         &self,
         upload_id: &str,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
         blob_ref: &str,
         blob: BlobState,
         account_limit: u64,
@@ -557,7 +557,7 @@ impl DeliveryService {
     pub async fn complete_resumable_blob_upload(
         &self,
         upload_id: &str,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
         blob_ref: &str,
         blob: BlobState,
         account_limit: u64,
@@ -879,7 +879,7 @@ mod tests {
                         priority: arkret_wire::NotificationPriority::Normal,
                         state: arkret_wire::NotificationState::Unread,
                         preview: None,
-                        created_at: chrono::Utc::now(),
+                        created_at: arkret_canonical::Timestamp::now(),
                         updated_at: None,
                     },
                     event_kind: arkret_wire::EventKind::MessageCreate,

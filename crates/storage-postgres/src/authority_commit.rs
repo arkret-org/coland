@@ -1,4 +1,3 @@
-use chrono::Utc;
 use coland_storage::{
     AcceptedDeviceAuthorizationOutcome, AuthorityCommitStore, AuthorityCommitTransaction,
     AuthorityCommitWriteOutcome, CurrentRealmAuthority, ForwardAttemptRecord, ForwardAttemptStatus,
@@ -58,7 +57,7 @@ struct EventRow {
     #[diesel(sql_type = Text)]
     state: String,
     #[diesel(sql_type = Timestamptz)]
-    received_at: chrono::DateTime<chrono::Utc>,
+    received_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Nullable<Text>)]
     rejection_reason: Option<String>,
     #[diesel(sql_type = Nullable<Jsonb>)]
@@ -74,7 +73,7 @@ struct EventRow {
     #[diesel(sql_type = Nullable<Text>)]
     forward_reason_code: Option<String>,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    forward_attempted_at: Option<chrono::DateTime<chrono::Utc>>,
+    forward_attempted_at: Option<arkret_canonical::Timestamp>,
 }
 
 #[derive(QueryableByName)]
@@ -136,18 +135,18 @@ struct HeadWithTimeRow {
     #[diesel(sql_type = Text)]
     commit_id: String,
     #[diesel(sql_type = Timestamptz)]
-    committed_at: chrono::DateTime<chrono::Utc>,
+    committed_at: arkret_canonical::Timestamp,
 }
 
 pub(crate) async fn clamp_stream_committed_at_in_connection(
     conn: &mut AsyncPgConnection,
     stream_ref: &arkret_wire::StreamRef,
-    requested_at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
+    requested_at: arkret_canonical::Timestamp,
+) -> PersistenceResult<arkret_canonical::Timestamp> {
     #[derive(QueryableByName)]
     struct CommittedAtRow {
         #[diesel(sql_type = Timestamptz)]
-        committed_at: chrono::DateTime<chrono::Utc>,
+        committed_at: arkret_canonical::Timestamp,
     }
     let key = stream_key(stream_ref)?;
     let previous = sql_query(
@@ -1728,7 +1727,7 @@ async fn lock_forward_private_projection(
 pub(crate) async fn queue_event_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    queued_at: chrono::DateTime<chrono::Utc>,
+    queued_at: arkret_canonical::Timestamp,
 ) -> Result<(), PgTransactionError> {
     let event_realm_id = event.realm_id();
     event.validate_for_submit_structural().map_err(invalid)?;
@@ -2693,7 +2692,7 @@ pub(crate) async fn check_self_producer_guard_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     guard: &SelfProducerCommitGuard,
-    committed_at: chrono::DateTime<chrono::Utc>,
+    committed_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     if let Some((issuer, method, public_key, _)) = guard.call_station_signer() {
         let proof = event
@@ -2838,7 +2837,7 @@ pub(crate) async fn check_agent_endpoint_current_in_connection(
     agent_id: &arkret_wire::DidCoreId,
     authorization_ref: &arkret_wire::CommittedEventRef,
     verification_method: &arkret_wire::DidUrl,
-    committed_at: chrono::DateTime<chrono::Utc>,
+    committed_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let method = verification_method;
     if authorization_ref
@@ -2970,7 +2969,7 @@ impl PgAuthorityCommitStore {
         &self,
         unit: &OrdinaryRealmBootstrapCommitUnit,
         producer_guards: Option<&[SelfProducerCommitGuard]>,
-        queued_at: chrono::DateTime<chrono::Utc>,
+        queued_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<OrdinaryRealmBootstrapCommitOutcome> {
         unit.validate().map_err(invalid)?;
         if unit.event_approvals.is_empty()
@@ -3341,7 +3340,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn due_call_deadlines(
         &self,
         issuer: &arkret_wire::DidCoreId,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Vec<coland_storage::CallDeadline>> {
         let mut conn = pg_conn(&self.pool).await?;
         crate::call_state_current_states::due_call_deadlines(&mut conn, issuer, now).await
@@ -3349,7 +3348,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn due_capture_closures(
         &self,
         issuer: &arkret_wire::DidCoreId,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Vec<coland_storage::CaptureClosure>> {
         let mut conn = pg_conn(&self.pool).await?;
         crate::call_state_current_states::deadline::due_capture_closures(&mut conn, issuer, now)
@@ -3389,7 +3388,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             // The release cut orders once-only voluntary intent with the
             // current permissions and exact accepted Call.
             if let arkret_models_collaboration::call_invitation::CallMediaJoinContext::Voluntary(intent)=&request.join_context {
-                if intent.expires_at<=chrono::Utc::now() {return Ok(false)};
+                if intent.expires_at<=arkret_canonical::Timestamp::now() {return Ok(false)};
                 let consumed=sql_query("INSERT INTO call_voluntary_join_nonces(subject_actor_id,subject_endpoint,nonce,expires_at) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
                     .bind::<Jsonb,_>(serde_json::to_value(&request.actor_id).map_err(PersistenceError::database)?)
                     .bind::<Jsonb,_>(serde_json::to_value(&request.endpoint).map_err(PersistenceError::database)?).bind::<Text,_>(&intent.nonce)
@@ -3404,7 +3403,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         issuer: &str,
         actor: &arkret_wire::ActorId,
         endpoint: &arkret_wire::EndpointId,
-        expires: chrono::DateTime<chrono::Utc>,
+        expires: arkret_canonical::Timestamp,
         scope: Option<(&[String], &arkret_models_identity::SessionGrantScope)>,
     ) -> PersistenceResult<Vec<arkret_models_collaboration::SignalStreamFrame>> {
         let mut conn = pg_conn(&self.pool).await?;
@@ -3576,7 +3575,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         digest: &[u8; 32],
         grant: &coland_storage::BlobPresignGrant,
-        purge_after: chrono::DateTime<chrono::Utc>,
+        purge_after: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         blob_presign::store(&self.pool, digest, grant, purge_after).await
     }
@@ -3663,7 +3662,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn prepare_agent_origin_state(
         &self,
         event: &arkret_wire::Event,
-        _at: chrono::DateTime<chrono::Utc>,
+        _at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<arkret_models_identity::AgentAuthorityState> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
@@ -3692,7 +3691,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         event: &arkret_wire::Event,
         evidence: &arkret_models_identity::AgentProducerEvidence,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
@@ -3755,7 +3754,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                 conn,
                 &carrier.actor_id,
                 &carrier.governance_service_id,
-                Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await?;
             if &current != carrier {
@@ -3824,7 +3823,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         service: &arkret_wire::DidCoreId,
         document: &arkret_identity::W3cDidDocument,
         method: &arkret_wire::DidUrl,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
         governor: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<arkret_models_applet::AppletGhostLookupResponseBody> {
         let mut conn = pg_conn(&self.pool).await?;
@@ -3847,7 +3846,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         request: &arkret_models_applet::RealmGhostMaterialRequestBody,
         account: &arkret_wire::AccountId,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
         governor: &arkret_wire::DidCoreId,
         sign: coland_storage::RealmGhostMaterialSigner<'_>,
     ) -> PersistenceResult<arkret_models_applet::RealmGhostMaterialResponseBody> {
@@ -3909,9 +3908,14 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     ) -> PersistenceResult<coland_storage::AppletControlCarrier> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
-            crate::realm_actor_control_transport::carrier(conn, metadata, governor, Utc::now())
-                .await
-                .map_err(Into::into)
+            crate::realm_actor_control_transport::carrier(
+                conn,
+                metadata,
+                governor,
+                arkret_canonical::Timestamp::now(),
+            )
+            .await
+            .map_err(Into::into)
         })
         .await
         .map_err(PgTransactionError::into_persistence)
@@ -3921,7 +3925,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         expected: &coland_storage::AppletControlCarrier,
         metadata: &arkret_models_applet::RealmActorControlHttpMetadata,
-        signature_expires_at: chrono::DateTime<Utc>,
+        signature_expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
@@ -3941,7 +3945,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn prepare_realm_actor_control_signer_fact(
         &self,
         event: &arkret_wire::Event,
-        at: chrono::DateTime<Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>
     {
         let event_realm_id = event
@@ -3982,7 +3986,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         event: &arkret_wire::Event,
         guard: &coland_storage::AppletEventProducerGuard,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>
     {
         let mut conn = pg_conn(&self.pool).await?;
@@ -4010,7 +4014,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn prepare_realm_device_signer_fact(
         &self,
         event: &arkret_wire::Event,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFact>
     {
         let mut conn = pg_conn(&self.pool).await?;
@@ -4024,7 +4028,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn prepare_account_device_signer_fact(
         &self,
         event: &arkret_wire::Event,
-        admitted_at: chrono::DateTime<chrono::Utc>,
+        admitted_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<
         Option<arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact>,
     > {
@@ -4326,7 +4330,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn admit_accepted_device_authorization(
         &self,
         transaction: &AuthorityCommitTransaction,
-        queued_at: chrono::DateTime<chrono::Utc>,
+        queued_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<AcceptedDeviceAuthorizationOutcome> {
         transaction.validate().map_err(invalid)?;
         let mut conn = pg_conn(&self.pool).await?;
@@ -4382,7 +4386,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn admit_pcr_genesis_unit(
         &self,
         unit: &PcrGenesisCommitUnit,
-        queued_at: chrono::DateTime<chrono::Utc>,
+        queued_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<PcrGenesisCommitOutcome> {
         use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
         use arkret_models_kernel::principal_operations::PcrGenesisAdmissionResponseBody;
@@ -4592,7 +4596,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn admit_ordinary_realm_bootstrap_unit(
         &self,
         unit: &OrdinaryRealmBootstrapCommitUnit,
-        queued_at: chrono::DateTime<chrono::Utc>,
+        queued_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<OrdinaryRealmBootstrapCommitOutcome> {
         self.admit_ordinary_realm_bootstrap_unit_inner(unit, None, queued_at)
             .await
@@ -4602,7 +4606,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         unit: &coland_storage::DirectConversationFoundingCommitUnit,
         producer_guards: &[SelfProducerCommitGuard; 4],
-        queued_at: chrono::DateTime<chrono::Utc>,
+        queued_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::DirectConversationFoundingCommitOutcome> {
         crate::direct_conversation_founding::admit_self_direct_conversation_founding_unit(
             &self.pool,
@@ -4634,7 +4638,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         unit: &coland_storage::DirectConversationFoundingCommitUnit,
         admission: &coland_storage::DirectForwardAdmission,
-        queued_at: chrono::DateTime<chrono::Utc>,
+        queued_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::DirectConversationFoundingCommitOutcome> {
         crate::direct_conversation_founding::admit_self_direct_conversation_founding_unit(
             &self.pool,
@@ -4651,7 +4655,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         evidence: &arkret_models_collaboration::objects::direct_conversation::DirectConversationFoundingAuthorityEvidence,
         bundles: &[arkret_wire::EndpointAuthBundleEntry],
         local_station: &arkret_wire::DidCoreId,
-        received_at: chrono::DateTime<chrono::Utc>,
+        received_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<arkret_models_kernel::authority_commit::AggregateAcceptanceStatus> {
         crate::direct_conversation_founding::materialize_peer_direct_conversation_founding_unit(
             &self.pool,
@@ -4759,7 +4763,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         unit: &OrdinaryRealmBootstrapCommitUnit,
         producer_guards: &[SelfProducerCommitGuard],
-        queued_at: chrono::DateTime<chrono::Utc>,
+        queued_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<OrdinaryRealmBootstrapCommitOutcome> {
         self.admit_ordinary_realm_bootstrap_unit_inner(unit, Some(producer_guards), queued_at)
             .await
@@ -4826,7 +4830,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         local_service_id: &arkret_wire::DidCoreId,
         peer: &arkret_wire::DidCoreId,
         witnesses: &[coland_storage::RealmFanoutAuthorityWitness],
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
@@ -4944,7 +4948,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         commit: &arkret_wire::StreamCommit,
         genesis_event_ref: Option<&arkret_wire::EventId>,
         welcomes: &[coland_storage::VerifiedMlsWelcome],
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::CommittedReplicaOutcome> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
@@ -5601,7 +5605,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn queue_event(
         &self,
         event: &arkret_wire::Event,
-        queued_at: chrono::DateTime<chrono::Utc>,
+        queued_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
@@ -5634,7 +5638,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         event: &arkret_wire::Event,
         submission: &arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
         submission.validate().map_err(|e| invalid(e.to_string()))?;
@@ -5695,7 +5699,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         event: &arkret_wire::Event,
         request: &arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody,
         agent_session: Option<&arkret_models_identity::SessionGrantMetadata>,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<
         Box<arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody>,
     > {
@@ -5765,7 +5769,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                 && let P::AuthorityForwardEvent(forward)=request
                     && let Some(evidence)=&forward.producer_agent_evidence {
                         let session=agent_session.ok_or_else(||invalid("originating Agent session missing"))?;
-                        crate::agent_session_authority::require_forwarded_message_source(conn,event,evidence,session,chrono::Utc::now()).await?;
+                        crate::agent_session_authority::require_forwarded_message_source(conn,event,evidence,session,arkret_canonical::Timestamp::now()).await?;
                     }
             // The same unaccepted business Event may refresh only registered
             // dynamic evidence even after a timeout left status=forwarding.
@@ -5780,7 +5784,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         event: &arkret_wire::Event,
         outcome: &arkret_wire::AuthoritySubmitResponseBody,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         use arkret_wire::AuthoritySubmitResponseBody;
         event.validate_for_submit_structural().map_err(invalid)?;
@@ -5850,7 +5854,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         event_id: &arkret_wire::EventId,
         status: ForwardAttemptStatus,
         reason_code: Option<&str>,
-        attempted_at: chrono::DateTime<chrono::Utc>,
+        attempted_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         if (status == ForwardAttemptStatus::Rejected) != reason_code.is_some() {
             return Err(invalid("forward attempt reason does not match status"));
@@ -5900,7 +5904,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         predecessor: &arkret_wire::UuidV7,
         request: &arkret_models_kernel::authority_commit::PeerAuthorityForwardMlsRequestBody,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
@@ -5974,7 +5978,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             crate::agent_management_review::lock_candidate_current_realms_in_connection(conn, event, None, producer.as_ref(), &[]).await?;
             let current = locked_authority(conn, &event_realm_id).await?
                 .ok_or_else(|| invalid("MLS refusal has no governance authority"))?;
-            queue_event_in_connection(conn, event, chrono::Utc::now()).await?;
+            queue_event_in_connection(conn, event, arkret_canonical::Timestamp::now()).await?;
             let token = ids::parse_event_id(event.event_id.as_str()).ok_or_else(|| invalid("invalid MLS Event ID"))?;
             let existing = sql_query("SELECT c.commit_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE e.id=$1")
                 .bind::<Binary,_>(token.to_vec()).get_result::<CommitRow>(&mut *conn).await.optional()?;
@@ -6001,7 +6005,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                 return Err(PersistenceError::Conflict("temporarily_unavailable: MLS refusal authority changed".into()).into());
             }
             if let Some(source) = native {
-                crate::boxed_future(|| crate::applet_device_admission::require_mls_permission_source(conn, event, source.into(), chrono::Utc::now(), true)).await?;
+                crate::boxed_future(|| crate::applet_device_admission::require_mls_permission_source(conn, event, source.into(), arkret_canonical::Timestamp::now(), true)).await?;
                 // A formerly stale key-access coordinate may have caught up
                 // while this refusal waited for the exclusive authority cut.
                 // Such a request must retry, never acquire a false finality fence.
@@ -6047,7 +6051,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                 }
             }
             if let Some(source) = native {
-                crate::boxed_future(|| crate::applet_device_admission::require_mls_permission_source(conn, event, source.into(), chrono::Utc::now(), false)).await?;
+                crate::boxed_future(|| crate::applet_device_admission::require_mls_permission_source(conn, event, source.into(), arkret_canonical::Timestamp::now(), false)).await?;
             }
             Ok(outcome)
         }).await.map_err(PgTransactionError::into_persistence)
@@ -6139,7 +6143,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn admit_event_transaction(
         &self,
         transaction: &AuthorityCommitTransaction,
-        queued_at: chrono::DateTime<chrono::Utc>,
+        queued_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<AuthorityCommitWriteOutcome> {
         transaction.validate().map_err(invalid)?;
         let mut conn = pg_conn(&self.pool).await?;
@@ -6175,7 +6179,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         transaction: &AuthorityCommitTransaction,
         guard: &SelfProducerCommitGuard,
-        queued_at: chrono::DateTime<chrono::Utc>,
+        queued_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<AuthorityCommitWriteOutcome> {
         transaction.validate().map_err(invalid)?;
         let mut conn = pg_conn(&self.pool).await?;
@@ -6303,7 +6307,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn stream_head_with_committed_at(
         &self,
         stream_ref: &arkret_wire::StreamRef,
-    ) -> PersistenceResult<Option<(arkret_wire::CommitStreamHead, chrono::DateTime<chrono::Utc>)>>
+    ) -> PersistenceResult<Option<(arkret_wire::CommitStreamHead, arkret_canonical::Timestamp)>>
     {
         let key = stream_key(stream_ref)?;
         let mut conn = crate::pg_db(&self.pool);
@@ -6608,7 +6612,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         realm: &arkret_wire::RealmId,
         caller: &arkret_wire::ActorId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<
         Option<
             arkret_models_kernel::governance::realm_governance::RealmOrganizationRelationshipList,
@@ -6928,7 +6932,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         endpoint: &coland_storage::AppletManagedDeviceScopeGuard,
         issuer: &arkret_wire::DidCoreId,
-        credential_expires_at: chrono::DateTime<chrono::Utc>,
+        credential_expires_at: arkret_canonical::Timestamp,
         sign: coland_storage::RealmStateSnapshotSigner<'_>,
     ) -> PersistenceResult<Option<arkret_wire::RealmStateSnapshot>> {
         crate::snapshot_disclosure_gate::issue_native_snapshot(

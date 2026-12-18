@@ -182,7 +182,7 @@ pub(super) async fn reserve(
             &source,
             &station.station_id,
             &attestation.destination_service_id,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .map_err(unavailable)?;
         if attestation.replacement != reservation.replacement
@@ -211,7 +211,7 @@ pub(super) async fn reserve(
     } else {
         Admission::Reserved(Box::new(reservation))
     };
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     if episode.expires_at <= now || scope.is_some_and(|s| !s.permits(now)) {
         episode.held.finish().await?;
         return Ok(Admission::NotFound);

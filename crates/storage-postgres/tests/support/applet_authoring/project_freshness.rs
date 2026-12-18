@@ -26,7 +26,7 @@ async fn signed_project_heads(
             &query,
             &g.state.service_core_id(),
             &h.state.service_core_id(),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap();
     arkret_signatures::detached_object::verify_detached_object_signature(
@@ -63,7 +63,7 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
             "schema":"ak.schema.strand.v1","realm_id":g.realm,
             "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Foreign project"},"state":"active","created_by":admin,
-            "created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
+            "created_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())
         }}),
     );
     strand.payload.get_mut("object").unwrap()["created_at"] = json!(
@@ -180,7 +180,7 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
     let governor = &g.state.service_core_id();
     let home = &h.state.service_core_id();
     // Use the signed lifetime and charge the whole round trip, just like H.
-    let deadline = started + (last.expires_at - chrono::Utc::now()).to_std().unwrap();
+    let deadline = started + std::time::Duration::try_from(last.expires_at - arkret_canonical::Timestamp::now()).unwrap();
     store
         .observe_project_heads(governor, &last, deadline)
         .await

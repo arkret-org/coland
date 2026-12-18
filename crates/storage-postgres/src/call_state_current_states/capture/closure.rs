@@ -1,8 +1,8 @@
 //! Only the current governing service may advance an automatic closure.
 //! Recompute its decision at acceptance, including any intervening revocation.
+use arkret_canonical::Timestamp;
 use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
 use arkret_wire::EndpointId;
-use chrono::{DateTime, Utc};
 
 use super::*;
 
@@ -10,7 +10,7 @@ pub(crate) async fn producer_revoked(
     conn: &mut AsyncPgConnection,
     start: &Event,
     opening: &CallRecordingStartPayload,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> PersistenceResult<bool> {
     let original =
         crate::committed_disclosure::accepted_full_event_in_connection(conn, &start.event_id)

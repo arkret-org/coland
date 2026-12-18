@@ -335,7 +335,7 @@ impl ProjectionState {
         board_space_id: &str,
         list_space_id: &str,
         rank: Option<&str>,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) {
         let relation_id = format!("ak:relation:kanban.position:{board_space_id}:{strand_id}");
         let relation = self

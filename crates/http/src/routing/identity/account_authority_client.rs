@@ -1,9 +1,9 @@
+use arkret_canonical::Timestamp;
 use arkret_models_kernel::session_grants::{
     AuthenticationSessionTerminationInput, AuthenticationSessionTerminationReason,
     AuthenticationSessionTerminationResponseBody, SessionGrantValidationBinding,
     SessionGrantValidationBySecret,
 };
-use chrono::{DateTime, Utc};
 use coland_http::error::AppError;
 
 use crate::state::AppState;
@@ -93,7 +93,7 @@ impl<'a> AccountAuthorityClient<'a> {
     pub(crate) async fn logout_auth_session(
         &self,
         grant_secret: &str,
-        validated_at: DateTime<Utc>,
+        validated_at: Timestamp,
     ) -> Result<AuthenticationSessionTerminationResponseBody, AppError> {
         let request = AuthenticationSessionTerminationInput {
             session_grant: arkret_identifiers::SessionGrantSecret::new(grant_secret).map_err(

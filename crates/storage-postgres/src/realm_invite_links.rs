@@ -44,15 +44,15 @@ fn payload<T: serde::de::DeserializeOwned>(event: &Event) -> PersistenceResult<T
 
 fn require_generation_limits(
     payload: &RealmInviteLinkCreatePayload,
-    created_at: chrono::DateTime<chrono::Utc>,
-    committed_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
+    committed_at: arkret_canonical::Timestamp,
     limits: &RealmInviteLinkLimits,
 ) -> PersistenceResult<()> {
-    let lifetime = payload.expires_at.signed_duration_since(created_at);
+    let lifetime = payload.expires_at.duration_since(created_at);
     if payload.expires_at <= committed_at
-        || lifetime < chrono::Duration::seconds(60)
+        || lifetime < jiff::SignedDuration::from_secs(60)
         || lifetime
-            > chrono::Duration::milliseconds(
+            > jiff::SignedDuration::from_millis(
                 i64::try_from(limits.max_lifetime_ms).map_err(invalid)?,
             )
         || payload.max_use_count > limits.max_use_count_per_link
@@ -151,11 +151,8 @@ async fn usable(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     link: &RealmInviteLinkId,
-    at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<(
-    RealmInviteLinkDefinitionValue,
-    chrono::DateTime<chrono::Utc>,
-)> {
+    at: arkret_canonical::Timestamp,
+) -> PersistenceResult<(RealmInviteLinkDefinitionValue, arkret_canonical::Timestamp)> {
     let (definition, source) = definition(conn, realm, link).await?;
     if current(conn, realm, link, "realm_invite_link_lifecycle").await?
         != Value::String("active".into())
@@ -197,7 +194,7 @@ pub(crate) async fn preview_in_connection(
     subject: &AccountId,
     request: &RequestId,
     proof: &RealmInviteLinkProof,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     lock_realm_authorization_cut(conn, realm).await?;
     let (definition, _) = usable(conn, realm, link, at).await?;
@@ -216,11 +213,11 @@ pub(crate) async fn preview_in_connection(
 pub(crate) async fn check_accept(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<(
     RealmInviteLinkAcceptPayload,
     String,
-    chrono::DateTime<chrono::Utc>,
+    arkret_canonical::Timestamp,
 )> {
     let event_realm_id = event
         .require_realm_id()
@@ -410,17 +407,17 @@ mod tests {
 
     #[test]
     fn renamed_use_count_is_enforced_at_the_admission_cut() {
-        let created_at = chrono::DateTime::parse_from_rfc3339("2026-11-12T00:00:00.000Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
-        let committed_at = created_at + chrono::Duration::seconds(1);
+        let created_at = "2026-11-12T00:00:00.000Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
+        let committed_at = created_at + jiff::SignedDuration::from_secs(1);
         let limits = RealmInviteLinkLimits {
             max_lifetime_ms: 120_000,
             max_use_count_per_link: 2,
         };
         let mut payload = RealmInviteLinkCreatePayload {
             public_key: arkret_canonical::base64url_encode([7; 32]),
-            expires_at: created_at + chrono::Duration::seconds(120),
+            expires_at: created_at + jiff::SignedDuration::from_secs(120),
             max_use_count: 2,
         };
         assert!(require_generation_limits(&payload, created_at, committed_at, &limits).is_ok());
@@ -430,11 +427,11 @@ mod tests {
             Err(PersistenceError::SchemaViolation(_))
         ));
         payload.max_use_count = 2;
-        payload.expires_at = created_at + chrono::Duration::seconds(121);
+        payload.expires_at = created_at + jiff::SignedDuration::from_secs(121);
         assert!(require_generation_limits(&payload, created_at, committed_at, &limits).is_err());
-        payload.expires_at = created_at + chrono::Duration::seconds(59);
+        payload.expires_at = created_at + jiff::SignedDuration::from_secs(59);
         assert!(require_generation_limits(&payload, created_at, committed_at, &limits).is_err());
-        payload.expires_at = created_at + chrono::Duration::seconds(60);
+        payload.expires_at = created_at + jiff::SignedDuration::from_secs(60);
         assert!(
             require_generation_limits(&payload, created_at, payload.expires_at, &limits).is_err()
         );

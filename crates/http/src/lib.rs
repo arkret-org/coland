@@ -248,7 +248,7 @@ pub async fn test_admit_authority_forward(
     state: &crate::state::AppState,
     peer: &coland_services::authority_commit::AuthenticatedPeerContext,
     request: arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> coland_services::ServiceResult<arkret_wire::AuthoritySubmitResponseBody> {
     crate::state::admit_forwarded_event(state, peer, request, now).await
 }
@@ -265,10 +265,10 @@ pub async fn test_fresh_producer_agent_evidence(
 
 #[cfg(test)]
 pub(crate) mod test_event {
+    use arkret_canonical::Timestamp;
     use arkret_identifiers::{DidCoreId, Hlc};
     use arkret_test_kit::proof::StructuralOnlyPayloadSigner;
     use arkret_wire::{Did, DidUrl, Event, Result, ScopeRef};
-    use chrono::{DateTime, Utc};
     use serde_json::Value;
 
     pub(crate) fn station_id() -> DidCoreId {
@@ -296,7 +296,7 @@ pub(crate) mod test_event {
         _fixture_index: u64,
         _hlc: Hlc,
         payload: Value,
-        created_at: DateTime<Utc>,
+        created_at: Timestamp,
     ) -> Result<Event> {
         arkret_wire::test_support::raw_event_at(
             kind,

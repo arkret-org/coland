@@ -202,7 +202,7 @@ mod tests {
         .unwrap();
         ActorRealmAuthorization::from_source_cut(
             actor(),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
             std::sync::Arc::new(sources),
             ids,
             None,
@@ -327,7 +327,7 @@ mod tests {
             )
             .unwrap();
             let sources = std::sync::Arc::new(sources);
-            let at = chrono::Utc::now();
+            let at = arkret_canonical::Timestamp::now();
             let controller = ActorRealmAuthorization::from_source_cut(
                 controller_actor.clone(),
                 at,

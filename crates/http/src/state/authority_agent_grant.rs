@@ -1,7 +1,7 @@
 //! Private provision evidence for the subject of an ordinary grant.
 
+use arkret_canonical::Timestamp;
 use arkret_wire::{Event, EventKind};
-use chrono::{DateTime, Utc};
 use coland_services::{ServiceError, ServiceResult};
 
 use super::AppState;
@@ -9,7 +9,7 @@ use super::AppState;
 pub(super) async fn prepare_agent_grant_scope(
     state: &AppState,
     event: &Event,
-    accepted_at: DateTime<Utc>,
+    accepted_at: Timestamp,
 ) -> ServiceResult<Option<coland_storage::VerifiedAgentScopeEvidence>> {
     prepare_scope(state, event, accepted_at, false).await
 }
@@ -17,7 +17,7 @@ pub(super) async fn prepare_agent_grant_scope(
 pub(super) async fn prepare_owned_forward_scope(
     state: &AppState,
     event: &Event,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> ServiceResult<Option<coland_storage::VerifiedAgentScopeEvidence>> {
     prepare_scope(state, event, at, true).await
 }
@@ -25,7 +25,7 @@ pub(super) async fn prepare_owned_forward_scope(
 async fn prepare_scope(
     state: &AppState,
     event: &Event,
-    accepted_at: DateTime<Utc>,
+    accepted_at: Timestamp,
     owned_forward: bool,
 ) -> ServiceResult<Option<coland_storage::VerifiedAgentScopeEvidence>> {
     use arkret_models_kernel::governance::grant_constraint::CapabilitySubject;

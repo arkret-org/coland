@@ -535,7 +535,7 @@ pub(super) async fn inventory(
     .map_err(unavailable)?;
     let context = CursorBindingContext::new(subject, None, reader.service_id.clone(), filter);
     let mut offset = 0_usize;
-    let mut expires = chrono::Utc::now().timestamp_millis() + 15 * 60 * 1000;
+    let mut expires = arkret_canonical::Timestamp::now().as_millisecond() + 15 * 60 * 1000;
     if let Some(cursor) = &query.cursor {
         let decoded = CursorAuthority::decode_stream(cursor.as_str())
             .map_err(super::listing::cursor_authority_error)?;
@@ -550,7 +550,7 @@ pub(super) async fn inventory(
         let position = CursorAuthority::resolve_stream(&decoded, &context, row.as_ref())
             .map_err(super::listing::cursor_authority_error)?;
         offset = serde_json::from_value(position).map_err(unavailable)?;
-        expires = decoded.expires_at.timestamp_millis();
+        expires = decoded.expires_at.as_millisecond();
     }
     if offset > manifest.entries.len() {
         return Err(crate::app_error!(

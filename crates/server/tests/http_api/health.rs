@@ -303,9 +303,9 @@ async fn open_service_resolution_serves_byte_canonical_evidence_body() {
     assert_eq!(resolution.service_id.as_str(), state.service_id().as_str());
     let projection = resolution.projection().unwrap();
     let store = state.test_persistence();
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     for offset in [0, 601, 1801] {
-        let verified_at = now + chrono::Duration::seconds(offset);
+        let verified_at = now + jiff::SignedDuration::from_secs(offset);
         let entry =
             arkret_models_identity::VerifiedServiceRoute::new(projection.clone(), verified_at);
         assert!(matches!(

@@ -23,7 +23,6 @@ mod pcr_genesis;
 mod agent_scope_custody;
 
 use arkret_models_kernel::device_messages::RecipientDelivery;
-use chrono::{Duration, Utc};
 use coland_storage::contract_tests::test_device_message_envelope;
 use coland_storage::{
     DeviceMessageBatchCommitOutcome, DeviceMessageBatchInspection, DeviceMessageBatchItemRecord,
@@ -35,6 +34,7 @@ use coland_storage_postgres::{Db, PgDeviceMessageStore, PgPool};
 use diesel::sql_query;
 use diesel::sql_types::{BigInt, Jsonb, Text};
 use diesel_async::RunQueryDsl;
+use jiff::SignedDuration;
 
 #[path = "support/historical_control_source.rs"]
 #[expect(
@@ -133,7 +133,8 @@ fn message(
 }
 
 fn batch(namespace: &str, message: DeviceMessageRecord) -> DeviceMessageBatchRecord {
-    let expires_at = Utc::now() + Duration::days(1);
+    let expires_at =
+        arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_hours((1) * 24);
     DeviceMessageBatchRecord {
         request_key: format!("request:{namespace}"),
         request_digest: format!("sha256:{namespace}"),
@@ -209,7 +210,7 @@ async fn full_endpoint_rolls_back_an_earlier_batch_item_and_both_idempotency_led
         message(
             &device_a,
             &device_b,
-            test_device_message_envelope(&device_a, &device_b, Utc::now()),
+            test_device_message_envelope(&device_a, &device_b, arkret_canonical::Timestamp::now()),
         ),
     );
     assert!(matches!(
@@ -218,13 +219,15 @@ async fn full_endpoint_rolls_back_an_earlier_batch_item_and_both_idempotency_led
     ));
     let before = queue_write_state(&pool).await;
 
-    let mut free = test_device_message_envelope(&device_a, &device_a, Utc::now());
+    let mut free =
+        test_device_message_envelope(&device_a, &device_a, arkret_canonical::Timestamp::now());
     free.device_message_id = "ak:device_message:01964137-2000-7000-8000-000000000029"
         .parse()
         .unwrap();
     let mut refused = batch("quota-free-prefix", message(&device_a, &device_a, free));
     refused.per_device_queue_capacity = 1;
-    let mut full = test_device_message_envelope(&device_a, &device_b, Utc::now());
+    let mut full =
+        test_device_message_envelope(&device_a, &device_b, arkret_canonical::Timestamp::now());
     full.device_message_id = "ak:device_message:01964137-2000-7000-8000-000000000030"
         .parse()
         .unwrap();
@@ -356,7 +359,7 @@ async fn queue_refuses_device_authorizations_the_station_did_not_accept() {
     // The Station's PCR status admits the founding device only.
     let status = coland_storage_postgres::PgDeviceRevocationStore { pool: pool.clone() };
     let account = fixture.history.account.clone();
-    let at = Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     assert_eq!(
         status
             .pcr_device_admission(&account, &fixture.history.founding_device_id, at)
@@ -381,7 +384,8 @@ async fn queue_refuses_device_authorizations_the_station_did_not_accept() {
         ("superseded", &superseded),
         ("foreign", &foreign),
     ] {
-        let envelope = test_device_message_envelope(&founding, recipient, Utc::now());
+        let envelope =
+            test_device_message_envelope(&founding, recipient, arkret_canonical::Timestamp::now());
         let outcome = store
             .commit_batch(batch(label, message(&founding, recipient, envelope)))
             .await;
@@ -394,7 +398,8 @@ async fn queue_refuses_device_authorizations_the_station_did_not_accept() {
 
     // The accepted selector itself is queued: the refusals above are the
     // gate's, not a broken fixture's.
-    let envelope = test_device_message_envelope(&founding, &founding, Utc::now());
+    let envelope =
+        test_device_message_envelope(&founding, &founding, arkret_canonical::Timestamp::now());
     assert!(matches!(
         store
             .commit_batch(batch("accepted", message(&founding, &founding, envelope)))
@@ -412,7 +417,8 @@ async fn postgres_device_message_queue_round_trips_closed_envelope_across_restar
     let (device_a, device_b) = two_device_authorities(&pool).await;
     let store = PgDeviceMessageStore { pool: pool.clone() };
 
-    let envelope = test_device_message_envelope(&device_a, &device_b, Utc::now());
+    let envelope =
+        test_device_message_envelope(&device_a, &device_b, arkret_canonical::Timestamp::now());
     let expected = serde_json::to_value(&envelope).unwrap();
     let batch = batch("round-trip", message(&device_a, &device_b, envelope));
     assert!(matches!(
@@ -475,12 +481,13 @@ async fn postgres_device_message_queue_rejects_unbound_envelopes_with_zero_write
         message(
             &device_a,
             &device_b,
-            test_device_message_envelope(&device_a, &device_a, Utc::now()),
+            test_device_message_envelope(&device_a, &device_a, arkret_canonical::Timestamp::now()),
         ),
     );
     // sent_at that is not the canonical millisecond wire value.
-    let mut sub_millisecond = test_device_message_envelope(&device_a, &device_b, Utc::now());
-    sub_millisecond.sent_at += Duration::microseconds(1);
+    let mut sub_millisecond =
+        test_device_message_envelope(&device_a, &device_b, arkret_canonical::Timestamp::now());
+    sub_millisecond.sent_at += SignedDuration::from_micros(1);
     let sub_millisecond = batch(
         "sub-millisecond",
         message(&device_a, &device_b, sub_millisecond),
@@ -509,7 +516,11 @@ async fn postgres_device_message_queue_rejects_unbound_envelopes_with_zero_write
             message(
                 &device_a,
                 &device_b,
-                test_device_message_envelope(&device_a, &device_a, Utc::now()),
+                test_device_message_envelope(
+                    &device_a,
+                    &device_a,
+                    arkret_canonical::Timestamp::now(),
+                ),
             ),
             100,
         )
@@ -529,7 +540,8 @@ async fn postgres_device_message_queue_fails_closed_on_target_shaped_row() {
     // The pre-fix send path persisted the request target plus a sender branch,
     // without recipient_account_id / recipient_device_id / sent_at. Such a row
     // must never be repaired into an envelope while serving reads.
-    let envelope = test_device_message_envelope(&device_a, &device_b, Utc::now());
+    let envelope =
+        test_device_message_envelope(&device_a, &device_b, arkret_canonical::Timestamp::now());
     let mut target_shaped = serde_json::to_value(&envelope).unwrap();
     let object = target_shaped.as_object_mut().unwrap();
     for member in ["recipient_account_id", "recipient_device_id", "sent_at"] {
@@ -585,7 +597,8 @@ async fn postgres_agent_sender_without_current_authorization_writes_nothing() {
     let verification_method =
         arkret_wire::DidUrl::new("did:web:queue-agent.example#agent").unwrap();
     let authorization_ref = device_a.authorization_ref.clone();
-    let mut envelope = test_device_message_envelope(&device_a, &device_b, Utc::now());
+    let mut envelope =
+        test_device_message_envelope(&device_a, &device_b, arkret_canonical::Timestamp::now());
     envelope.sender = arkret_models_kernel::device_messages::DeviceMessageSender::Agent {
         sender_agent_id: agent_id.clone(),
         sender_agent_verification_method: verification_method.clone(),
@@ -669,7 +682,11 @@ impl CommittedAgent {
         );
         let store = coland_storage_postgres::PgAuthorityCommitStore { pool: pool.clone() };
         let station = historical_station.core.clone();
-        let at = chrono::DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap();
+        let at = arkret_canonical::Timestamp::from_millisecond(
+            arkret_canonical::Timestamp::now().as_millisecond(),
+        )
+        .ok()
+        .unwrap();
         let birth_key = ed25519_dalek::SigningKey::from_bytes(&[101; 32]);
         let multibase = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
             birth_key.verifying_key().as_bytes(),
@@ -791,7 +808,7 @@ impl CommittedAgent {
             controller.founding_device_signing_seed,
         );
         let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
-        let committed_at = Utc::now();
+        let committed_at = arkret_canonical::Timestamp::now();
         profiles
             .admit_agent_provision(coland_storage::AgentProvisionAdmissionWrite {
                 commit: authority
@@ -808,7 +825,7 @@ impl CommittedAgent {
             })
             .await
             .unwrap();
-        let committed_at = Utc::now();
+        let committed_at = arkret_canonical::Timestamp::now();
         historical_control_source::admit_genesis(
             &profiles,
             pool,
@@ -847,7 +864,7 @@ impl CommittedAgent {
             #[diesel(sql_type = Jsonb)]
             status: serde_json::Value,
             #[diesel(sql_type = diesel::sql_types::Timestamptz)]
-            created_at: chrono::DateTime<Utc>,
+            created_at: arkret_canonical::Timestamp,
         }
         let mut conn = pool.get().await.unwrap();
         let owner = sql_query("SELECT p.value AS provision,s.value AS status,c.committed_at AS created_at FROM agent_provisioning_current_states p JOIN pcr_genesis_units g ON g.realm_id=p.realm_id JOIN stream_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position JOIN agent_status_current_states s ON s.agent_id=p.agent_id AND s.realm_id=p.value->>'principal_control_realm_id' JOIN stream_commits sc ON sc.commit_id=s.current_commit_id AND sc.realm_id=s.realm_id AND sc.stream_position=s.current_stream_position WHERE p.agent_id=$1 AND g.station_id=$2 AND p.value->>'controller_principal_id'=g.principal_id")
@@ -892,7 +909,7 @@ impl CommittedAgent {
         let key_id = arkret_wire::NonEmptyString::new(verification_method.as_str()).unwrap();
         use arkret_signatures::endpoint_auth::candidate::EndpointCapabilityProposal;
         use arkret_signatures::endpoint_auth::sign_endpoint_input;
-        let expires_at = at + chrono::Duration::days(30);
+        let expires_at = at + jiff::SignedDuration::from_hours((30) * 24);
         let proposal = EndpointCapabilityProposal {
             account_id: controller.account.clone(),
             device_generation: 1,
@@ -977,7 +994,7 @@ impl CommittedAgent {
             pcr_realm_id.clone(),
             None,
             at,
-            at + Duration::minutes(5),
+            at + SignedDuration::from_mins(5),
         )
         .unwrap();
         let commit = admit(&authority, &store, &station, &authorize, Some(claim)).await;
@@ -1022,7 +1039,11 @@ impl CommittedAgent {
 
     /// One controller-executed Event in the Agent PCR, admitted at the head.
     async fn commit(&self, kind: arkret_wire::EventKind, payload: serde_json::Value) {
-        let at = chrono::DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap();
+        let at = arkret_canonical::Timestamp::from_millisecond(
+            arkret_canonical::Timestamp::now().as_millisecond(),
+        )
+        .ok()
+        .unwrap();
         let event = controller_signed(
             &self.controller,
             &self.agent_did,
@@ -1042,8 +1063,11 @@ impl CommittedAgent {
             agent_id: self.agent_account.principal_id.clone(),
             key_id: self.key_id.clone(),
             revoked_by: self.controller.account.principal_id.clone(),
-            revoked_at: chrono::DateTime::from_timestamp_millis(Utc::now().timestamp_millis())
-                .unwrap(),
+            revoked_at: arkret_canonical::Timestamp::from_millisecond(
+                arkret_canonical::Timestamp::now().as_millisecond(),
+            )
+            .ok()
+            .unwrap(),
             reason: None,
         };
         self.commit(
@@ -1057,9 +1081,10 @@ impl CommittedAgent {
         let payload = arkret_models_collaboration::events_payloads::agent::AgentPausePayload {
             transition: "pause".to_owned(),
             expected_status: "active".to_owned(),
-            status_changed_at: chrono::DateTime::from_timestamp_millis(
-                Utc::now().timestamp_millis(),
+            status_changed_at: arkret_canonical::Timestamp::from_millisecond(
+                arkret_canonical::Timestamp::now().as_millisecond(),
             )
+            .ok()
             .unwrap(),
             reason: None,
         };
@@ -1097,7 +1122,7 @@ fn controller_signed(
     kind: arkret_wire::EventKind,
     scope_ref: arkret_wire::ScopeRef,
     payload: serde_json::Value,
-    at: chrono::DateTime<Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
     let mut event = arkret_wire::test_support::raw_event_for_actor_at(
         kind.as_str(),
@@ -1139,7 +1164,7 @@ async fn admit(
 ) -> arkret_wire::StreamCommit {
     use coland_storage::ActorProfileStore as _;
 
-    let committed_at = Utc::now();
+    let committed_at = arkret_canonical::Timestamp::now();
     let transaction = authority
         .prepare_self_event_transaction(
             event,
@@ -1176,7 +1201,8 @@ fn agent_batch(
     recipient: &DeviceRevocationGateSelector,
     envelope: arkret_models_kernel::device_messages::DeviceMessageEnvelope,
 ) -> DeviceMessageBatchRecord {
-    let expires_at = Utc::now() + Duration::days(1);
+    let expires_at =
+        arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_hours((1) * 24);
     let message_key = arkret_canonical::canonical_sha256(&serde_json::json!({
         "sender_agent_id": agent.agent_account.principal_id,
         "device_message_id": envelope.device_message_id,
@@ -1218,7 +1244,8 @@ fn agent_envelope(
     agent: &CommittedAgent,
     recipient: &DeviceRevocationGateSelector,
 ) -> arkret_models_kernel::device_messages::DeviceMessageEnvelope {
-    let mut envelope = test_device_message_envelope(recipient, recipient, Utc::now());
+    let mut envelope =
+        test_device_message_envelope(recipient, recipient, arkret_canonical::Timestamp::now());
     envelope.sender = agent.sender();
     envelope
 }
@@ -1748,8 +1775,8 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
                 arkret_wire::EventKind::CapabilityGrant,
                 controller_actor.clone(),
                 serde_json::to_value(grant).unwrap(),
-                Utc::now().max(head.authority_commit.commit.committed_at)
-                    + chrono::TimeDelta::milliseconds(1),
+                arkret_canonical::Timestamp::now().max(head.authority_commit.commit.committed_at)
+                    + jiff::SignedDuration::from_millis(1),
             );
             let mut grant = ordinary_realm::source_request(&pool, grant).await;
             if grant.authority_commit.event.payload["grant"]["subject"]
@@ -1764,8 +1791,9 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
             head = grant;
         }
         discussion.head = head;
-        let at = Utc::now().max(discussion.head.authority_commit.commit.committed_at)
-            + chrono::TimeDelta::milliseconds(1);
+        let at = arkret_canonical::Timestamp::now()
+            .max(discussion.head.authority_commit.commit.committed_at)
+            + jiff::SignedDuration::from_millis(1);
         let agent_message = |previous: &coland_storage::AuthorityCommitTransaction,
                              content: serde_json::Value| {
             let mut request = ordinary_realm::next_request_for_actor(

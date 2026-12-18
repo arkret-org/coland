@@ -1,9 +1,9 @@
 //! Station-local inventory for independently scoped Applet widget credentials.
 //! These records are internal persistence material, never SessionGrant wire data.
 
+use arkret_canonical::Timestamp;
 use arkret_models_applet::WidgetTokenScope;
 use arkret_wire::{AppletId, EventId, Hash, ScopeRef};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 /// Exact accepted install selected before issuance, inventory and invalidation.
@@ -28,8 +28,8 @@ pub struct AppletWidgetTokenRecord {
     pub consent_approved: bool,
     pub actor_id: arkret_wire::ActorId,
     pub authorization_ref: arkret_wire::GrantId,
-    pub issued_at: DateTime<Utc>,
-    pub invalidated_at: Option<DateTime<Utc>>,
+    pub issued_at: Timestamp,
+    pub invalidated_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,7 +44,7 @@ pub fn validate_applet_widget_scope(
     declared: &WidgetTokenScope,
     requested: &WidgetTokenScope,
     install: &AppletWidgetInstallSelector,
-    issued_at: DateTime<Utc>,
+    issued_at: Timestamp,
 ) -> super::PersistenceResult<()> {
     let reject = |detail: &str| super::PersistenceError::SchemaViolation(detail.into());
     if requested.actions.is_empty()
@@ -65,7 +65,7 @@ pub fn validate_applet_widget_scope(
         let maximum =
             i64::try_from(maximum).map_err(|_| reject("widget maximum lifetime is too large"))?;
         let limit = issued_at
-            .checked_add_signed(chrono::Duration::milliseconds(maximum))
+            .checked_add(jiff::SignedDuration::from_millis(maximum))
             .ok_or_else(|| reject("widget maximum lifetime is outside the clock range"))?;
         if requested.expires_at > limit {
             return Err(reject("widget token exceeds its maximum lifetime"));
@@ -125,7 +125,7 @@ pub struct AppletWidgetTokenGateSelector {
 pub fn validate_applet_widget_token_use(
     record: &AppletWidgetTokenRecord,
     gate: &AppletWidgetTokenGateSelector,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> super::PersistenceResult<()> {
     if record.install != gate.install
         || record.token_digest != gate.token_digest

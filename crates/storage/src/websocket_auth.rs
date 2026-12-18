@@ -1,6 +1,6 @@
 use arkret_wire::WebOrigin;
 
-use super::{PersistenceResult, Utc, async_trait};
+use super::{PersistenceResult, async_trait};
 
 /// One single-use `challenge_dpop_session_v1` challenge
 /// (`zh/sync/websocket-binding.md` §3.1).
@@ -18,12 +18,12 @@ pub struct WebsocketAuthChallengeRecord {
     pub nonce: String,
     pub canonical_origin: WebOrigin,
     pub canonical_base_url: String,
-    pub issued_at: chrono::DateTime<Utc>,
-    pub expires_at: chrono::DateTime<Utc>,
+    pub issued_at: arkret_canonical::Timestamp,
+    pub expires_at: arkret_canonical::Timestamp,
     pub consumed: bool,
     /// `expires_at + 300s` at least, so a replay stays distinguishable from an
     /// unknown challenge for the whole retention window.
-    pub retain_until: chrono::DateTime<Utc>,
+    pub retain_until: arkret_canonical::Timestamp,
 }
 
 /// One replay-ledger key `(cnf.jkt, jti, context)`.
@@ -32,8 +32,8 @@ pub struct WebsocketAuthReplayRecord {
     pub cnf_jkt: String,
     pub jti: String,
     pub proof_context: String,
-    pub consumed_at: chrono::DateTime<Utc>,
-    pub retain_until: chrono::DateTime<Utc>,
+    pub consumed_at: arkret_canonical::Timestamp,
+    pub retain_until: arkret_canonical::Timestamp,
 }
 
 /// Short shared lease for the physical connection, renewed while it is live.
@@ -43,7 +43,7 @@ pub struct WebsocketConnectionLease {
     pub connection_id: String,
     pub session_binding: String,
     pub device_binding: String,
-    pub expires_at: chrono::DateTime<Utc>,
+    pub expires_at: arkret_canonical::Timestamp,
 }
 
 /// Durable challenge + replay-ledger state for the WebSocket binding.
@@ -97,5 +97,5 @@ pub trait WebsocketAuthStore: Send + Sync {
     ) -> PersistenceResult<bool>;
 
     /// TTL sweep for both tables.
-    async fn prune_expired(&self, now: chrono::DateTime<Utc>) -> PersistenceResult<usize>;
+    async fn prune_expired(&self, now: arkret_canonical::Timestamp) -> PersistenceResult<usize>;
 }

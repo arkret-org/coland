@@ -47,7 +47,7 @@ pub struct ReceiveDecision {
 pub fn evaluate_resolved(
     constraints: Option<&ReceivePolicyConstraints>,
     locator_verified: bool,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     policy: &InviteReceivePolicy,
     evidence: &InviteDeliveryEvidence,
     inviter_actor_id: &arkret_wire::ActorId,
@@ -413,7 +413,7 @@ pub fn handle_claim_evidence_valid(
     resolved_by: Option<&DidCoreId>,
     subject: &str,
     recipient_id: &str,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> bool {
     if handle_claim.validate().is_err() {
         return false;
@@ -528,7 +528,7 @@ use arkret_models_kernel::governance::invite_addressing::{InviteDelivery, Invite
 pub fn merge_invite_delivery_cell(
     existing: Option<InviteDelivery>,
     new_entry: InviteDeliveryEntry,
-    received_at: chrono::DateTime<chrono::Utc>,
+    received_at: arkret_canonical::Timestamp,
 ) -> Result<InviteDelivery, String> {
     let mut cell = existing.unwrap_or_else(|| InviteDelivery::new(received_at, Vec::new()));
     cell.delivery_entries.retain(|candidate| {
@@ -548,7 +548,7 @@ pub fn merge_invite_delivery_cell(
 
 pub fn invite_delivery_entry_active(
     entry: &InviteDeliveryEntry,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> bool {
     entry.expires_at > at
 }

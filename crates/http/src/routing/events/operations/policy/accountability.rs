@@ -79,7 +79,7 @@ pub(super) async fn validate_accountability_profile_policy(
         }
         _ => return Ok(()),
     };
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     for issuer in &issuers {
         let verified = state
             .persistence()

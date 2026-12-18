@@ -37,7 +37,7 @@ struct CachedRouteRow {
 pub(crate) async fn cached_station_base_in_connection(
     conn: &mut diesel_async::AsyncPgConnection,
     service_id: &DidCoreId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<String>> {
     let row = sql_query(
         "SELECT r.entry, m.method_state FROM service_route_cache r \
@@ -103,7 +103,7 @@ struct QuarantineRow {
     #[diesel(sql_type = Jsonb)]
     evidence: serde_json::Value,
     #[diesel(sql_type = Timestamptz)]
-    quarantined_at: chrono::DateTime<chrono::Utc>,
+    quarantined_at: arkret_canonical::Timestamp,
 }
 
 fn encode<T: serde::Serialize>(value: &T) -> PersistenceResult<serde_json::Value> {

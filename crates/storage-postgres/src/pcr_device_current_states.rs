@@ -295,9 +295,9 @@ mod tests {
     }
 
     fn commit(event: &Event) -> StreamCommit {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-09-24T00:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let now = "2026-09-24T00:00:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         StreamCommit {
             producer_signer_fact_digest: None,
             commit_id: arkret_wire::StreamCommitId::from_digest([77; 32]),
@@ -387,9 +387,9 @@ mod tests {
         assert_eq!(authorization.payload.device_id, device_id);
         assert_eq!(authorization.payload.authorized_generation_ref, 1);
         assert!(cut.proposals.is_empty());
-        let now = chrono::DateTime::parse_from_rfc3339("2026-09-24T00:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let now = "2026-09-24T00:00:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let status_cut = crate::pcr_device_status_reader::confirmed_pcr_device_status_cut(
             &pool, &account, &device_id, now,
         )

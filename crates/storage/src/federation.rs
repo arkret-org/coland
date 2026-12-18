@@ -212,7 +212,7 @@ pub trait FederationOutboxStore: Send + Sync {
     ) -> PersistenceResult<
         Vec<(
             arkret_models_kernel::governance::erasure::ErasureReceiptPackage,
-            chrono::DateTime<chrono::Utc>,
+            arkret_canonical::Timestamp,
         )>,
     >;
     /// Insert a new outbox row. Returns `Ok(true)` if a fresh row was
@@ -312,6 +312,6 @@ pub trait FederationOperationsStore: Send + Sync {
         source_service_id: &str,
         key_id: &str,
         nonce: &str,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool>;
 }

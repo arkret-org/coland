@@ -165,7 +165,7 @@ async fn admit_fixture_inner(pool: &PgPool, fixture: pcr_genesis::PcrGenesisFixt
         .unwrap();
     retain_signing_material(&fixture);
     let previous = &fixture.unit.transactions[1].commit;
-    let at = previous.committed_at + chrono::TimeDelta::seconds(1);
+    let at = previous.committed_at + jiff::SignedDuration::from_secs(1);
     let event = device_authorization_history::sign_event(
         arkret_wire::test_support::raw_event_at(
             EventKind::ProfileCreate.as_str(),

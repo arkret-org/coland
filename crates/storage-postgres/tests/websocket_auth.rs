@@ -1,14 +1,15 @@
 //! Shared challenge consumption and replay retention on real PostgreSQL.
 
 use arkret_wire::WebOrigin;
-use chrono::{Duration, Utc};
 use coland_storage::{WebsocketAuthChallengeRecord, WebsocketAuthReplayRecord, WebsocketAuthStore};
 use coland_storage_postgres::PgWebsocketAuthStore;
 use coland_storage_postgres::test_database::TestDatabase;
+use jiff::SignedDuration;
 
 fn challenge(connection: &str, nonce: &str) -> WebsocketAuthChallengeRecord {
-    let issued_at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
-    let expires_at = issued_at + Duration::seconds(5);
+    let issued_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    let expires_at = issued_at + SignedDuration::from_secs(5);
     WebsocketAuthChallengeRecord {
         connection_id: connection.to_owned(),
         nonce: nonce.to_owned(),
@@ -17,18 +18,18 @@ fn challenge(connection: &str, nonce: &str) -> WebsocketAuthChallengeRecord {
         issued_at,
         expires_at,
         consumed: false,
-        retain_until: expires_at + Duration::seconds(300),
+        retain_until: expires_at + SignedDuration::from_secs(300),
     }
 }
 
 fn replay(jti: &str) -> WebsocketAuthReplayRecord {
-    let at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     WebsocketAuthReplayRecord {
         cnf_jkt: "holder-thumbprint".to_owned(),
         jti: jti.to_owned(),
         proof_context: arkret_wire::websocket_binding::WEBSOCKET_AUTH_REPLAY_CONTEXT.to_owned(),
         consumed_at: at,
-        retain_until: at + Duration::seconds(300),
+        retain_until: at + SignedDuration::from_secs(300),
     }
 }
 
@@ -109,7 +110,7 @@ async fn shared_atomic_consume_allows_one_winner_and_rolls_back_the_other_half()
     );
     assert_eq!(
         first
-            .prune_expired(c.issued_at + Duration::seconds(299))
+            .prune_expired(c.issued_at + SignedDuration::from_secs(299))
             .await
             .unwrap(),
         0
@@ -123,7 +124,7 @@ async fn shared_atomic_consume_allows_one_winner_and_rolls_back_the_other_half()
     );
     assert_eq!(
         first
-            .prune_expired(Utc::now() + Duration::seconds(306))
+            .prune_expired(arkret_canonical::Timestamp::now() + SignedDuration::from_secs(306))
             .await
             .unwrap(),
         4
@@ -137,8 +138,8 @@ async fn expired_or_unknown_challenge_consumes_no_replay_entry() {
         pool: database.pool(),
     };
     let mut c = challenge("expired-connection", "expired-nonce");
-    c.issued_at -= Duration::seconds(10);
-    c.expires_at -= Duration::seconds(10);
+    c.issued_at -= SignedDuration::from_secs(10);
+    c.expires_at -= SignedDuration::from_secs(10);
     store.prepare_challenge(&c).await.unwrap();
     let r = replay("never-accepted");
     assert!(
@@ -184,7 +185,7 @@ async fn connection_quotas_are_shared_atomic_and_expired_leases_are_reusable() {
         session_binding: session.to_string().repeat(43),
         device_binding: "d".repeat(43),
         expires_at: arkret_canonical::normalize_timestamp_canonical(
-            Utc::now() + Duration::seconds(30),
+            arkret_canonical::Timestamp::now() + SignedDuration::from_secs(30),
         ),
     };
     let a = lease("a", 'a');
@@ -227,11 +228,11 @@ async fn connection_quotas_are_shared_atomic_and_expired_leases_are_reusable() {
             .unwrap()
     );
     let mut invalid = lease("expired", 'z');
-    invalid.expires_at = Utc::now() - Duration::seconds(1);
+    invalid.expires_at = arkret_canonical::Timestamp::now() - SignedDuration::from_secs(1);
     assert!(first.reserve_connection(&invalid).await.is_err());
     assert_eq!(
         second
-            .prune_expired(Utc::now() + Duration::seconds(31))
+            .prune_expired(arkret_canonical::Timestamp::now() + SignedDuration::from_secs(31))
             .await
             .unwrap(),
         4

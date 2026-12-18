@@ -344,7 +344,7 @@ pub struct VerifiedJoinReceiptStage<'a> {
 
 pub type ClaimClosureSigner<'a> = dyn Fn(
         arkret_models_crypto::KeyPackageClaimTerminalState,
-        chrono::DateTime<chrono::Utc>,
+        arkret_canonical::Timestamp,
         &arkret_wire::DidCoreId,
     ) -> PersistenceResult<arkret_models_crypto::KeyPackageClaimTerminalReceipt>
     + Send
@@ -358,7 +358,7 @@ pub struct KeyPackageDisposalRead<'a> {
     pub owner: &'a arkret_wire::MlsJoinSigner,
     pub issuer: &'a arkret_wire::DidCoreId,
     pub method: &'a arkret_wire::DidUrl,
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: arkret_canonical::Timestamp,
     pub native: Option<&'a crate::AppletManagedDeviceScopeGuard>,
     pub sign: &'a ClaimSigner,
 }
@@ -392,7 +392,7 @@ pub struct MlsKeyPackageClaimAdmission {
     pub request: arkret_models_crypto::KeyPackagesClaimRequestBody,
     pub requester: Option<(
         crate::AppletManagedDeviceScopeGuard,
-        chrono::DateTime<chrono::Utc>,
+        arkret_canonical::Timestamp,
     )>,
 }
 
@@ -788,7 +788,7 @@ pub enum MlsKeyPackageRevokeSigner<'a> {
     Managed {
         authority: &'a crate::AppletManagedDeviceAuthority,
         scope: &'a ScopeRef,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
     },
 }
 
@@ -801,7 +801,7 @@ pub struct MlsKeyPackageRevocation {
 pub type MlsKeyPackageConsumeReceiptIssuer = std::sync::Arc<
     dyn Fn(
             &arkret_models_crypto::RecipientMlsDurableReceipt,
-            chrono::DateTime<chrono::Utc>,
+            arkret_canonical::Timestamp,
         ) -> PersistenceResult<arkret_models_crypto::KeyPackageConsumeReceipt>
         + Send
         + Sync,
@@ -813,7 +813,7 @@ pub struct AppletDeviceKeyPackageConsume<'a> {
     pub body: &'a arkret_models_crypto::RecipientMlsDurableReceipt,
     pub authority: &'a crate::AppletManagedDeviceAuthority,
     pub effective_scope: &'a ScopeRef,
-    pub transport_expires_at: chrono::DateTime<chrono::Utc>,
+    pub transport_expires_at: arkret_canonical::Timestamp,
     pub issue_receipt: &'a MlsKeyPackageConsumeReceiptIssuer,
     pub issuer_resolution: &'a arkret_models_identity::AuthenticatedServiceResolution,
 }
@@ -868,7 +868,7 @@ pub trait MlsKeyPackageStore: Send + Sync {
         records: &[MlsKeyPackageRow],
         native: Option<(
             &crate::AppletManagedDeviceScopeGuard,
-            chrono::DateTime<chrono::Utc>,
+            arkret_canonical::Timestamp,
         )>,
         body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
     ) -> PersistenceResult<Vec<MlsKeyPackageRow>>;
@@ -882,7 +882,7 @@ pub trait MlsKeyPackageStore: Send + Sync {
         &self,
         _record: &MlsKeyPackageRow,
         _guard: &crate::AppletManagedDeviceScopeGuard,
-        _expires_at: chrono::DateTime<chrono::Utc>,
+        _expires_at: arkret_canonical::Timestamp,
         _body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
     ) -> PersistenceResult<bool> {
         Err(super::PersistenceError::Conflict(
@@ -997,9 +997,9 @@ pub trait MlsKeyPackageStore: Send + Sync {
     async fn check_join_device(
         &self,
         _signer: &arkret_wire::MlsJoinSigner,
-        _issued_at: chrono::DateTime<chrono::Utc>,
-        _expiry: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
+        _issued_at: arkret_canonical::Timestamp,
+        _expiry: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<arkret_canonical::Timestamp> {
         Err(crate::PersistenceError::Conflict(
             "reservation device unavailable".into(),
         ))
@@ -1026,7 +1026,7 @@ pub trait MlsKeyPackageStore: Send + Sync {
         &self,
         request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
         source: &crate::AppletManagedDeviceScopeGuard,
-        transport_expires_at: chrono::DateTime<chrono::Utc>,
+        transport_expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool>;
     /// Retain an ordinary Human/Agent's exact outbound command on its home
     /// Station under the same PCR fence as recovery, before network dispatch.
@@ -1034,7 +1034,7 @@ pub trait MlsKeyPackageStore: Send + Sync {
     async fn prepare_ordinary_claim_source(
         &self,
         _request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
-        _transport_expires_at: chrono::DateTime<chrono::Utc>,
+        _transport_expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         Err(crate::PersistenceError::Conflict(
             "failed_precondition: ordinary claim origin retention unavailable".into(),

@@ -8,7 +8,7 @@ use arkret_models_collaboration::contact_operations::RequestAcceptanceReceipt;
 use arkret_wire::ActorId;
 use coland_domain::identity::ContactRecord;
 
-use super::{PersistenceResult, Utc, Value, async_trait};
+use super::{PersistenceResult, Value, async_trait};
 
 /// Principal-private, non-canonical mirror of one fully verified inbound
 /// `ak.contact.requested` carrier. It never participates in Realm reduction,
@@ -21,7 +21,7 @@ pub struct ContactVerifiedMirrorRecord {
     pub canonical_event_bytes: Vec<u8>,
     pub source_receipt: RequestAcceptanceReceipt,
     pub issuer_id: String,
-    pub verified_at: chrono::DateTime<Utc>,
+    pub verified_at: arkret_canonical::Timestamp,
 }
 
 #[async_trait]
@@ -82,7 +82,9 @@ pub struct ContactCompletionIntent {
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ContactCompletionConfirmation {
     Pending,
-    Committed { accepted_at: chrono::DateTime<Utc> },
+    Committed {
+        accepted_at: arkret_canonical::Timestamp,
+    },
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -137,7 +139,7 @@ impl ContactCompletionIntent {
         self.plan.target.contact_address.delivery_station_id()
             != self.plan.holder.delivery_station_id()
     }
-    pub fn accepted_at(&self) -> PersistenceResult<chrono::DateTime<Utc>> {
+    pub fn accepted_at(&self) -> PersistenceResult<arkret_canonical::Timestamp> {
         match self.confirmation {
             ContactCompletionConfirmation::Committed { accepted_at } => Ok(accepted_at),
             ContactCompletionConfirmation::Pending => {
@@ -227,7 +229,10 @@ impl ContactCompletionIntent {
         }
         Ok(())
     }
-    pub fn freeze_acceptance_time(&mut self, at: chrono::DateTime<Utc>) -> PersistenceResult<()> {
+    pub fn freeze_acceptance_time(
+        &mut self,
+        at: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<()> {
         if !matches!(self.confirmation, ContactCompletionConfirmation::Pending) {
             return Err(crate::PersistenceError::SchemaViolation(
                 "Contact confirmation time is already fixed".into(),
@@ -317,13 +322,13 @@ pub trait ContactStore: Send + Sync {
     /// overwrite newer receipt/evidence state.
     async fn put_if_updated_at(
         &self,
-        expected_updated_at: chrono::DateTime<chrono::Utc>,
+        expected_updated_at: arkret_canonical::Timestamp,
         record: &ContactRecord,
     ) -> PersistenceResult<bool>;
     /// Freeze a Contact current projection and its exact control response atomically.
     async fn put_if_updated_at_with_result(
         &self,
-        expected_updated_at: chrono::DateTime<chrono::Utc>,
+        expected_updated_at: arkret_canonical::Timestamp,
         record: &ContactRecord,
         result: &crate::IdempotencyRecord,
     ) -> PersistenceResult<bool>;
@@ -392,8 +397,8 @@ pub struct MimiConsentCorrelationRecord {
     pub strand_id: Option<String>,
     pub source_id: Option<String>,
     pub source_class: MimiConsentSourceClass,
-    pub created_at: chrono::DateTime<Utc>,
-    pub expires_at: Option<chrono::DateTime<Utc>>,
+    pub created_at: arkret_canonical::Timestamp,
+    pub expires_at: Option<arkret_canonical::Timestamp>,
 }
 
 /// Authentication entrance retained by a private MIMI correlation.

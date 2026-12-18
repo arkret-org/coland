@@ -33,7 +33,6 @@ use arkret_wire::{AccountDataKey, InviteReceiveAction};
 use arkret_wire::{ReceivePolicyConstraints, ReceivePolicySurface};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::Duration;
 #[cfg(test)]
 use coland_domain::invite_receive::*;
 use coland_http::error::AppError;
@@ -45,6 +44,7 @@ use coland_services::events::{
 };
 use coland_services::identity::SessionIdentityState as SessionRecord;
 use coland_storage::{IdempotencyRecord, NewSourceAdmission};
+use jiff::SignedDuration;
 use salvo::extract::JsonBody;
 use salvo::http::HeaderValue;
 use salvo::prelude::*;
@@ -87,7 +87,9 @@ fn new_invite_locator(
         .map_err(|error| AppError::param_invalid(error.to_string()))?;
     let issued_at = now();
     let expires_at = issued_at
-        + Duration::milliseconds(i64::try_from(options.effective_ttl_ms()).unwrap_or(i64::MAX));
+        + SignedDuration::from_millis(
+            i64::try_from(options.effective_ttl_ms()).unwrap_or(i64::MAX),
+        );
     let (token, token_digest) = new_invite_locator_secret();
     let record = InviteLocatorRecord {
         locator_id: format!("ak:invite_locator:{}", uuid::Uuid::now_v7()),
@@ -194,7 +196,7 @@ async fn issue_invite_locator(
         state,
         "locator-issue",
         &key_digest,
-        record.issued_at + Duration::hours(1),
+        record.issued_at + SignedDuration::from_hours(1),
         token.as_bytes(),
     )?;
     let outcome = state
@@ -339,13 +341,13 @@ fn require_original_locator(body: &Value, locator: &PrincipalLocator) -> Result<
     Ok(())
 }
 
-fn invite_deadline(event: &arkret_wire::Event) -> Result<chrono::DateTime<chrono::Utc>, AppError> {
+fn invite_deadline(event: &arkret_wire::Event) -> Result<arkret_canonical::Timestamp, AppError> {
     match event.payload.get("expires_at") {
         Some(value) => serde_json::from_value(value.clone())
             .map_err(|_| AppError::param_invalid("invalid Invite deadline")),
         None => event
             .created_at
-            .checked_add_signed(Duration::days(7))
+            .checked_add(jiff::SignedDuration::from_hours((7) * 24))
             .ok_or_else(|| AppError::param_invalid("invalid Invite deadline")),
     }
 }
@@ -705,7 +707,7 @@ async fn self_invites_dispatch(
         response_status: 202,
         response_body: Value::Null,
         created_at: timestamp,
-        expires_at: timestamp + Duration::days(1),
+        expires_at: timestamp + jiff::SignedDuration::from_hours((1) * 24),
     };
     let pending = match store
         .scoped_idempotency_record(&session_actor, op, &key)
@@ -1007,7 +1009,7 @@ async fn enqueue_remote_invite_delivery(
     accepted: &AcceptedEvent,
     idempotency_key: &str,
     pending: &IdempotencyRecord,
-    locator_deadline: Option<chrono::DateTime<chrono::Utc>>,
+    locator_deadline: Option<arkret_canonical::Timestamp>,
 ) -> Result<InviteDeliveryResponseBody, AppError> {
     validate_invite_delivery_event_binding(body, delivery)?;
     let recipient_id = &delivery.invite_address.account_id.station_id;
@@ -1048,7 +1050,7 @@ async fn enqueue_remote_invite_delivery(
         PEER_INVITES_ENDPOINT.to_owned(),
         idempotency_key.to_owned(),
         payload_json,
-        now().timestamp(),
+        now().as_second(),
     );
     let response = InviteDeliveryResponseBody {
         status: InviteDeliveryOutcomeStatus::Accepted,
@@ -1236,7 +1238,7 @@ pub(crate) async fn admit_quarantine_new_source(
     state: &AppState,
     account_id: &arkret_wire::AccountId,
     inviter_id: &str,
-    received_at: chrono::DateTime<chrono::Utc>,
+    received_at: arkret_canonical::Timestamp,
 ) -> Result<bool, AppError> {
     let quota = effective_new_source_quota(state, account_id)?;
     let source_digest = new_source_ledger_digest(state, account_id, inviter_id).await?;
@@ -1355,7 +1357,7 @@ fn verified_locator_for_recipient(
     locator: &PrincipalLocator,
     subject: &str,
     recipient_id: &str,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> bool {
     if locator.validate_minimal().is_err()
         || locator.account_id.principal_id.as_str() != subject
@@ -1694,7 +1696,7 @@ mod invite_locator_security_tests {
             &state,
             "locator-issue",
             &key,
-            record.issued_at + Duration::hours(1),
+            record.issued_at + SignedDuration::from_hours(1),
             token.as_bytes(),
         )
         .unwrap();
@@ -2070,7 +2072,7 @@ mod invite_locator_security_tests {
         let pcr = &fixture.pcr;
         let template = production_invite_delivery_for(&state, &holder);
         let previous = fixture.unit.transactions.last().unwrap();
-        let at = previous.commit.committed_at + Duration::seconds(1);
+        let at = previous.commit.committed_at + SignedDuration::from_secs(1);
         let event = coland_test_support::device_authorization_history::sign_event(
             arkret_wire::test_support::raw_event_at(
                 arkret_wire::EventKind::InviteCreate.as_str(),
@@ -2423,9 +2425,9 @@ mod invite_locator_security_tests {
 
     #[test]
     fn invite_delivery_entry_activity_follows_expiry() {
-        let at = chrono::DateTime::parse_from_rfc3339("2026-08-01T00:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let at = "2026-08-01T00:00:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let entry_with_expiry = |expires_at: &str| InviteDeliveryEntry {
             invite_id: arkret_identifiers::InviteId::new(
                 "ak:invite:AZYDg8DDhw3K_txXc2FaKw9baWMbenl1vvUcRFfpjp3K".to_owned(),
@@ -2441,9 +2443,7 @@ mod invite_locator_security_tests {
             ),
             authority_locator_hints: vec![fixture_locator_hint()],
             received_at: at,
-            expires_at: chrono::DateTime::parse_from_rfc3339(expires_at)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            expires_at: expires_at.parse::<arkret_canonical::Timestamp>().unwrap(),
         };
         assert!(invite_delivery_entry_active(
             &entry_with_expiry("2026-08-05T10:00:00.000Z"),
@@ -2461,11 +2461,11 @@ mod invite_locator_security_tests {
 
     #[test]
     fn invite_delivery_cell_merge_matches_the_spec_write_semantics() {
-        let at = chrono::DateTime::parse_from_rfc3339("2026-08-01T00:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let at = "2026-08-01T00:00:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let entry =
-            |received_at: chrono::DateTime<chrono::Utc>, expires_at: &str| InviteDeliveryEntry {
+            |received_at: arkret_canonical::Timestamp, expires_at: &str| InviteDeliveryEntry {
                 invite_id: arkret_identifiers::InviteId::new(
                     "ak:invite:AZYDg8DDhw3K_txXc2FaKw9baWMbenl1vvUcRFfpjp3K".to_owned(),
                 )
@@ -2480,14 +2480,12 @@ mod invite_locator_security_tests {
                 ),
                 authority_locator_hints: vec![fixture_locator_hint()],
                 received_at,
-                expires_at: chrono::DateTime::parse_from_rfc3339(expires_at)
-                    .unwrap()
-                    .with_timezone(&chrono::Utc),
+                expires_at: expires_at.parse::<arkret_canonical::Timestamp>().unwrap(),
             };
 
         // A redelivery of the same invite replaces the previous entry instead
         // of taking a second slot, and an expired prior entry is purged.
-        let earlier = at - chrono::Duration::days(1);
+        let earlier = at - jiff::SignedDuration::from_hours((1) * 24);
         let prior = InviteDelivery::new(at, vec![entry(earlier, "2026-07-05T10:00:00.000Z")]);
         let merged =
             merge_invite_delivery_cell(Some(prior), entry(at, "2026-08-05T10:00:00.000Z"), at)

@@ -25,9 +25,9 @@ use crate::wire::{PushRegisterDeviceRequestBody, PushUnregisterDeviceRequestBody
 
 pub(crate) const PUSH_TARGET_SALT_ROTATION_SECONDS: i64 = 30 * 24 * 60 * 60;
 
-pub(super) fn push_target_salt_epoch_id_at(now: chrono::DateTime<chrono::Utc>) -> String {
+pub(super) fn push_target_salt_epoch_id_at(now: arkret_canonical::Timestamp) -> String {
     let epoch = now
-        .timestamp()
+        .as_second()
         .div_euclid(PUSH_TARGET_SALT_ROTATION_SECONDS);
     format!("ak.push.salt_epoch.{epoch}")
 }

@@ -234,7 +234,7 @@ pub(super) async fn admit_private_commit(
             guard,
             method,
             state.station_signing_key().as_ref(),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
 }
@@ -552,7 +552,7 @@ pub(super) async fn require_own_sidecar_authoring(
             .ok_or_else(|| {
                 failed_precondition("the selected Sidecar claim has no original deadline")
             })?
-            .min(claim.expires_at.timestamp_millis());
+            .min(claim.expires_at.as_millisecond());
         selected_deadline = Some(selected_deadline.map_or(deadline, |known| known.min(deadline)));
         let authorization = match &welcome.recipient_endpoint {
             EndpointId::Device { .. } => claim.device_authorize_event_id,
@@ -571,8 +571,7 @@ pub(super) async fn require_own_sidecar_authoring(
         .authority_commits()
         .sidecar_mls_authoring_is_current(event, actors, &endpoints)
         .await?
-        || selected_deadline
-            .is_some_and(|deadline| deadline <= crate::wire::now().timestamp_millis())
+        || selected_deadline.is_some_and(|deadline| deadline <= crate::wire::now().as_millisecond())
     {
         return Err(failed_precondition(
             "the owning H participant intent or selected endpoint is no longer current",
@@ -783,7 +782,7 @@ pub(super) async fn local_recovery_source(
     recovery: &arkret_models_crypto::ContentRecoveryBinding,
 ) -> ServiceResult<arkret_models_kernel::content_history::ContentRecoverySource> {
     let method = format!("{}#station-signing", state.service_did());
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let mut source = arkret_models_kernel::content_history::ContentRecoverySource {
         attestation: arkret_models_crypto::ContentRecoverySourceAttestation {
             event_ref: event.event_id.clone(),
@@ -794,7 +793,7 @@ pub(super) async fn local_recovery_source(
             inventory_digest: recovery.inventory_digest.clone(),
             verification_method: arkret_wire::DidUrl::new(method.clone()).map_err(schema)?,
             attested_at: now,
-            expires_at: now + chrono::Duration::minutes(5),
+            expires_at: now + jiff::SignedDuration::from_mins(5),
             signature: KeyOperationSignature {
                 kid: arkret_wire::NonEmptyString::new(method.clone()).map_err(schema)?,
                 signature_algorithm: None,
@@ -1243,7 +1242,7 @@ pub(super) async fn resolve_claim(
     state: &AppState,
     event: &Event,
     welcome: &MlsWelcomeDelivery,
-    accepted_at: Option<chrono::DateTime<chrono::Utc>>,
+    accepted_at: Option<arkret_canonical::Timestamp>,
 ) -> ServiceResult<(
     MlsWelcomeClaimLedgerKey,
     KeyPackageClaimRecord,
@@ -1261,7 +1260,7 @@ pub(super) async fn resolve_claim(
     let historical = row.key_package_use == "single_use"
         && accepted_at.is_some_and(|at| {
             row.claim_expires_at_unix_ms
-                .is_some_and(|end| at.timestamp_millis() < end)
+                .is_some_and(|end| at.as_millisecond() < end)
         });
     if !matches!(row.state.as_str(), "claimed" | "last_resort_claimed")
         && !(historical && matches!(row.state.as_str(), "revoked" | "consumed" | "expired"))
@@ -1468,7 +1467,11 @@ pub(super) async fn native_welcome_target(
     }
     let Some(authority) = state
         .persistence()
-        .applet_managed_device_authority(&welcome.recipient_actor_id, device_id, chrono::Utc::now())
+        .applet_managed_device_authority(
+            &welcome.recipient_actor_id,
+            device_id,
+            arkret_canonical::Timestamp::now(),
+        )
         .await?
     else {
         return Ok(None);
@@ -1602,7 +1605,7 @@ mod tests {
             authorization_ref: None,
             applet_id: None,
             external_ref: None,
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
             semantic_refs: Vec::new(),
             payload: payload.into_iter().collect(),
             producer_proof: None,
@@ -1850,7 +1853,7 @@ mod tests {
                 .unwrap(),
             producer_proof: arkret_wire::DetachedObjectSignature {
                 verification_method: method.clone(),
-                created_at: chrono::Utc::now(),
+                created_at: arkret_canonical::Timestamp::now(),
                 signature: arkret_wire::Base64UrlString::new("AA".to_owned()).unwrap(),
             },
         };
@@ -1860,7 +1863,7 @@ mod tests {
             &unsigned,
             DetachedSignatureContext::MlsWelcomeDelivery,
             method.clone(),
-            arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
             &signing_key,
         )
         .unwrap();

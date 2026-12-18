@@ -305,7 +305,7 @@ pub(super) async fn register_package_install(
     };
     let identity_value = encode_applet_identity(&identity)?;
 
-    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let e2ee_authorization_refs = commit.e2ee_join_authorization_refs().map_err(|error| {
         AppError::capability_denied(error.to_string())
             .with_wire_code("applet_e2ee_join_unauthorized")
@@ -448,7 +448,7 @@ pub(super) async fn register_package_install(
                     response_status: 201,
                     response_body: response_body.clone(),
                     created_at: now,
-                    expires_at: now + chrono::Duration::days(1),
+                    expires_at: now + jiff::SignedDuration::from_hours((1) * 24),
                 },
                 response_body,
             })
@@ -647,7 +647,7 @@ pub(super) fn validate_preview_package(
         .validate()
         .map_err(|e| AppError::schema_violation(e.to_string()))?;
     if let Some(expires_at) = package.expires_at
-        && expires_at <= chrono::Utc::now()
+        && expires_at <= arkret_canonical::Timestamp::now()
     {
         return Err(AppError::conflict("applet package has expired")
             .with_internal_reason("applet_package_expired"));
@@ -1033,7 +1033,7 @@ pub(super) async fn require_realm_admin(
         &actor,
         &[arkret_wire::CapabilityActionId::REALM_ADMIN],
         &realm_id,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await?
     .allowed()

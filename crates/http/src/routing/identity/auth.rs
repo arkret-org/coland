@@ -15,10 +15,10 @@
 use arkret_models_identity::AccountLogoutResponseBody;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-#[cfg(any(test, feature = "conformance-harness"))]
-use chrono::Duration;
 use coland_http::error::{AppError, ErrorCode};
 use coland_services::identity::SessionIdentityState as SessionRecord;
+#[cfg(any(test, feature = "conformance-harness"))]
+use jiff::SignedDuration;
 #[cfg(any(test, feature = "conformance-harness"))]
 use salvo::extract::JsonBody;
 use salvo::http::StatusCode;

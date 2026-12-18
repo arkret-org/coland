@@ -548,7 +548,7 @@ mod tests {
             scope.clone(),
             actor("alice"),
             serde_json::to_value(payload).unwrap(),
-            chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
+            arkret_canonical::Timestamp::from_parts(1_800_000_000, 0).unwrap(),
         )
         .unwrap();
         let mut history = vec![(commit(&genesis, 0), genesis.clone())];
@@ -607,7 +607,7 @@ mod tests {
                 scope.clone(),
                 actor("alice"),
                 serde_json::to_value(&payload).unwrap(),
-                chrono::DateTime::from_timestamp(1_800_000_000 + value.epoch as i64 + 1, 0)
+                arkret_canonical::Timestamp::from_parts(1_800_000_000 + value.epoch as i64 + 1, 0)
                     .unwrap(),
             )
             .unwrap();

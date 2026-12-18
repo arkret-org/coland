@@ -714,7 +714,7 @@ pub(crate) async fn peer_mls_admission_snapshot(
             OR (NOT EXISTS(SELECT 1 FROM active) AND EXISTS( \
               SELECT 1 FROM direct_conversation_group_states WHERE realm_id=$3 AND current_exact_pair))) AS unknown",
     ).bind::<Text, _>(&key)
-     .bind::<diesel::sql_types::BigInt, _>(chrono::Utc::now().timestamp_millis())
+     .bind::<diesel::sql_types::BigInt, _>(arkret_canonical::Timestamp::now().as_millisecond())
     .bind::<Text, _>(realm_id.as_str())
      .get_result::<AdmissionRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     if row.unknown {
@@ -1311,7 +1311,7 @@ pub(crate) async fn install_binding_snapshot_in_connection(
     conn: &mut AsyncPgConnection,
     realm_id: &RealmId,
     entry: &arkret_wire::CurrentState,
-    installed_at: chrono::DateTime<chrono::Utc>,
+    installed_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     guard_binding_snapshot_in_connection(conn, realm_id, entry).await?;
     let arkret_wire::CurrentState::Value {
@@ -1341,8 +1341,8 @@ mod contact_current_tests {
     use arkret_models_collaboration::contact_operations::*;
     use arkret_test_kit::contact::{ContactCeremonyFixture, ContactParticipant};
     use arkret_test_kit::service_identity::ServiceIdentityFixture;
-    use chrono::{Duration, Utc};
     use coland_storage::{ContactRecord, ContactRequestSlotState, ContactStore};
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::PgContactStore;
@@ -1352,13 +1352,17 @@ mod contact_current_tests {
     async fn contact_gap_narrowing_persists_exact_closure_and_blocks_stale_ordinary_dm() {
         let database = TestDatabase::lease().await;
         let pool = database.pool();
-        let at = chrono::DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap();
+        let at = arkret_canonical::Timestamp::from_millisecond(
+            arkret_canonical::Timestamp::now().as_millisecond(),
+        )
+        .ok()
+        .unwrap();
         let authority = ServiceIdentityFixture::webvh(
             &"https://contact-current-index.example/".parse().unwrap(),
             1901,
             [83; 32],
             "source",
-            at - Duration::minutes(1),
+            at - SignedDuration::from_mins(1),
             at,
         )
         .unwrap();
@@ -1402,7 +1406,7 @@ mod contact_current_tests {
         }
         // Already expired leases do not revoke the original instances.
         for d in &mut current.directions {
-            d.current_proof.as_mut().unwrap().cache_expires_at = at - Duration::seconds(1);
+            d.current_proof.as_mut().unwrap().cache_expires_at = at - SignedDuration::from_secs(1);
         }
         let slots: Vec<_> = bundle
             .current_operations
@@ -1506,7 +1510,7 @@ mod contact_current_tests {
             arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&operation).unwrap())
                 .unwrap(),
         );
-        record.updated_at = at + Duration::microseconds(1);
+        record.updated_at = at + SignedDuration::from_micros(1);
         assert!(store.put_if_updated_at(at, &record).await.unwrap());
         let grant = bundle
             .current_operations
@@ -1541,7 +1545,7 @@ mod contact_current_tests {
         // observed cursor or the independently persisted exact-grant closure.
         let mut regressed = record.clone();
         regressed.request_slot_states.clear();
-        regressed.updated_at = at + Duration::microseconds(2);
+        regressed.updated_at = at + SignedDuration::from_micros(2);
         assert!(
             store
                 .put_if_updated_at(record.updated_at, &regressed)

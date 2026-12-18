@@ -152,7 +152,7 @@ pub(crate) async fn verify_device_signer_in_connection(
     account: &AccountId,
     signer: &arkret_wire::DeviceId,
     pcr_realm_id: &arkret_wire::RealmId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     suite: arkret_canonical::DigestSuite,
     what: &str,
 ) -> Result<
@@ -331,7 +331,7 @@ pub(crate) async fn verify_locked_pcr_self_event(
     event: &Event,
     authorization_ref: Option<&str>,
     what: &str,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Result<PcrSelfEventCut, PgTransactionError> {
     let event_realm_id = event
         .require_realm_id()
@@ -433,7 +433,7 @@ pub(crate) async fn verify_locked_pcr_self_event(
 async fn commit_verified(
     conn: &mut AsyncPgConnection,
     write: &AuthorityCommitTransaction,
-    queued_at: chrono::DateTime<chrono::Utc>,
+    queued_at: arkret_canonical::Timestamp,
     what: &str,
 ) -> Result<(), PgTransactionError> {
     let historical = crate::agent_producer_signer_keys::prepare_admitted_own_pcr_in_connection(
@@ -564,7 +564,7 @@ pub(crate) async fn accountability_holds_in_connection(
     conn: &mut AsyncPgConnection,
     issuers: &[DidCoreId],
     subject: &DidCoreId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Result<bool, PgTransactionError> {
     for issuer in issuers {
         let rows = sql_query(
@@ -646,7 +646,7 @@ pub(crate) async fn materialize_profile_in_connection(
 pub(crate) async fn materialize_profile_at(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     subject: &AccountId,
 ) -> Result<ActorProfile, PgTransactionError> {
     materialize_profile_at_with_source(conn, event, at, subject).await
@@ -655,7 +655,7 @@ pub(crate) async fn materialize_profile_at(
 pub(crate) async fn materialize_profile_at_with_source(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     subject: &AccountId,
 ) -> Result<ActorProfile, PgTransactionError> {
     const WHAT: &str = "Actor Profile";
@@ -1197,7 +1197,7 @@ impl coland_storage::ActorProfileStore for PgActorProfileStore {
         &self,
         issuer_id: &DidCoreId,
         subject_id: &DidCoreId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         let mut conn = crate::pg_db(&self.pool);
         let rows = sql_query(

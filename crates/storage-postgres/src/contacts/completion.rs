@@ -557,7 +557,8 @@ async fn install_evidence(
         direction.current_proof = Some(proof.clone());
     }
     record.contact_round_evidence = record.current_state.evidence_bundle().ok();
-    record.updated_at = chrono::Utc::now().max(expected + chrono::Duration::microseconds(1));
+    record.updated_at =
+        arkret_canonical::Timestamp::now().max(expected + jiff::SignedDuration::from_micros(1));
     Box::pin(crate::unit_of_work::commit_contact_projection(
         conn,
         None,
@@ -622,7 +623,7 @@ async fn persist_result(
             serde_json::to_value(problem).map_err(invalid)?,
         ),
     };
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let changed = sql_query(
         "INSERT INTO idempotency_keys \
          (actor_key,authenticated_actor,operation_id,idempotency_key,request_hash,response_status,response_body,created_at,expires_at) \
@@ -640,7 +641,7 @@ async fn persist_result(
     .bind::<Integer, _>(status)
     .bind::<Jsonb, _>(body)
     .bind::<Timestamptz, _>(at)
-    .bind::<Timestamptz, _>(at + chrono::Duration::hours(24))
+    .bind::<Timestamptz, _>(at + jiff::SignedDuration::from_hours(24))
     .execute(conn)
     .await
     .map_err(PersistenceError::database)?;

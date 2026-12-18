@@ -624,7 +624,7 @@ mod tests {
     }
 
     fn session(actor: &str, state: &AppState) -> SessionRecord {
-        let created_at = chrono::Utc::now();
+        let created_at = arkret_canonical::Timestamp::now();
         SessionRecord {
             account_pk: None,
             token_hash: "event-proof-root-test".to_owned(),
@@ -635,7 +635,7 @@ mod tests {
             audience: state.service_id().clone(),
             session_public_key: None,
             session_grant: None,
-            expires_at: created_at + chrono::Duration::minutes(1),
+            expires_at: created_at + jiff::SignedDuration::from_mins(1),
             created_at,
             revoked_at: None,
         }

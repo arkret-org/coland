@@ -642,7 +642,7 @@ async fn account_snapshot_issuance_is_same_cut_and_by_ref_rechecks_disclosure() 
             material,
             method.clone(),
             &key,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
     };
@@ -966,7 +966,7 @@ fn event(
     actor: &arkret_wire::DidCoreId,
     station: &arkret_wire::DidCoreId,
     payload: serde_json::Value,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
     let mut event = arkret_wire::test_support::raw_event_at(
         kind.as_str(),
@@ -1056,7 +1056,7 @@ fn rebind_authorization_ref(
 
 fn signature(
     station: &arkret_wire::DidCoreId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> arkret_wire::DetachedObjectSignature {
     let did = station.as_str().replace("ak:did_core:", "did:");
     arkret_wire::DetachedObjectSignature {
@@ -1067,8 +1067,11 @@ fn signature(
 }
 
 fn legacy_unit() -> OrdinaryRealmBootstrapCommitUnit {
-    let at =
-        chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap();
+    let at = arkret_canonical::Timestamp::from_millisecond(
+        arkret_canonical::Timestamp::now().as_millisecond(),
+    )
+    .ok()
+    .unwrap();
     let station = arkret_wire::DidCoreId::new("ak:did_core:web:bootstrap-station.example").unwrap();
     let actor = human_profile::account(&station, "bootstrap-actor").principal_id;
     let genesis = event(
@@ -2496,7 +2499,7 @@ async fn snapshot_issuance_racing_a_handoff_is_retryable_unavailability() {
                     material,
                     method.clone(),
                     &key,
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
             };
@@ -2611,11 +2614,11 @@ async fn account_window_basis_reserves_exact_issued_snapshot_or_is_preview_only(
             material,
             method.clone(),
             &key,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
     };
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     let window_ttl = 300_000;
     let request = |account: &arkret_wire::AccountId, limit: u32| AccountRealmWindowRequest {
         realm_id: realm_id.clone(),
@@ -2785,7 +2788,7 @@ async fn account_window_basis_reserves_exact_issued_snapshot_or_is_preview_only(
             &material,
             method.clone(),
             &key,
-            chrono::Utc::now() - chrono::Duration::hours(3),
+            arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_hours(3),
         )
         .unwrap()
     };
@@ -3140,7 +3143,7 @@ async fn account_window_carries_same_cut_current_and_reservation_deadline() {
             material,
             method.clone(),
             &key,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
     };
@@ -3161,7 +3164,7 @@ async fn account_window_carries_same_cut_current_and_reservation_deadline() {
         .unwrap()
         .unwrap();
 
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     let request = AccountRealmWindowRequest {
         realm_id: realm_id.clone(),
         account: creator.clone(),
@@ -3328,7 +3331,7 @@ async fn message_tail_window_beyond_twenty_commits_names_the_issued_anchor() {
             material,
             method.clone(),
             &key,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
     };
@@ -3392,7 +3395,7 @@ async fn message_tail_window_beyond_twenty_commits_names_the_issued_anchor() {
         21
     );
 
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     let request = AccountRealmWindowRequest {
         realm_id: realm_id.clone(),
         account: creator.clone(),
@@ -3597,7 +3600,7 @@ async fn issued_snapshots_and_window_reservations_stay_within_their_caps() {
             material,
             method.clone(),
             &key,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
     };
@@ -3629,7 +3632,7 @@ async fn issued_snapshots_and_window_reservations_stay_within_their_caps() {
     for _ in 0..4 {
         assert_eq!(head().await, first);
     }
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     let window_ttl = 300_000;
     let request = |limit: u32, delivered_head: Option<arkret_wire::CommitStreamHead>| {
         AccountRealmWindowRequest {
@@ -3825,7 +3828,7 @@ async fn account_scan_withholds_expired_and_redacted_messages_on_their_commits()
             material,
             method.clone(),
             &key,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
     };
@@ -3877,8 +3880,8 @@ async fn account_scan_withholds_expired_and_redacted_messages_on_their_commits()
                 realm_id: realm_id.to_string(),
                 reason: "retention_policy.ttl".into(),
                 policy_ttl_seconds: 60,
-                expired_at: chrono::Utc::now(),
-                tombstoned_at: chrono::Utc::now(),
+                expired_at: arkret_canonical::Timestamp::now(),
+                tombstoned_at: arkret_canonical::Timestamp::now(),
                 sealed: false,
             })
             .await
@@ -3963,7 +3966,7 @@ async fn account_scan_withholds_expired_and_redacted_messages_on_their_commits()
             Some(snapshot.clone())
         );
     }
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     let window = store
         .freeze_account_realm_window(
             &AccountRealmWindowRequest {
@@ -4519,13 +4522,13 @@ fn invite_account(principal: &str, station: &str) -> arkret_wire::AccountId {
 fn invite_create_payload(
     invitee: &arkret_wire::AccountId,
     digest_byte: char,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> serde_json::Value {
     serde_json::json!({
         "invitee_account_id": invitee,
         "introduction_evidence_digest": format!("sha256:{}", digest_byte.to_string().repeat(64)),
         "expires_at": arkret_canonical::format_timestamp_canonical(
-            at + chrono::TimeDelta::days(7)
+            at + jiff::SignedDuration::from_hours((7) * 24)
         ),
     })
 }
@@ -5160,7 +5163,7 @@ fn assert_cross_realm_relation_snapshot_disclosure<'a>(
                 material,
                 arkret_wire::DidUrl::new("did:web:bootstrap-station.example#snapshot").unwrap(),
                 &key,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
         };
@@ -5530,7 +5533,7 @@ async fn expired_invite_slot_replacement_uses_commit_time_and_survives_old_revok
         .require_realm_id()
         .expect("Realm fixture");
     let slot = live_target_key(&bob);
-    let expiry = at + chrono::TimeDelta::seconds(1);
+    let expiry = at + jiff::SignedDuration::from_secs(1);
     let mut payload = invite_create_payload(&bob, '7', at);
     payload["expires_at"] = serde_json::json!(arkret_canonical::format_timestamp_canonical(expiry));
     let first = source_if_human(
@@ -6047,7 +6050,7 @@ async fn historical_snapshot_rechecks_original_rows_after_updates_and_withdrawal
             material,
             method.clone(),
             &key,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
     };
@@ -6114,8 +6117,8 @@ async fn historical_snapshot_rechecks_original_rows_after_updates_and_withdrawal
             realm_id: realm.to_string(),
             reason: "retention_policy.ttl".into(),
             policy_ttl_seconds: 60,
-            expired_at: chrono::Utc::now(),
-            tombstoned_at: chrono::Utc::now(),
+            expired_at: arkret_canonical::Timestamp::now(),
+            tombstoned_at: arkret_canonical::Timestamp::now(),
             sealed: false,
         })
         .await
@@ -6208,7 +6211,7 @@ async fn historical_snapshot_watch_publication_is_rechecked_for_other_members() 
             material,
             method.clone(),
             &key,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
     };
@@ -6626,7 +6629,7 @@ fn assert_message_revision_window_and_redaction<'a>(
         let mut late_edit = source_if_human(pool, late_edit).await;
         // The window closes 15 minutes after creation plus the registered
         // temporal tolerance (`constraint-schema.md` §16.1).
-        late_edit.authority_commit.commit.committed_at += chrono::TimeDelta::minutes(21);
+        late_edit.authority_commit.commit.committed_at += jiff::SignedDuration::from_mins(21);
         assert_message_write_refused(
             &uow,
             &store,
@@ -6708,7 +6711,7 @@ async fn message_redact_writes_object_redaction_and_withholds_on_scan() {
             material,
             method.clone(),
             &key,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
     };

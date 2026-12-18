@@ -67,9 +67,9 @@ struct NotificationRow {
     #[diesel(sql_type = BigInt)]
     projection_position: i64,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    updated_at: Option<arkret_canonical::Timestamp>,
 }
 impl NotificationRow {
     fn into_recipient_record(self) -> PersistenceResult<RecipientNotificationRecord> {

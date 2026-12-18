@@ -1,6 +1,7 @@
 //! Current governance-Station application boundary.
 
 mod mls_roster;
+use arkret_canonical::Timestamp;
 use arkret_models_applet::exact_current_state::{
     ExactCurrentStateReadRequestBody, ExactCurrentStateReadResponseBody,
 };
@@ -29,7 +30,6 @@ use arkret_wire::{
     StreamScanDirection, StreamScanRequestBody, StreamScanResponseBody,
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use coland_storage::{
     AuthorityCommitStore, AuthorityCommitTransaction, AuthorityCommitWriteOutcome,
     CurrentRealmAuthority, ForwardAttemptStatus, OrdinaryRealmBootstrapCommitOutcome,
@@ -54,7 +54,7 @@ pub enum AuthorityEventAdmissionOutcome {
 fn unsigned_proof_slot(
     _context: DetachedSignatureContext,
     verification_method: DidUrl,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
 ) -> arkret_wire::DetachedObjectSignature {
     arkret_wire::DetachedObjectSignature {
         verification_method,
@@ -68,7 +68,7 @@ pub fn build_signed_realm_state_snapshot(
     material: &coland_storage::RealmStateSnapshotMaterial,
     verification_method: DidUrl,
     signing_key: &SigningKey,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
 ) -> ServiceResult<RealmStateSnapshot> {
     if material.visible_stream_heads.is_empty()
         || !material
@@ -238,10 +238,7 @@ fn requires_commit_time_expiry_window(descriptor: &arkret_wire::EventKindDescrip
             .is_some_and(|effect| effect.state_families.contains(&"agent_action_approval"))
 }
 
-fn ensure_commit_time_admits_event(
-    event: &Event,
-    committed_at: DateTime<Utc>,
-) -> ServiceResult<()> {
+fn ensure_commit_time_admits_event(event: &Event, committed_at: Timestamp) -> ServiceResult<()> {
     let Some(descriptor) = event.kind.descriptor() else {
         return Ok(());
     };
@@ -277,7 +274,7 @@ fn ensure_commit_time_admits_event(
 
 pub(crate) fn sign_mls_admission_commit(
     tx: &AuthorityCommitTransaction,
-    at: DateTime<Utc>,
+    at: Timestamp,
     key: &SigningKey,
 ) -> ServiceResult<StreamCommit> {
     let candidate = &tx.commit;
@@ -308,7 +305,7 @@ fn build_signed_event_commit(
     head: Option<&CommitStreamHead>,
     verification_method: DidUrl,
     signing_key: &SigningKey,
-    committed_at: DateTime<Utc>,
+    committed_at: Timestamp,
     producer_signer_fact: Option<&HistoricalProducerSignerFact>,
 ) -> ServiceResult<StreamCommit> {
     sign_stream_position(
@@ -331,7 +328,7 @@ fn sign_stream_position(
     head: Option<&CommitStreamHead>,
     verification_method: DidUrl,
     signing_key: &SigningKey,
-    committed_at: DateTime<Utc>,
+    committed_at: Timestamp,
     producer_signer_fact: Option<&HistoricalProducerSignerFact>,
 ) -> ServiceResult<StreamCommit> {
     let stream_ref = event
@@ -409,7 +406,7 @@ pub fn sign_native_consent_commit(
     head: &CommitStreamHead,
     verification_method: DidUrl,
     signing_key: &SigningKey,
-    committed_at: DateTime<Utc>,
+    committed_at: Timestamp,
 ) -> coland_storage::PersistenceResult<StreamCommit> {
     build_signed_event_commit(
         event,
@@ -473,7 +470,7 @@ impl AuthorityCommitApplication {
         issuer: &str,
         actor: &arkret_wire::ActorId,
         endpoint: &arkret_wire::EndpointId,
-        expires: chrono::DateTime<chrono::Utc>,
+        expires: arkret_canonical::Timestamp,
         scope: Option<(&[String], &arkret_models_identity::SessionGrantScope)>,
     ) -> ServiceResult<Vec<arkret_models_collaboration::SignalStreamFrame>> {
         Ok(self
@@ -516,14 +513,14 @@ impl AuthorityCommitApplication {
     pub async fn due_call_deadlines(
         &self,
         issuer: &arkret_wire::DidCoreId,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<Vec<coland_storage::CallDeadline>> {
         Ok(self.store().due_call_deadlines(issuer, now).await?)
     }
     pub async fn due_capture_closures(
         &self,
         issuer: &arkret_wire::DidCoreId,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<Vec<coland_storage::CaptureClosure>> {
         Ok(self.store().due_capture_closures(issuer, now).await?)
     }
@@ -556,7 +553,7 @@ impl AuthorityCommitApplication {
         &self,
         digest: &[u8; 32],
         grant: &coland_storage::BlobPresignGrant,
-        purge_after: chrono::DateTime<chrono::Utc>,
+        purge_after: arkret_canonical::Timestamp,
     ) -> ServiceResult<()> {
         Ok(self
             .store()
@@ -649,7 +646,7 @@ impl AuthorityCommitApplication {
         head: Option<&CommitStreamHead>,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        committed_at: DateTime<Utc>,
+        committed_at: Timestamp,
         producer_signer_fact: Option<&HistoricalProducerSignerFact>,
     ) -> ServiceResult<StreamCommit> {
         build_signed_event_commit(
@@ -684,7 +681,7 @@ impl AuthorityCommitApplication {
     pub async fn prepare_realm_device_signer_fact(
         &self,
         event: &arkret_wire::Event,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> ServiceResult<arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFact>
     {
         Ok(self
@@ -696,7 +693,7 @@ impl AuthorityCommitApplication {
     pub async fn prepare_account_device_signer_fact(
         &self,
         event: &Event,
-        admitted_at: DateTime<Utc>,
+        admitted_at: Timestamp,
     ) -> ServiceResult<Option<AccountDeviceHistoricalSignerFact>> {
         Ok(self
             .store()
@@ -772,7 +769,7 @@ impl AuthorityCommitApplication {
         &self,
         event: &Event,
         guard: &coland_storage::AppletEventProducerGuard,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> ServiceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact> {
         Ok(self
             .store()
@@ -902,7 +899,7 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
-    pub async fn queue_event(&self, event: &Event, queued_at: DateTime<Utc>) -> ServiceResult<()> {
+    pub async fn queue_event(&self, event: &Event, queued_at: Timestamp) -> ServiceResult<()> {
         event.validate_for_submit_structural().map_err(|error| {
             crate::ServiceError::SchemaViolation(format!("invalid producer Event: {error}"))
         })?;
@@ -934,7 +931,7 @@ impl AuthorityCommitApplication {
         &self,
         event: &Event,
         submission: &arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> ServiceResult<()> {
         self.store()
             .retain_forwarded_submission(event, submission, at)
@@ -957,7 +954,7 @@ impl AuthorityCommitApplication {
         &self,
         predecessor: &arkret_wire::UuidV7,
         request: &arkret_models_kernel::authority_commit::PeerAuthorityForwardMlsRequestBody,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> ServiceResult<()> {
         Ok(self
             .store()
@@ -988,7 +985,7 @@ impl AuthorityCommitApplication {
         &self,
         event: &Event,
         outcome: &arkret_wire::AuthoritySubmitResponseBody,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> ServiceResult<()> {
         self.store()
             .retain_forwarded_outcome(event, outcome, at)
@@ -1001,7 +998,7 @@ impl AuthorityCommitApplication {
         event: &Event,
         request: &arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody,
         agent_session: Option<&arkret_models_identity::SessionGrantMetadata>,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> ServiceResult<
         Box<arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody>,
     > {
@@ -1016,7 +1013,7 @@ impl AuthorityCommitApplication {
         event_id: &arkret_wire::EventId,
         status: ForwardAttemptStatus,
         reason_code: Option<&str>,
-        attempted_at: DateTime<Utc>,
+        attempted_at: Timestamp,
     ) -> ServiceResult<()> {
         self.store()
             .record_forward_attempt(event_id, status, reason_code, attempted_at)
@@ -1063,7 +1060,7 @@ impl AuthorityCommitApplication {
     pub async fn admit_ordinary_realm_bootstrap_unit(
         &self,
         unit: &OrdinaryRealmBootstrapCommitUnit,
-        queued_at: DateTime<Utc>,
+        queued_at: Timestamp,
     ) -> ServiceResult<OrdinaryRealmBootstrapCommitOutcome> {
         unit.validate().map_err(|error| {
             ServiceError::SchemaViolation(format!("invalid ordinary Realm bootstrap unit: {error}"))
@@ -1080,7 +1077,7 @@ impl AuthorityCommitApplication {
         &self,
         unit: &OrdinaryRealmBootstrapCommitUnit,
         producer_guards: &[SelfProducerCommitGuard],
-        queued_at: DateTime<Utc>,
+        queued_at: Timestamp,
     ) -> ServiceResult<OrdinaryRealmBootstrapCommitOutcome> {
         unit.validate().map_err(|error| {
             ServiceError::SchemaViolation(format!("invalid ordinary Realm bootstrap unit: {error}"))
@@ -1105,7 +1102,7 @@ impl AuthorityCommitApplication {
         authority: &CurrentRealmAuthority,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        committed_at: DateTime<Utc>,
+        committed_at: Timestamp,
         forwarded: Option<&coland_storage::DirectForwardAdmission>,
     ) -> ServiceResult<coland_storage::DirectConversationFoundingCommitUnit> {
         let mut previous_head: Option<CommitStreamHead> = None;
@@ -1160,7 +1157,7 @@ impl AuthorityCommitApplication {
     pub async fn direct_forward_device_bundle_id(
         &self,
         event: &arkret_wire::Event,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> ServiceResult<arkret_wire::EndpointAuthBundleId> {
         self.store()
             .prepare_account_device_signer_fact(event, at)
@@ -1194,7 +1191,7 @@ impl AuthorityCommitApplication {
         &self,
         unit: &coland_storage::DirectConversationFoundingCommitUnit,
         admission: &coland_storage::DirectForwardAdmission,
-        queued_at: DateTime<Utc>,
+        queued_at: Timestamp,
     ) -> ServiceResult<coland_storage::DirectConversationFoundingCommitOutcome> {
         Ok(self
             .store()
@@ -1207,7 +1204,7 @@ impl AuthorityCommitApplication {
         &self,
         unit: &coland_storage::DirectConversationFoundingCommitUnit,
         producer_guards: &[SelfProducerCommitGuard; 4],
-        queued_at: DateTime<Utc>,
+        queued_at: Timestamp,
     ) -> ServiceResult<coland_storage::DirectConversationFoundingCommitOutcome> {
         Ok(self
             .store()
@@ -1221,7 +1218,7 @@ impl AuthorityCommitApplication {
         evidence: &arkret_models_collaboration::objects::direct_conversation::DirectConversationFoundingAuthorityEvidence,
         bundles: &[arkret_wire::EndpointAuthBundleEntry],
         local_station: &arkret_wire::DidCoreId,
-        received_at: DateTime<Utc>,
+        received_at: Timestamp,
     ) -> ServiceResult<arkret_models_kernel::authority_commit::AggregateAcceptanceStatus> {
         Ok(self
             .store()
@@ -1259,7 +1256,7 @@ impl AuthorityCommitApplication {
     pub async fn admit_pcr_genesis_unit(
         &self,
         unit: &PcrGenesisCommitUnit,
-        queued_at: DateTime<Utc>,
+        queued_at: Timestamp,
     ) -> ServiceResult<PcrGenesisCommitOutcome> {
         unit.validate().map_err(|error| {
             ServiceError::SchemaViolation(format!("invalid PCR genesis unit: {error}"))
@@ -1305,7 +1302,7 @@ impl AuthorityCommitApplication {
         authority: &CurrentRealmAuthority,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        committed_at: DateTime<Utc>,
+        committed_at: Timestamp,
     ) -> ServiceResult<PcrGenesisCommitUnit> {
         submission
             .validate()
@@ -1371,7 +1368,7 @@ impl AuthorityCommitApplication {
         authority: &CurrentRealmAuthority,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        committed_at: DateTime<Utc>,
+        committed_at: Timestamp,
     ) -> ServiceResult<OrdinaryRealmBootstrapCommitUnit> {
         submission
             .validate()
@@ -1456,7 +1453,7 @@ impl AuthorityCommitApplication {
         predecessor: &CommitStreamHead,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        committed_at: DateTime<Utc>,
+        committed_at: Timestamp,
     ) -> ServiceResult<[AuthorityCommitTransaction; 2]> {
         for submission in events {
             submission
@@ -1538,7 +1535,7 @@ impl AuthorityCommitApplication {
         local_service_id: &DidCoreId,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        committed_at: DateTime<Utc>,
+        committed_at: Timestamp,
     ) -> ServiceResult<AuthorityEventAdmissionOutcome> {
         if let Some(record) = self.store().committed_event(&event.event_id).await? {
             if record.event != *event {
@@ -1583,7 +1580,7 @@ impl AuthorityCommitApplication {
         local_service_id: &DidCoreId,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        committed_at: DateTime<Utc>,
+        committed_at: Timestamp,
     ) -> ServiceResult<AuthorityCommitTransaction> {
         self.prepare_self_event_transaction_with_signer_fact(
             event,
@@ -1602,7 +1599,7 @@ impl AuthorityCommitApplication {
         local_service_id: &DidCoreId,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        committed_at: DateTime<Utc>,
+        committed_at: Timestamp,
         candidate: Option<&HistoricalProducerSignerFact>,
     ) -> ServiceResult<AuthorityCommitTransaction> {
         event.validate_for_submit_structural().map_err(|error| {
@@ -1673,7 +1670,7 @@ impl AuthorityCommitApplication {
         local_service_id: &DidCoreId,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        committed_at: DateTime<Utc>,
+        committed_at: Timestamp,
         facts: &[Option<HistoricalProducerSignerFact>],
     ) -> ServiceResult<Vec<AuthorityCommitTransaction>> {
         if events.is_empty() || events.len() != facts.len() {
@@ -1736,7 +1733,7 @@ impl AuthorityCommitApplication {
         local_service_id: &DidCoreId,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        committed_at: DateTime<Utc>,
+        committed_at: Timestamp,
     ) -> ServiceResult<AuthorityCommitTransaction> {
         self.prepare_genesis_transaction_with_signer_fact(
             event,
@@ -1754,7 +1751,7 @@ impl AuthorityCommitApplication {
         local_service_id: &DidCoreId,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        committed_at: DateTime<Utc>,
+        committed_at: Timestamp,
         candidate: Option<&HistoricalProducerSignerFact>,
     ) -> ServiceResult<AuthorityCommitTransaction> {
         event.validate_for_submit_structural().map_err(|error| {
@@ -1813,7 +1810,7 @@ impl AuthorityCommitApplication {
         local_service_id: &DidCoreId,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        committed_at: DateTime<Utc>,
+        committed_at: Timestamp,
         candidate: Option<&HistoricalProducerSignerFact>,
     ) -> ServiceResult<AuthorityCommitTransaction> {
         event.validate_for_submit_structural().map_err(|error| {
@@ -2002,7 +1999,7 @@ impl AuthorityCommitApplication {
         service: &arkret_wire::DidCoreId,
         document: &arkret_identity::W3cDidDocument,
         method: &arkret_wire::DidUrl,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
         governor: &arkret_wire::DidCoreId,
     ) -> ServiceResult<arkret_models_applet::AppletGhostLookupResponseBody> {
         Ok(self
@@ -2015,7 +2012,7 @@ impl AuthorityCommitApplication {
         &self,
         request: &arkret_models_applet::RealmGhostMaterialRequestBody,
         account: &arkret_wire::AccountId,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
         governor: &DidCoreId,
         verification_method: &DidUrl,
         signing_key: &SigningKey,
@@ -2099,7 +2096,7 @@ impl AuthorityCommitApplication {
         &self,
         expected: &coland_storage::AppletControlCarrier,
         metadata: &arkret_models_applet::RealmActorControlHttpMetadata,
-        signature_expires_at: DateTime<Utc>,
+        signature_expires_at: Timestamp,
     ) -> ServiceResult<()> {
         Ok(self
             .store()
@@ -2152,7 +2149,7 @@ impl AuthorityCommitApplication {
         local_service_id: &DidCoreId,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        at: DateTime<Utc>,
+        at: Timestamp,
         prepared: Option<&coland_storage::EventApprovalCommit>,
         digest: &arkret_wire::Hash,
     ) -> ServiceResult<arkret_wire::AuthoritySubmitResponseBody> {
@@ -2212,7 +2209,7 @@ impl AuthorityCommitApplication {
         local_service_id: &DidCoreId,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        at: DateTime<Utc>,
+        at: Timestamp,
         digest: &arkret_wire::Hash,
     ) -> ServiceResult<AuthoritySubmitResponseBody> {
         event
@@ -2272,7 +2269,7 @@ impl AuthorityCommitApplication {
         local_service_id: &DidCoreId,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        at: DateTime<Utc>,
+        at: Timestamp,
         digest: &arkret_wire::Hash,
     ) -> ServiceResult<AuthoritySubmitResponseBody> {
         event
@@ -2326,7 +2323,7 @@ impl AuthorityCommitApplication {
         local_service_id: &DidCoreId,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        at: DateTime<Utc>,
+        at: Timestamp,
         prepared: Option<&coland_storage::EventApprovalCommit>,
         request_digest: &arkret_wire::Hash,
     ) -> ServiceResult<AuthoritySubmitResponseBody> {
@@ -2361,7 +2358,8 @@ impl AuthorityCommitApplication {
     ) -> ServiceResult<AuthorityEventAdmissionOutcome> {
         arkret_event_draft::validate_event_for_submit(event)
             .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
-        let at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let fact = self
             .store()
             .prepare_realm_actor_control_signer_fact(event, at)
@@ -2398,7 +2396,7 @@ impl AuthorityCommitApplication {
         local_service_id: &DidCoreId,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        committed_at: DateTime<Utc>,
+        committed_at: Timestamp,
     ) -> ServiceResult<AuthorityEventAdmissionOutcome> {
         event.validate_for_submit_structural().map_err(|error| {
             ServiceError::SchemaViolation(format!("invalid producer Event: {error}"))
@@ -2475,7 +2473,7 @@ impl AuthorityCommitApplication {
         guard: coland_storage::SelfProducerCommitGuard,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        committed_at: DateTime<Utc>,
+        committed_at: Timestamp,
     ) -> ServiceResult<arkret_wire::AuthoritySubmitResponseBody> {
         let stream = event
             .stream_ref()
@@ -2552,7 +2550,7 @@ impl AuthorityCommitApplication {
         guards: [coland_storage::SelfProducerCommitGuard; 2],
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        committed_at: DateTime<Utc>,
+        committed_at: Timestamp,
     ) -> ServiceResult<
         Option<arkret_models_collaboration::sidecar_operations::SidecarEnsureResponseBody>,
     > {
@@ -2695,7 +2693,7 @@ impl AuthorityCommitApplication {
         local_service_id: &arkret_wire::DidCoreId,
         peer: &arkret_wire::DidCoreId,
         witnesses: &[coland_storage::RealmFanoutAuthorityWitness],
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> ServiceResult<bool> {
         Ok(self
             .store()
@@ -2765,7 +2763,7 @@ impl AuthorityCommitApplication {
         commit: &arkret_wire::StreamCommit,
         genesis_event_ref: Option<&arkret_wire::EventId>,
         welcomes: &[coland_storage::VerifiedMlsWelcome],
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> ServiceResult<coland_storage::CommittedReplicaOutcome> {
         Ok(self
             .store()
@@ -2924,7 +2922,7 @@ impl AuthorityCommitApplication {
     pub async fn stream_head_with_committed_at(
         &self,
         stream_ref: &StreamRef,
-    ) -> ServiceResult<Option<(CommitStreamHead, DateTime<Utc>)>> {
+    ) -> ServiceResult<Option<(CommitStreamHead, Timestamp)>> {
         Ok(self
             .store()
             .stream_head_with_committed_at(stream_ref)
@@ -3160,7 +3158,7 @@ impl AuthorityCommitApplication {
         issuer: &DidCoreId,
         verification_method: &DidUrl,
         signing_key: &SigningKey,
-        created_at: DateTime<Utc>,
+        created_at: Timestamp,
     ) -> ServiceResult<Option<RealmStateSnapshot>> {
         let sign = |material: &coland_storage::RealmStateSnapshotMaterial| {
             build_signed_realm_state_snapshot(
@@ -3190,7 +3188,7 @@ impl AuthorityCommitApplication {
         expected_membership: Option<&arkret_wire::StreamCommitId>,
         verification_method: &DidUrl,
         signing_key: &SigningKey,
-        created_at: DateTime<Utc>,
+        created_at: Timestamp,
     ) -> ServiceResult<Option<RealmStateSnapshot>> {
         let sign = |material: &coland_storage::RealmStateSnapshotMaterial| {
             build_signed_realm_state_snapshot(
@@ -3220,10 +3218,10 @@ impl AuthorityCommitApplication {
         &self,
         endpoint: &coland_storage::AppletManagedDeviceScopeGuard,
         issuer: &DidCoreId,
-        credential_expires_at: DateTime<Utc>,
+        credential_expires_at: Timestamp,
         verification_method: &DidUrl,
         signing_key: &SigningKey,
-        created_at: DateTime<Utc>,
+        created_at: Timestamp,
     ) -> ServiceResult<Option<RealmStateSnapshot>> {
         let sign = |material: &coland_storage::RealmStateSnapshotMaterial| {
             build_signed_realm_state_snapshot(
@@ -3336,7 +3334,7 @@ impl AuthorityCommitApplication {
         request: &coland_storage::AccountRealmWindowRequest,
         verification_method: &DidUrl,
         signing_key: &SigningKey,
-        created_at: DateTime<Utc>,
+        created_at: Timestamp,
     ) -> ServiceResult<Option<coland_storage::AccountRealmWindow>> {
         let sign = |material: &coland_storage::RealmStateSnapshotMaterial| {
             build_signed_realm_state_snapshot(
@@ -3358,7 +3356,7 @@ impl AuthorityCommitApplication {
         request: &coland_storage::AccountRealmWindowRequest,
         verification_method: &DidUrl,
         signing_key: &SigningKey,
-        created_at: DateTime<Utc>,
+        created_at: Timestamp,
     ) -> ServiceResult<Option<coland_storage::AccountRealmWindow>> {
         let sign = |material: &coland_storage::RealmStateSnapshotMaterial| {
             build_signed_realm_state_snapshot(
@@ -3488,7 +3486,7 @@ impl AuthorityCommitApplication {
         stream: &arkret_wire::StreamRef,
         verification_method: &DidUrl,
         signing_key: &SigningKey,
-        created_at: DateTime<Utc>,
+        created_at: Timestamp,
     ) -> ServiceResult<coland_storage::OwnerSidecarSnapshotDelivery> {
         let sign = |material: &coland_storage::RealmStateSnapshotMaterial| {
             build_signed_realm_state_snapshot(
@@ -3973,7 +3971,7 @@ impl AuthorityCommitApplication {
     pub async fn prepare_agent_origin_state(
         &self,
         event: &arkret_wire::Event,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> ServiceResult<arkret_models_identity::AgentAuthorityState> {
         Ok(self.store().prepare_agent_origin_state(event, at).await?)
     }
@@ -3993,7 +3991,7 @@ impl AuthorityCommitApplication {
         &self,
         event: &arkret_wire::Event,
         evidence: &arkret_models_identity::AgentProducerEvidence,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> ServiceResult<()> {
         Ok(self
             .store()
@@ -4043,7 +4041,7 @@ impl AuthorityCommitApplication {
         local_service_id: &DidCoreId,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        committed_at: DateTime<Utc>,
+        committed_at: Timestamp,
     ) -> ServiceResult<AuthorityCommitTransaction> {
         let event_realm_id = event
             .require_realm_id()
@@ -4191,7 +4189,7 @@ impl AuthorityCommitApplication {
         current_route_record: arkret_wire::AuthenticatedServiceResolution,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        issued_at: DateTime<Utc>,
+        issued_at: Timestamp,
     ) -> ServiceResult<RealmAuthorityBundle> {
         request
             .validate()
@@ -4225,7 +4223,7 @@ impl AuthorityCommitApplication {
         current_route_record: arkret_wire::AuthenticatedServiceResolution,
         verification_method: DidUrl,
         signing_key: &SigningKey,
-        issued_at: DateTime<Utc>,
+        issued_at: Timestamp,
     ) -> ServiceResult<Option<RealmAuthorityBundle>> {
         let authority = self
             .store()
@@ -4309,7 +4307,7 @@ impl AuthorityCommitApplication {
             .await?
             .ok_or_else(|| ServiceError::Internal("Realm stream head is missing".to_owned()))?;
         let issued_at = arkret_canonical::normalize_timestamp_canonical(issued_at);
-        let expires_at = issued_at + chrono::Duration::seconds(60);
+        let expires_at = issued_at + jiff::SignedDuration::from_secs(60);
         let mut current_assertion = RealmAuthorityCurrentAssertion {
             realm_id: request.realm_id.clone(),
             current_generation: authority.generation,
@@ -4719,9 +4717,9 @@ mod tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:alice.example".to_owned()).unwrap(),
             service_id.clone(),
             serde_json::json!({"body": "atomic admission"}),
-            chrono::DateTime::parse_from_rfc3339("2026-09-20T08:00:00.123Z")
-                .unwrap()
-                .with_timezone(&Utc),
+            "2026-09-20T08:00:00.123Z"
+                .parse::<arkret_canonical::Timestamp>()
+                .unwrap(),
         )
         .unwrap();
         let authority = CurrentRealmAuthority {
@@ -4734,9 +4732,9 @@ mod tests {
             last_handoff_ref: None,
         };
         let signing_key = SigningKey::from_bytes(&[0x44; 32]);
-        let committed_at = chrono::DateTime::parse_from_rfc3339("2026-09-20T08:00:01.456789Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let committed_at = "2026-09-20T08:00:01.456789Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let commit = build_signed_event_commit(
             &event,
             &authority,
@@ -4755,7 +4753,7 @@ mod tests {
         );
         assert_eq!(commit.stream_position, 0);
         assert!(commit.previous_commit_ref.is_none());
-        assert_eq!(commit.committed_at.timestamp_subsec_micros(), 456_000);
+        assert_eq!(commit.committed_at.subsec_nanosecond() / 1000, 456_000);
         let verifying_material = arkret_signatures::proof::PublicKeyMaterial::Ed25519Raw {
             bytes: signing_key.verifying_key().to_bytes().to_vec(),
         };
@@ -4779,9 +4777,9 @@ mod tests {
         .unwrap();
         assert_eq!(commit, replay, "same closed input must produce one Commit");
 
-        let whole_second = chrono::DateTime::parse_from_rfc3339("2026-09-20T08:00:02Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let whole_second = "2026-09-20T08:00:02Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let commit = build_signed_event_commit(
             &event,
             &authority,
@@ -4874,9 +4872,9 @@ mod tests {
             },
         };
         let signing_key = SigningKey::from_bytes(&[0x45; 32]);
-        let created_at = chrono::DateTime::parse_from_rfc3339("2026-09-22T08:00:01.456789Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let created_at = "2026-09-22T08:00:01.456789Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let snapshot = build_signed_realm_state_snapshot(
             &material,
             DidUrl::new("did:web:station.example#station-signing").unwrap(),
@@ -4885,7 +4883,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(snapshot.created_at.timestamp_subsec_micros(), 456_000);
+        assert_eq!(snapshot.created_at.subsec_nanosecond() / 1000, 456_000);
         let identity =
             arkret_canonical::unsigned_value(&snapshot, &["snapshot_id", "signature"]).unwrap();
         assert_eq!(identity["governance_generation"], "4");
@@ -4906,9 +4904,9 @@ mod tests {
         )
         .expect("the signature must seal the exact wire Snapshot minus signature");
 
-        let whole_second = chrono::DateTime::parse_from_rfc3339("2026-09-22T08:00:02Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let whole_second = "2026-09-22T08:00:02Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let snapshot = build_signed_realm_state_snapshot(
             &material,
             DidUrl::new("did:web:station.example#station-signing").unwrap(),

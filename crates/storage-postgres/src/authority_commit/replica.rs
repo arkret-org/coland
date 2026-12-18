@@ -237,7 +237,7 @@ pub(super) async fn bind_mls_replica_genesis_in_connection(
     commit: &arkret_wire::StreamCommit,
     genesis_event_ref: Option<&arkret_wire::EventId>,
     has_welcomes: bool,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Result<(), PgTransactionError> {
     let event_realm_id = event
         .require_realm_id()
@@ -465,7 +465,7 @@ pub(crate) async fn materialize_founding_in_connection(
     conn: &mut AsyncPgConnection,
     unit: &coland_storage::DirectConversationFoundingCommitUnit,
     local_service_id: &arkret_wire::DidCoreId,
-    received_at: chrono::DateTime<chrono::Utc>,
+    received_at: arkret_canonical::Timestamp,
 ) -> Result<(), PgTransactionError> {
     let authority = &unit.transactions[0].expected_authority;
     record_remote_authority_in_connection(conn, authority, local_service_id).await?;
@@ -717,7 +717,7 @@ pub(super) async fn bootstrap_readers_in_connection(
                     // Reuse the original ownership, producer and current join
                     // generation checks rather than treating its payload as proof.
                     let controller = crate::agent_interaction_current_states::controller_for_accepted_join_in_connection(
-                        conn, account, &event, &commit, chrono::Utc::now(), lock_rows,
+                        conn, account, &event, &commit, arkret_canonical::Timestamp::now(), lock_rows,
                     ).await?;
                     controller.is_some_and(|controller| {
                         event.actor_id.as_account_id() == Some(&controller)
@@ -957,7 +957,7 @@ async fn require_visible(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     local_service_id: &arkret_wire::DidCoreId,
-    commit_at: chrono::DateTime<chrono::Utc>,
+    commit_at: arkret_canonical::Timestamp,
 ) -> Result<(), PgTransactionError> {
     if event.is_sidecar_genesis()
         || crate::sidecar_authority_cut::private_id(conn, &event.scope_ref)
@@ -1005,7 +1005,7 @@ pub(crate) async fn store_replica_rows(
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
     key: &str,
-    received_at: chrono::DateTime<chrono::Utc>,
+    received_at: arkret_canonical::Timestamp,
 ) -> Result<(), PgTransactionError> {
     super::queue_event_in_connection(conn, event, received_at).await?;
     let token = super::ids::parse_event_id(event.event_id.as_str())
@@ -1397,7 +1397,7 @@ pub(super) async fn queue_welcomes_of_held_replica_in_connection(
     commit: &arkret_wire::StreamCommit,
     genesis_event_ref: Option<&arkret_wire::EventId>,
     welcomes: &[coland_storage::VerifiedMlsWelcome],
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Result<CommittedReplicaOutcome, PgTransactionError> {
     require_replica_governance_eligibility(conn, event).await?;
     if held_duplicate(conn, commit, Some(event)).await? != Some(CommittedReplicaOutcome::Duplicate)
@@ -1856,7 +1856,8 @@ pub(crate) async fn retain_bootstrap_genesis_in_connection(
                 "bootstrap Genesis differs from the held stream origin",
             ));
         }
-        super::queue_event_in_connection(conn, &original.event, chrono::Utc::now()).await?;
+        super::queue_event_in_connection(conn, &original.event, arkret_canonical::Timestamp::now())
+            .await?;
         let token = super::ids::parse_event_id(original.event.event_id.as_str())
             .ok_or_else(|| invalid("bootstrap Genesis Event token is invalid"))?;
         let event_pk = sql_query("SELECT pk FROM canonical_events WHERE id=$1 FOR UPDATE")
@@ -1888,7 +1889,7 @@ pub(crate) async fn retain_bootstrap_genesis_in_connection(
             &original.event,
             &original.commit,
             &key,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await?;
     }
@@ -2023,7 +2024,7 @@ pub(super) async fn install_replica_anchor_in_connection(
         ));
     }
 
-    let installed_at = chrono::Utc::now();
+    let installed_at = arkret_canonical::Timestamp::now();
     let snapshot = &install.verified_snapshot;
     if snapshot.realm_id != install.realm_id
         || snapshot.governance_generation != install.governance_generation

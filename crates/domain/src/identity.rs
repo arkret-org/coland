@@ -1,9 +1,9 @@
+use arkret_canonical::Timestamp;
 use arkret_identifiers::{DidCoreId, EventId, Hash};
 use arkret_models_collaboration::contact_operations::{
     ContactRoundEvidenceBundle, PeerContactMirrorReceipt, RequestAcceptanceReceipt,
 };
 use arkret_wire::ActorId;
-use chrono::{DateTime, Utc};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,8 +63,8 @@ pub struct ContactRecord {
     /// Station route. It is re-verified before routing and is not a cached
     /// endpoint authority.
     pub peer_service_resolution: Option<serde_json::Value>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 impl ContactRecord {

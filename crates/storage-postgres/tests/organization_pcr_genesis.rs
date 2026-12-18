@@ -262,7 +262,7 @@ async fn concurrent_different_creates_cannot_replace_one_full_organization_accou
 
 #[tokio::test]
 async fn current_organization_delegation_and_quorum_cannot_reuse_event_time_authority() {
-    use chrono::Duration;
+    use jiff::SignedDuration;
     use serde_json::json;
     for case in [
         "delegation_removed",
@@ -285,7 +285,7 @@ async fn current_organization_delegation_and_quorum_cannot_reuse_event_time_auth
                 "delegation_expired" => {
                     state["arkret_governance"]["delegations"][0]["expires_at"] =
                         json!(arkret_canonical::format_timestamp_canonical(
-                            fixture.write.queued_at - Duration::milliseconds(250)
+                            fixture.write.queued_at - SignedDuration::from_millis(250)
                         ))
                 }
                 "quorum_raised" => {
@@ -301,7 +301,7 @@ async fn current_organization_delegation_and_quorum_cannot_reuse_event_time_auth
             }
             fixture.append_organization_state(
                 state,
-                fixture.write.queued_at - Duration::milliseconds(500),
+                fixture.write.queued_at - SignedDuration::from_millis(500),
             );
         }
         // Keep the candidate Commit/source internally coherent so this
@@ -336,7 +336,7 @@ async fn current_organization_delegation_and_quorum_cannot_reuse_event_time_auth
 #[tokio::test]
 async fn finite_historical_approval_survives_normal_rotation_and_later_control_can_approve_exact_old_event()
  {
-    use chrono::Duration;
+    use jiff::SignedDuration;
     use serde_json::json;
     for late_method in [false, true] {
         let lease = TestDatabase::lease().await;
@@ -354,12 +354,12 @@ async fn finite_historical_approval_survives_normal_rotation_and_later_control_c
             let method = fixture.add_governance_method(&mut state, 34);
             fixture.append_organization_state(
                 state,
-                fixture.write.queued_at - Duration::milliseconds(500),
+                fixture.write.queued_at - SignedDuration::from_millis(500),
             );
             fixture.reauthor_for_control_method(
                 &method,
                 34,
-                fixture.write.queued_at - Duration::milliseconds(250),
+                fixture.write.queued_at - SignedDuration::from_millis(250),
             );
         } else {
             for method in state["verificationMethod"].as_array_mut().unwrap() {
@@ -374,7 +374,7 @@ async fn finite_historical_approval_survives_normal_rotation_and_later_control_c
             }
             fixture.append_organization_state(
                 state,
-                fixture.write.queued_at - Duration::milliseconds(500),
+                fixture.write.queued_at - SignedDuration::from_millis(500),
             );
             assert_eq!(fixture.write.request.event_submission.event, signed_event);
             assert_eq!(
@@ -399,7 +399,10 @@ async fn finite_historical_approval_survives_normal_rotation_and_later_control_c
             .push(json!(replacement));
         later["arkret_governance"] =
             json!({"threshold":{"min_signature_count":1,"allowed_kids":[replacement]}});
-        fixture.append_organization_state(later, fixture.write.queued_at + Duration::seconds(1));
+        fixture.append_organization_state(
+            later,
+            fixture.write.queued_at + SignedDuration::from_secs(1),
+        );
         fixture.retain_current_histories(&pool).await;
         let rows = sql_fault_matrix::snapshot(&pool).await;
         // Once accepted, a new remote governance change is not today's
@@ -428,7 +431,7 @@ async fn finite_historical_approval_survives_normal_rotation_and_later_control_c
 
 #[tokio::test]
 async fn a_valid_truncated_prefix_cannot_replace_the_known_current_native_head() {
-    use chrono::Duration;
+    use jiff::SignedDuration;
     use serde_json::json;
     let lease = TestDatabase::lease().await;
     let pool = lease.pool();
@@ -436,7 +439,10 @@ async fn a_valid_truncated_prefix_cannot_replace_the_known_current_native_head()
     let old = fixture.write.clone();
     let mut state = fixture.organization_state();
     state["arkret_governance"]["delegations"] = json!([]);
-    fixture.append_organization_state(state, fixture.write.queued_at - Duration::milliseconds(500));
+    fixture.append_organization_state(
+        state,
+        fixture.write.queued_at - SignedDuration::from_millis(500),
+    );
     fixture.retain_current_histories(&pool).await;
     let before = sql_fault_matrix::snapshot(&pool).await;
     let store = PgActorProfileStore { pool: pool.clone() };
@@ -538,7 +544,7 @@ async fn public_bundle_and_cold_reader_project_the_one_atomic_native_source_with
  {
     use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact;
     use arkret_wire::*;
-    use chrono::Duration;
+    use jiff::SignedDuration;
     for (delegated, quorum) in [(false, false), (false, true), (true, false)] {
         let lease = TestDatabase::lease().await;
         let pool = lease.pool();
@@ -602,7 +608,7 @@ async fn public_bundle_and_cold_reader_project_the_one_atomic_native_source_with
             Some(original.clone())
         );
 
-        let at = commit.committed_at + Duration::seconds(1);
+        let at = commit.committed_at + SignedDuration::from_secs(1);
         let route = arkret_identity::build_authenticated_webvh_service_resolution(
             fixture.write.source_service_id.clone(),
             "station".into(),

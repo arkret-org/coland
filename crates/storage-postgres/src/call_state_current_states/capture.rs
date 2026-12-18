@@ -168,7 +168,7 @@ async fn stop_source(
     segment: &CallRecordingId,
     transcript: bool,
     stream: &StreamRef,
-) -> PersistenceResult<(EventId, chrono::DateTime<chrono::Utc>)> {
+) -> PersistenceResult<(EventId, arkret_canonical::Timestamp)> {
     if state.value != json!("stopped") || state.source_stream_ref != json!(stream) {
         return Err(conflict(
             "Capture result requires the exact native stopped state",
@@ -216,7 +216,7 @@ async fn stop_source(
 fn retention(
     source: &CallRecordingRetention,
     next: &CallRecordingRetention,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     if next.retention_expires_at.is_some_and(|expiry| expiry <= at)
         || source
@@ -235,7 +235,7 @@ fn retention(
 fn retained_result(
     previous: &Value,
     next: Option<&CallRecordingRetention>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let source = previous
         .pointer("/details/artifact/retention")
@@ -517,8 +517,8 @@ async fn result_basis(
     let (stop, stopped_at) =
         stop_source(conn, &state, call, segment, transcript, &commit.stream_ref).await?;
     if commit.committed_at < stopped_at
-        || commit.committed_at.signed_duration_since(stopped_at)
-            >= chrono::Duration::milliseconds(120_000)
+        || commit.committed_at.duration_since(stopped_at)
+            >= jiff::SignedDuration::from_millis(120_000)
     {
         return Err(conflict("Capture finalization window closed"));
     }
@@ -1368,7 +1368,7 @@ pub(crate) async fn capture_blob_access(
             } else {
                 return Ok(Some(false));
             };
-        if expiry.is_some_and(|t| t <= chrono::Utc::now())
+        if expiry.is_some_and(|t| t <= arkret_canonical::Timestamp::now())
             || source["scope_ref"] != json!(scope)
             || source["blob_ref"] != json!(reference)
         {
@@ -1505,8 +1505,8 @@ pub(crate) async fn require_pending(
         stream,
     )
     .await?;
-    let now = chrono::Utc::now();
-    if now < at || now.signed_duration_since(at) >= chrono::Duration::seconds(120) {
+    let now = arkret_canonical::Timestamp::now();
+    if now < at || now.duration_since(at) >= jiff::SignedDuration::from_secs(120) {
         return Err(conflict("capture finalization window closed"));
     }
     Ok(())

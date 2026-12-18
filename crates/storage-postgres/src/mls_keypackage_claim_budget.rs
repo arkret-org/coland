@@ -18,7 +18,7 @@ struct Attempt {
 #[derive(QueryableByName)]
 struct Clock {
     #[diesel(sql_type = Timestamptz)]
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 }
 
 #[derive(QueryableByName)]
@@ -133,8 +133,8 @@ pub(crate) async fn record_attempt(
         // Evaluate after acquiring all writer locks. Process clocks, startup
         // hydration and key rotation cannot reset a shared identity's budget.
         let now = sql_query("SELECT clock_timestamp() AS now").get_result::<Clock>(&mut *conn).await.map_err(PersistenceError::database)?.now;
-        if body.expires_at <= now || signed_at > now + chrono::Duration::seconds(60)
-            || body.expires_at <= signed_at || body.expires_at - signed_at > chrono::Duration::seconds(300) {
+        if body.expires_at <= now || signed_at > now + jiff::SignedDuration::from_secs(60)
+            || body.expires_at <= signed_at || body.expires_at - signed_at > jiff::SignedDuration::from_secs(300) {
             return Ok(PeerKeyPackageClaimRateDecision::Unavailable);
         }
         // Every authenticated branch leaves an exact pre-allocation intent,
@@ -157,7 +157,7 @@ pub(crate) async fn record_attempt(
                 else if existing.rejection_reason.is_none() { PeerKeyPackageClaimRateDecision::Allowed }
                 else { PeerKeyPackageClaimRateDecision::RateLimited });
         }
-        let since = now - chrono::Duration::seconds(60);
+        let since = now - jiff::SignedDuration::from_secs(60);
         let mut allowed = true;
         for (column, key) in [("requester_identity", requester.as_str()), ("target_identity", target.as_str()), ("source_target_identity", source_target.as_str())] {
             // All identifiers are compile-time closed literals above.
@@ -167,7 +167,7 @@ pub(crate) async fn record_attempt(
         }
         sql_query("INSERT INTO keypackage_claim_attempts(source_id,claim_request_id,request_digest,requester_identity,target_identity,source_target_identity,rejection_reason,attempted_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
             .bind::<Text,_>(source).bind::<Text,_>(identity).bind::<Text,_>(&digest).bind::<Text,_>(&requester).bind::<Text,_>(&target).bind::<Text,_>(&source_target)
-            .bind::<Nullable<Text>,_>(if allowed { None } else { Some("keypackage_claim_rate_limited") }).bind::<Timestamptz,_>(now).bind::<Timestamptz,_>(body.expires_at + chrono::Duration::minutes(10))
+            .bind::<Nullable<Text>,_>(if allowed { None } else { Some("keypackage_claim_rate_limited") }).bind::<Timestamptz,_>(now).bind::<Timestamptz,_>(body.expires_at + jiff::SignedDuration::from_mins(10))
             .execute(&mut *conn).await.map_err(PersistenceError::database)?;
         Ok(if allowed { PeerKeyPackageClaimRateDecision::Allowed } else { PeerKeyPackageClaimRateDecision::RateLimited })
     }).await.map_err(|error| error.into_persistence())

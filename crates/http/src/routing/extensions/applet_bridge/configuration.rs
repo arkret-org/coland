@@ -506,7 +506,7 @@ async fn govern(
             .await
             .map_err(service_error)?;
         if material.outcome.status == ReviewStatus::Pending && !management_votes.is_empty() {
-            let at = chrono::Utc::now();
+            let at = arkret_canonical::Timestamp::now();
             let mut all_votes = material.outcome.approval_signatures.clone();
             for signature in &management_votes {
                 if !all_votes.contains(signature) {
@@ -546,7 +546,7 @@ async fn govern(
                     request_id: review_id.to_string(),
                 },
                 &review_current,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await
             .map_err(coland_services::ServiceError::from)
@@ -578,7 +578,7 @@ async fn govern(
     }
     // Admission occurs after the Applet has authored its native identity.
     // The earlier transport issuance time cannot predate the creation Commit.
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let submission = arkret_wire::EventAdmissionSubmission {
         recovery_policy_approval: None,
         mls_group_state_material: None,

@@ -24,7 +24,7 @@ pub(super) async fn sourced_reaction(
     target: &arkret_wire::MessageId,
     kind: arkret_wire::EventKind,
     key: &str,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> EventCommitRequest {
     Box::pin(ordinary_realm::source_request(
         pool,
@@ -86,7 +86,7 @@ async fn removed_key_history_case() {
                 &target,
                 arkret_wire::EventKind::ReactionAdd,
                 &key,
-                start + chrono::Duration::milliseconds((index * 2 + 1) as i64),
+                start + jiff::SignedDuration::from_millis((index * 2 + 1) as i64),
             )
             .await;
             first_add.get_or_insert_with(|| add.authority_commit.event.event_id.clone());
@@ -98,7 +98,7 @@ async fn removed_key_history_case() {
                 &target,
                 arkret_wire::EventKind::ReactionRemove,
                 &key,
-                start + chrono::Duration::milliseconds((index * 2 + 2) as i64),
+                start + jiff::SignedDuration::from_millis((index * 2 + 2) as i64),
             )
             .await;
             previous = remove.authority_commit.clone();

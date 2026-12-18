@@ -85,7 +85,7 @@ async fn absent_foreign_requester_annotation_and_real_terminal_append_share_one_
             display_name: None,
             biography: None,
             avatar_blob_ref: None,
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         })
         .await
         .unwrap();
@@ -104,7 +104,7 @@ async fn absent_foreign_requester_annotation_and_real_terminal_append_share_one_
         payload: serde_json::json!({"private":"other full Station Account"}),
         revision: 1,
         tombstone: false,
-        updated_at: chrono::Utc::now(),
+        updated_at: arkret_canonical::Timestamp::now(),
     };
     assert!(matches!(
         persistence
@@ -158,7 +158,9 @@ async fn absent_foreign_requester_annotation_and_real_terminal_append_share_one_
         strand_id: None,
         source_id: Some(source.station.to_string()),
         source_class: coland_storage::MimiConsentSourceClass::Service,
-        created_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        created_at: arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now(),
+        ),
         expires_at: None,
     };
     // This fault-free scheduling barrier stops the real INSERT only after

@@ -137,7 +137,7 @@ pub(super) async fn account_response(
                 &wait_for.0,
                 &state,
                 &session,
-                chrono::Utc::now().timestamp_millis(),
+                arkret_canonical::Timestamp::now().as_millisecond(),
             )
             .await
             {
@@ -160,7 +160,7 @@ pub(super) async fn account_response(
             &state,
             Some(&session),
             filter_value.as_ref(),
-            chrono::Utc::now().timestamp_millis(),
+            arkret_canonical::Timestamp::now().as_millisecond(),
             body.replace_filter == Some(true),
         )
         .await
@@ -367,7 +367,7 @@ pub(super) async fn account_response(
                 &wait.0,
                 &state,
                 &session,
-                chrono::Utc::now().timestamp_millis(),
+                arkret_canonical::Timestamp::now().as_millisecond(),
             )
             .await
         {
@@ -521,7 +521,7 @@ pub(super) async fn account_response(
                         break;
                     }
                 }
-                _ = tokio::time::sleep(Duration::from_millis((session.expires_at-Utc::now()).num_milliseconds().max(0) as u64)) => {
+                _ = tokio::time::sleep(Duration::from_millis((session.expires_at-arkret_canonical::Timestamp::now()).as_millis().max(0) as u64)) => {
                     yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
                     break;
                 }
@@ -745,7 +745,7 @@ pub(super) async fn account_read_inputs_current(
             state,
             Some(session),
             sync_filter_value(body.filter.as_ref()).as_ref(),
-            Utc::now().timestamp_millis(),
+            arkret_canonical::Timestamp::now().as_millisecond(),
             body.replace_filter == Some(true),
         )
         .await?;
@@ -758,8 +758,13 @@ pub(super) async fn account_read_inputs_current(
         cursor::parse_realm_list_cursor(state, session, after.as_str()).await?;
     }
     if let Some(wait) = wait_for {
-        parse_and_validate_barrier_cursor(wait, state, session, Utc::now().timestamp_millis())
-            .await?;
+        parse_and_validate_barrier_cursor(
+            wait,
+            state,
+            session,
+            arkret_canonical::Timestamp::now().as_millisecond(),
+        )
+        .await?;
     }
     Ok(())
 }

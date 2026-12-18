@@ -142,7 +142,7 @@ pub(crate) struct LocalOriginalDependencies {
     pub required_roots: BTreeMap<String, arkret_wire::Hash>,
     pub blob_refs: BTreeMap<String, arkret_wire::BlobRef>,
     pub retain_full_history: bool,
-    pub source_valid_until: chrono::DateTime<chrono::Utc>,
+    pub source_valid_until: arkret_canonical::Timestamp,
 }
 
 async fn lock_local_root_subjects(
@@ -391,7 +391,7 @@ async fn local_packages(
                     .ok_or_else(|| missing("current owner recovery policy unavailable"))?;
                 let policy: arkret_models_crypto::RecoveryPolicy =
                     serde_json::from_value(row.raw_payload).map_err(PersistenceError::database)?;
-                let now = chrono::Utc::now();
+                let now = arkret_canonical::Timestamp::now();
                 if &policy.account_id != account
                     || policy.expires_at.is_some_and(|expires| expires <= now)
                     || policy.not_before.is_some_and(|not_before| not_before > now)
@@ -428,7 +428,7 @@ async fn local_packages(
                 required_roots,
                 blob_refs,
                 retain_full_history: matches!(basis, OriginalBasis::Sidecar(_)),
-                source_valid_until: chrono::DateTime::<chrono::Utc>::MAX_UTC,
+                source_valid_until: arkret_canonical::Timestamp::MAX,
             });
         }
     }
@@ -452,7 +452,7 @@ async fn local_packages(
         return Err(invalid("Sidecar root references must belong to the controller").into());
     }
     lock_local_root_subjects(conn, event.scope_ref.realm_id(), &recipients, &actors).await?;
-    let mut source_valid_until = chrono::DateTime::<chrono::Utc>::MAX_UTC;
+    let mut source_valid_until = arkret_canonical::Timestamp::MAX;
     let mut roots = RootDependencies::new();
     let mut packet_roots = BTreeMap::new();
     let wanted = required_roots.keys().cloned().collect::<Vec<_>>();
@@ -593,7 +593,7 @@ async fn foreign_original_dependencies_in_connection(
     } = transaction.content_backup_source.as_ref().ok_or_else(|| {
         missing("foreign encrypted original requires its native owning-Station root source")
     })?;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     source
         .attestation
         .validate_at(now)
@@ -1110,7 +1110,7 @@ pub(crate) async fn guard_delete_in_connection(
                 .await?;
                 if replacement
                     .expires_at
-                    .is_some_and(|expiry| expiry <= chrono::Utc::now())
+                    .is_some_and(|expiry| expiry <= arkret_canonical::Timestamp::now())
                 {
                     continue;
                 }

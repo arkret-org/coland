@@ -103,7 +103,7 @@ async fn position(
 fn space_payload(
     realm: &arkret_wire::RealmId,
     actor: &arkret_wire::ActorId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     kind: &str,
     title: &str,
     parent: Option<&arkret_wire::SpaceId>,

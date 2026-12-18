@@ -98,7 +98,7 @@ pub(crate) async fn revoke(
             MlsKeyPackageRevokeSigner::Managed { authority, .. } => {
                 crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &authority.realm_id).await?;
                 let current = crate::realm_actor_device_authority::current_in_connection(
-                    conn, &authority.actor_id, &authority.device_id, Utc::now(),
+                    conn, &authority.actor_id, &authority.device_id, arkret_canonical::Timestamp::now(),
                 ).await?.ok_or_else(||denied("revoke Device is unavailable"))?;
                 if current != *authority {
                     return Err(denied("revoke Device authorization instance changed").into());
@@ -108,7 +108,7 @@ pub(crate) async fn revoke(
         // Serialize the exact signed intent, including a replay after package disposal.
         sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind::<Text,_>(&digest).execute(&mut *conn).await?;
-        if deadline.is_some_and(|end| Utc::now() >= end) {
+        if deadline.is_some_and(|end| arkret_canonical::Timestamp::now() >= end) {
             return Err(denied("revoke authorization expired").into());
         }
         if let Some(stored) = sql_query("SELECT outcome FROM mls_keypackage_revocations WHERE holder=$1 AND request_digest=$2")
@@ -136,7 +136,7 @@ pub(crate) async fn revoke(
                 .ok_or_else(|| denied("revoke batch is unavailable to this Device"))?;
             rows.insert(reference, own);
         }
-        let at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+        let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         if deadline.is_some_and(|end| at >= end) {
             return Err(denied("revoke authority expired while waiting for package locks").into());
         }
@@ -162,7 +162,7 @@ pub(crate) async fn revoke(
                     device_authorize_event_id: Some(event.as_str()),
                     agent_key_authorize_event_id: None,
                     device_revocation_gate: None,
-                    claimed_at: at.timestamp(),
+                    claimed_at: at.as_second(),
                     claim_expires_at_unix_ms: None,
                 };
                 let next = apply_key_package_claim(&row, &claim)
@@ -172,7 +172,7 @@ pub(crate) async fn revoke(
                 if count != 1 {
                     return Err(PersistenceError::Internal("locked own KeyPackage disappeared".into()).into());
                 }
-                close_claims(conn, &row.id, at.timestamp()).await?;
+                close_claims(conn, &row.id, at.as_second()).await?;
                 next
             };
             outcome.revoked.push(reference.clone());

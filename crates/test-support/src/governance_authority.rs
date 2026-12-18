@@ -5,7 +5,7 @@
 //! Every Commit this fixture seals is signed exactly the way the SDK verifier
 //! reconstructs it, so a test mutates one thing and observes that mutation.
 
-use arkret_canonical::canonical;
+use arkret_canonical::{Timestamp, canonical};
 use arkret_identity::{
     RealmAuthorityFreshness, RealmAuthorityKeyMap, VerifiedRealmAuthority,
     build_authenticated_did_web_service_resolution, verify_realm_authority_bundle,
@@ -20,8 +20,8 @@ use arkret_wire::{
     RealmAuthorityTransition, RealmId, RealmSnapshotId, ScopeRef, StreamCommit,
     StreamCommitAuthorityRef, StreamCommitId, StreamRef, project_did_to_core_id,
 };
-use chrono::{DateTime, Duration, Utc};
 use ed25519_dalek::SigningKey;
+use jiff::SignedDuration;
 use serde_json::json;
 
 const STATION_A: &str = "did:web:governance-a.example";
@@ -49,7 +49,7 @@ fn hash(byte: char) -> Hash {
 
 fn placeholder_signature(
     _context: DetachedSignatureContext,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> DetachedObjectSignature {
     DetachedObjectSignature {
         verification_method: method(STATION_A),
@@ -61,7 +61,7 @@ fn placeholder_signature(
 fn route_record(
     did: &str,
     key: &SigningKey,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> arkret_wire::AuthenticatedServiceResolution {
     let document: W3cDidDocument = serde_json::from_value(json!({
         "@context": ["https://www.w3.org/ns/did/v1"],
@@ -96,7 +96,7 @@ fn route_record(
 #[allow(clippy::too_many_arguments)]
 fn unsigned_commit(
     realm_id: &RealmId,
-    at: DateTime<Utc>,
+    at: Timestamp,
     seed: u8,
     stream_position: u64,
     previous: Option<&StreamCommitId>,
@@ -127,7 +127,7 @@ fn seal_commit(
     mut commit: StreamCommit,
     did: &str,
     key: &SigningKey,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> StreamCommit {
     let identity =
         canonical::unsigned_value(&commit, &["commit_id", "signature"]).expect("Commit identity");
@@ -155,7 +155,7 @@ fn seal_handoff(
     mut handoff: RealmAuthorityHandoff,
     key_a: &SigningKey,
     key_b: &SigningKey,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> RealmAuthorityHandoff {
     let core = canonical::unsigned_value(
         &handoff,
@@ -216,7 +216,7 @@ pub struct GovernanceChain {
     key_a: SigningKey,
     key_b: SigningKey,
     handoff_id: RealmAuthorityHandoffId,
-    at: DateTime<Utc>,
+    at: Timestamp,
 }
 
 impl Default for GovernanceChain {
@@ -228,8 +228,12 @@ impl Default for GovernanceChain {
 impl GovernanceChain {
     #[must_use]
     pub fn new() -> Self {
-        let now = DateTime::from_timestamp(Utc::now().timestamp(), 0).expect("fixture clock");
-        let at = now - Duration::seconds(50);
+        let now = arkret_canonical::Timestamp::from_parts(
+            arkret_canonical::Timestamp::now().as_second(),
+            0,
+        )
+        .expect("fixture clock");
+        let at = now - SignedDuration::from_secs(50);
         let key_a = SigningKey::from_bytes(&[0xA1; 32]);
         let key_b = SigningKey::from_bytes(&[0xB2; 32]);
         let handoff_id = RealmAuthorityHandoffId::from_digest([0x21; 32]);
@@ -264,7 +268,7 @@ impl GovernanceChain {
             DidCoreId::new("ak:did_core:web:founder.example").expect("founder"),
             core_id(STATION_A),
             payload,
-            at - Duration::seconds(10),
+            at - SignedDuration::from_secs(10),
         )
         .expect("fixture genesis");
         let realm_id = genesis_event.require_realm_id().expect("Realm fixture");
@@ -287,7 +291,7 @@ impl GovernanceChain {
             EventKind::RealmGovernanceStationChange.as_str(), ScopeRef::Realm { realm_id: realm_id.clone() },
             DidCoreId::new("ak:did_core:web:founder.example").expect("founder"), core_id(STATION_A),
             json!({"expected_governance_generation":"0","expected_realm_stream_commit_id":genesis_commit.commit_id,"new_governance_station_id":core_id(STATION_B)}),
-            at - Duration::seconds(9),
+            at - SignedDuration::from_secs(9),
         ).expect("fixture governance change");
         let change_commit = seal_commit(
             unsigned_commit(
@@ -340,7 +344,7 @@ impl GovernanceChain {
             DidCoreId::new("ak:did_core:web:founder.example").expect("founder"),
             core_id(STATION_A),
             json!({}),
-            at - Duration::seconds(8),
+            at - SignedDuration::from_secs(8),
         )
         .expect("fixture head Event");
         let head = seal_commit(
@@ -370,7 +374,7 @@ impl GovernanceChain {
             last_handoff_ref: Some(handoff_id.clone()),
             realm_stream_head: stream_head.clone(),
             nonce: Base64UrlString::new(NONCE.to_owned()).expect("fixture nonce"),
-            expires_at: now + Duration::seconds(300),
+            expires_at: now + SignedDuration::from_secs(300),
             signature: placeholder_signature(
                 DetachedSignatureContext::RealmAuthorityCurrentAssertion,
                 at,

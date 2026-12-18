@@ -49,7 +49,8 @@ fn reply(result: coland_storage::PersistenceResult<EndpointReconfirmation>) -> J
         current_endpoint_auth_bundle: record.current_endpoint_auth_bundle,
         candidate_pop_signature: record.candidate_pop_signature,
     };
-    verify_response_binding(&response, chrono::Utc::now()).map_err(|_| unknown())?;
+    verify_response_binding(&response, arkret_canonical::Timestamp::now())
+        .map_err(|_| unknown())?;
     json_ok(response)
 }
 #[handler]
@@ -78,7 +79,7 @@ async fn register(
     reply(
         state
             .persistence()
-            .register_endpoint_reconfirmation(&candidate, chrono::Utc::now())
+            .register_endpoint_reconfirmation(&candidate, arkret_canonical::Timestamp::now())
             .await,
     )
 }
@@ -111,7 +112,7 @@ async fn exchange(
     }
     let body = body.into_inner();
     check_key(req, &body)?;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     if body.account_id.station_id.as_str() != state.service_id() {
         return Err(unknown());
     }

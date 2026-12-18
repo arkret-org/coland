@@ -37,7 +37,7 @@ pub(crate) async fn read(
             WHERE realm_id=$1 AND governance_generation=$2")
             .bind::<Text,_>(original_realm_id.as_str()).bind::<BigInt,_>(i64::try_from(generation).map_err(PersistenceError::database)?)
             .get_result::<JsonPayloadRow>(&mut *conn).await.optional()? else {return Ok(pending)};
-        let floor:chrono::DateTime<Utc>=serde_json::from_value(clock.payload).map_err(PersistenceError::database)?;
+        let floor:arkret_canonical::Timestamp=serde_json::from_value(clock.payload).map_err(PersistenceError::database)?;
         let reference=if let Some(winner)=winner {
             if winner.payload["claim"]!=serde_json::json!(original) {return Ok(pending)}
             Some(serde_json::from_value(winner.payload["event"].clone()).map_err(PersistenceError::database)?)
@@ -60,7 +60,7 @@ pub(crate) async fn read(
             if allowed.payload!=true {return Ok(pending)}
             None
         };
-        let now=arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()).max(floor);
+        let now=arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()).max(floor);
         let mut proof=MlsClaimFinalityProof {
             governance_station_id:governor.clone(),governance_generation:generation,
             claim_attestation:original.clone(),checked_at:now,commit_event_ref:reference,
@@ -77,7 +77,7 @@ pub(crate) async fn read(
 pub(crate) async fn admission_time(
     conn: &mut AsyncPgConnection,
     authority: &CurrentRealmAuthority,
-) -> PersistenceResult<chrono::DateTime<Utc>> {
+) -> PersistenceResult<arkret_canonical::Timestamp> {
     let generation = i64::try_from(authority.generation).map_err(PersistenceError::database)?;
     let authority_row = sql_query(
         "SELECT to_jsonb(generation) AS payload FROM realm_authorities
@@ -139,7 +139,7 @@ pub(crate) async fn install_handoff_clock(
     .get_result::<JsonPayloadRow>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
-    let imported: Option<chrono::DateTime<Utc>> =
+    let imported: Option<arkret_canonical::Timestamp> =
         serde_json::from_value(cut.payload["floor"].clone()).map_err(PersistenceError::database)?;
     if imported != handoff.mls_admission_floor_at
         || (imported.is_none() && cut.payload["enabled"] == true)

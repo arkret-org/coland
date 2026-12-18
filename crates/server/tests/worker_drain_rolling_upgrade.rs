@@ -652,9 +652,9 @@ fn spawn_peer_intercept_proxy(peer_addr: SocketAddr) -> (SocketAddr, Arc<ProxySt
 }
 
 fn committed_replication_payload(suffix: &str) -> String {
-    let created_at = chrono::DateTime::parse_from_rfc3339("2026-09-03T00:00:00.000Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
+    let created_at = "2026-09-03T00:00:00.000Z"
+        .parse::<arkret_canonical::Timestamp>()
+        .unwrap();
     let genesis = EventId::from_digest(
         arkret_canonical::DigestSuite::Sha256,
         arkret_canonical::sha256_bytes(format!("drain-upgrade-genesis-{suffix}").as_bytes()),
@@ -1113,7 +1113,7 @@ async fn long_lived_streams_emit_canonical_drain_frames_on_connection_drain() {
         ordinary_realm::human_profile::fixture_for_did(state.service_did().clone(), "drain-tester")
             .history
             .founding_device_id;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let account_pk = store
         .accounts()
         .get(&account)
@@ -1151,7 +1151,7 @@ async fn long_lived_streams_emit_canonical_drain_frames_on_connection_drain() {
             audience: state.service_id().to_owned(),
             session_public_key: None,
             agent_session: None,
-            expires_at: now + chrono::Duration::minutes(10),
+            expires_at: now + jiff::SignedDuration::from_mins(10),
             created_at: now,
             revoked_at: None,
         })

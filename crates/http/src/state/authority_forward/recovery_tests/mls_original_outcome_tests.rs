@@ -65,7 +65,7 @@ fn complete_with_material(
         previous,
         EventKind::MlsCommit,
         serde_json::to_value(payload).unwrap(),
-        previous.commit.committed_at + Duration::seconds(1),
+        previous.commit.committed_at + jiff::SignedDuration::from_secs(1),
     );
     let submission = arkret_wire::MlsCommitSubmission {
         mls_group_state_material: Some(arkret_wire::MlsGroupStateMaterial::from_bytes(
@@ -146,7 +146,10 @@ async fn terminal_mls_origin_journal_reopens_original_status_and_refusal_without
             assert!(
                 state
                     .jobs()
-                    .prune_expired_idempotency(Utc::now() + Duration::days(31))
+                    .prune_expired_idempotency(
+                        arkret_canonical::Timestamp::now()
+                            + jiff::SignedDuration::from_hours(24 * 31)
+                    )
                     .await
                     .unwrap()
                     >= 1
@@ -166,7 +169,7 @@ async fn terminal_mls_origin_journal_reopens_original_status_and_refusal_without
                     &event.event_id,
                     coland_storage::ForwardAttemptStatus::TemporarilyUnavailable,
                     None,
-                    event.created_at + Duration::days(90),
+                    event.created_at + jiff::SignedDuration::from_hours(24 * 90),
                 )
                 .await
                 .unwrap();
@@ -282,10 +285,10 @@ async fn accepted_mls_result_survives_terminal_optional_cache_refusal_but_preser
             assert_eq!(context.retain_outcome(&state, outcome.clone()).await.unwrap(), *outcome);
             assert!(context.replay(&state).await.unwrap().is_none());
             let arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(ordinary) = outcome else { unreachable!() };
-            store.retain_forwarded_outcome(&submission.commit_event, ordinary, Utc::now()).await.unwrap();
+            store.retain_forwarded_outcome(&submission.commit_event, ordinary, arkret_canonical::Timestamp::now()).await.unwrap();
         }
         store.record_forward_attempt(&submission.commit_event.event_id,
-            coland_storage::ForwardAttemptStatus::Rejected, Some("not_authorized"), Utc::now()).await.unwrap();
+            coland_storage::ForwardAttemptStatus::Rejected, Some("not_authorized"), arkret_canonical::Timestamp::now()).await.unwrap();
         assert_eq!(store.queued_event(&submission.commit_event.event_id).await.unwrap().unwrap().forward_attempt.unwrap(), journal_before);
         let mut conn = pool.get().await.unwrap();
         diesel::sql_query("ALTER TABLE idempotency_keys RENAME TO unavailable_mls_cache")
@@ -334,7 +337,13 @@ async fn missing_mls_original_probe_never_admits_an_event_and_preserves_source_b
             replay_receipt: None,
         };
         assert!(matches!(
-            admit_forwarded_mls(&governor, &peer, request.clone(), Utc::now()).await,
+            admit_forwarded_mls(
+                &governor,
+                &peer,
+                request.clone(),
+                arkret_canonical::Timestamp::now()
+            )
+            .await,
             Err(ServiceError::NotFound(_))
         ));
         assert_eq!(probe_write_footprint(&pool).await, before);
@@ -343,7 +352,13 @@ async fn missing_mls_original_probe_never_admits_an_event_and_preserves_source_b
             replay_receipt: None,
         };
         assert!(matches!(
-            admit_forwarded_mls(&governor, &foreign, request, Utc::now()).await,
+            admit_forwarded_mls(
+                &governor,
+                &foreign,
+                request,
+                arkret_canonical::Timestamp::now()
+            )
+            .await,
             Err(ServiceError::Conflict(_))
         ));
         assert_eq!(probe_write_footprint(&pool).await, before);
@@ -366,7 +381,7 @@ async fn missing_mls_original_probe_never_admits_an_event_and_preserves_source_b
                 &submission.commit_event.event_id,
                 coland_storage::ForwardAttemptStatus::Rejected,
                 Some("device_unauthorized"),
-                Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await
             .unwrap();
@@ -466,7 +481,7 @@ async fn known_mls_result_does_not_hide_opposite_or_mixed_producer_evidence() {
             assert!(!request.is_original_result_probe());
             request.validate_replay_shape().unwrap();
             assert!(request.validate().is_err());
-            assert!(matches!(admit_forwarded_mls(&state,&peer,request,Utc::now()).await,
+            assert!(matches!(admit_forwarded_mls(&state,&peer,request,arkret_canonical::Timestamp::now()).await,
                 Err(ServiceError::SchemaViolation(_))));
             assert_eq!(probe_write_footprint(&pool).await,before);
             assert!(context.replay(&state).await.unwrap().is_some());

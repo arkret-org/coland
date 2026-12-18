@@ -483,7 +483,7 @@ async fn sample_federation_outbox_gauges(state: &AppState) {
             return;
         }
     };
-    let now = chrono::Utc::now().timestamp();
+    let now = arkret_canonical::Timestamp::now().as_second();
     let mut owed = 0_i64;
     let mut oldest_owed: Option<i64> = None;
     for bucket in &buckets {

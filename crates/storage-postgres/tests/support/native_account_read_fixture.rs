@@ -79,7 +79,7 @@ pub(super) async fn account_reads(fixture: &Fixture) {
     let (projection, _) = arkret_identity::verify_embedded_public_principal_resolution_history(
         &public,
         &station,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .unwrap();
     assert_eq!(public.account_id, fixture.pcr.history.account);
@@ -93,7 +93,7 @@ pub(super) async fn account_reads(fixture: &Fixture) {
         arkret_identity::verify_embedded_public_principal_resolution_history(
             &changed,
             &station,
-            chrono::Utc::now()
+            arkret_canonical::Timestamp::now()
         )
         .is_err()
     );
@@ -299,7 +299,7 @@ pub(super) async fn account_reads(fixture: &Fixture) {
     binding
         .validate_for_request(&request, &fixture.state.service_core_id())
         .unwrap();
-    assert!(binding.is_reusable_at(chrono::Utc::now()));
+    assert!(binding.is_reusable_at(arkret_canonical::Timestamp::now()));
     assert_eq!(binding.route.service_kind, "station");
     assert!(!binding.signing_keys.is_empty());
     capture(

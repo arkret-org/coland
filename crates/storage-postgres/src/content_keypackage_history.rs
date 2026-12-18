@@ -73,7 +73,7 @@ pub(crate) async fn retain(
     sql_query("INSERT INTO content_keypackage_signature_history(keypackage_id,publication_digest,binding,admitted_at) VALUES($1,$2,$3,$4)")
         .bind::<Text,_>(&record.id).bind::<Text,_>(&record.keypackage_digest)
         .bind::<Jsonb,_>(serde_json::to_value(binding).map_err(unavailable)?)
-        .bind::<Timestamptz,_>(chrono::Utc::now())
+        .bind::<Timestamptz,_>(arkret_canonical::Timestamp::now())
         .execute(conn).await.map_err(PersistenceError::database)?;
     Ok(())
 }

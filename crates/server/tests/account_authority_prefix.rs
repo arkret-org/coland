@@ -55,7 +55,7 @@ fn prefixed_authority_genesis_admits_its_origin_and_rejects_substituted_origins(
                     config.account_authority_url = Some("https://principal.example/auth/".to_owned());
                     config.register_test_internal_authority_channel("prefix-test-credential");
                     let state = coland_test_support::app_state(config);
-                    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+                    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
                     let fixture = coland_test_support::pcr_genesis::PcrGenesisFixture::new_with(
                         state.service_did(),
                         coland_test_support::device_authorization_history::DeviceHistoryFixtureOptions {

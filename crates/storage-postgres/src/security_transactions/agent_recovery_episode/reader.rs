@@ -1,9 +1,9 @@
 //! A credential-bound runtime can observe only its own replacement episode.
+use arkret_canonical::Timestamp;
 use arkret_models_collaboration::events_payloads::agent::AgentKeyScopeResourceKind;
 use arkret_models_crypto::ContentRecoveryPreparation;
 use arkret_models_kernel::governance::grant_constraint::GrantConstraint;
 use arkret_wire::{ActorId, BlobRef, EventId, ServiceOperationId, WireResourceSelector};
-use chrono::{DateTime, Utc};
 use coland_storage::{
     AccountContentDeliveryGuard, AccountContentDeliveryInput, HumanPcrHistoryRead,
     PersistenceResult,
@@ -20,7 +20,7 @@ pub(in super::super) struct Scope {
     constraints: Vec<GrantConstraint>,
 }
 impl Scope {
-    pub(in super::super) fn permits(&self, now: DateTime<Utc>) -> bool {
+    pub(in super::super) fn permits(&self, now: Timestamp) -> bool {
         let facts = coland_storage::OperationFacts::default();
         let operation = coland_storage::AuthorizationOperation {
             actor: &self.actor,
@@ -54,10 +54,10 @@ struct RuntimeGuard {
 #[async_trait::async_trait]
 impl AccountContentDeliveryGuard for RuntimeGuard {
     fn permits_handoff(&self) -> bool {
-        self.guard.permits_handoff() && self.scope.permits(Utc::now())
+        self.guard.permits_handoff() && self.scope.permits(arkret_canonical::Timestamp::now())
     }
     async fn prepare_handoff(&mut self) -> bool {
-        self.guard.prepare_handoff().await && self.scope.permits(Utc::now())
+        self.guard.prepare_handoff().await && self.scope.permits(arkret_canonical::Timestamp::now())
     }
     async fn finish(self: Box<Self>) -> PersistenceResult<()> {
         self.guard.finish().await
@@ -66,7 +66,7 @@ impl AccountContentDeliveryGuard for RuntimeGuard {
 
 struct QualifiedRuntime {
     held: Box<DeliveryGuard>,
-    expires: DateTime<Utc>,
+    expires: Timestamp,
     endpoint: arkret_models_crypto::ContentEndpoint,
     scope: Scope,
 }
@@ -87,7 +87,7 @@ async fn qualify_runtime(
         return Ok(None);
     };
     let owner = &evidence.accepted_binding().controller_account;
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     if &runtime.authorization_ref.event_id != authorization
         || details.agent_key_authorization_ref != *authorization
         || expiry <= now

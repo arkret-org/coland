@@ -66,13 +66,13 @@ fn deterministic_pairing_uuid(
             "{}:{}:{}",
             key.agent_id,
             key.verification_method,
-            key.issued_at.timestamp_millis()
+            key.issued_at.as_millisecond()
         )
         .as_bytes(),
     );
     let random: [u8; 10] = digest[..10].try_into().unwrap();
     uuid::Builder::from_unix_timestamp_millis(
-        u64::try_from(key.issued_at.timestamp_millis()).unwrap_or(0),
+        u64::try_from(key.issued_at.as_millisecond()).unwrap_or(0),
         &random,
     )
     .into_uuid()
@@ -80,12 +80,12 @@ fn deterministic_pairing_uuid(
 
 pub(crate) fn native_pairing_instance(
     key: &arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload,
-) -> (arkret_wire::OpaqueLocalId, chrono::DateTime<chrono::Utc>) {
+) -> (arkret_wire::OpaqueLocalId, arkret_canonical::Timestamp) {
     let uuid = deterministic_pairing_uuid(key);
     let allocated_at = arkret_canonical::normalize_timestamp_canonical(key.issued_at);
     (
         arkret_wire::OpaqueLocalId::new(format!("agent_runtime_approval:{uuid}")).unwrap(),
-        allocated_at + chrono::TimeDelta::minutes(5),
+        allocated_at + jiff::SignedDuration::from_mins(5),
     )
 }
 
@@ -238,7 +238,7 @@ async fn prepare_delivery_scope_custody(
     ))
     .unwrap();
     let (approval_request_id, pairing_expires_at) = native_pairing_instance(&key);
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let runtime_key = ed25519_dalek::SigningKey::from_bytes(runtime_seed);
     let runtime = arkret_signatures::agent::RuntimeKeyRequestBuilder::new_with_verification_method(
         &runtime_key,
@@ -289,7 +289,7 @@ async fn prepare_delivery_scope_custody(
         // digest; a request body alone is not a verified runtime approval.
         assert!(runtime.body.public_key == key.public_key);
         assert_eq!(runtime.body.verification_method, key.verification_method);
-        let verified_at = chrono::Utc::now();
+        let verified_at = arkret_canonical::Timestamp::now();
         let validated = arkret_signatures::agent::validate_agent_runtime_public_key(
             &runtime.body.public_key,
             &runtime.body.verification_method,
@@ -356,8 +356,8 @@ async fn prepare_delivery_scope_custody(
         audience: arkret_wire::NonEmptyString::new("ak.gate.account.command.pair_agent_key.v1")
             .unwrap(),
         challenge: arkret_wire::NonEmptyString::new(pairing_request_id.as_str()).unwrap(),
-        issued_at: now - chrono::TimeDelta::seconds(1),
-        expires_at: now + chrono::TimeDelta::seconds(5),
+        issued_at: now - jiff::SignedDuration::from_secs(1),
+        expires_at: now + jiff::SignedDuration::from_secs(5),
         proofs: [
             arkret_models_collaboration::agent_scope::AgentRequestedScopeDisclosureProof {
                 verification_method: principal.device_verification_method.clone(),
@@ -596,11 +596,18 @@ async fn retain_delivery_scope_with_receipt_probe(
     assert_eq!(evidence.custody_ref(), &reference);
     assert_eq!(evidence.command().authorize_event.event, *key_event);
     // A closed presentation window does not erase previously qualified custody.
-    let wait = evidence.command().requested_scope_disclosure.expires_at - chrono::Utc::now();
-    if wait > chrono::TimeDelta::zero() {
-        tokio::time::sleep(wait.to_std().unwrap() + std::time::Duration::from_millis(2)).await;
+    let wait = evidence.command().requested_scope_disclosure.expires_at
+        - arkret_canonical::Timestamp::now();
+    if wait > jiff::SignedDuration::ZERO {
+        tokio::time::sleep(
+            std::time::Duration::try_from(wait).unwrap() + std::time::Duration::from_millis(2),
+        )
+        .await;
     }
-    assert!(chrono::Utc::now() > evidence.command().requested_scope_disclosure.expires_at);
+    assert!(
+        arkret_canonical::Timestamp::now()
+            > evidence.command().requested_scope_disclosure.expires_at
+    );
     let reopened_state = vault.reopen();
     let query_endpoint = endpoint.clone();
     let reopened = fixture_step(fixture_future(|| async move {

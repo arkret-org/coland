@@ -468,7 +468,7 @@ pub(crate) async fn issue_native_snapshot(
     pool: &PgPool,
     endpoint: &coland_storage::AppletManagedDeviceScopeGuard,
     issuer: &arkret_wire::DidCoreId,
-    expiry: chrono::DateTime<chrono::Utc>,
+    expiry: arkret_canonical::Timestamp,
     sign: coland_storage::RealmStateSnapshotSigner<'_>,
 ) -> PersistenceResult<Option<arkret_wire::RealmStateSnapshot>> {
     let result = issue_snapshot(
@@ -498,7 +498,7 @@ async fn issue_snapshot(
     sign: coland_storage::RealmStateSnapshotSigner<'_>,
     native: Option<(
         &coland_storage::AppletManagedDeviceScopeGuard,
-        chrono::DateTime<chrono::Utc>,
+        arkret_canonical::Timestamp,
     )>,
 ) -> PersistenceResult<Option<arkret_wire::RealmStateSnapshot>> {
     let mut conn =
@@ -595,7 +595,7 @@ async fn issue_snapshot(
             if native_proofs.as_ref().is_some_and(|proofs| {
                 proofs
                     .iter()
-                    .any(|proof| !proof.permits_at(chrono::Utc::now()))
+                    .any(|proof| !proof.permits_at(arkret_canonical::Timestamp::now()))
             }) {
                 return Err(rejected(
                     "native snapshot permission expired before issuance committed",
@@ -926,7 +926,7 @@ pub(crate) async fn actor_snapshot_candidates_in_connection(
             conn,
             realm_id,
             &caller,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await?
         .map(|controller| {
@@ -1015,7 +1015,7 @@ pub(crate) async fn actor_snapshot_candidates_in_connection(
             actor
                 .as_account_id()
                 .ok_or_else(|| rejected("owned Agent reader must be an Account"))?,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
             arkret_wire::CapabilityActionId::ObjectRead,
         )
         .await?;
@@ -1773,7 +1773,7 @@ async fn private_call_rows(
             target: &target,
             actions: &[arkret_wire::CapabilityActionId::CALL_JOIN],
             facts: &facts,
-            at: chrono::Utc::now(),
+            at: arkret_canonical::Timestamp::now(),
         };
         if coland_storage::require_session_content_ceiling(actions, session, &operation).is_err() {
             return Ok(Vec::new());

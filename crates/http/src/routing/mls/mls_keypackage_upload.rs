@@ -8,7 +8,7 @@ pub(super) struct UploadAuthority {
     pub publish_trust_anchor: coland_domain::reducer::mls::MlsKeyPackagePublishTrustAnchor,
     pub native: Option<(
         coland_storage::AppletManagedDeviceScopeGuard,
-        chrono::DateTime<chrono::Utc>,
+        arkret_canonical::Timestamp,
     )>,
 }
 
@@ -180,7 +180,11 @@ pub(super) async fn resolve(
     // at this authority cut. A client-supplied dictionary cannot replace it.
     let current = state
         .persistence()
-        .endpoint_auth_bundle(&owner_account_id, &authorization, chrono::Utc::now())
+        .endpoint_auth_bundle(
+            &owner_account_id,
+            &authorization,
+            arkret_canonical::Timestamp::now(),
+        )
         .await
         .map_err(|_| AppError::capability_denied("KeyPackage endpoint authority unavailable"))?;
     current

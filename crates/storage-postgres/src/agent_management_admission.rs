@@ -36,7 +36,7 @@ pub(crate) async fn read_controller_in_connection(
     ) {
         return Ok(None);
     }
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let Some(controller) = crate::realm_authorization_cut::owned_controller_snapshot_in_connection(
         conn, realm, actor, at,
     )
@@ -66,7 +66,7 @@ pub(crate) async fn require_member_event_read_in_connection(
     realm: &RealmId,
     controller: &AccountId,
     agent: &AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let policies =
         crate::policy_current_states::read_scoped_agent_management_policy_snapshot_in_connection(
@@ -81,7 +81,7 @@ pub(crate) fn require_member_event_read(
     realm: &RealmId,
     controller: &AccountId,
     agent: &AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     // Reading an Event can disclose referenced objects and private preimages.
     // Until those scopes are resolved, narrower rules cannot prove a nonmatch.
@@ -339,7 +339,7 @@ pub(crate) async fn require_content_snapshot_in_connection(
     operation: AgentPolicyOperation,
     action: CapabilityActionId,
     resources: &[PolicyResourceSelector],
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let policies =
         crate::policy_current_states::read_scoped_agent_management_policy_snapshot_in_connection(
@@ -365,7 +365,7 @@ pub(crate) fn require_content_policy(
     operation: AgentPolicyOperation,
     action: CapabilityActionId,
     resources: &[PolicyResourceSelector],
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let effect = evaluate_agent_management(
         Some(policies),
@@ -397,7 +397,7 @@ pub(crate) async fn require_join_in_connection(
     realm: &RealmId,
     controller: &AccountId,
     agent: &AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     event: &arkret_wire::Event,
     review: Option<&crate::agent_management_review::ReviewAdmission>,
 ) -> PersistenceResult<()> {
@@ -418,7 +418,7 @@ fn require_join(
     realm: &RealmId,
     controller: &AccountId,
     agent: &AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     require_realm_intent(
         policies,
@@ -437,7 +437,7 @@ pub(crate) fn require_publish_in_connection<'a>(
     realm: &'a RealmId,
     controller: &'a AccountId,
     agent: &'a AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     event: &'a arkret_wire::Event,
     review: Option<&'a crate::agent_management_review::ReviewAdmission>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PersistenceResult<()>> + Send + 'a>> {
@@ -511,7 +511,7 @@ fn require_realm_intent(
     realm: &RealmId,
     controller: &AccountId,
     agent: &AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     operation: AgentPolicyOperation,
 ) -> PersistenceResult<()> {
     let intent = match operation {
@@ -575,7 +575,7 @@ pub(crate) async fn require_authorization_in_connection(
     agent: &AccountId,
     actions: &[String],
     resources: &[arkret_wire::WireResourceSelector],
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let domains =
         crate::policy_current_states::read_agent_management_authorization_domains_in_connection(
@@ -639,7 +639,7 @@ fn require_authorization(
     agent: &AccountId,
     actions: &[String],
     resources: &[arkret_wire::WireResourceSelector],
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     if actions.is_empty() || resources.is_empty() {
         return Err(unavailable("Agent authorization coverage is empty"));
@@ -850,7 +850,7 @@ fn authorization_policy_covers(
     agent: &AccountId,
     action: Option<CapabilityActionId>,
     resource: &arkret_wire::WireResourceSelector,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     if policy.not_before.is_some_and(|start| at < start)
         || policy.expires_at.is_some_and(|end| at >= end)
@@ -1187,7 +1187,7 @@ pub(crate) fn require_native_message_reply_policy(
     controller: &AccountId,
     agent: &AccountId,
     target: &arkret_wire::WireResourceSelector,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let gates = [AgentPolicyOperation::Execute, AgentPolicyOperation::Serve];
     if policies
@@ -1348,7 +1348,7 @@ mod signed_attachment_resource_tests {
             "ak:did_core:web:controller.example".parse().unwrap(),
             "ak:did_core:web:station.example".parse().unwrap(),
             json!({"strand_id":strand,"track_name":"main","blob_refs":[blob,other,blob]}),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap();
         let resources = event_content_resources(&event).unwrap();

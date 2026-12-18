@@ -94,7 +94,7 @@ fn profile_event(
         fixture.history.account.principal_id.clone(),
         state.service_core_id(),
         payload,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .expect("typed profile Event");
     coland_test_support::signed_event::sign_fixture_event(
@@ -302,7 +302,7 @@ async fn an_authorized_co_member_resolves_the_exact_signed_profile_event() {
     let reader_actor = arkret_wire::ActorId::account(reader.history.account.clone());
     {
         let mut projection = state.test_projection().lock();
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         for actor in [&owner_actor, &reader_actor] {
             projection.members.insert(
                 (shared.to_string(), actor.to_string()),

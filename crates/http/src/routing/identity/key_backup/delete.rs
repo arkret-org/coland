@@ -24,13 +24,14 @@
 //! branch (§7.8): a caller holding only that is limited to envelopes that are
 //! already expired and outside the active series.
 
+use arkret_canonical::Timestamp;
 use arkret_models_crypto::{
     HighRiskAuthorityProof, HighRiskDeviceQuorumSignature, KeysBackupsDeleteChallenge,
     KeysBackupsDeleteRequestBody, KeysBackupsIssueDeleteChallengeRequestBody,
 };
 use arkret_signatures::{Ed25519DetachedJwsVerifier, PublicKeyMaterial};
 use arkret_wire::{Base64UrlString, NonEmptyString, PayloadProof, ServiceOperationId};
-use chrono::{DateTime, Duration, Utc};
+use jiff::SignedDuration;
 use rand::RngExt as _;
 
 use super::*;
@@ -135,7 +136,8 @@ pub(super) async fn issue_key_backup_delete_challenge(
     let audience = NonEmptyString::new(service_audience(state)?)
         .map_err(|error| AppError::internal(format!("service audience is invalid: {error}")))?;
 
-    let issued_at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+    let issued_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let challenge = KeysBackupsDeleteChallenge {
         challenge_id: random_base64url(16),
         // One exact 32-byte server challenge supplies all random freshness.
@@ -147,7 +149,7 @@ pub(super) async fn issue_key_backup_delete_challenge(
         service_id,
         request_id,
         issued_at,
-        expires_at: issued_at + Duration::seconds(DELETE_CHALLENGE_TTL_SECONDS),
+        expires_at: issued_at + SignedDuration::from_secs(DELETE_CHALLENGE_TTL_SECONDS),
     };
 
     challenge
@@ -229,7 +231,7 @@ pub(super) async fn authorize_key_backup_delete(
     backup_id: &str,
     actor_id: &str,
     replay: coland_storage::IdempotencyRecord,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<AuthorizedKeyBackupDelete, AppError> {
     let challenge = load_valid_challenge(state, body, backup_id, actor_id, now).await?;
     let pointers = super::listing::active_pointers(state, &challenge.account_id).await?;
@@ -316,7 +318,7 @@ pub(super) async fn consume_key_backup_delete_challenge(
     state: &AppState,
     authorized: &AuthorizedKeyBackupDelete,
     backup: Value,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), AppError> {
     let consumed = state
         .key_backups()
@@ -348,7 +350,7 @@ async fn load_valid_challenge(
     body: &KeysBackupsDeleteRequestBody,
     backup_id: &str,
     actor_id: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<KeysBackupsDeleteChallenge, AppError> {
     let record = state
         .key_backups()
@@ -579,10 +581,10 @@ fn ensure_recovery_unlock_session_eligible(
     station_id: &arkret_wire::DidCoreId,
     lifecycle: coland_storage::RecoverySessionLifecycle,
     transaction_id: Option<&str>,
-    created_at: chrono::DateTime<chrono::Utc>,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
+    expires_at: arkret_canonical::Timestamp,
     account_id: &arkret_wire::AccountId,
-    proof_created_at: chrono::DateTime<chrono::Utc>,
+    proof_created_at: arkret_canonical::Timestamp,
 ) -> Result<(), AppError> {
     if principal_id != &account_id.principal_id || station_id != &account_id.station_id {
         return Err(AppError::capability_denied(

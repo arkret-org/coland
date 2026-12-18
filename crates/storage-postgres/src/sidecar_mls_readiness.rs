@@ -106,7 +106,7 @@ pub(crate) async fn endpoint_current_in_connection(
                     conn,
                     account,
                     &device_id,
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .await
                 .map_err(crate::PgTransactionError::into_persistence)?
@@ -162,7 +162,7 @@ pub(crate) async fn endpoint_current_in_connection(
                         || payload.verification_method != verification_method
                         || payload
                             .expires_at
-                            .is_some_and(|expiry| expiry <= chrono::Utc::now())
+                            .is_some_and(|expiry| expiry <= arkret_canonical::Timestamp::now())
                     {
                         continue;
                     }
@@ -343,7 +343,7 @@ pub(crate) async fn controller_device_ready_in_connection(
             conn,
             &cut.controller_account_id,
             device,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .map_err(crate::PgTransactionError::into_persistence)?

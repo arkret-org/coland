@@ -1,5 +1,5 @@
+use arkret_canonical::Timestamp;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 
 use crate::{
     AccountDataRecord, CanonicalEventRecord, ContactRecord, ContactVerifiedMirrorRecord,
@@ -44,7 +44,7 @@ pub fn admitted_cascade_agent_id(
 pub struct ContactProjectionCommit {
     pub completion_intent: Option<crate::ContactCompletionIntent>,
     pub record: Box<ContactRecord>,
-    pub expected_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub expected_updated_at: Option<arkret_canonical::Timestamp>,
     pub conflict_code: String,
     pub verified_mirror: Option<ContactVerifiedMirrorRecord>,
     /// Optional holder-private policy mutation committed in the same unit as
@@ -284,7 +284,7 @@ pub fn applet_namespaces_from_record(
 pub struct RealmOrganizationProofCommit {
     pub event_id: arkret_wire::EventId,
     pub verification_method: arkret_wire::DidUrl,
-    pub signed_at: DateTime<Utc>,
+    pub signed_at: Timestamp,
     pub public_key: [u8; 32],
 }
 
@@ -330,7 +330,7 @@ pub enum MlsSubmissionOutcome {
 
 pub type MlsAdmissionCommitSigner<'a> = dyn Fn(
         &crate::AuthorityCommitTransaction,
-        chrono::DateTime<chrono::Utc>,
+        arkret_canonical::Timestamp,
     ) -> PersistenceResult<arkret_wire::StreamCommit>
     + Send
     + Sync
@@ -365,7 +365,7 @@ pub struct CaptureHosting {
     pub governor: arkret_wire::DidCoreId,
     pub producer: arkret_wire::DidCoreId,
     pub realm: arkret_wire::RealmId,
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -408,6 +408,6 @@ impl CaptureHostCheck {
             && event.applet_id.is_none()
             && event.kind == arkret_wire::EventKind::CallState
             && event.scope_ref == arkret_wire::ScopeRef::realm(policy.realm)
-            && chrono::Utc::now() < policy.expires_at
+            && arkret_canonical::Timestamp::now() < policy.expires_at
     }
 }

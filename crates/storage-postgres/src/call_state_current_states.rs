@@ -336,7 +336,7 @@ async fn accept_direct_leg(
     if let Some(answer) = &participant.answer_invitation {
         if event.created_at >= answer.expires_at
             || commit.committed_at >= answer.expires_at
-            || chrono::Utc::now() >= answer.expires_at
+            || arkret_canonical::Timestamp::now() >= answer.expires_at
         {
             return Err(conflict("P2P invitation has expired"));
         }
@@ -412,7 +412,7 @@ pub(crate) async fn media_plaintext_service_authorized_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
     service_id: Option<&arkret_wire::DidCoreId>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<bool> {
     #[derive(QueryableByName)]
     struct PolicyRow {
@@ -630,7 +630,7 @@ async fn media_capture_permitted(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
     service: &arkret_wire::DidCoreId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<bool> {
     Ok(media_decryption_enabled(conn, realm).await?
         && media_plaintext_service_authorized_in_connection(conn, realm, Some(service), at).await?)
@@ -647,7 +647,7 @@ pub(crate) async fn check_media_service_decryption_gate_in_connection(
     realm: &arkret_wire::RealmId,
     call_scope: &ScopeRef,
     media_service_id: &arkret_wire::DidCoreId,
-    committed_at: chrono::DateTime<chrono::Utc>,
+    committed_at: arkret_canonical::Timestamp,
     mls_context: MediaDecryptionMlsContext<'_>,
 ) -> PersistenceResult<()> {
     let decryption_allowed = media_decryption_enabled(conn, realm).await?;
@@ -1794,8 +1794,8 @@ pub(crate) async fn release_in_connection(
         return Ok(false);
     };
     let cut_time = livekit_join
-        .map(|join| join.committed_at.max(chrono::Utc::now()))
-        .unwrap_or_else(chrono::Utc::now);
+        .map(|join| join.committed_at.max(arkret_canonical::Timestamp::now()))
+        .unwrap_or_else(arkret_canonical::Timestamp::now);
     let call_scope = ScopeRef::Call {
         parent_scope: Box::new(cut.scope_ref.clone()),
         call_id: request.call_id.clone(),
@@ -1905,7 +1905,7 @@ pub(crate) async fn release_in_connection(
         actions.push(arkret_wire::CapabilityActionId::CALL_SCREEN_SHARE);
     }
     let actor = authorization
-        .bounded_actor_authorization_in_connection(conn, chrono::Utc::now())
+        .bounded_actor_authorization_in_connection(conn, arkret_canonical::Timestamp::now())
         .await?;
     for action in actions {
         let requested = [action];

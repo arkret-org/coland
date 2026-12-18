@@ -70,7 +70,7 @@ fn content_digest_header_is_rfc9421_structured() {
 /// keyid mismatch is `http_signature_invalid` (not a window error).
 #[test]
 fn keyid_mismatch_is_invalid_signature() {
-    let now = chrono::Utc::now().timestamp();
+    let now = arkret_canonical::Timestamp::now().as_second();
     let input = arkret_signatures::http_signature::parse_signature_input(&format!(
         "sig1={}",
         parameters(now, now + 60)

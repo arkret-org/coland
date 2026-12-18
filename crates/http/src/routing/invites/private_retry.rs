@@ -1,8 +1,8 @@
 //! Private retry bytes never travel in audit or operator views. Bind each
 //! ciphertext to its purpose, destination, key and absolute expiration.
+use arkret_canonical::Timestamp;
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -42,12 +42,12 @@ pub(crate) fn seal(
     state: &AppState,
     peer: &str,
     key: &str,
-    expires: DateTime<Utc>,
+    expires: Timestamp,
     bytes: &[u8],
 ) -> Result<String, AppError> {
     let nonce = rand::random::<[u8; 24]>();
-    let until = expires.timestamp_millis();
-    if until <= Utc::now().timestamp_millis() {
+    let until = expires.as_millisecond();
+    if until <= arkret_canonical::Timestamp::now().as_millisecond() {
         return Err(refused());
     }
     let sealed = cipher(state)?
@@ -71,10 +71,12 @@ pub(crate) fn open(
     peer: &str,
     key: &str,
     sealed: &str,
-) -> Result<(DateTime<Utc>, Zeroizing<Vec<u8>>), AppError> {
+) -> Result<(Timestamp, Zeroizing<Vec<u8>>), AppError> {
     let env: Envelope = serde_json::from_str(sealed).map_err(|_| refused())?;
-    let until = DateTime::from_timestamp_millis(env.invite_retry_until_ms).ok_or_else(refused)?;
-    if until <= Utc::now() {
+    let until = arkret_canonical::Timestamp::from_millisecond(env.invite_retry_until_ms)
+        .ok()
+        .ok_or_else(refused)?;
+    if until <= arkret_canonical::Timestamp::now() {
         return Err(refused());
     }
     let nonce: [u8; 24] = arkret_canonical::base64url_decode(&env.nonce)
@@ -100,7 +102,7 @@ pub(crate) fn delivery(
     peer: &str,
     key: &str,
     stored: &str,
-) -> Result<Option<(DateTime<Utc>, Zeroizing<Vec<u8>>)>, AppError> {
+) -> Result<Option<(Timestamp, Zeroizing<Vec<u8>>)>, AppError> {
     use super::{InviteDeliveryEvidence, InviteDeliveryRequestBody};
     let private = serde_json::from_str::<Envelope>(stored)
         .is_ok()
@@ -117,7 +119,7 @@ pub(crate) fn delivery(
             request.introduction_evidence,
             InviteDeliveryEvidence::LocatorRef { .. }
         ) != private.is_some()
-        || super::invite_deadline(&request.invite_event)? <= Utc::now()
+        || super::invite_deadline(&request.invite_event)? <= arkret_canonical::Timestamp::now()
     {
         return Err(refused());
     }
@@ -143,7 +145,7 @@ mod tests {
             coland_storage_postgres::Db { pool: None },
         )
         .with_verifier_private_keystore(store.clone());
-        let until = Utc::now() + chrono::Duration::minutes(3);
+        let until = arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(3);
         let secret = b"private-opaque-token";
         assert!(seal(&state, "peer", "operation", until, secret).is_err());
         crate::config::provision_service_custody_key(store.as_ref()).unwrap();
@@ -158,7 +160,16 @@ mod tests {
         );
         assert!(open(&state, "other", "operation", &sealed).is_err());
         assert!(open(&state, "peer", "other", &sealed).is_err());
-        assert!(seal(&state, "peer", "operation", Utc::now(), secret).is_err());
+        assert!(
+            seal(
+                &state,
+                "peer",
+                "operation",
+                arkret_canonical::Timestamp::now(),
+                secret
+            )
+            .is_err()
+        );
         let mut altered: Envelope = serde_json::from_str(&sealed).unwrap();
         altered.invite_retry_until_ms += 1;
         assert!(

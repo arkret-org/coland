@@ -9,8 +9,8 @@ use crate::routing::identity::device_signing;
 pub(super) async fn authorize_allocation(
     state: &AppState,
     signer: &MlsJoinSigner,
-    issued_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
+    issued_at: Timestamp,
+    expires_at: Timestamp,
     signing_bytes: &[u8],
     signature: &KeyOperationSignature,
 ) -> Result<PostJoinAllocation, AppError> {
@@ -189,7 +189,7 @@ pub(super) async fn issue_receipt(
         return Err(denied());
     };
     let query = arkret_models_crypto::PeerKeysQueryRequestBody {
-        request_id: arkret_wire::RequestId::new_v7_at(now().timestamp_millis() as u64),
+        request_id: arkret_wire::RequestId::new_v7_at(now().as_millisecond() as u64),
         requester_account_id: Some(account),
         requester_actor_id: None,
         purpose: arkret_models_crypto::PeerKeysQueryPurpose::MlsGroupAdmission,

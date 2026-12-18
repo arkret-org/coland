@@ -43,7 +43,7 @@ pub(super) async fn genesis(
         "cipher_suite":"MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519","group_info_ref":info,"ratchet_tree_ref":tree,
         "creator_leaf_authority":{"leaf_signature_key_base64url":arkret_canonical::base64url_encode(key.verifying_key().as_bytes()),
             "endpoint":{"kind":"device","device_id":history.founding_device_id},"authorization_event_id":authorization},
-        "governance_binding":binding,"created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
+        "governance_binding":binding,"created_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())
     }));
     event.payload.insert(
         "created_at".into(),
@@ -301,11 +301,12 @@ pub(super) async fn reject_stale_start(
         "actions":["ak.call.record"],"resources":[{"kind":"realm","realm_id":fixture.realm}],
         "constraints":[{"constraint_kind":"quota","constraint_subkind":"rate","effect":"allow","max_operation_count":1,"period":"PT1H","constraint_scope":"per_actor"}],
         "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
-        "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}}));
+        "issued_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())}}));
     let grant = arkret_wire::GrantId::from_event_id(&permission.event_id);
     realm_native_fixture::boxed_step(|| accepted_admin_domain_event(fixture, permission)).await;
     let mut candidate = start.clone();
-    candidate.created_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    candidate.created_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     candidate
         .payload
         .insert("recording_id".into(), json!("stale-q-segment"));

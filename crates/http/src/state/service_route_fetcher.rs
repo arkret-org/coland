@@ -3,7 +3,6 @@ use std::sync::Arc;
 use arkret_models_identity::ServiceResolutionCarrier;
 use arkret_wire::{DidCoreId, ServiceKind};
 use async_trait::async_trait;
-use chrono::Utc;
 use coland_services::identity::DidService;
 use coland_services::service_route::{
     ServiceRouteFetcher, VerifiedRouteCandidate, VerifiedServiceDescribeMetadata,
@@ -57,7 +56,7 @@ impl VerifiedBindingRouteFetcher {
             service_id,
             service_kind,
             &current,
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
         let kind = ServiceKind::ALL

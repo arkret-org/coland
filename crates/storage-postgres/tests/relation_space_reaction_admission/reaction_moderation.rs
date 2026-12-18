@@ -28,7 +28,7 @@ async fn moderation_case() {
     let invite = Box::pin(ordinary_realm::source_request(&pool, ordinary_realm::next_request_for_actor(
         &head, EventKind::InviteCreate, founder.clone(), json!({"invitee_account_id":member,
             "introduction_evidence_digest":format!("sha256:{}","a".repeat(64)),
-            "expires_at":arkret_canonical::format_timestamp_canonical(at+chrono::Duration::days(7))}), at,
+            "expires_at":arkret_canonical::format_timestamp_canonical(at+jiff::SignedDuration::from_hours((7) * 24))}), at,
     ))).await;
     uow.commit_event(invite.clone()).await.unwrap();
     let join = Box::pin(ordinary_realm::source_request(&pool, ordinary_realm::next_request_for_actor(
@@ -107,7 +107,7 @@ async fn moderation_case() {
             EventKind::ReactionAdd,
             actor.clone(),
             json!({"target_ref":target,"key":"+1"}),
-            at + chrono::Duration::milliseconds(1),
+            at + jiff::SignedDuration::from_millis(1),
         ),
     ))
     .await;
@@ -131,7 +131,7 @@ async fn moderation_case() {
             EventKind::ReactionRemove,
             founder.clone(),
             payload,
-            at + chrono::Duration::milliseconds(2),
+            at + jiff::SignedDuration::from_millis(2),
         ),
     ))
     .await;

@@ -73,7 +73,7 @@ async fn enforce_realm_snapshot_capacity_in_connection(
     conn: &mut AsyncPgConnection,
     realm_id: &arkret_wire::RealmId,
     verification_method: &arkret_wire::DidUrl,
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let material = realm_state_snapshot_material_in_connection(conn, realm_id)
         .await?
@@ -104,7 +104,6 @@ async fn enforce_realm_snapshot_capacity_in_connection(
 
 #[cfg(test)]
 mod snapshot_capacity_tests {
-    use chrono::TimeZone as _;
 
     use super::*;
 
@@ -116,7 +115,7 @@ mod snapshot_capacity_tests {
         let stream_ref = arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         };
-        let created_at = chrono::Utc.timestamp_opt(1_800_000_000, 0).unwrap();
+        let created_at = arkret_canonical::Timestamp::from_parts(1_800_000_000, 0).unwrap();
         arkret_wire::RealmStateSnapshot {
             purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
@@ -539,7 +538,7 @@ pub(crate) async fn check_invitation_policy(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     expected: &coland_storage::CurrentRealmAuthority,
-    cut_at: chrono::DateTime<chrono::Utc>,
+    cut_at: arkret_canonical::Timestamp,
     verified: Option<&coland_storage::VerifiedJoinProofs>,
 ) -> PersistenceResult<()> {
     let is_knock = event.kind == arkret_wire::EventKind::MemberState
@@ -632,11 +631,9 @@ pub(crate) async fn check_invitation_policy(
                 let interval = gate["min_interval_since_leave_ms"]
                     .as_u64()
                     .and_then(|ms| i64::try_from(ms).ok())
-                    .and_then(chrono::Duration::try_milliseconds)
+                    .map(jiff::SignedDuration::from_millis)
                     .ok_or_else(gate_check_failed)?;
-                let threshold = cut_at
-                    .checked_sub_signed(interval)
-                    .ok_or_else(gate_check_failed)?;
+                let threshold = cut_at.checked_sub(interval).ok_or_else(gate_check_failed)?;
                 let denied = sql_query("SELECT EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.member.state' AND e.envelope->'actor_id'=$2 AND e.envelope->'payload'->'member_actor_id'=$2 AND e.envelope->'payload'->>'membership'='leave' AND c.committed_at > $3) AS present")
                     .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(serde_json::to_value(&event.actor_id).map_err(PersistenceError::database)?).bind::<diesel::sql_types::Timestamptz,_>(threshold)
                     .get_result::<crate::member_state_admission::PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -959,7 +956,7 @@ fn relation_revision_matches(
 fn relation_current_value_for_create(
     event: &arkret_wire::Event,
     payload: arkret_models_collaboration::events_payloads::RelationCreatePayload,
-    lifecycle_time: chrono::DateTime<chrono::Utc>,
+    lifecycle_time: arkret_canonical::Timestamp,
 ) -> PersistenceResult<arkret_models_collaboration::objects::relation::Relation> {
     let event_realm_id = event
         .require_realm_id()
@@ -1249,7 +1246,7 @@ async fn store_relation_current(
     domain_json: &serde_json::Value,
     value: &arkret_wire::relation::Relation,
     commit: &arkret_wire::StreamCommit,
-    lifecycle_time: chrono::DateTime<chrono::Utc>,
+    lifecycle_time: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let relation_id = value.id.clone().ok_or_else(|| {
         PersistenceError::Internal("Relation current value has no derived id".to_owned())
@@ -2575,7 +2572,7 @@ pub(crate) async fn commit_applet_record(
 
 #[derive(Default)]
 struct MlsCommitChecks {
-    claim_deadlines: Vec<chrono::DateTime<chrono::Utc>>,
+    claim_deadlines: Vec<arkret_canonical::Timestamp>,
     missing_approval: Option<PersistenceError>,
 }
 
@@ -3107,7 +3104,7 @@ async fn commit_prepared_event_effects(
                     &request.authority_commit.expected_authority.service_id,
                     request.realm_fanout_source.as_ref(),
                     &fanout_welcomes,
-                    commit.committed_at.timestamp(),
+                    commit.committed_at.as_second(),
                 )
             })
             .await?;
@@ -3182,7 +3179,7 @@ async fn commit_prepared_event_effects(
                     conn,
                     event,
                     guard,
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                     false,
                 )
             })
@@ -3619,7 +3616,7 @@ pub(crate) async fn commit_batch_in_connection(
             .await?,
         );
     }
-    let final_now = chrono::Utc::now();
+    let final_now = arkret_canonical::Timestamp::now();
     for (_, source, _) in &fresh_owner_sources {
         crate::capability_grant_current_states::require_owner_transfer_deadline(source, final_now)?;
     }

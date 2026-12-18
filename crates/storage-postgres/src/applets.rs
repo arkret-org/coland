@@ -95,9 +95,9 @@ struct AppletTransactionReplayRow {
     #[diesel(sql_type = Nullable<Jsonb>)]
     outcome: Option<Value>,
     #[diesel(sql_type = Timestamptz)]
-    received_at: chrono::DateTime<chrono::Utc>,
+    received_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    completed_at: Option<chrono::DateTime<chrono::Utc>>,
+    completed_at: Option<arkret_canonical::Timestamp>,
 }
 #[derive(QueryableByName)]
 struct AppletAuthoringPreviewRow {
@@ -112,9 +112,9 @@ struct AppletAuthoringPreviewRow {
     #[diesel(sql_type = Jsonb)]
     signed_request: Value,
     #[diesel(sql_type = Timestamptz)]
-    issued_at: chrono::DateTime<chrono::Utc>,
+    issued_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
-    expires_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
 }
 impl From<AppletRegistrationRow> for Value {
     fn from(row: AppletRegistrationRow) -> Self {
@@ -339,7 +339,7 @@ impl AppletStore for PgAppletStore {
     async fn widget_tokens(
         &self,
         install: &coland_storage::AppletWidgetInstallSelector,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Vec<coland_storage::AppletWidgetTokenRecord>> {
         let mut conn = pg_conn(&self.pool)
             .await
@@ -354,7 +354,7 @@ impl AppletStore for PgAppletStore {
     async fn check_widget_token(
         &self,
         gate: &coland_storage::AppletWidgetTokenGateSelector,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::AppletWidgetTokenRecord> {
         let mut conn = pg_conn(&self.pool)
             .await
@@ -378,7 +378,7 @@ impl AppletStore for PgAppletStore {
         &self,
         install: &coland_storage::AppletWidgetInstallSelector,
         token_ref: &str,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::AppletWidgetTokenInvalidation> {
         let mut conn = pg_conn(&self.pool)
             .await
@@ -404,7 +404,7 @@ impl AppletStore for PgAppletStore {
         applet_id: &arkret_wire::AppletId,
         request_digest: &arkret_wire::Hash,
         idempotency_key: &str,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         let mut conn = pg_conn(&self.pool)
             .await
@@ -533,7 +533,7 @@ impl AppletStore for PgAppletStore {
                             applet_id:plan.applet_id,effective_scope:plan.effective_scope,registration_epoch:plan.registration_epoch,
                             registration_event_ref:serde_json::from_value(expected.pointer("/install_response/registration_event_id").cloned().ok_or_else(||PersistenceError::SchemaViolation("Applet registration Event is absent".into()))?).map_err(PersistenceError::database)?
                         };
-                        let inventory=crate::applet_widget_tokens::inventory(conn,&install,chrono::Utc::now()).await?;
+                        let inventory=crate::applet_widget_tokens::inventory(conn,&install,arkret_canonical::Timestamp::now()).await?;
                         let actual=inventory.iter().map(|t|t.token_ref.as_str()).collect::<std::collections::BTreeSet<_>>();
                         let planned=plan.widget_token_refs.iter().map(|t|t.as_str()).collect::<std::collections::BTreeSet<_>>();
                         if actual!=planned {return Err(PersistenceError::Conflict("stale_state: widget inventory differs from the frozen revoke plan".into()).into());}
@@ -554,7 +554,7 @@ impl AppletStore for PgAppletStore {
         target_station_id: &str,
         expected: &Value,
         replacement: Value,
-        fenced_at: chrono::DateTime<chrono::Utc>,
+        fenced_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::AppletInstallationFenceOutcome> {
         coland_storage::validate_applet_installation_record(expected)?;
         coland_storage::validate_applet_installation_record(&replacement)?;
@@ -935,7 +935,7 @@ mod tests {
             delivery_authentication_record_digest,
             request_digest: format!("sha256:{}", "b".repeat(64)),
             outcome: None,
-            received_at: chrono::Utc::now(),
+            received_at: arkret_canonical::Timestamp::now(),
             completed_at: None,
         };
         {

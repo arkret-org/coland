@@ -37,9 +37,11 @@ static DB_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Round every timestamp through Postgres precision (microseconds) so stored
 /// rows compare equal to the in-memory originals.
-fn database_now() -> chrono::DateTime<chrono::Utc> {
-    let now = chrono::Utc::now();
-    chrono::DateTime::from_timestamp_micros(now.timestamp_micros()).expect("micros round-trip")
+fn database_now() -> arkret_canonical::Timestamp {
+    let now = arkret_canonical::Timestamp::now();
+    arkret_canonical::Timestamp::from_microsecond(now.as_microsecond())
+        .ok()
+        .expect("micros round-trip")
 }
 
 #[tokio::test]

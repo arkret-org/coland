@@ -44,9 +44,9 @@ struct AgentAckTokenRow {
     #[diesel(sql_type = BigInt)]
     queue_position: i64,
     #[diesel(sql_type = Timestamptz)]
-    expires_at: chrono::DateTime<Utc>,
+    expires_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    consumed_at: Option<chrono::DateTime<Utc>>,
+    consumed_at: Option<arkret_canonical::Timestamp>,
 }
 
 /// The sequence alone does not order commit visibility: a later sequence
@@ -146,7 +146,7 @@ pub(crate) async fn enqueue_mls_welcome_in_connection(
     conn: &mut AsyncPgConnection,
     welcome: &MlsWelcomeDelivery,
     commit_event_pk: i64,
-    queued_at: chrono::DateTime<Utc>,
+    queued_at: arkret_canonical::Timestamp,
     recipient_queue_capacity: Option<usize>,
 ) -> Result<(), PgTransactionError> {
     welcome.validate_shape().map_err(|error| {
@@ -209,7 +209,7 @@ pub(crate) async fn enqueue_mls_welcome_in_connection(
                     conn,
                     &welcome.recipient_actor_id,
                     device_id,
-                    Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .await?
                 .ok_or_else(|| {
@@ -389,7 +389,7 @@ async fn insert_mls_welcome(
     conn: &mut AsyncPgConnection,
     welcome: &MlsWelcomeDelivery,
     commit_event_pk: i64,
-    queued_at: chrono::DateTime<Utc>,
+    queued_at: arkret_canonical::Timestamp,
     endpoint_kind: &str,
     device_id: Option<String>,
     verification_method: Option<String>,
@@ -522,7 +522,7 @@ pub(super) async fn issue_ack_token(
         let token = fresh_device_message_ack_token();
         sql_query("INSERT INTO device_message_ack_tokens(acknowledgement_token,recipient,device_id,recipient_device_authorization,queue_position,issued_at,expires_at,consumed_at) VALUES($1,$2,$3,$4,$5,NOW(),$6,NULL)")
             .bind::<Text,_>(&token).bind::<Text,_>(recipient).bind::<Text,_>(device_id).bind::<Jsonb,_>(&binding)
-            .bind::<BigInt,_>(queue_position).bind::<Timestamptz,_>(Utc::now()+chrono::Duration::hours(24)).execute(conn).await?;
+            .bind::<BigInt,_>(queue_position).bind::<Timestamptz,_>(arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_hours(24)).execute(conn).await?;
         Ok(Some(token))
     }).await.map_err(PgTransactionError::into_persistence)
 }
@@ -539,7 +539,7 @@ pub(super) async fn ack_with_token(
         let token = sql_query("SELECT recipient,device_id,recipient_device_authorization,queue_position,expires_at,consumed_at FROM device_message_ack_tokens WHERE acknowledgement_token=$1 AND effective_scope IS NULL FOR UPDATE")
             .bind::<Text,_>(acknowledgement_token).get_result::<DeviceMessageAckTokenRow>(conn).await.optional()?;
         let Some(token) = token else { return Ok(None); };
-        if token.recipient != recipient || token.device_id != device_id || token.recipient_device_authorization != binding || token.expires_at <= Utc::now() { return Ok(None); }
+        if token.recipient != recipient || token.device_id != device_id || token.recipient_device_authorization != binding || token.expires_at <= arkret_canonical::Timestamp::now() { return Ok(None); }
         if token.consumed_at.is_some() { return Ok(Some(0)); }
         let count = sql_query("DELETE FROM device_messages WHERE recipient=$1 AND device_id=$2 AND position<=$3 AND recipient_device_authorization=$4")
             .bind::<Text,_>(recipient).bind::<Text,_>(device_id).bind::<BigInt,_>(token.queue_position).bind::<Jsonb,_>(&binding).execute(conn).await?;
@@ -800,7 +800,7 @@ pub(super) async fn issue_recipient_ack_token(
                 .bind::<Text, _>(verification_method)
                 .bind::<Text, _>(authorization_event_ref)
                 .bind::<BigInt, _>(queue_position)
-                .bind::<Timestamptz, _>(Utc::now() + chrono::Duration::hours(24))
+                .bind::<Timestamptz, _>(arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_hours(24))
                 .execute(conn)
                 .await?;
                 Ok(Some(token))
@@ -849,7 +849,7 @@ pub(super) async fn ack_recipient_with_token(
                 if token.agent_id != *agent_id
                     || token.verification_method != *verification_method
                     || token.authorization_event_ref != *authorization_event_ref
-                    || token.expires_at <= Utc::now()
+                    || token.expires_at <= arkret_canonical::Timestamp::now()
                 {
                     return Ok(None);
                 }

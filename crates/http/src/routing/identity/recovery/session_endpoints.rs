@@ -338,8 +338,8 @@ struct RecoveryTranscriptContext {
     model_generation_ref: u64,
     publication_authority_context_digest: Hash,
     challenge: Challenge,
-    expires_at: chrono::DateTime<chrono::Utc>,
-    created_at: chrono::DateTime<chrono::Utc>,
+    expires_at: arkret_canonical::Timestamp,
+    created_at: arkret_canonical::Timestamp,
 }
 
 fn typed_recovery_transcript_context(
@@ -621,7 +621,7 @@ async fn device_quorum_methods_at_policy_basis(
 
 fn materialize_recovery_authorization_rules(
     policy: &RecoveryPolicy,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
     root_methods: &[DidUrl],
     device_methods: &std::collections::BTreeMap<DeviceId, DidUrl>,
 ) -> Result<Vec<AuthoritySetAuthorizationRule>, AppError> {
@@ -718,7 +718,7 @@ async fn pcr_policy_recovery_publication_authority_context(
     };
     let derived_rules = materialize_recovery_authorization_rules(
         &policy,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
         &root_methods,
         &device_methods,
     )?;
@@ -752,7 +752,7 @@ async fn pcr_policy_recovery_publication_authority_context(
 fn selected_recovery_method_active(
     policy: &RecoveryPolicy,
     proof: &arkret_models_crypto::RecoverySessionProof,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> bool {
     use arkret_models_crypto::{RecoveryMethod, RecoverySessionProof};
     policy.methods.iter().any(|method| match (method, proof) {
@@ -839,7 +839,7 @@ pub(crate) async fn validate_frozen_session_policy(
             "frozen recovery policy is not the accepted policy at its version",
         ));
     }
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     for policy in &updates {
         policy.validate_shape().map_err(|error| {
             recovery_proof_authority_error(format!("accepted recovery policy is invalid: {error}"))
@@ -1086,7 +1086,7 @@ pub(super) async fn recovery_session_create(
     active_policy
         .validate_shape()
         .map_err(|e| recovery_proof_authority_error(e.to_string()))?;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     if active_policy.not_before.is_some_and(|time| now < time)
         || active_policy.expires_at.is_some_and(|time| now >= time)
     {
@@ -1162,7 +1162,7 @@ pub(super) async fn recovery_session_create(
         authority_ref: current_authority.authority_ref,
         realm_stream_head: accepted_stream_head.clone(),
     };
-    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let record = RecoverySessionServiceState {
         request_id: payload.request_id.to_string(),
         create_intent_digest: create_intent_digest.to_string(),
@@ -1189,7 +1189,7 @@ pub(super) async fn recovery_session_create(
         transaction_id: None,
         created_at: now,
         updated_at: now,
-        expires_at: (now + chrono::Duration::seconds(RECOVERY_SESSION_TTL_SECS))
+        expires_at: (now + jiff::SignedDuration::from_secs(RECOVERY_SESSION_TTL_SECS))
             .min(session.expires_at)
             .min(active_policy.expires_at.unwrap_or(session.expires_at)),
     };
@@ -1338,10 +1338,10 @@ pub(super) async fn recovery_session_proof_submit(
         .with_wire_code("recovery_proof_kind_not_allowed"));
     }
     if bound_policy.cooldown_ms.is_some_and(|ms| {
-        chrono::Utc::now()
-            .signed_duration_since(record.created_at)
-            .num_milliseconds()
-            < i64::try_from(ms).unwrap_or(i64::MAX)
+        arkret_canonical::Timestamp::now()
+            .duration_since(record.created_at)
+            .as_millis()
+            < i128::from(ms)
     }) {
         return Err(recovery_proof_authority_error(
             "policy recovery cooldown has not elapsed",
@@ -1371,7 +1371,7 @@ pub(super) async fn recovery_session_proof_submit(
 
     // Proof verified — advance `pending -> verified` and record the proof. The
     // server only reaches this point after a real cryptographic check.
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let proof_summary = summarize_recovery_proof(&record, proof)
         .ok_or_else(|| AppError::internal("verified proof summary unavailable"))?;
     signed_request["proof_summary"] = json!(proof_summary);
@@ -1709,7 +1709,7 @@ fn recovery_unlock_proof_body(
 pub(super) fn resolve_recovery_key_entry(
     policy_payload: &Value,
     verification_method: &str,
-    evaluated_at: chrono::DateTime<chrono::Utc>,
+    evaluated_at: arkret_canonical::Timestamp,
 ) -> Result<Map<String, Value>, AppError> {
     let entries = policy_payload
         .get("methods")
@@ -1749,14 +1749,14 @@ pub(super) fn resolve_recovery_key_entry(
 /// `evaluated_at < revoked_at`).
 fn recovery_key_entry_authoritative_at(
     entry: &Map<String, Value>,
-    evaluated_at: chrono::DateTime<chrono::Utc>,
+    evaluated_at: arkret_canonical::Timestamp,
 ) -> bool {
-    let parse = |key: &str| -> Option<chrono::DateTime<chrono::Utc>> {
+    let parse = |key: &str| -> Option<arkret_canonical::Timestamp> {
         entry
             .get(key)
             .and_then(Value::as_str)
-            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-            .map(|value| value.with_timezone(&chrono::Utc))
+            .and_then(|value| value.parse::<arkret_canonical::Timestamp>().ok())
+            .map(|value| value)
     };
     let Some(not_before) = parse("not_before") else {
         return false;
@@ -1890,7 +1890,7 @@ pub(super) async fn expire_if_elapsed(
     state: &AppState,
     record: RecoverySessionServiceState,
 ) -> Result<RecoverySessionServiceState, AppError> {
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let is_open = matches!(record.state, SessionState::Pending | SessionState::Verified);
     if is_open && now >= record.expires_at {
         let expired = RecoverySessionServiceState {

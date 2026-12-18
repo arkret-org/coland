@@ -19,7 +19,7 @@ pub fn message_operation_is_encrypted(operation: &Operation) -> bool {
 pub async fn known_realm_denies_plaintext_service(
     state: &AppState,
     realm_id: &str,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> bool {
     state
         .realms()

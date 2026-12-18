@@ -2,7 +2,7 @@ use super::{
     AsyncConnection, BigInt, Bool, InviteLocatorInsertOutcome, InviteLocatorRecord,
     InviteLocatorRotateMutation, InviteLocatorStore, Jsonb, Nullable, OptionalExtension,
     PersistenceError, PersistenceResult, PgPool, PgTransactionError, QueryableByName, RunQueryDsl,
-    Text, Timestamptz, Utc, Value, async_trait, pg_conn, sql_query,
+    Text, Timestamptz, Value, async_trait, pg_conn, sql_query,
 };
 
 pub struct PgInviteLocatorStore {
@@ -33,9 +33,9 @@ struct LocatorRow {
     #[diesel(sql_type = Bool)]
     one_time_use: bool,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    revoked_at: Option<chrono::DateTime<Utc>>,
+    revoked_at: Option<arkret_canonical::Timestamp>,
     #[diesel(sql_type = Nullable<Timestamptz>)]
-    consumed_at: Option<chrono::DateTime<Utc>>,
+    consumed_at: Option<arkret_canonical::Timestamp>,
 }
 
 fn decode(mut row: LocatorRow) -> PersistenceResult<InviteLocatorRecord> {
@@ -117,7 +117,7 @@ impl InviteLocatorStore for PgInviteLocatorStore {
                 .bind::<Bool,_>(issued.one_time_use).bind::<Jsonb,_>(payload(&issued)?).execute(&mut *conn).await?;
             sql_query("INSERT INTO invite_locator_issues(key_digest,request_hash,locator_id,token_ciphertext,forget_after) VALUES($1,$2,$3,$4,$5)")
                 .bind::<Text,_>(issue.key_digest).bind::<Text,_>(issue.request_hash).bind::<Text,_>(&issued.locator_id)
-                .bind::<Text,_>(issue.token_ciphertext).bind::<Timestamptz,_>(now+chrono::Duration::days(1)).execute(&mut *conn).await?;
+                .bind::<Text,_>(issue.token_ciphertext).bind::<Timestamptz,_>(now+jiff::SignedDuration::from_hours((1) * 24)).execute(&mut *conn).await?;
             Ok(IssuedLocator::Available(issued,issue.token_ciphertext.to_owned()))
         }).await.map_err(PgTransactionError::into_persistence)
     }
@@ -125,7 +125,7 @@ impl InviteLocatorStore for PgInviteLocatorStore {
         &self,
         record: &InviteLocatorRecord,
         active_limit: usize,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<InviteLocatorInsertOutcome> {
         let mut conn = pg_conn(&self.pool)
             .await
@@ -167,7 +167,7 @@ impl InviteLocatorStore for PgInviteLocatorStore {
     async fn pending_resolution(
         &self,
         token_digest: &str,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Option<InviteLocatorRecord>> {
         let mut conn = pg_conn(&self.pool)
             .await
@@ -189,7 +189,7 @@ impl InviteLocatorStore for PgInviteLocatorStore {
         &self,
         original: &InviteLocatorRecord,
         reference: &arkret_wire::Hash,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         let mut conn = pg_conn(&self.pool).await?;
         let owner = locator_account(&original.subject_id, &original.recipient_id)?;
@@ -231,9 +231,9 @@ impl InviteLocatorStore for PgInviteLocatorStore {
         reference: &arkret_wire::Hash,
         intent: &arkret_wire::Hash,
         attempt: coland_storage::InviteTransportAttempt<'_>,
-        invite_expires: chrono::DateTime<Utc>,
-        now: chrono::DateTime<Utc>,
-    ) -> PersistenceResult<Option<chrono::DateTime<Utc>>> {
+        invite_expires: arkret_canonical::Timestamp,
+        now: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<Option<arkret_canonical::Timestamp>> {
         let mut conn = pg_conn(&self.pool).await?;
         let index = arkret_canonical::sha256_digest(reference.as_str());
         conn.transaction::<_,PgTransactionError,_>(async |conn| {
@@ -286,7 +286,7 @@ impl InviteLocatorStore for PgInviteLocatorStore {
         account_id: &arkret_wire::AccountId,
         old_locator_id: &str,
         mutation: &InviteLocatorRotateMutation,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Option<InviteLocatorRecord>> {
         let mut conn = pg_conn(&self.pool)
             .await
@@ -318,7 +318,7 @@ impl InviteLocatorStore for PgInviteLocatorStore {
         &self,
         account_id: &arkret_wire::AccountId,
         locator_id: &str,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Option<InviteLocatorRecord>> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_,PgTransactionError,_>(async |conn| {

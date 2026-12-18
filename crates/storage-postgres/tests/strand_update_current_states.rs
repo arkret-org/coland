@@ -288,7 +288,7 @@ async fn synthesis_slot_cas_survives_metadata_writes_and_clearing_without_aba() 
             json!({"strand_id":discussion.strand_id,"patch":{
                 "tracks.synthesis.enabled":true,"tracks.synthesis.is_primary":false
             }}),
-            at + chrono::Duration::seconds(1),
+            at + jiff::SignedDuration::from_secs(1),
         ),
     ))
     .await;
@@ -313,7 +313,7 @@ async fn synthesis_slot_cas_survives_metadata_writes_and_clearing_without_aba() 
             arkret_wire::EventKind::StrandUpdate,
             &actor,
             payload,
-            at + chrono::Duration::seconds(offset),
+            at + jiff::SignedDuration::from_secs(offset),
         )
     };
     let body = json!({"tracks.synthesis.content":{"$op":"set","value":{"kind":"ak.content.text","body":"same body"}}});

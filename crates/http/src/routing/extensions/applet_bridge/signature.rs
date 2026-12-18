@@ -90,7 +90,7 @@ pub(crate) struct VerifiedAppletService {
     pub verification_method: arkret_wire::DidUrl,
     pub public_key: [u8; 32],
     pub authenticated_document: arkret_identity::W3cDidDocument,
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: arkret_canonical::Timestamp,
 }
 
 pub(crate) async fn verify_self_control_service(
@@ -253,7 +253,7 @@ async fn verify_self_service(
             .map_err(|e| applet_signature_error_invalid(e.to_string()))?,
         public_key: key.to_bytes(),
         authenticated_document,
-        expires_at: chrono::DateTime::from_timestamp(verified.signature_input.expires, 0)
+        expires_at: arkret_canonical::Timestamp::from_parts(verified.signature_input.expires, 0)
             .ok_or_else(|| applet_signature_error_invalid("invalid signature expiry"))?,
     })
 }
@@ -597,7 +597,7 @@ async fn verify_inbound_applet_service_signature(
         for event in &transaction.events {
             state
                 .authority_commits()
-                .prepare_service_signer_fact(event, &guard, chrono::Utc::now())
+                .prepare_service_signer_fact(event, &guard, arkret_canonical::Timestamp::now())
                 .await
                 .map_err(|error| AppError::capability_denied(error.to_string()))?;
         }
@@ -615,7 +615,7 @@ async fn verify_inbound_applet_service_signature(
                         .clone(),
                     request_digest: request_digest.clone(),
                     outcome: None,
-                    received_at: chrono::Utc::now(),
+                    received_at: arkret_canonical::Timestamp::now(),
                     completed_at: None,
                 },
                 &guard,

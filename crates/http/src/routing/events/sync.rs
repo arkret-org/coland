@@ -26,13 +26,13 @@
 pub(crate) use std::collections::{BTreeMap, BTreeSet};
 pub(crate) use std::time::Duration;
 
+pub(crate) use arkret_canonical::Timestamp;
 pub(crate) use arkret_identifiers::RealmId;
 #[cfg(test)]
 pub(crate) use base64::Engine;
 #[cfg(test)]
 pub(crate) use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 pub(crate) use bytes::Bytes;
-pub(crate) use chrono::{DateTime, Utc};
 #[cfg(test)]
 pub(crate) use coland_services::events::ProjectedEvent;
 pub(crate) use coland_services::identity::SessionIdentityState;
@@ -58,7 +58,8 @@ pub(crate) use crate::wire::AccountSubscribeParameters;
 /// (events_query.rs).
 pub(crate) const SUBSCRIBE_RECONNECT_AFTER_MS: u64 = 10_000;
 /// Group revocations cover all issuances until the stream TTL hard cap.
-pub(crate) const CURSOR_MAX_TTL_SECONDS: i64 = arkret_wire::cursor::Cursor::STREAM_TTL_MAX_MS / 1000;
+pub(crate) const CURSOR_MAX_TTL_SECONDS: i64 =
+    arkret_wire::cursor::Cursor::STREAM_TTL_MAX_MS / 1000;
 /// `account_data_tombstone_retention_ms` is 90 days. This dominates the
 /// one-hour cursor TTL, so Station-CAS change records cannot be collected
 /// before every valid cursor that could name them has expired.
@@ -94,8 +95,8 @@ pub fn spawn_account_data_change_retention_sweeper(state: AppState) -> tokio::ta
             if state.is_draining() {
                 break;
             }
-            let cutoff =
-                chrono::Utc::now() - chrono::Duration::days(ACCOUNT_DATA_CHANGE_RETENTION_DAYS);
+            let cutoff = arkret_canonical::Timestamp::now()
+                - jiff::SignedDuration::from_hours((ACCOUNT_DATA_CHANGE_RETENTION_DAYS) * 24);
             match state.account_data().prune_changes_before(cutoff).await {
                 Ok(pruned) if pruned > 0 => {
                     tracing::info!(pruned, "pruned retained account-data change records");
@@ -366,7 +367,7 @@ pub(crate) async fn native_message_reply_preparation_guard(
     let grant = session.session_grant.as_ref().ok_or_else(denied)?;
     let agent_session = session.agent_session().ok_or_else(denied)?;
     if account != expected_agent
-        || session.expires_at <= chrono::Utc::now()
+        || session.expires_at <= arkret_canonical::Timestamp::now()
         || session.revoked_at.is_some()
     {
         return Err(denied());

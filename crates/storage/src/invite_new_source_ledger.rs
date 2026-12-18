@@ -1,7 +1,7 @@
 use arkret_wire::AccountId;
 use arkret_wire::receive_policy::EffectiveNewSourceQuota;
 
-use super::{PersistenceResult, Utc, async_trait};
+use super::{PersistenceResult, async_trait};
 
 /// Outcome of one admission evaluation at the quarantine chokepoint
 /// (`identity/consent-model.md` section 6.1.1.3).
@@ -59,7 +59,7 @@ pub trait InviteNewSourceLedgerStore: Send + Sync {
         &self,
         holder: &AccountId,
         source_digest: &str,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
         quota: &EffectiveNewSourceQuota,
     ) -> PersistenceResult<NewSourceAdmission>;
 

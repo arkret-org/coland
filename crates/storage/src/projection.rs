@@ -180,7 +180,7 @@ pub struct GrantAuthorityCut {
         arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
     >,
     revisions: BTreeMap<arkret_wire::GrantId, arkret_wire::CurrentRevision>,
-    accepted_at: std::sync::Arc<BTreeMap<arkret_wire::GrantId, chrono::DateTime<chrono::Utc>>>,
+    accepted_at: std::sync::Arc<BTreeMap<arkret_wire::GrantId, arkret_canonical::Timestamp>>,
 }
 
 impl GrantAuthorityCut {
@@ -216,7 +216,7 @@ impl GrantAuthorityCut {
 
     pub fn with_grant_acceptance_times(
         mut self,
-        times: std::sync::Arc<BTreeMap<arkret_wire::GrantId, chrono::DateTime<chrono::Utc>>>,
+        times: std::sync::Arc<BTreeMap<arkret_wire::GrantId, arkret_canonical::Timestamp>>,
     ) -> Self {
         self.accepted_at = times;
         self
@@ -246,7 +246,7 @@ impl GrantAuthorityCut {
 pub struct ActorRealmAuthorization {
     pub realm_id: arkret_wire::RealmId,
     pub actor: arkret_wire::ActorId,
-    pub evaluated_at: chrono::DateTime<chrono::Utc>,
+    pub evaluated_at: arkret_canonical::Timestamp,
     pub grants: Vec<EffectiveActorGrant>,
     /// The diagnostic may consider MessageCreate grants only after the owning Realm
     /// has confirmed current membership and an open lifecycle at this same cut.
@@ -289,7 +289,7 @@ impl ActorRealmAuthorization {
     }
     pub fn from_source_cut(
         actor: arkret_wire::ActorId,
-        evaluated_at: chrono::DateTime<chrono::Utc>,
+        evaluated_at: arkret_canonical::Timestamp,
         source_cut: std::sync::Arc<GrantAuthorityCut>,
         view_grant_ids: Vec<arkret_wire::GrantId>,
         owned_source: Option<
@@ -599,7 +599,7 @@ impl ActorRealmAuthorization {
     /// Called only after live current authorization and immutable Start/audit
     /// verification. This view derives original quota identities, never new
     /// permission. Keep every ancestor fact and the shared cut intact.
-    fn use_original_fulfillment_time(&mut self, at: chrono::DateTime<chrono::Utc>) {
+    fn use_original_fulfillment_time(&mut self, at: arkret_canonical::Timestamp) {
         self.evaluated_at = at;
         self.terminal_ids
             .retain(|id| self.source_cut.grants[id].issued_at <= at);
@@ -1120,7 +1120,7 @@ pub trait CapabilityGrantCurrentStateStore: Send + Sync {
     async fn agent_session_authority(
         &self,
         _request: &crate::AgentSessionAuthorityRequest,
-        _at: chrono::DateTime<chrono::Utc>,
+        _at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<crate::AgentSessionAuthorityView> {
         Err(crate::PersistenceError::Database(
             "Agent session authority source is unavailable".to_owned(),
@@ -1157,7 +1157,7 @@ pub trait CapabilityGrantCurrentStateStore: Send + Sync {
         &self,
         realm_id: &arkret_wire::RealmId,
         actor: &arkret_wire::ActorId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<ActorRealmAuthorization>;
 
     /// Fixture-only: make `controller` the Realm's current authority root
@@ -1394,7 +1394,7 @@ mod capability_grant_current_state_tests {
         .unwrap();
         ActorRealmAuthorization::from_source_cut(
             actor,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
             std::sync::Arc::new(cut),
             ids,
             None,
@@ -1579,8 +1579,10 @@ mod capability_grant_current_state_tests {
         assert!(allows(&agent, "ak.message.create", &target));
         let mut deny =
             GrantConstraint::new(GrantConstraintKind::Temporal, GrantConstraintEffect::Deny);
-        deny.not_before = Some(chrono::Utc::now() - chrono::TimeDelta::minutes(1));
-        deny.expires_at = Some(chrono::Utc::now() + chrono::TimeDelta::minutes(1));
+        deny.not_before =
+            Some(arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_mins(1));
+        deny.expires_at =
+            Some(arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(1));
         let parent_id = agent.agent_ceiling.as_ref().unwrap().controller.grants[0]
             .grant
             .id

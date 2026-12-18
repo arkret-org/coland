@@ -4,8 +4,8 @@ use arkret_models_kernel::mls_roster_authority::{
     MlsRemovalTargetsReadRequestBody, MlsRemovalTargetsReadResponseBody,
 };
 use arkret_wire::EndpointId;
-use chrono::{Duration, Utc};
 use coland_storage::{MlsRemovalTargetsProjection, MlsRemovalTargetsRead};
+use jiff::SignedDuration;
 
 use super::*;
 
@@ -28,8 +28,9 @@ fn sign_projection(
     request: &MlsRemovalTargetsReadRequestBody,
     projection: MlsRemovalTargetsProjection,
 ) -> Result<MlsRemovalTargetsReadResponseBody, AppError> {
-    let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
-    let expires_at = arkret_canonical::normalize_timestamp_canonical(now + Duration::seconds(60));
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    let expires_at =
+        arkret_canonical::normalize_timestamp_canonical(now + SignedDuration::from_secs(60));
     let verification_method = state
         .service_verification_method("station-signing")
         .map_err(|_| unavailable())?;

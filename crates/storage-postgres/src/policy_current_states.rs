@@ -61,7 +61,7 @@ pub(crate) struct ManagementPolicyRow {
 #[derive(QueryableByName)]
 struct ManagementPolicyHistory {
     #[diesel(sql_type=Timestamptz)]
-    committed_at: chrono::DateTime<chrono::Utc>,
+    committed_at: arkret_canonical::Timestamp,
     #[diesel(sql_type=Text)]
     policy_id: String,
     #[diesel(sql_type=Text)]
@@ -446,7 +446,7 @@ pub(crate) async fn read_replicated_mls_management_policies(
 
 pub(crate) struct ProjectPolicyRevision {
     pub position: i64,
-    pub committed_at: chrono::DateTime<chrono::Utc>,
+    pub committed_at: arkret_canonical::Timestamp,
     pub policy: arkret_models_kernel::governance::operation_wire::Policy,
 }
 
@@ -1664,10 +1664,10 @@ mod scoped_current_tests {
             "ak:did_core:web:controller.example".parse().unwrap(),
             "ak:did_core:web:station.example".parse().unwrap(),
             body,
-            chrono::DateTime::parse_from_rfc3339("2026-10-12T00:00:00.000Z")
+            "2026-10-12T00:00:00.000Z"
+                .parse::<arkret_canonical::Timestamp>()
                 .unwrap()
-                .with_timezone(&chrono::Utc)
-                + chrono::TimeDelta::seconds(n as i64),
+                + jiff::SignedDuration::from_secs(n as i64),
         )
         .unwrap()
     }

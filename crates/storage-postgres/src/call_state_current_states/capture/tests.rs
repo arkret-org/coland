@@ -135,7 +135,7 @@ async fn native_stop_and_result_cas_are_separate_and_failed_does_not_reopen_capt
     .unwrap();
     assert_eq!(stop, row(&fixture, 7).0.event_id);
     let mut late = commit.clone();
-    late.committed_at = row(&fixture, 7).1.committed_at + chrono::Duration::seconds(120);
+    late.committed_at = row(&fixture, 7).1.committed_at + jiff::SignedDuration::from_secs(120);
     assert!(
         result_basis(
             &mut conn,
@@ -270,7 +270,7 @@ async fn complete_capture_snapshot_installs_both_axes_and_refuses_partial_replac
             head.stream_ref.require_realm_id().expect("Realm fixture"),
             &head,
             &entries,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap();
@@ -284,7 +284,7 @@ async fn complete_capture_snapshot_installs_both_axes_and_refuses_partial_replac
             head.stream_ref.require_realm_id().unwrap(),
             &head,
             &partial,
-            chrono::Utc::now()
+            arkret_canonical::Timestamp::now()
         )
         .await
         .is_err()
@@ -308,9 +308,9 @@ async fn complete_capture_snapshot_installs_both_axes_and_refuses_partial_replac
 
 #[test]
 fn retention_and_legal_hold_cannot_disappear_during_result_publication() {
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let retention = CallRecordingRetention {
-        retention_expires_at: Some(now + chrono::Duration::hours(1)),
+        retention_expires_at: Some(now + jiff::SignedDuration::from_hours(1)),
         deletion_trigger: None,
         audit_lock: Some(true),
         consent_confirmed: Some(true),
@@ -591,8 +591,10 @@ async fn private_capture_commit_binds_original_stop_and_entire_artifact() {
         );
         let mut changed = value;
         changed["created_at"] = json!(
-            (stopped.committed_at + chrono::Duration::milliseconds(1))
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            (stopped.committed_at + jiff::SignedDuration::from_millis(1))
+                .utc_datetime()
+                .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+                .to_string()
         );
         let altered = serde_json::from_value(changed).unwrap();
         assert!(

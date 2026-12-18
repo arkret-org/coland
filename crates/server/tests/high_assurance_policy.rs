@@ -33,7 +33,10 @@ fn state_with_security_class(security_class: &str) -> ProjectionState {
 #[test]
 fn high_assurance_rejects_open_or_omitted_federation_policy() {
     let mut state = state_with_security_class("high_assurance");
-    let effect = state.apply(&policy_operation(1, "open"), &ServerHlc::new("test", &[1; 32]).unwrap());
+    let effect = state.apply(
+        &policy_operation(1, "open"),
+        &ServerHlc::new("test", &[1; 32]).unwrap(),
+    );
     assert!(matches!(
         effect,
         ProjectionEffect::Rejected { reason }
@@ -59,7 +62,10 @@ fn high_assurance_rejects_open_or_omitted_federation_policy() {
 fn high_assurance_accepts_closed_restricted_and_quarantine() {
     for policy in ["closed", "restricted", "quarantine"] {
         let mut state = state_with_security_class("high_assurance");
-        let effect = state.apply(&policy_operation(1, policy), &ServerHlc::new("test", &[1; 32]).unwrap());
+        let effect = state.apply(
+            &policy_operation(1, policy),
+            &ServerHlc::new("test", &[1; 32]).unwrap(),
+        );
         assert!(matches!(
             effect,
             ProjectionEffect::RealmPolicyBundleProjected { .. }
@@ -74,7 +80,10 @@ fn high_assurance_accepts_closed_restricted_and_quarantine() {
 #[test]
 fn standard_realm_accepts_open_federation_policy() {
     let mut state = state_with_security_class("standard");
-    let effect = state.apply(&policy_operation(1, "open"), &ServerHlc::new("test", &[1; 32]).unwrap());
+    let effect = state.apply(
+        &policy_operation(1, "open"),
+        &ServerHlc::new("test", &[1; 32]).unwrap(),
+    );
     assert!(matches!(
         effect,
         ProjectionEffect::RealmPolicyBundleProjected { .. }

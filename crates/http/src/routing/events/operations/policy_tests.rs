@@ -895,7 +895,7 @@ async fn commit_accountability_grant(
     state: &AppState,
     event: &arkret_wire::Event,
 ) -> coland_storage::PersistenceResult<coland_storage::AccountabilityGrantAdmissionOutcome> {
-    let committed_at = chrono::Utc::now();
+    let committed_at = arkret_canonical::Timestamp::now();
     let method = arkret_wire::DidUrl::new(
         crate::routing::federation::federation_service_signature_key_id(
             state.service_did().as_str(),
@@ -1100,9 +1100,9 @@ async fn profile_accountability_is_judged_at_the_commit_time_coordinate() {
     // The Event's own signed time is inside the grant, but the Station decides
     // at its Commit time coordinate (event-auth-state-resolution: the
     // governance Station reads current state when it assigns the Commit).
-    profile.created_at = chrono::DateTime::parse_from_rfc3339("2026-05-01T00:00:00.000Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
+    profile.created_at = "2026-05-01T00:00:00.000Z"
+        .parse::<arkret_canonical::Timestamp>()
+        .unwrap();
 
     assert_eq!(
         validate_operation_policy(&state, &[profile])
@@ -1163,7 +1163,7 @@ async fn agent_action_approval_event(
     controller: &str,
     controller_did: &str,
     payload: serde_json::Value,
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
     state
         .authority_commits()
@@ -1201,7 +1201,7 @@ async fn agent_action_approval_event(
 async fn admit_agent_action_approval(
     state: &AppState,
     event: &arkret_wire::Event,
-    committed_at: chrono::DateTime<chrono::Utc>,
+    committed_at: arkret_canonical::Timestamp,
 ) -> coland_services::ServiceResult<coland_services::authority_commit::AuthorityEventAdmissionOutcome>
 {
     state
@@ -1249,15 +1249,13 @@ async fn commit_agent_action_approval(
 const CONFIRMED_APPROVAL_NONCE: &str = "Q29uZmlybWVkQXBwcm92YWxOb25jZQ";
 const CONFIRMED_APPROVAL_EXPIRES_AT: &str = "2027-01-01T00:00:00.000Z";
 
-fn timestamp(value: &str) -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::parse_from_rfc3339(value)
-        .unwrap()
-        .with_timezone(&chrono::Utc)
+fn timestamp(value: &str) -> arkret_canonical::Timestamp {
+    value.parse::<arkret_canonical::Timestamp>().unwrap()
 }
 
 /// The signed `committed_at` of the StreamCommit covering the Operation under
 /// test; well inside every fixture approval window.
-fn covering_committed_at() -> chrono::DateTime<chrono::Utc> {
+fn covering_committed_at() -> arkret_canonical::Timestamp {
     timestamp("2026-06-01T00:00:00.000Z")
 }
 
@@ -1296,7 +1294,7 @@ async fn act_on_behalf_with_committed_confirmation(
 }
 
 async fn act_on_behalf_covered_at(
-    covering_committed_at: chrono::DateTime<chrono::Utc>,
+    covering_committed_at: arkret_canonical::Timestamp,
     realm_seed: u8,
     seed: &str,
     request_id: &str,
@@ -1352,7 +1350,7 @@ async fn act_on_behalf_approval_window_is_judged_by_the_covering_commit() {
     .expect("an Event covered exactly at expires_at is inside the window");
     assert_eq!(
         act_on_behalf_covered_at(
-            timestamp(CONFIRMED_APPROVAL_EXPIRES_AT) + chrono::Duration::milliseconds(1),
+            timestamp(CONFIRMED_APPROVAL_EXPIRES_AT) + jiff::SignedDuration::from_millis(1),
             0x7b,
             "00000000070b",
             "request-70b",
@@ -1384,14 +1382,14 @@ async fn late_confirmation_is_refused_with_zero_writes() {
         ALICE_CORE_ID,
         ALICE_DID,
         agent_action_approve_payload(&realm_id, "request-70c", AGENT_CORE_ID, &approved_event_id),
-        expires_at + chrono::Duration::minutes(5),
+        expires_at + jiff::SignedDuration::from_mins(5),
     )
     .await;
 
     let error = admit_agent_action_approval(
         &state,
         &event,
-        expires_at + chrono::Duration::milliseconds(1),
+        expires_at + jiff::SignedDuration::from_millis(1),
     )
     .await
     .expect_err("a confirmation covered after expires_at is refused");
@@ -1420,9 +1418,13 @@ async fn late_confirmation_is_refused_with_zero_writes() {
     assert_eq!(commit.committed_at, expires_at);
 
     assert_eq!(
-        admit_agent_action_approval(&state, &event, expires_at + chrono::Duration::hours(1))
-            .await
-            .expect("exact retry is not re-judged"),
+        admit_agent_action_approval(
+            &state,
+            &event,
+            expires_at + jiff::SignedDuration::from_hours(1)
+        )
+        .await
+        .expect("exact retry is not re-judged"),
         coland_services::authority_commit::AuthorityEventAdmissionOutcome::Duplicate(commit)
     );
 }

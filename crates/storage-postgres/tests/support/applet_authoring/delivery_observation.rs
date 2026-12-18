@@ -63,13 +63,13 @@ pub(super) async fn send_human_signal(
     .unwrap()
     .value;
     let history = &fixture.pcr.history;
-    let sent = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let sent = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let actor = arkret_wire::ActorId::account(history.account.clone());
     let mut envelope: arkret_wire::SignalEnvelope = serde_json::from_value(json!({
         "scope_ref": scope, "sender_actor_id": actor,
         "sender_device_id": history.founding_device_id, "authority_commit_id": before.commit_id,
         "signal_class": "session", "sent_at": arkret_canonical::format_timestamp_canonical(sent),
-        "expires_at": arkret_canonical::format_timestamp_canonical(sent + chrono::TimeDelta::seconds(25)),
+        "expires_at": arkret_canonical::format_timestamp_canonical(sent + jiff::SignedDuration::from_secs(25)),
         "encrypted_payload": {
             "encryption_profile": "ak.signal_exporter_aead.v1", "key_ref": {"group_state_ref": current.current_mls_commit_event_ref},
             "purpose": "ak.signal.v1", "aead_profile": group.group_ciphersuite_canonical_id().unwrap(),

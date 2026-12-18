@@ -34,7 +34,7 @@ async fn revoke_applet_record_inner(
             );
         }
         let mut replacement = current.clone();
-        let fenced_at = chrono::Utc::now();
+        let fenced_at = arkret_canonical::Timestamp::now();
         replacement.status = "revoked".to_owned();
         replacement.revoked_at = Some(fenced_at);
         let outcome = fence_applet_record(state, &current, &replacement, fenced_at).await?;

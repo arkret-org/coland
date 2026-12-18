@@ -62,7 +62,7 @@ pub(crate) async fn confirmed_pcr_device_status_cut(
     pool: &PgPool,
     account: &AccountId,
     device_id: &DeviceId,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<ConfirmedPcrDeviceStatusCut>> {
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<Option<ConfirmedPcrDeviceStatusCut>, PgTransactionError, _>(async |conn| {
@@ -82,7 +82,7 @@ pub(crate) async fn confirmed_pcr_device_status_cut_in_connection(
     conn: &mut AsyncPgConnection,
     account: &AccountId,
     device_id: &DeviceId,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> Result<Option<ConfirmedPcrDeviceStatusCut>, PgTransactionError> {
     let Some(authority) = confirmed_pcr_device_cut_in_connection(conn, account, device_id).await?
     else {
@@ -99,7 +99,7 @@ pub(crate) async fn confirmed_pcr_device_status_at_private_authority(
     conn: &mut AsyncPgConnection,
     cut: &crate::pcr_private_authority::PrivateAuthorityCut,
     device_id: &DeviceId,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> Result<Option<ConfirmedPcrDeviceStatusCut>, PgTransactionError> {
     let Some(authority) =
         crate::pcr_device_revocation_proposals::confirmed_pcr_device_cut_at_private_authority(
@@ -121,7 +121,7 @@ pub(crate) async fn confirmed_pcr_device_status_from_authority(
     account: &AccountId,
     device_id: &DeviceId,
     authority: ConfirmedPcrDeviceCut,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> Result<ConfirmedPcrDeviceStatusCut, PgTransactionError> {
     let row = sql_query(
             "SELECT \

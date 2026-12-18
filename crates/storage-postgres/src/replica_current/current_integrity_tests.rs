@@ -42,7 +42,7 @@ async fn snapshot_same_revision_conflicts_preserve_the_whole_installed_cut() {
         arkret_canonical::DigestSuite::Sha256,
         [30; 32],
     ));
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let rows = vec![
         entry(CurrentSelector::RealmJoinRule, serde_json::json!("open")),
         entry(
@@ -127,7 +127,7 @@ async fn concurrent_same_revision_values_have_one_winner_and_exact_replay() {
         arkret_canonical::DigestSuite::Sha256,
         [34; 32],
     ));
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let a = entry(CurrentSelector::RealmJoinRule, serde_json::json!("open"));
     let b = entry(CurrentSelector::RealmJoinRule, serde_json::json!("closed"));
     let (left, right) = tokio::join!(
@@ -163,7 +163,7 @@ async fn revision_integrity_guard_stays_bounded_with_unrelated_realms_and_hot_cu
         arkret_canonical::DigestSuite::Sha256,
         [36; 32],
     ));
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let current = entry(CurrentSelector::RealmJoinRule, serde_json::json!("open"));
     crate::replica_authorization::save_row(&mut conn, &realm, &current, at)
         .await

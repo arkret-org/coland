@@ -510,7 +510,7 @@ async fn latest_direction_proof(
 
 pub(super) async fn receipt_key_at_acceptance(
     state: &AppState,
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
 ) -> Result<(DidUrl, ed25519_dalek::SigningKey), AppError> {
     let history = state
         .dids()

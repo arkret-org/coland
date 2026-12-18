@@ -1,9 +1,9 @@
 //! Realm visibility and membership checks used by the protocol routes.
 
+use arkret_canonical::Timestamp;
 use arkret_identifiers::RealmId;
 #[cfg(test)]
 use arkret_wire::PlaintextDataClassKind;
-use chrono::{DateTime, Utc};
 use coland_services::identity::SessionIdentityState as SessionRecord;
 use serde_json::Value;
 
@@ -93,7 +93,7 @@ pub async fn realm_member_joined_at(
     state: &AppState,
     realm_or_internal_id: &str,
     actor: &str,
-) -> Option<DateTime<Utc>> {
+) -> Option<Timestamp> {
     match realm_scope_to_realm_id(realm_or_internal_id) {
         Some(realm_id) => realm_member_joined_at_for_id(state, &realm_id, actor).await,
         None => None,
@@ -103,7 +103,7 @@ pub async fn realm_member_joined_at(
 pub async fn realm_event_visible_to_session(
     state: &AppState,
     realm_or_internal_id: &str,
-    event_created_at: DateTime<Utc>,
+    event_created_at: Timestamp,
     _sender: Option<&str>,
     session: Option<&SessionRecord>,
 ) -> bool {
@@ -236,7 +236,7 @@ pub async fn realm_has_member_by_id(state: &AppState, realm_id: &str, actor: &st
             state,
             &agent,
             realm_id,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .is_err()
@@ -325,7 +325,7 @@ pub async fn realm_member_joined_at_for_id(
     state: &AppState,
     realm_id: &str,
     actor: &str,
-) -> Option<DateTime<Utc>> {
+) -> Option<Timestamp> {
     {
         let projection = state.projections().snapshot();
         if let Some(member) = projection.member(realm_id, actor)

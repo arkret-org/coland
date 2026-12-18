@@ -672,7 +672,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
             if !cut.permits_unreserved_current_actions(
                 &[arkret_wire::CapabilityActionId::REALM_ADMIN],
                 &arkret_wire::WireResourceSelector::realm(request_realm_id.clone()),
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             ) {
                 return Ok(SelfExactCurrentRead::NotFound);
             }
@@ -1132,7 +1132,12 @@ async fn policy_exact_read(
     .map(|action| action.action.as_str())
     .collect::<Vec<_>>();
     let facts = coland_storage::OperationFacts::default();
-    let evaluation = cut.evaluate(&actions, &target, &facts, chrono::Utc::now());
+    let evaluation = cut.evaluate(
+        &actions,
+        &target,
+        &facts,
+        arkret_canonical::Timestamp::now(),
+    );
     if evaluation.is_refusal()
         || (!cut.actor_is_root_controller() && evaluation.unreserved().is_empty())
     {
@@ -1543,13 +1548,13 @@ pub(crate) async fn strand_watch_observation_in_connection(
         conn,
         &request.realm_id,
         &caller,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
         false,
     )
     .await?;
     if let Err(error) = cut.require_content_read_constraints_with_approvals(
         &source,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
         owned,
         arkret_wire::CapabilityActionId::ObjectRead,
         &[],

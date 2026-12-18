@@ -1,7 +1,7 @@
 use super::{
     BigInt, CursorRevocation, Jsonb, Nullable, OptionalExtension, PersistenceError,
     PersistenceResult, PgPool, QueryableByName, RunQueryDsl, SyncCursorRecord, SyncCursorStore,
-    Text, Timestamptz, Utc, Value, async_trait, pg_conn, sql_query, sql_types,
+    Text, Timestamptz, Value, async_trait, pg_conn, sql_query, sql_types,
 };
 pub(crate) mod retention;
 use diesel_async::AsyncConnection;
@@ -409,7 +409,7 @@ impl SyncCursorStore for PgSyncCursorStore {
 
     async fn active_revocations(
         &self,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Vec<CursorRevocation>> {
         let mut conn = crate::pg_db(&self.pool);
         let rows = sql_query(
@@ -438,9 +438,9 @@ pub(crate) async fn validate_issuance_inputs(
             .execute(&mut *conn)
             .await?;
     }
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     for input in inputs {
-        if now.timestamp_millis() >= input.expires_at_ms {
+        if now.as_millisecond() >= input.expires_at_ms {
             return Err(PersistenceError::Conflict(
                 "cursor_expired: input authority expired during issuance".to_owned(),
             )
@@ -499,9 +499,9 @@ struct CursorRevocationRow {
     #[diesel(sql_type = Text)]
     reason_code: String,
     #[diesel(sql_type = Timestamptz)]
-    revoked_at: chrono::DateTime<Utc>,
+    revoked_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
-    expires_at: chrono::DateTime<Utc>,
+    expires_at: arkret_canonical::Timestamp,
 }
 impl From<CursorRevocationRow> for CursorRevocation {
     fn from(row: CursorRevocationRow) -> Self {
@@ -585,7 +585,7 @@ async fn lock_cursor_owner(
             &agent_id,
             &authorization,
             &verification_method,
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         ),
     )
     .await?;
@@ -677,7 +677,7 @@ mod account_summary_query_tests {
             pool: database.pool(),
         };
         let station_id = "ak:did_core:web:origin.example".parse().unwrap();
-        let observed_at = Utc::now();
+        let observed_at = arkret_canonical::Timestamp::now();
         let restarted = PgSyncCursorStore {
             pool: database.pool(),
         };
@@ -691,8 +691,8 @@ mod account_summary_query_tests {
             purpose: "stream".into(),
             positions: Some(serde_json::json!({"page": 0})),
             target: None,
-            issued_at_ms: observed_at.timestamp_millis(),
-            expires_at_ms: (observed_at + chrono::Duration::seconds(300)).timestamp_millis(),
+            issued_at_ms: observed_at.as_millisecond(),
+            expires_at_ms: (observed_at + jiff::SignedDuration::from_secs(300)).as_millisecond(),
         };
         let snapshot = "12345678-1234-1234-1234-123456789012";
         let expiry = cursor.expires_at_ms;
@@ -774,7 +774,7 @@ mod account_summary_query_tests {
             pool: database.pool(),
         };
         let station_id = "ak:did_core:web:origin.example".parse().unwrap();
-        let observed_at = Utc::now();
+        let observed_at = arkret_canonical::Timestamp::now();
         let restarted = PgSyncCursorStore {
             pool: database.pool(),
         };
@@ -788,8 +788,8 @@ mod account_summary_query_tests {
             purpose: "stream".into(),
             positions: Some(serde_json::json!({"page": 0})),
             target: None,
-            issued_at_ms: observed_at.timestamp_millis(),
-            expires_at_ms: (observed_at + chrono::Duration::seconds(300)).timestamp_millis(),
+            issued_at_ms: observed_at.as_millisecond(),
+            expires_at_ms: (observed_at + jiff::SignedDuration::from_secs(300)).as_millisecond(),
         };
         store.upsert(&cursor).await.unwrap();
         cursor.positions = Some(serde_json::json!({"page": 1}));

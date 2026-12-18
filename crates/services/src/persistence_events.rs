@@ -435,7 +435,7 @@ impl crate::events::AppletPort for PersistenceEventReader {
     async fn widget_tokens(
         &self,
         install: &coland_storage::AppletWidgetInstallSelector,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<Vec<coland_storage::AppletWidgetTokenRecord>> {
         Ok(self.0.applets().widget_tokens(install, at).await?)
     }
@@ -443,7 +443,7 @@ impl crate::events::AppletPort for PersistenceEventReader {
     async fn check_widget_token(
         &self,
         gate: &coland_storage::AppletWidgetTokenGateSelector,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<coland_storage::AppletWidgetTokenRecord> {
         Ok(self.0.applets().check_widget_token(gate, at).await?)
     }
@@ -452,7 +452,7 @@ impl crate::events::AppletPort for PersistenceEventReader {
         &self,
         install: &coland_storage::AppletWidgetInstallSelector,
         token_ref: &str,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<coland_storage::AppletWidgetTokenInvalidation> {
         Ok(self
             .0
@@ -476,7 +476,7 @@ impl crate::events::AppletPort for PersistenceEventReader {
         applet_id: &arkret_wire::AppletId,
         request_digest: &arkret_wire::Hash,
         idempotency_key: &str,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<()> {
         Ok(self
             .0
@@ -560,7 +560,7 @@ impl crate::events::AppletPort for PersistenceEventReader {
         target_station_id: &str,
         expected: &Value,
         replacement: Value,
-        fenced_at: chrono::DateTime<chrono::Utc>,
+        fenced_at: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<coland_storage::AppletInstallationFenceOutcome> {
         Ok(self
             .0
@@ -671,7 +671,7 @@ impl crate::events::MlsKeyPackageMaintenancePort for PersistenceMlsKeyPackageMai
         records: &[crate::events::MlsKeyPackageState],
         native: Option<(
             &coland_storage::AppletManagedDeviceScopeGuard,
-            chrono::DateTime<chrono::Utc>,
+            arkret_canonical::Timestamp,
         )>,
         body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
     ) -> crate::ServiceResult<Vec<crate::events::MlsKeyPackageState>> {
@@ -692,7 +692,7 @@ impl crate::events::MlsKeyPackageMaintenancePort for PersistenceMlsKeyPackageMai
         &self,
         record: &crate::events::MlsKeyPackageState,
         guard: &coland_storage::AppletManagedDeviceScopeGuard,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
         body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
     ) -> crate::ServiceResult<bool> {
         Ok(self
@@ -833,7 +833,7 @@ impl crate::events::MlsKeyPackageMaintenancePort for PersistenceMlsKeyPackageMai
         &self,
         request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
         source: &coland_storage::AppletManagedDeviceScopeGuard,
-        transport_expires_at: chrono::DateTime<chrono::Utc>,
+        transport_expires_at: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<bool> {
         Ok(self
             .0
@@ -844,7 +844,7 @@ impl crate::events::MlsKeyPackageMaintenancePort for PersistenceMlsKeyPackageMai
     async fn prepare_ordinary_claim_source(
         &self,
         request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
-        transport_expires_at: chrono::DateTime<chrono::Utc>,
+        transport_expires_at: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<bool> {
         Ok(self
             .0
@@ -1112,7 +1112,7 @@ impl crate::events::InviteLocatorPort for PersistenceInviteLocators {
         &self,
         record: &crate::events::InviteLocatorState,
         active_limit: usize,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<crate::events::InviteLocatorInsertResult> {
         Ok(self
             .0
@@ -1124,7 +1124,7 @@ impl crate::events::InviteLocatorPort for PersistenceInviteLocators {
     async fn pending_resolution(
         &self,
         token_digest: &str,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<Option<crate::events::InviteLocatorState>> {
         Ok(self
             .0
@@ -1138,7 +1138,7 @@ impl crate::events::InviteLocatorPort for PersistenceInviteLocators {
         account_id: &arkret_wire::AccountId,
         old_locator_id: &str,
         mutation: &crate::events::InviteLocatorRotateCommand,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<Option<crate::events::InviteLocatorState>> {
         Ok(self
             .0
@@ -1151,7 +1151,7 @@ impl crate::events::InviteLocatorPort for PersistenceInviteLocators {
         &self,
         account_id: &arkret_wire::AccountId,
         locator_id: &str,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<Option<crate::events::InviteLocatorState>> {
         Ok(self
             .0

@@ -295,7 +295,7 @@ pub(super) async fn grant_authority_boundaries(
             constraint.executed_by = Some(ActorId::service(package.service_id.clone()));
         }
     }
-    wrong.issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    wrong.issued_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let event = fixture.admin_event(
         EventKind::CapabilityGrant,
         ScopeRef::Realm {

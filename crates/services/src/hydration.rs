@@ -42,7 +42,7 @@ fn plaintext_service_grants_from_value(payload: &Value) -> Vec<PlaintextVisibleS
 
 fn plaintext_service_classes_from_value(
     payload: &Value,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> BTreeMap<String, BTreeSet<PlaintextDataClassKind>> {
     let mut by_service = BTreeMap::new();
     if let Some(items) = payload.get("services").and_then(Value::as_array) {
@@ -60,7 +60,7 @@ fn plaintext_service_classes_from_value(
 fn merge_typed_plaintext_services(
     items: &[Value],
     by_service: &mut BTreeMap<String, BTreeSet<PlaintextDataClassKind>>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) {
     let typed = serde_json::to_value(serde_json::json!({ "services": items }))
         .ok()
@@ -2140,8 +2140,8 @@ mod relation_current_state_hydration_tests {
                 state: "active".to_owned(),
                 source_event_id: None,
                 source_event_digest: None,
-                created_at: chrono::Utc::now(),
-                updated_at: chrono::Utc::now(),
+                created_at: arkret_canonical::Timestamp::now(),
+                updated_at: arkret_canonical::Timestamp::now(),
             },
         );
 

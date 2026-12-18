@@ -54,7 +54,7 @@ fn non_event_grant_original(
     let mut payload: CapabilityGrantPayload =
         serde_json::from_value(json!(original.payload)).unwrap();
     payload.grant.resources = resources;
-    payload.grant.issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    payload.grant.issued_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     fixture.admin_event(
         EventKind::CapabilityGrant,
         installation.effective_scope.clone(),

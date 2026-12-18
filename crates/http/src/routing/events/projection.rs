@@ -102,9 +102,9 @@ mod tests {
 
     #[test]
     fn projection_event_json_emits_canonical_actor_fields() {
-        let created_at = chrono::DateTime::parse_from_rfc3339("2026-06-24T10:00:00.000Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let created_at = "2026-06-24T10:00:00.000Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let event = coland_services::events::ProjectedEvent {
             event_id: "ak:event:AUAf2-oZl31wupPqnQLO-zloaqgMoX5xk2tpVSbi8zjD".to_owned(),
             realm_id: REALM_ID.to_owned(),

@@ -51,7 +51,8 @@ pub(super) async fn assert_current(
                             .authorized_generation_ref,
                     },
                 ),
-                credential_expires_at: chrono::Utc::now() + chrono::Duration::minutes(10),
+                credential_expires_at: arkret_canonical::Timestamp::now()
+                    + jiff::SignedDuration::from_mins(10),
                 account_status_observation: native_status.observations.into_iter().next(),
             }
             .into(),
@@ -288,7 +289,8 @@ pub(super) async fn assert_current(
     )
     .await;
     let outsider = super::accepted_controller(pool, principal.history.station_did.clone()).await;
-    let foreign_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let foreign_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut foreign = ordinary_realm::event_for_actor(
         EventKind::SidecarExchangeControl,
         scope.clone(),
@@ -436,7 +438,7 @@ async fn publish_human_root(
             .unwrap(),
         actor_id: ActorId::account(principal.history.account.clone()),
         created_at: arkret_canonical::normalize_timestamp_canonical(
-            chrono::Utc::now().max(head.committed_at),
+            arkret_canonical::Timestamp::now().max(head.committed_at),
         ),
         expires_at: None,
         author: ContentRootBackupAuthor::Device {

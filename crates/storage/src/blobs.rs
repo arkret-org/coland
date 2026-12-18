@@ -54,7 +54,7 @@ pub trait BlobStore: Send + Sync {
     async fn complete_resumable_blob_upload(
         &self,
         upload_id: &str,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
         blob_ref: &str,
         blob: BlobRecord,
         account_limit: u64,

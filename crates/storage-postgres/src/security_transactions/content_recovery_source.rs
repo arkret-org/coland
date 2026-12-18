@@ -103,7 +103,7 @@ pub(super) async fn qualify_in_connection(
         conn,
         &reader.account_id,
         &reader.device_id,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await
     .map_err(crate::PgTransactionError::into_persistence)?
@@ -116,13 +116,13 @@ pub(super) async fn qualify_in_connection(
         conn,
         &reader.account_id,
         &reader.device_id,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await
     .map_err(crate::PgTransactionError::into_persistence)?
     .ok_or_else(|| unavailable("replacement cut disappeared"))?;
     let completion = native_completion(conn, &reader.account_id, &reader.device_id, cut).await?;
-    if chrono::Utc::now() >= expires_at {
+    if arkret_canonical::Timestamp::now() >= expires_at {
         return Err(unavailable("current replacement credential expired"));
     }
     Ok(completion)

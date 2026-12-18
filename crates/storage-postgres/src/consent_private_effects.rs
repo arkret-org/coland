@@ -66,8 +66,8 @@ pub(crate) async fn prepare(
         let Some(job)=job else {return Ok(None)};
         crate::consent_current::records_in_connection(conn,holder,&cut.realm_id).await?;
         let effects=crate::consent_private_commands::effects(conn,holder).await?;
-        let now=arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-        let request=ConsentPrivateEffectsPublishRequestBody{holder_account_id:holder.clone(),realm_id:cut.realm_id,governance_generation:cut.generation,nonce,effective_stream_head:cut.head,evaluated_at:now,expires_at:now+chrono::Duration::seconds(30),effects};
+        let now=arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+        let request=ConsentPrivateEffectsPublishRequestBody{holder_account_id:holder.clone(),realm_id:cut.realm_id,governance_generation:cut.generation,nonce,effective_stream_head:cut.head,evaluated_at:now,expires_at:now+jiff::SignedDuration::from_secs(30),effects};
         request.validate_for_authority(issuer,&holder.station_id,&request.realm_id,issuer,cut.generation,now).map_err(|e|PersistenceError::SchemaViolation(e.to_string()))?;
         Ok(Some(PrivateEffectsPublication{sequence:u64::try_from(job.sequence).map_err(PersistenceError::database)?,request}))
     }).await.map_err(PgTransactionError::into_persistence)
@@ -114,7 +114,7 @@ pub(crate) async fn drain_native(
    #[diesel(sql_type=Text)] account_data_key:String,
    #[diesel(sql_type=BigInt)] revision:i64,
    #[diesel(sql_type=Jsonb)] payload:serde_json::Value,
-   #[diesel(sql_type=diesel::sql_types::Timestamptz)] updated_at:chrono::DateTime<chrono::Utc>,
+   #[diesel(sql_type=diesel::sql_types::Timestamptz)] updated_at:arkret_canonical::Timestamp,
   }
   let actor=arkret_wire::ActorId::account(holder.clone()).to_string();
   let cells=sql_query("SELECT account_data_key,revision,payload,updated_at FROM account_datas WHERE actor_id=$1 AND account_data_key IN ($2,$3) AND NOT tombstone AND account_data_source_current(actor_id,account_data_key)")

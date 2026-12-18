@@ -397,7 +397,7 @@ async fn validate_agent_grant_ceiling(
             .require_realm_id()
             .map_err(|_| "realm_required")?
             .as_str(),
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await
     .map_err(|_| "agent_requested_scope_commitment_invalid")?;

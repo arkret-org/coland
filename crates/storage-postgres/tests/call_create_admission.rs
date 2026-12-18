@@ -40,7 +40,7 @@ async fn two_initial_states_derive_call_ids_and_exact_replay_preserves_current()
                 EventKind::CallCreate,
                 head.authority_commit.event.actor_id.signing_principal_id(),
                 json!({"initial_state":state}),
-                head.authority_commit.commit.committed_at + chrono::Duration::seconds(1),
+                head.authority_commit.commit.committed_at + jiff::SignedDuration::from_secs(1),
             ),
         )
         .await;
@@ -127,7 +127,7 @@ async fn accepted_call_scope_is_not_inherited_by_another_realm_or_the_home_pcr()
             EventKind::CallCreate,
             actor.clone(),
             json!({"initial_state":"ringing"}),
-            first.committed_at() + chrono::TimeDelta::seconds(1),
+            first.committed_at() + jiff::SignedDuration::from_secs(1),
         ),
     ))
     .await;
@@ -171,7 +171,7 @@ async fn accepted_call_scope_is_not_inherited_by_another_realm_or_the_home_pcr()
             EventKind::CallState,
             actor.clone(),
             json!({"call_id":call,"state_transition":{"from":"ringing","to":"connecting"}}),
-            other.committed_at() + chrono::TimeDelta::seconds(1),
+            other.committed_at() + jiff::SignedDuration::from_secs(1),
         ),
     ))
     .await;
@@ -185,7 +185,7 @@ async fn timeout_and_late_answer_cannot_both_commit_from_the_same_head() {
     let discussion = ordinary_realm::open_human_discussion(&pool, "call-timeout-race").await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let actor = discussion.head.authority_commit.event.actor_id.clone();
-    let anchor = discussion.committed_at() + chrono::Duration::seconds(1);
+    let anchor = discussion.committed_at() + jiff::SignedDuration::from_secs(1);
     let create = ordinary_realm::next_request_for_actor(
         &discussion.head.authority_commit,
         EventKind::CallCreate,
@@ -195,7 +195,7 @@ async fn timeout_and_late_answer_cannot_both_commit_from_the_same_head() {
     );
     uow.commit_event(create.clone()).await.unwrap();
     let call_id = arkret_wire::CallId::from_event_id(&create.authority_commit.event.event_id);
-    let deadline = anchor + chrono::Duration::seconds(60);
+    let deadline = anchor + jiff::SignedDuration::from_secs(60);
     let answer = ordinary_realm::next_request_for_actor(
         &create.authority_commit,
         EventKind::CallState,
@@ -335,7 +335,7 @@ async fn retired_schedule_other_invalid_creates_and_wrong_scope_have_no_writes()
                 EventKind::CallCreate,
                 head.event.actor_id.signing_principal_id(),
                 payload,
-                head.commit.committed_at + chrono::Duration::seconds(1),
+                head.commit.committed_at + jiff::SignedDuration::from_secs(1),
             ),
         )
         .await;
@@ -378,7 +378,7 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
         founder.clone(),
         json!({
         "invitee_account_id":member,"introduction_evidence_digest":format!("sha256:{}","a".repeat(64)),
-        "expires_at":arkret_canonical::format_timestamp_canonical(at+chrono::Duration::days(7))}),
+        "expires_at":arkret_canonical::format_timestamp_canonical(at+jiff::SignedDuration::from_hours((7) * 24))}),
         at,
     );
     uow.commit_event(invite.clone()).await.unwrap();
@@ -510,14 +510,16 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
     let member_history = human_profile::fixture(&ordinary_realm::station(), "call-member").history;
     assert_eq!(member_history.account, member);
     let device = member_history.founding_device_id;
-    let now = arkret_canonical::canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let now = arkret_canonical::canonical::normalize_timestamp_canonical(
+        arkret_canonical::Timestamp::now(),
+    );
     let mut request = arkret_models_collaboration::objects::media::CallMediaTokenExchangeRequestBody {
         scope_ref:arkret_wire::ScopeRef::realm(realm.clone()), call_id, actor_id: ActorId::account(member.clone()), endpoint:arkret_wire::EndpointId::Device{device_id:device},
         focus_id: "permission-cut".to_owned(), capability_refs: None, desired_media: None,
         join_context: arkret_models_collaboration::call_invitation::CallMediaJoinContext::Voluntary(
             arkret_models_collaboration::call_invitation::CallVoluntaryJoinContext {
                 kind: arkret_models_collaboration::call_invitation::CallVoluntaryJoinKind::Voluntary,
-                created_at: now, expires_at: now+chrono::Duration::seconds(60),
+                created_at: now, expires_at: now+jiff::SignedDuration::from_secs(60),
                 nonce: arkret_canonical::base64url_encode([71;32]),
                 proof: None,
             }),
@@ -571,11 +573,11 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
         {
             let mut payload = serde_json::to_value(&grant.authority_commit.event.payload).unwrap();
             payload["grant"]["issued_at"] = json!(arkret_canonical::format_timestamp_canonical(
-                at + chrono::Duration::milliseconds(1),
+                at + jiff::SignedDuration::from_millis(1),
             ));
             payload
         },
-        at + chrono::Duration::milliseconds(1),
+        at + jiff::SignedDuration::from_millis(1),
     );
     uow.commit_event(renewed.clone()).await.unwrap();
     if let arkret_models_collaboration::call_invitation::CallMediaJoinContext::Voluntary(intent) =
@@ -603,7 +605,7 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
         EventKind::MemberState,
         request.actor_id.clone(),
         membership,
-        at + chrono::Duration::milliseconds(1),
+        at + jiff::SignedDuration::from_millis(1),
     );
     uow.commit_event(left).await.unwrap();
     if let arkret_models_collaboration::call_invitation::CallMediaJoinContext::Voluntary(intent) =
@@ -736,7 +738,7 @@ async fn moderation_entries_retain_bans_kicks_and_guard_the_whole_axis() {
     let mut latest = restored;
     for index in 1..=16 {
         let started = std::time::Instant::now();
-        let changed_at = at + chrono::Duration::seconds(index * 2);
+        let changed_at = at + jiff::SignedDuration::from_secs(index * 2);
         let remove = ordinary_realm::next_request_for_actor(
             &latest.authority_commit,
             EventKind::CallState,
@@ -834,7 +836,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
             principal_endpoint: &endpoint,
             local_id: "service",
             also_known_as: &[],
-            version_created_at: at - chrono::Duration::seconds(60),
+            version_created_at: at - jiff::SignedDuration::from_secs(60),
             did_key_fragment: Some("issuer"),
         },
         &[23; 32],
@@ -890,7 +892,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
             state: &rotated_state,
             current_update_seed: &inception.next_update_key_seed,
             next_update_public_key_multibase: &next_update_public,
-            version_created_at: at + chrono::Duration::seconds(2),
+            version_created_at: at + jiff::SignedDuration::from_secs(2),
         },
     )
     .unwrap();
@@ -900,7 +902,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         serde_json::from_value(rotated_state).unwrap(),
         vec![inception.log_entry.clone(), rotation.log_entry],
         vec![],
-        at + chrono::Duration::seconds(3),
+        at + jiff::SignedDuration::from_secs(3),
     )
     .unwrap();
     let service = ordinary_realm::next_request_for_actor(
@@ -926,7 +928,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         };
         let participant =
             format!("ak:rtc_participant:01964137-0000-7000-8000-{identity_index:012x}");
-        let expires_at = at + chrono::Duration::seconds(300 + i64::from(index));
+        let expires_at = at + jiff::SignedDuration::from_secs(300 + i64::from(index));
         let fields = arkret_signatures::media::ParticipantBindingContext {
             actor_id: &founder,
             endpoint: &arkret_wire::EndpointId::Device {
@@ -961,7 +963,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
                 "participant_binding":{"expires_at":arkret_canonical::format_timestamp_canonical(expires_at),
                     "issuer_kid":issuer_kid,"signature":signature}
             }}}),
-            at + chrono::Duration::seconds(i64::from(index)),
+            at + jiff::SignedDuration::from_secs(i64::from(index)),
         );
         let mut request = ordinary_realm::source_request(&pool, request).await;
         request.verified_media_participant =
@@ -1142,7 +1144,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
             "actor_id":founder,"device_id":device,"action":"kick",
             "removed_by":founder.signing_principal_id(),"removed_at":arkret_canonical::format_timestamp_canonical(at)
         }}}),
-        at + chrono::Duration::seconds(2),
+        at + jiff::SignedDuration::from_secs(2),
     );
     // The optional joint probe owns its SFU and uses the real Coland callback
     // over loopback for the admission under test.
@@ -1319,7 +1321,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         founder.clone(),
         json!({"call_id":call_id,"moderation_delta":{"operation":"stop_track",
             "actor_id":founder,"device_id":device,"track_id":"TR_exact","media":"audio"}}),
-        at + chrono::Duration::seconds(36),
+        at + jiff::SignedDuration::from_secs(36),
     );
     let (target, admitted) = &latest_cut.participants[0];
     let control_focus = store
@@ -1398,7 +1400,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
             "actor_id":founder,"action":"ban","removed_by":founder.signing_principal_id(),
             "removed_at":arkret_canonical::format_timestamp_canonical(at)
         }}}),
-        at + chrono::Duration::seconds(36),
+        at + jiff::SignedDuration::from_secs(36),
     );
     uow.commit_event(banned.clone()).await.unwrap();
     assert!(
@@ -1416,7 +1418,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
             "restored_at":arkret_canonical::format_timestamp_canonical(at),
             "expected_commit_id":banned.authority_commit.commit.commit_id
         }}),
-        at + chrono::Duration::seconds(37),
+        at + jiff::SignedDuration::from_secs(37),
     );
     uow.commit_event(restored.clone()).await.unwrap();
     assert_eq!(
@@ -1482,7 +1484,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         founder.clone(),
         json!({"call_id":call_id,"roster_delta":{"operation":"leave","actor_id":founder,
             "device_id":device,"expected_commit_id":latest_cut.roster_revision.unwrap().commit_id}}),
-        at + chrono::Duration::seconds(38),
+        at + jiff::SignedDuration::from_secs(38),
     );
     uow.commit_event(left.clone()).await.unwrap();
     let mut conn = pool.get().await.unwrap();
@@ -1540,7 +1542,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         EventKind::CallState,
         founder.clone(),
         json!({"call_id":call_id,"state_transition":{"from":"ringing","to":"cancelled"}}),
-        at + chrono::Duration::seconds(40),
+        at + jiff::SignedDuration::from_secs(40),
     );
     uow.commit_event(cancelled).await.unwrap();
     assert!(

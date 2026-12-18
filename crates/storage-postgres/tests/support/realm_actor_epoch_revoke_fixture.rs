@@ -43,7 +43,7 @@ async fn epoch_transaction(
         &["content-digest", "idempotency-key"],
         "sig1",
         package.webhook_signature_policy.key_ref.as_str(),
-        chrono::Utc::now().timestamp(),
+        arkret_canonical::Timestamp::now().as_second(),
         &applet_service_signing_key(&package.webhook_signature_policy.key_ref),
     )
     .unwrap();
@@ -68,7 +68,7 @@ async fn epoch_transaction(
 async fn epoch_b_package(
     fixture: &Fixture,
     native: &NativeService,
-    accepted_a_at: chrono::DateTime<chrono::Utc>,
+    accepted_a_at: arkret_canonical::Timestamp,
 ) -> (AppletPackage, AppletRegistrationEpochEvidence) {
     let old = native.service_resolution.lock().unwrap().clone();
     let ResolutionMethodHistoryEvidence::WebvhLog {
@@ -84,18 +84,18 @@ async fn epoch_b_package(
         1,
         "this fixture performs one real A-to-B rotation"
     );
-    let previous_at: chrono::DateTime<chrono::Utc> = log_entries.last().unwrap()["versionTime"]
+    let previous_at: arkret_canonical::Timestamp = log_entries.last().unwrap()["versionTime"]
         .as_str()
         .unwrap()
         .parse()
         .unwrap();
-    let earliest = accepted_a_at.max(previous_at) + chrono::Duration::seconds(1);
+    let earliest = accepted_a_at.max(previous_at) + jiff::SignedDuration::from_secs(1);
     let at = loop {
-        let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         if now >= earliest {
             break now;
         }
-        tokio::time::sleep((earliest - now).to_std().unwrap()).await;
+        tokio::time::sleep(std::time::Duration::try_from(earliest - now).unwrap()).await;
     };
     let did = applet_service_did(&native.package);
     let method = DidUrl::new(format!("{did}#applet-native-key-new")).unwrap();
@@ -141,7 +141,7 @@ async fn epoch_b_package(
         serde_json::from_value(log_entries.last().unwrap()["state"].clone()).unwrap(),
         log_entries,
         witness_records,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .unwrap();
     let actual =
@@ -184,7 +184,7 @@ async fn epoch_b_package(
         sequence: 2,
         method_evidence: json!(source.method_history_evidence),
         fetched_at: at,
-        expires_at: at + chrono::Duration::minutes(15),
+        expires_at: at + jiff::SignedDuration::from_mins(15),
         updated_at: at,
     };
     *native.service_resolution.lock().unwrap() = source;
@@ -347,7 +347,7 @@ pub(super) async fn service_epoch_revoke_and_original_recovery(pool: PgPool) {
     child.issuer_authority_refs = vec![IssuerAuthorityRef::Grant {
         grant_id: parent.clone(),
     }];
-    child.issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    child.issued_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     for c in &mut child.constraints {
         if c.constraint_subkind == Some(GrantConstraintSubkind::AppletAuthority) {
             c.executed_by = Some(actor.actor_id.clone());

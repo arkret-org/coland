@@ -64,9 +64,9 @@ struct PropagationProjectionRow {
     #[diesel(sql_type = BigInt)]
     pending_destination_count: i64,
     #[diesel(sql_type = Timestamptz)]
-    deadline_at: chrono::DateTime<chrono::Utc>,
+    deadline_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
 }
 
 #[derive(QueryableByName)]
@@ -138,7 +138,7 @@ fn push_unique_observation(
     observations: &mut Vec<AccountStatusAffectedServiceObservation>,
     service_id: arkret_wire::DidCoreId,
     source: coland_storage::AccountStatusAffectedServiceSource,
-    observed_at: chrono::DateTime<chrono::Utc>,
+    observed_at: arkret_canonical::Timestamp,
 ) {
     if observations
         .iter()
@@ -420,7 +420,7 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
         &self,
         account_id: &arkret_wire::AccountId,
         holder_service_id: &arkret_wire::DidCoreId,
-        observed_at: chrono::DateTime<chrono::Utc>,
+        observed_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Vec<AccountStatusAffectedServiceObservation>> {
         let mut conn = pg_conn(&self.pool).await?;
         let account_actor = arkret_wire::ActorId::account(account_id.clone()).to_string();
@@ -547,8 +547,8 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
         &self,
         record: &AccountStatusRecord,
         destinations: &[arkret_wire::DidCoreId],
-        deadline_at: chrono::DateTime<chrono::Utc>,
-        now: chrono::DateTime<chrono::Utc>,
+        deadline_at: arkret_canonical::Timestamp,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<AccountStatusPropagationProjection> {
         let destinations = destinations
             .iter()
@@ -649,7 +649,7 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
         &self,
         account_status_record_id: &arkret_wire::AccountStatusRecordId,
         destination_id: &arkret_wire::DidCoreId,
-        acknowledged_at: chrono::DateTime<chrono::Utc>,
+        acknowledged_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Option<AccountStatusPropagationProjectionTransition>> {
         let mut conn = pg_conn(&self.pool).await?;
         let record_id = account_status_record_id.to_string();
@@ -742,7 +742,7 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
     async fn current_propagation_projection(
         &self,
         account_id: &arkret_wire::AccountId,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Option<AccountStatusPropagationProjectionTransition>> {
         let mut conn = pg_conn(&self.pool).await?;
         let account = encode_account_id(account_id)?;
@@ -834,7 +834,7 @@ mod tests {
 
     fn propagation_record(namespace: &str) -> AccountStatusRecord {
         let base = "2026-09-20T00:00:00.000Z"
-            .parse::<chrono::DateTime<chrono::Utc>>()
+            .parse::<arkret_canonical::Timestamp>()
             .unwrap();
         let verification_method = DidUrl::new("did:web:authority.example#account-status-key")
             .expect("fixture verification method");
@@ -885,7 +885,7 @@ mod tests {
             status: AccountStatus::Deactivated,
             reason_code: None,
             reason: None,
-            issued_at: base + chrono::Duration::seconds(1),
+            issued_at: base + jiff::SignedDuration::from_secs(1),
             expires_at: None,
         })
     }
@@ -909,7 +909,7 @@ mod tests {
         let service_a = arkret_wire::DidCoreId::new("ak:did_core:web:target-a.example").unwrap();
         let service_b = arkret_wire::DidCoreId::new("ak:did_core:web:target-b.example").unwrap();
         let service_c = arkret_wire::DidCoreId::new("ak:did_core:web:target-c.example").unwrap();
-        let observed_at = chrono::Utc::now();
+        let observed_at = arkret_canonical::Timestamp::now();
         let store = PgAccountStatusReplicaStore { pool: pool.clone() };
 
         let services = store
@@ -985,7 +985,7 @@ mod tests {
             peer.clone(),
         ))
         .to_string();
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let mut conn = pg_conn(&pool).await.expect("contract database connection");
         let account_pk = sql_query(
             "INSERT INTO accounts (principal_id, station_id, payload) VALUES ($1, $2, '{}'::jsonb) RETURNING pk",
@@ -1005,7 +1005,7 @@ mod tests {
         .bind::<Text, _>(&account_actor)
         .bind::<Text, _>(format!("device-{namespace}"))
         .bind::<Text, _>(peer.as_str())
-        .bind::<Timestamptz, _>(now + chrono::Duration::hours(1))
+        .bind::<Timestamptz, _>(now + jiff::SignedDuration::from_hours(1))
         .execute(&mut conn)
         .await
         .expect("insert session source");
@@ -1086,7 +1086,7 @@ mod tests {
         .bind::<Text, _>(&account_actor)
         .bind::<Text, _>(&peer_actor)
         .bind::<Timestamptz, _>(now)
-        .bind::<Timestamptz, _>(now + chrono::Duration::hours(1))
+        .bind::<Timestamptz, _>(now + jiff::SignedDuration::from_hours(1))
         .execute(&mut conn)
         .await
         .expect("insert principal-locator source");
@@ -1128,8 +1128,9 @@ mod tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:propagation-a.example").unwrap();
         let destination_b =
             arkret_wire::DidCoreId::new("ak:did_core:web:propagation-b.example").unwrap();
-        let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-        let deadline = now + chrono::Duration::minutes(10);
+        let now =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+        let deadline = now + jiff::SignedDuration::from_mins(10);
 
         let scheduled = store
             .begin_propagation(
@@ -1150,8 +1151,8 @@ mod tests {
             .begin_propagation(
                 &record,
                 &[destination_b.clone(), destination_a.clone()],
-                deadline + chrono::Duration::hours(1),
-                now + chrono::Duration::seconds(1),
+                deadline + jiff::SignedDuration::from_hours(1),
+                now + jiff::SignedDuration::from_secs(1),
             )
             .await
             .expect("exact record replay returns frozen window");
@@ -1160,7 +1161,7 @@ mod tests {
         let timed_out = store
             .current_propagation_projection(
                 &record.account_id,
-                deadline + chrono::Duration::milliseconds(1),
+                deadline + jiff::SignedDuration::from_millis(1),
             )
             .await
             .expect("promote overdue projection")
@@ -1175,7 +1176,7 @@ mod tests {
             .acknowledge_propagation_destination(
                 &record.account_status_record_id,
                 &destination_a,
-                deadline + chrono::Duration::seconds(1),
+                deadline + jiff::SignedDuration::from_secs(1),
             )
             .await
             .expect("persist first late ack")
@@ -1187,7 +1188,7 @@ mod tests {
             .acknowledge_propagation_destination(
                 &record.account_status_record_id,
                 &destination_b,
-                deadline + chrono::Duration::seconds(2),
+                deadline + jiff::SignedDuration::from_secs(2),
             )
             .await
             .expect("persist final late ack")
@@ -1203,7 +1204,7 @@ mod tests {
         let durable = restarted
             .current_propagation_projection(
                 &record.account_id,
-                deadline + chrono::Duration::hours(1),
+                deadline + jiff::SignedDuration::from_hours(1),
             )
             .await
             .expect("read projection after restart")
@@ -1215,7 +1216,7 @@ mod tests {
         assert!(!durable.became_complete);
 
         let direct_record = propagation_record(&unique_namespace());
-        let direct_deadline = now + chrono::Duration::minutes(10);
+        let direct_deadline = now + jiff::SignedDuration::from_mins(10);
         store
             .begin_propagation(
                 &direct_record,
@@ -1229,7 +1230,7 @@ mod tests {
             .acknowledge_propagation_destination(
                 &direct_record.account_status_record_id,
                 &destination_a,
-                direct_deadline + chrono::Duration::seconds(1),
+                direct_deadline + jiff::SignedDuration::from_secs(1),
             )
             .await
             .expect("persist direct late ack")

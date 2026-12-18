@@ -1,10 +1,10 @@
 //! Capture admission and quota are checked twice. A reservation holds no
 //! database connection while the producer transfers its ciphertext.
+use arkret_canonical::Timestamp;
 use arkret_canonical::canonical::{canonical_json_bytes, sha256_hex};
 use arkret_models_collaboration::objects::blob::{
     BlobStorageEncryption, BlobStorageEncryptionScheme, BlobVisibility,
 };
-use chrono::{DateTime, Utc};
 use coland_storage::{BlobRecord, CaptureAttempt, CaptureIntent};
 use diesel::sql_types::{Binary, Uuid as SqlUuid};
 use diesel_async::AsyncConnection as _;
@@ -29,7 +29,7 @@ struct Authority {
 }
 struct Cut {
     generation: i64,
-    deadline: DateTime<Utc>,
+    deadline: Timestamp,
 }
 async fn admission(conn: &mut AsyncPgConnection, i: &CaptureIntent<'_>) -> PersistenceResult<Cut> {
     i.artifact
@@ -88,7 +88,7 @@ async fn admission(conn: &mut AsyncPgConnection, i: &CaptureIntent<'_>) -> Persi
         || start.scope_ref != *scope
         || opening.capture_kind != kind
         || created < start.created_at
-        || created > Utc::now()
+        || created > arkret_canonical::Timestamp::now()
     {
         return Err(denied());
     }
@@ -116,11 +116,15 @@ async fn admission(conn: &mut AsyncPgConnection, i: &CaptureIntent<'_>) -> Persi
         conn,
         &start,
         grant.ok_or_else(denied)?,
-        Utc::now(),
+        arkret_canonical::Timestamp::now(),
     ))
     .await
     .map_err(|_| denied())?;
-    retention(&opening.capture_metadata.retention, retained, Utc::now())?;
+    retention(
+        &opening.capture_metadata.retention,
+        retained,
+        arkret_canonical::Timestamp::now(),
+    )?;
     let state = axis(conn, &stream, &selector(kind, false, call, segment))
         .await?
         .ok_or_else(denied)?;
@@ -145,8 +149,8 @@ async fn admission(conn: &mut AsyncPgConnection, i: &CaptureIntent<'_>) -> Persi
         &stream,
     )
     .await?;
-    let deadline = at + chrono::Duration::milliseconds(120_000);
-    if !(at..deadline).contains(&Utc::now()) {
+    let deadline = at + jiff::SignedDuration::from_millis(120_000);
+    if !(at..deadline).contains(&arkret_canonical::Timestamp::now()) {
         return Err(conflict("Capture deadline elapsed"));
     }
     // Coordinate both reservation and publication with native Device writers.
@@ -208,7 +212,7 @@ async fn lock_budget(
     let realm = scope
         .require_realm_id()
         .map_err(PersistenceError::wire_validation)?;
-    if !media_capture_permitted(conn, &realm, i.source, Utc::now()).await? {
+    if !media_capture_permitted(conn, &realm, i.source, arkret_canonical::Timestamp::now()).await? {
         return Err(denied());
     }
     let mismatch=sql_query("SELECT EXISTS(SELECT 1 FROM capture_blob_attempts WHERE source_service_id=$1 AND idempotency_key=$2 AND intent_hash<>$3) AS present")
@@ -341,7 +345,7 @@ async fn finish(
         redacted: false,
         visibility: BlobVisibility::RealmBound,
         uploaded_by: i.source.to_string(),
-        created_at: Utc::now(),
+        created_at: arkret_canonical::Timestamp::now(),
     };
     crate::blobs::put_blob_if_absent_in_connection(conn, reference.as_str(), &record).await?;
     let n=sql_query("UPDATE blobs SET capture_bytes=COALESCE(capture_bytes,$2) WHERE id=$1 AND NOT redacted
@@ -450,7 +454,7 @@ pub(super) async fn test_commit(
     install_test_policy(conn, &i).await;
     let cut = Cut {
         generation: ready.governance_generation as i64,
-        deadline: Utc::now() + chrono::Duration::seconds(120),
+        deadline: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(120),
     };
     conn.transaction::<_, PgTransactionError, _>(async |conn| {
         let attempt = reserve(conn, &i, &cut).await?;
@@ -499,7 +503,7 @@ async fn capture_budget_serializes_changed_keys_and_replays_exact_bytes() {
     let j = test_intent(&a, &stop, &source, &g, "second");
     let cut = Cut {
         generation: 1,
-        deadline: Utc::now() + chrono::Duration::seconds(120),
+        deadline: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(120),
     };
     // No authoritative assignment exists in this database. Production must
     // refuse the request both before and after a reservation.
@@ -628,7 +632,7 @@ async fn capture_budget_serializes_changed_keys_and_replays_exact_bytes() {
     assert!(reserve(&mut conn, &changed, &cut).await.is_err());
     let expired = Cut {
         generation: 1,
-        deadline: Utc::now(),
+        deadline: arkret_canonical::Timestamp::now(),
     };
     assert!(reserve(&mut conn, winner, &expired).await.is_err());
     let total=sql_query("SELECT (SUM(charged_bytes)+(SELECT SUM(reserved_bytes) FROM capture_blob_attempts))::bigint AS used FROM capture_blob_commits").get_result::<Count>(&mut *conn).await.unwrap();
@@ -689,7 +693,7 @@ async fn service_removed_between_reservation_and_finish_cannot_commit_or_retry()
     install_test_policy(&mut conn, &i).await;
     let cut = Cut {
         generation: 1,
-        deadline: Utc::now() + chrono::Duration::seconds(120),
+        deadline: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(120),
     };
     let attempt = conn
         .transaction::<_, PgTransactionError, _>(async |c| Ok(reserve(c, &i, &cut).await?))

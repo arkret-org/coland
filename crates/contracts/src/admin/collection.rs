@@ -12,9 +12,9 @@
 //! without updating this contract fails the consumer at the boundary
 //! instead of silently dropping it.
 
+use arkret_canonical::Timestamp;
 use arkret_identifiers::DidCoreId;
 use arkret_wire::{Discoverability, EventKind, JoinRule, OperationId, OperationKind, RealmId};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -87,12 +87,12 @@ pub struct AdminRealmItem {
         default,
         with = "arkret_canonical::serde_helpers::optional_canonical_timestamp"
     )]
-    pub created_at: Option<DateTime<Utc>>,
+    pub created_at: Option<Timestamp>,
     #[serde(
         default,
         with = "arkret_canonical::serde_helpers::optional_canonical_timestamp"
     )]
-    pub updated_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<Timestamp>,
 }
 
 /// Lifecycle state of a Space container, mirroring the reducer's
@@ -133,7 +133,7 @@ pub struct AdminSpaceView {
     pub member_count: usize,
     pub health: SpaceHealth,
     #[serde(with = "arkret_canonical::serde_helpers::canonical_timestamp")]
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     pub parent_space_id: Option<String>,
 }
 
@@ -165,7 +165,7 @@ pub struct AdminFederationOperation {
     /// Operation digest; `None` when digest computation failed server-side.
     pub digest: Option<String>,
     #[serde(with = "arkret_canonical::serde_helpers::canonical_timestamp")]
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 /// One stored blob row of `GET /_coland/admin/media`.
@@ -184,7 +184,7 @@ pub struct AdminMediaView {
     pub uploaded_by: DidCoreId,
     pub size_bytes: u64,
     #[serde(with = "arkret_canonical::serde_helpers::canonical_timestamp")]
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 #[cfg(test)]

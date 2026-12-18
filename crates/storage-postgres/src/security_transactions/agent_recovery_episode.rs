@@ -127,7 +127,7 @@ async fn live(conn: &mut AsyncPgConnection, event: &Event) -> PersistenceResult<
     let key = event.as_agent_key_authorize().map_err(unavailable)?;
     if key
         .expires_at
-        .is_some_and(|time| time <= chrono::Utc::now())
+        .is_some_and(|time| time <= arkret_canonical::Timestamp::now())
     {
         return Ok(false);
     }
@@ -142,7 +142,7 @@ pub(super) async fn current(
     authorization: &EventId,
     cut: &CommittedEventRef,
     expected: &ContentEndpoint,
-) -> PersistenceResult<Option<Option<chrono::DateTime<chrono::Utc>>>> {
+) -> PersistenceResult<Option<Option<arkret_canonical::Timestamp>>> {
     let (event, committed) = super::content_recovery_source::original(
         conn,
         authorization,
@@ -174,7 +174,7 @@ pub(super) async fn current(
         &payload.agent_id,
         cut,
         &payload.verification_method,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .await?;
     Ok(Some(payload.expires_at))

@@ -49,7 +49,7 @@ pub struct AgentKeyBackupListPage {
 #[derive(Clone, Debug)]
 pub struct KeyBackupActiveSeriesCommitWrite {
     pub commit: crate::AuthorityCommitTransaction,
-    pub queued_at: chrono::DateTime<Utc>,
+    pub queued_at: arkret_canonical::Timestamp,
 }
 
 /// Process-local inputs independently established for this native PUT. The
@@ -58,7 +58,7 @@ pub struct KeyBackupActiveSeriesCommitWrite {
 #[derive(Clone)]
 pub struct RealmActorBackupPutContext {
     pub endpoint: crate::AppletManagedDeviceScopeGuard,
-    pub credential_expires_at: chrono::DateTime<Utc>,
+    pub credential_expires_at: arkret_canonical::Timestamp,
     pub authority: arkret_identity::VerifiedRealmAuthority,
     pub authority_keys: arkret_identity::RealmAuthorityKeyMap,
     pub origin_resolution: arkret_models_identity::AuthenticatedServiceResolution,
@@ -76,7 +76,7 @@ pub struct RealmActorBackupManagerReader {
     pub service_id: arkret_wire::DidCoreId,
     pub verification_method: arkret_wire::DidUrl,
     pub service_did_document: arkret_identity::W3cDidDocument,
-    pub transport_expires_at: chrono::DateTime<Utc>,
+    pub transport_expires_at: arkret_canonical::Timestamp,
     pub authority: arkret_identity::VerifiedRealmAuthority,
     pub authority_keys: arkret_identity::RealmAuthorityKeyMap,
     /// Native histories of the governors independently authenticated by the
@@ -106,7 +106,7 @@ pub enum KeyBackupActiveSeriesCommitOutcome {
     Duplicate(arkret_wire::StreamCommit),
 }
 
-use super::{PersistenceResult, Utc, Value, async_trait};
+use super::{PersistenceResult, Value, async_trait};
 
 /// A server-issued key-backup delete challenge
 /// (`key-management.md` §7.8.1,
@@ -127,9 +127,9 @@ pub struct KeyBackupDeleteChallengeRecord {
     pub backup_id: String,
     pub request_id: String,
     pub challenge: Value,
-    pub issued_at: chrono::DateTime<Utc>,
-    pub expires_at: chrono::DateTime<Utc>,
-    pub consumed_at: Option<chrono::DateTime<Utc>>,
+    pub issued_at: arkret_canonical::Timestamp,
+    pub expires_at: arkret_canonical::Timestamp,
+    pub consumed_at: Option<arkret_canonical::Timestamp>,
 }
 
 /// The confirmed `secret_storage` pointer a current-device unlock or a delete
@@ -184,7 +184,7 @@ pub struct KeyBackupUnlockCommand<'a> {
     pub request_digest: &'a str,
     pub holder: &'a str,
     pub ip: &'a str,
-    pub now: chrono::DateTime<Utc>,
+    pub now: arkret_canonical::Timestamp,
     pub daily_limit: u32,
 }
 
@@ -344,7 +344,7 @@ pub trait KeyBackupStore: Send + Sync {
         _backup: &arkret_models_crypto::KeyBackup,
         _credential: &crate::AppletManagedDeviceAuthority,
         _effective_scope: &arkret_wire::ScopeRef,
-        _credential_expires_at: chrono::DateTime<Utc>,
+        _credential_expires_at: arkret_canonical::Timestamp,
         _idempotency_key: &str,
     ) -> PersistenceResult<Option<arkret_models_crypto::RealmActorBackupPutResponseBody>> {
         Err(crate::PersistenceError::SchemaViolation(
@@ -371,7 +371,7 @@ pub trait KeyBackupStore: Send + Sync {
         &self,
         _account_id: &arkret_wire::AccountId,
         _device_id: &arkret_wire::DeviceId,
-        _now: chrono::DateTime<Utc>,
+        _now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Option<arkret_models_crypto::BackupActiveSeriesState>> {
         Err(crate::PersistenceError::SchemaViolation(
             "same-cut KeyBackup device authority is unavailable".to_owned(),
@@ -402,7 +402,7 @@ pub trait KeyBackupStore: Send + Sync {
         &self,
         _account_id: &arkret_wire::AccountId,
         _device_id: &arkret_wire::DeviceId,
-        _now: chrono::DateTime<Utc>,
+        _now: arkret_canonical::Timestamp,
         _query: &KeyBackupListQuery,
     ) -> PersistenceResult<ConfirmedKeyBackupListPage> {
         Err(crate::PersistenceError::SchemaViolation(
@@ -422,7 +422,7 @@ pub trait KeyBackupStore: Send + Sync {
     async fn issue_unlock_challenge(
         &self,
         challenge: Value,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Value>;
     async fn issue_human_pcr_history_unlock_challenge(
         &self,
@@ -451,7 +451,7 @@ pub trait KeyBackupStore: Send + Sync {
         authority_id: &str,
         holder: &str,
         request_digest: &str,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool>;
     async fn unlock_challenge(&self, authority_id: &str) -> PersistenceResult<Option<Value>>;
     async fn consume_unlock(&self, command: KeyBackupUnlockCommand<'_>)
@@ -473,7 +473,7 @@ pub trait KeyBackupStore: Send + Sync {
     async fn issue_delete_challenge(
         &self,
         record: KeyBackupDeleteChallengeRecord,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<KeyBackupDeleteChallengeRecord>;
 
     /// Read a challenge by id, consumed or not. The caller distinguishes
@@ -493,12 +493,12 @@ pub trait KeyBackupStore: Send + Sync {
         challenge_id: &str,
         backup: Value,
         recovery_session_id: Option<&str>,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool>;
 
     /// Prune expired challenge bodies while preserving their issuance identities.
     async fn prune_expired_delete_challenges(
         &self,
-        now: chrono::DateTime<Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<usize>;
 }

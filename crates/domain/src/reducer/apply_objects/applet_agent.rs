@@ -13,7 +13,7 @@ impl ProjectionState {
     pub(crate) fn apply_applet_registration(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> ProjectionEffect {
         let Some(service_id) = operation
             .payload

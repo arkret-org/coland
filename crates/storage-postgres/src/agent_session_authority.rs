@@ -205,7 +205,7 @@ async fn read_source(
 pub(crate) async fn read(
     conn: &mut AsyncPgConnection,
     request: &AgentSessionAuthorityRequest,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<AgentSessionAuthorityView> {
     match read_at_cut(conn, request, at).await {
         Err(error)
@@ -225,7 +225,7 @@ pub(crate) async fn bound_native_key_scope(
     controller: &arkret_wire::AccountId,
     authorization: &arkret_wire::EventId,
     method: &arkret_wire::DidUrl,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<(AgentKeyAuthorizePayload, AgentKeyScope)> {
     let source = sql_query("SELECT e.envelope,c.commit_json,a.requested_scope,EXISTS(SELECT 1 FROM agent_key_current_states k CROSS JOIN LATERAL jsonb_array_elements(k.value->'authorizations') d WHERE k.realm_id=a.principal_control_realm_id AND d->>'tag_id'=$3||':1' AND d->'value'=e.envelope->'payload') AS active FROM agent_principals a JOIN agent_status_current_states s ON s.realm_id=a.principal_control_realm_id AND s.agent_id=a.id JOIN canonical_events e ON e.envelope->>'event_id'=$3 AND e.state='committed' JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=a.principal_control_realm_id WHERE a.id=$1 AND a.controller_principal_id=$2 AND a.requested_scope IS NOT NULL AND s.value='\"active\"'::jsonb")
         .bind::<Text,_>(agent.principal_id.as_str())
@@ -309,7 +309,7 @@ async fn private_write_eligible(
     realm: &RealmId,
     key: &AgentKeyAuthorizePayload,
     provision: &AgentKeyScope,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<bool> {
     if request.resource_scope.realm_ids.as_slice() != [realm.clone()]
         || !request.resource_scope.strand_ids.is_empty()
@@ -366,7 +366,7 @@ async fn private_write_eligible(
 async fn native_key_scope(
     conn: &mut AsyncPgConnection,
     request: &AgentSessionAuthorityRequest,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<(AgentKeyAuthorizePayload, AgentKeyScope)> {
     if request.requested_scope.is_empty()
         || request
@@ -394,7 +394,7 @@ pub(crate) async fn require_forwarded_message_source(
     event: &Event,
     evidence: &arkret_models_identity::AgentProducerEvidence,
     session: &arkret_models_identity::SessionGrantMetadata,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let event_realm_id = event
         .require_realm_id()
@@ -492,7 +492,7 @@ pub(crate) async fn require_forwarded_message_source(
 pub(crate) async fn home_content_queries(
     conn: &mut AsyncPgConnection,
     request: &AgentSessionAuthorityRequest,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<coland_storage::HomeContentQueries>> {
     use arkret_models_kernel::governance::realm_join_intake::{
         OwnedAgentContentAction, OwnedAgentContentIntent,
@@ -634,7 +634,7 @@ pub(crate) async fn home_content_queries(
 async fn read_at_cut(
     conn: &mut AsyncPgConnection,
     request: &AgentSessionAuthorityRequest,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<AgentSessionAuthorityView> {
     let (key, provision) = native_key_scope(conn, request, at).await?;
     let target = content_target(conn, request).await?;

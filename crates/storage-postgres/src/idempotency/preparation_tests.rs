@@ -21,7 +21,11 @@ async fn seed_owner(pool: &PgPool, account: &AccountId) {
 }
 
 fn record(owner: &AccountId, key: &str, handle: &str) -> IdempotencyRecord {
-    let now = chrono::DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
+    let now = arkret_canonical::Timestamp::from_microsecond(
+        arkret_canonical::Timestamp::now().as_microsecond(),
+    )
+    .ok()
+    .unwrap();
     IdempotencyRecord {
         authenticated_actor: ActorId::account(owner.clone()),
         operation_id: "org.arkret.coland.contact.prepare.v1".into(),
@@ -30,7 +34,7 @@ fn record(owner: &AccountId, key: &str, handle: &str) -> IdempotencyRecord {
         response_status: 200,
         response_body: serde_json::json!({"reservation_handle":handle}),
         created_at: now,
-        expires_at: now + chrono::Duration::minutes(10),
+        expires_at: now + jiff::SignedDuration::from_mins(10),
     }
 }
 

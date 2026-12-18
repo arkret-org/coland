@@ -66,7 +66,7 @@ pub(crate) async fn upsert_realm_schema_in_connection(
     commit_id: &str,
     stream_position: i64,
     value: &Value,
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let changed = diesel::sql_query(
         "INSERT INTO realm_schema_current_states \
@@ -156,7 +156,7 @@ pub(crate) async fn upsert_realm_search_policy_in_connection(
     commit_id: &str,
     stream_position: i64,
     value: &Value,
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let changed = diesel::sql_query(
         "INSERT INTO realm_search_policy_current_states \
@@ -375,7 +375,7 @@ pub(crate) async fn upsert_actor_profile_realm_override_in_connection(
     commit_id: &str,
     stream_position: i64,
     value: &Value,
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let changed = diesel::sql_query(
         "INSERT INTO actor_profile_realm_override_current_states \

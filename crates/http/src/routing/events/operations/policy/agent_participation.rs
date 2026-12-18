@@ -199,7 +199,7 @@ pub(crate) async fn validate_agent_act_on_behalf_approval(
     state: &AppState,
     operation: &Operation,
     agent_id: &str,
-    covering_committed_at: chrono::DateTime<chrono::Utc>,
+    covering_committed_at: arkret_canonical::Timestamp,
 ) -> Result<(), &'static str> {
     let request_id = operation
         .payload
@@ -595,7 +595,7 @@ pub(super) async fn validate_agent_context(
 pub async fn validate_agent_reply_participation(
     state: &AppState,
     operations: &[Operation],
-    covering_committed_at: chrono::DateTime<chrono::Utc>,
+    covering_committed_at: arkret_canonical::Timestamp,
 ) -> Result<(), &'static str> {
     for operation in operations {
         let Some((agent_id, mode)) = operation_agent_write_context(state, operation).await? else {

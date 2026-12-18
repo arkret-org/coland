@@ -1,7 +1,7 @@
+use arkret_canonical::Timestamp;
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
 use arkret_models_collaboration::agent_scope::AgentRuntimeApprovalRequestBody;
 use arkret_wire::{DidUrl, EventId, Hash, OpaqueLocalId};
-use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -38,17 +38,17 @@ pub struct AgentPrincipalRecord {
     pub paired_request_digest: Option<String>,
     pub pending_pairing_commit_intent: Option<PendingAgentPairingCommitIntent>,
     pub pairing_code: Option<String>,
-    pub pairing_expires_at: Option<DateTime<Utc>>,
+    pub pairing_expires_at: Option<Timestamp>,
     pub approval_request_id: Option<OpaqueLocalId>,
     pub controller_account_pk: Option<AccountPk>,
     pub recipient_id: Option<String>,
     pub runtime_key_binding_digest: Option<String>,
     pub runtime_public_key_digest: Option<String>,
     pub runtime_attestation_digest: Option<String>,
-    pub runtime_proof_verified_at: Option<DateTime<Utc>>,
+    pub runtime_proof_verified_at: Option<Timestamp>,
     pub approval_notification_id: Option<Uuid>,
     pub runtime_key_request: Option<AgentRuntimeApprovalRequestBody>,
-    pub approval_requested_at: Option<DateTime<Utc>>,
+    pub approval_requested_at: Option<Timestamp>,
     pub authorized_event_ref: Option<String>,
     pub authorized_verification_method: Option<String>,
     pub authorized_public_key_digest: Option<String>,
@@ -59,9 +59,9 @@ pub struct AgentPrincipalRecord {
     pub current_signer_evidence: Option<
         arkret_models_identity::authenticated_signer_resolution_evidence::AuthenticatedSignerResolutionEvidence,
     >,
-    pub state_changed_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub state_changed_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 impl AgentPrincipalRecord {
@@ -82,7 +82,7 @@ impl AgentPrincipalRecord {
         controller_principal_id: String,
         principal_control_realm_id: String,
         state: AgentLifecycleState,
-        created_at: DateTime<Utc>,
+        created_at: Timestamp,
     ) -> Self {
         Self {
             id,
@@ -128,13 +128,13 @@ impl AgentPrincipalRecord {
 pub struct OpenAgentPairingHandle {
     pub pairing_request_id: OpaqueLocalId,
     pub pairing_code: String,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
     pub pending_runtime_key_request:
         Option<arkret_models_collaboration::agent_scope::AgentRuntimeApprovalRequestBody>,
 }
 
 impl OpenAgentPairingHandle {
-    pub fn is_live_at(&self, now: DateTime<Utc>) -> bool {
+    pub fn is_live_at(&self, now: Timestamp) -> bool {
         self.expires_at > now
     }
 }
@@ -308,7 +308,7 @@ fn owned_agent_derives_birth_did_and_genesis_without_delegation() {
         "ak:did_core:web:controller.example".into(),
         realm.to_string(),
         AgentLifecycleState::Active,
-        Utc::now(),
+        arkret_canonical::Timestamp::now(),
     );
     assert_eq!(
         agent.birth_did().unwrap().as_str(),

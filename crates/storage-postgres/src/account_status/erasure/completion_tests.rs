@@ -54,7 +54,9 @@ fn signed_status(
             status,
             reason_code: None,
             reason: None,
-            issued_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+            issued_at: arkret_canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::now(),
+            ),
             expires_at: None,
         },
         fixture.method.clone(),
@@ -98,7 +100,9 @@ fn signed_receipt(
             account_id: record.account_id.clone(),
             status_sequence: record.status_sequence,
             receiver_id: receiver.clone(),
-            accepted_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+            accepted_at: arkret_canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::now(),
+            ),
             verification_method: fixture.method.clone(),
         },
         &fixture.issuer,
@@ -142,7 +146,7 @@ async fn accepted_terminal_projection_drains_prior_private_writer_and_refuses_la
             display_name: None,
             biography: None,
             avatar_blob_ref: None,
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         })
         .await
         .unwrap();
@@ -214,7 +218,7 @@ async fn accepted_terminal_projection_drains_prior_private_writer_and_refuses_la
 fn completion(
     pending: &AccountErasureExecution,
     fixture: &OriginFixture,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<ErasureReceiptPackage> {
     let receipt_id = arkret_models_kernel::governance::erasure::account_erasure_receipt_id(
         &pending.triggering_status_record_id,
@@ -356,7 +360,7 @@ async fn physical_completion_failure_rolls_back_then_cold_reopen_replays_origina
         display_name: Some("private profile".into()),
         biography: Some("private biography".into()),
         avatar_blob_ref: None,
-        created_at: chrono::Utc::now(),
+        created_at: arkret_canonical::Timestamp::now(),
     };
     persistence.accounts().put(&profile).await.unwrap();
     let actor = ActorId::account(account.clone()).to_string();
@@ -366,7 +370,7 @@ async fn physical_completion_failure_rolls_back_then_cold_reopen_replays_origina
         payload: serde_json::json!({"private":"must roll back"}),
         revision: 1,
         tombstone: false,
-        updated_at: chrono::Utc::now(),
+        updated_at: arkret_canonical::Timestamp::now(),
     };
     assert!(matches!(
         persistence
@@ -489,7 +493,7 @@ fn queue_batch(
     recipient_device: &coland_storage::DeviceRevocationGateSelector,
 ) -> coland_storage::DeviceMessageBatchRecord {
     use arkret_models_kernel::device_messages::{DeviceMessageEnvelope, DeviceMessageSender};
-    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let key = uuid::Uuid::now_v7().to_string();
     let message = coland_storage::DeviceMessageRecord {
         idempotency_key: key.clone(),
@@ -508,7 +512,7 @@ fn queue_batch(
             recipient_account_id: recipient.clone(),
             recipient_device_id: recipient_device.device_id.parse().unwrap(),
             sent_at: now,
-            expires_at: now + chrono::Duration::minutes(5),
+            expires_at: now + jiff::SignedDuration::from_mins(5),
             content: std::collections::BTreeMap::from([(
                 "fixture".into(),
                 serde_json::json!("private queue payload"),
@@ -520,7 +524,7 @@ fn queue_batch(
     coland_storage::DeviceMessageBatchRecord {
         request_key: format!("request-{key}"),
         request_digest: digest.clone(),
-        idempotency_expires_at: now + chrono::Duration::hours(1),
+        idempotency_expires_at: now + jiff::SignedDuration::from_hours(1),
         per_device_queue_capacity: 0,
         target_snapshot_guard: None,
         device_revocation_gate: Some(sender_device.clone()),
@@ -528,7 +532,7 @@ fn queue_batch(
         items: vec![coland_storage::DeviceMessageBatchItemRecord {
             message_key: format!("message-{key}"),
             intent_digest: digest,
-            idempotency_expires_at: now + chrono::Duration::hours(1),
+            idempotency_expires_at: now + jiff::SignedDuration::from_hours(1),
             message: Some(message),
         }],
     }
@@ -559,7 +563,7 @@ async fn actual_queue_batch_returns_terminal_recipient_unknown_and_sender_typed_
                 display_name: None,
                 biography: None,
                 avatar_blob_ref: None,
-                created_at: chrono::Utc::now(),
+                created_at: arkret_canonical::Timestamp::now(),
             })
             .await
             .unwrap();

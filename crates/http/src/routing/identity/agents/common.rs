@@ -39,7 +39,7 @@ pub(super) async fn controller_service_session(
         audience: state.service_id().clone(),
         session_public_key: None,
         session_grant: None,
-        expires_at: now() + chrono::Duration::minutes(5),
+        expires_at: now() + jiff::SignedDuration::from_mins(5),
         created_at: now(),
         revoked_at: None,
     })
@@ -465,7 +465,7 @@ pub(super) fn agent_projection_from_record(
             vec![AgentReadinessBlocker::RuntimeKeyMissing],
         ),
     };
-    let observed_at = chrono::Utc::now();
+    let observed_at = arkret_canonical::Timestamp::now();
     AgentProjection {
         agent_id: arkret_wire::DidCoreId::new(record.id.clone())
             .expect("persisted Agent id is a validated core id"),
@@ -486,7 +486,7 @@ pub(super) fn agent_projection_from_record(
         },
         presence: AgentPresence {
             state: AgentPresenceState::Unknown,
-            expires_at: observed_at + chrono::Duration::seconds(30),
+            expires_at: observed_at + jiff::SignedDuration::from_secs(30),
             refresh_at: observed_at,
         },
         created_at: Some(record.created_at),

@@ -166,7 +166,9 @@ impl Fixture {
                 status: arkret_models_kernel::objects::account_status::AccountStatus::Active,
                 reason_code: None,
                 reason: None,
-                issued_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+                issued_at: arkret_canonical::normalize_timestamp_canonical(
+                    arkret_canonical::Timestamp::now(),
+                ),
                 expires_at: None,
             },
             state
@@ -190,7 +192,7 @@ impl Fixture {
                 display_name: Some("Applet admin".to_owned()),
                 biography: None,
                 avatar_blob_ref: None,
-                created_at: chrono::Utc::now(),
+                created_at: arkret_canonical::Timestamp::now(),
             })
             .await
             .expect("production account directory prerequisite after accepted PCR");
@@ -236,9 +238,9 @@ impl Fixture {
             .into_iter()
             .map(str::to_owned)
             .collect::<std::collections::BTreeSet<_>>().into_iter().collect(),
-            not_before: chrono::Utc::now() - chrono::Duration::seconds(1),
+            not_before: arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1),
             session_id: uuid::Uuid::now_v7().to_string(), proof_kind: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::minutes(30),
+            expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(30),
             session_public_key,
             cnf_jkt: jkt,
             credential_class:
@@ -379,7 +381,7 @@ impl Fixture {
             self.pcr.history.account.principal_id.clone(),
             self.state.service_core_id(),
             payload,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap();
         self.sign_admin(event)
@@ -416,7 +418,7 @@ impl Fixture {
                 authority_event_ref: realm.event_id(),
                 authority_generation: 0,
             }],
-            issued_at: chrono::Utc::now(),
+            issued_at: arkret_canonical::Timestamp::now(),
         };
         let event = self.admin_event(
             EventKind::CapabilityGrant,
@@ -617,7 +619,7 @@ impl Fixture {
             operation,
             body,
             key,
-            chrono::Utc::now().timestamp(),
+            arkret_canonical::Timestamp::now().as_second(),
         )
         .await
     }
@@ -999,7 +1001,7 @@ fn fixture_applet_service_history(
         serde_json::from_value(native.log_entry["state"].clone()).unwrap(),
         vec![native.log_entry.clone()],
         Vec::new(),
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .unwrap()
 }
@@ -1012,7 +1014,7 @@ fn applet_service_id_document(package: &AppletPackage) -> arkret_identity::W3cDi
 }
 
 async fn ingest_applet_service_id_document(state: &AppState, package: &AppletPackage) {
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let source = fixture_applet_service_history(package);
     let document = source.normalized_did_document.clone();
     let record = coland_storage::WebvhDocumentRecord {
@@ -1028,7 +1030,7 @@ async fn ingest_applet_service_id_document(state: &AppState, package: &AppletPac
         sequence: 1,
         method_evidence: serde_json::to_value(&source.method_history_evidence).unwrap(),
         fetched_at: now,
-        expires_at: now + chrono::Duration::minutes(15),
+        expires_at: now + jiff::SignedDuration::from_mins(15),
         updated_at: now,
     };
     state
@@ -1156,7 +1158,7 @@ async fn spawn_introspection_mock(
                         &request[end..],
                         &ed25519_dalek::VerifyingKey::from_bytes(&source.public_key).unwrap(),
                         &policy,
-                        chrono::Utc::now().timestamp(),
+                        arkret_canonical::Timestamp::now().as_second(),
                     )
                     .unwrap();
                     let answer = AccountStatusResolveResponseBody {
@@ -1309,7 +1311,7 @@ async fn admin_domain_request(
         welcomes: vec![],
         recipient_queue_capacity: 0,
     };
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
         .max(previous.commit.committed_at);
     let mut request = ordinary_realm::request_for_event(&previous, event.clone(), at);
     request.authority_commit.commit.stream_ref = stream;
@@ -1534,7 +1536,7 @@ impl AppletAuthoringFactory {
         let strand = self.fixture.admin_event(EventKind::StrandCreate, ScopeRef::realm(realm.clone()), json!({"object":{
             "schema":"ak.schema.strand.v1","realm_id":realm,"tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Generic grant resource"},"state":"active","created_by":original.actor_id,
-            "created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
+            "created_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())
         }}));
         let mut strand = strand;
         strand.payload.get_mut("object").unwrap()["created_at"] = json!(
@@ -1548,7 +1550,7 @@ impl AppletAuthoringFactory {
             arkret_wire::WireResourceSelector::realm(realm.clone()),
             arkret_wire::WireResourceSelector::strand(realm.clone(), strand_id),
         ];
-        payload.grant.issued_at = chrono::Utc::now();
+        payload.grant.issued_at = arkret_canonical::Timestamp::now();
         let event = self.fixture.admin_event(
             EventKind::CapabilityGrant,
             ScopeRef::realm(realm),
@@ -1609,7 +1611,9 @@ impl AppletAuthoringFactory {
                 canonical_request_hash: digest,
                 prior_managed_refs: vec![],
                 prior_service_signer_evidence: None,
-                accepted_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+                accepted_at: arkret_canonical::normalize_timestamp_canonical(
+                    arkret_canonical::Timestamp::now(),
+                ),
             },
             creation_service_resolution,
             expected_identity: identity,
@@ -1661,7 +1665,7 @@ fn finalized(
             response_status: 201,
             response_body: response_body.clone(),
             created_at: input.accepted_at,
-            expires_at: input.accepted_at + chrono::Duration::days(1),
+            expires_at: input.accepted_at + jiff::SignedDuration::from_hours((1) * 24),
         },
         response_body,
     }
@@ -1811,7 +1815,7 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
             "install_actor_id": ActorId::account(self.fixture.pcr.history.account.clone()),
             "applet_id":package.applet_id,"service_id":package.service_id,"package_digest":package.package_digest,
             "expected_commit_id": expected_commit_id, "expected_registration_epoch": package.registration_epoch,
-            "issued_at": arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
+            "issued_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),
             "authority_ref":authority_ref,"capability_grants":grants,
             "effective_scope":scope,"approval_request":{"approve_actions":actions,
                 "ghost_actor_mode":"policy_declared","delegated_native_actors_allowed":false,"e2ee_join_allowed":package.e2ee_policy.enabled,"widget_allowed":false},
@@ -2375,7 +2379,7 @@ mod realm_native_fixture {
             &covered,
             "sig1",
             method.as_str(),
-            chrono::Utc::now().timestamp(),
+            arkret_canonical::Timestamp::now().as_second(),
             &SigningKey::from_bytes(seed),
         )
         .unwrap();
@@ -2469,7 +2473,7 @@ mod realm_native_fixture {
             &covered,
             "sig1",
             method.as_str(),
-            chrono::Utc::now().timestamp()
+            arkret_canonical::Timestamp::now().as_second()
                 - if fault == Some("expired_signature") {
                     601
                 } else {
@@ -2582,7 +2586,7 @@ mod realm_native_fixture {
                 .service_verification_method("station-signing")
                 .unwrap()
                 .as_str(),
-            chrono::Utc::now().timestamp(),
+            arkret_canonical::Timestamp::now().as_second(),
             source.state.station_signing_key().as_ref(),
         )
         .unwrap();
@@ -2668,7 +2672,7 @@ mod realm_native_fixture {
                 .service_verification_method("station-signing")
                 .unwrap()
                 .as_str(),
-            chrono::Utc::now().timestamp(),
+            arkret_canonical::Timestamp::now().as_second(),
             source.state.station_signing_key().as_ref(),
         )
         .unwrap();
@@ -2733,7 +2737,7 @@ mod realm_native_fixture {
         assert_eq!(status, StatusCode::OK, "private material: {response}");
         let material: RealmActorMaterialResponseBody = serde_json::from_value(response).unwrap();
         material
-            .validate_for_request(&request, actor, chrono::Utc::now())
+            .validate_for_request(&request, actor, arkret_canonical::Timestamp::now())
             .unwrap();
         let unsigned = arkret_canonical::unsigned_value(&material, &["signature"]).unwrap();
         let key = arkret_signatures::PublicKeyMaterial::Ed25519Multibase {
@@ -2810,7 +2814,7 @@ mod realm_native_fixture {
         candidate: &RealmActorCreatePayload,
         creation_commit: &arkret_wire::StreamCommit,
         key_seed: u8,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
     ) -> arkret_wire::DeviceId {
         boxed_step(|| {
             authorize_device_until(
@@ -2874,7 +2878,7 @@ mod realm_native_fixture {
         creation_commit: &arkret_wire::StreamCommit,
         key_seed: u8,
         actions: &[&str],
-        expires_at: Option<chrono::DateTime<chrono::Utc>>,
+        expires_at: Option<arkret_canonical::Timestamp>,
     ) -> arkret_wire::DeviceId {
         let scopes = serde_json::from_value(json!([{
             "effective_scope": candidate.creation_scope,
@@ -2900,7 +2904,7 @@ mod realm_native_fixture {
         creation_commit: &arkret_wire::StreamCommit,
         key_seed: u8,
         scopes: &arkret_models_kernel::events_payloads::device_identity::AppletManagedDeviceScopes,
-        expires_at: Option<chrono::DateTime<chrono::Utc>>,
+        expires_at: Option<arkret_canonical::Timestamp>,
     ) -> arkret_wire::DeviceId {
         use arkret_models_kernel::authority_commit::{
             SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
@@ -2915,9 +2919,10 @@ mod realm_native_fixture {
             .await
             .unwrap()
             .unwrap();
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let expires_at = arkret_canonical::normalize_timestamp_canonical(
-            expires_at.unwrap_or(at + chrono::Duration::hours(1)),
+            expires_at.unwrap_or(at + jiff::SignedDuration::from_hours(1)),
         );
         let key = SigningKey::from_bytes(&[key_seed; 32]);
         let mut hpke = vec![0xec, 0x01];
@@ -3034,7 +3039,11 @@ mod realm_native_fixture {
             .state
             .test_persistence()
             .device_revocations()
-            .applet_managed_device_authority(&candidate.actor_id, device, chrono::Utc::now())
+            .applet_managed_device_authority(
+                &candidate.actor_id,
+                device,
+                arkret_canonical::Timestamp::now(),
+            )
             .await
             .unwrap()
             .unwrap();
@@ -3054,7 +3063,8 @@ mod realm_native_fixture {
                 .clone(),
         )
         .unwrap();
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let payload =
             arkret_models_kernel::governance::membership_invite::MembershipPayload::join_realm(
                 fixture.realm.clone(),
@@ -3158,7 +3168,8 @@ mod realm_native_fixture {
             arkret_canonical::base64url_encode(&public),
             "durable candidate custody must open to the same key before inception or SCID signing"
         );
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let inception = prepare_realm_actor_inception(&RealmActorInceptionInput {
             principal_endpoint: &endpoint,
             local_id: "bot-1",
@@ -3214,7 +3225,7 @@ mod realm_native_fixture {
             "creation_authorization_grant_id":grant,
             "initial_resolution":{"did":document.id,"method_history_head":head,"version_id":inception.version_id},
             "method_history_evidence":evidence,"control_method_kid":method,
-            "expires_at":arkret_canonical::format_timestamp_canonical(at + chrono::Duration::minutes(5)),
+            "expires_at":arkret_canonical::format_timestamp_canonical(at + jiff::SignedDuration::from_mins(5)),
             "recovery":{"kind":"manager_native","enabled":true,"content_backup_recipient":{
                 "key_agreement_ref":format!("{}#content-backup",document.id),
                 "hpke_suite":"ak.hpke_x25519_aead_chacha20poly1305.v1",
@@ -3243,19 +3254,20 @@ mod realm_native_fixture {
         (candidate, signer)
     }
 
-    async fn native_successor_time(previous: &[Value]) -> chrono::DateTime<chrono::Utc> {
-        let previous_time: chrono::DateTime<chrono::Utc> = previous.last().unwrap()["versionTime"]
+    async fn native_successor_time(previous: &[Value]) -> arkret_canonical::Timestamp {
+        let previous_time: arkret_canonical::Timestamp = previous.last().unwrap()["versionTime"]
             .as_str()
             .unwrap()
             .parse()
             .unwrap();
-        let earliest = previous_time + chrono::Duration::seconds(1);
+        let earliest = previous_time + jiff::SignedDuration::from_secs(1);
         loop {
-            let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+            let at =
+                arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
             if at >= earliest {
                 return at;
             }
-            tokio::time::sleep((earliest - at).to_std().unwrap()).await;
+            tokio::time::sleep(std::time::Duration::try_from(earliest - at).unwrap()).await;
         }
     }
 
@@ -3332,7 +3344,7 @@ mod realm_native_fixture {
             "expected_device_generation_commit_id":generation_commit_id,"expected_generation":1,"new_generation":2,
             "replaces_recovery_ref":null,"next_resolution":resolution,
             "method_history_evidence":{"log_entries":entries,"witness_records":[]},
-            "next_control_method_kid":next_method,"expires_at":arkret_canonical::format_timestamp_canonical(at + chrono::Duration::minutes(5))
+            "next_control_method_kid":next_method,"expires_at":arkret_canonical::format_timestamp_canonical(at + jiff::SignedDuration::from_mins(5))
         });
         let transcript:RealmActorRecoveryAcceptanceTranscript=serde_json::from_value(json!({"applet_id":creation.applet_id,"service_id":creation.service_id,"payload_without_control_signature":value})).unwrap();
         value["control_signature"] = json!(
@@ -3383,7 +3395,8 @@ mod realm_native_fixture {
         seed: &[u8; 32],
         state: RealmActorStatusSetPayloadState,
     ) -> Event {
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let payload = RealmActorStatusSetPayload {
             target_actor_id: candidate.actor_id.clone(),
             gate: RealmActorStatusSetPayloadGate::Owner,
@@ -3720,7 +3733,11 @@ mod realm_native_fixture {
             let material: RealmActorMaterialResponseBody =
                 serde_json::from_value(value.clone()).unwrap();
             material
-                .validate_for_request(&request, &candidate.actor_id, chrono::Utc::now())
+                .validate_for_request(
+                    &request,
+                    &candidate.actor_id,
+                    arkret_canonical::Timestamp::now(),
+                )
                 .unwrap();
             let key = arkret_signatures::PublicKeyMaterial::Ed25519Multibase {
                 value: arkret_canonical::ed25519_pubkey_to_did_key_multibase(
@@ -3773,7 +3790,7 @@ mod realm_native_fixture {
             .applet_managed_device_authority(
                 &candidate.actor_id,
                 &read_only_device,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await
             .unwrap()
@@ -3785,7 +3802,8 @@ mod realm_native_fixture {
             } else {
                 &device
             };
-            let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+            let at =
+                arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
             let payload: DeviceRevokePayload = serde_json::from_value(json!({
                 "device_id":proposed_device,"revoked_by":candidate.actor_id.signing_principal_id(),
                 "revoked_at":arkret_canonical::format_timestamp_canonical(at),"reason":format!("revoke_{index}")
@@ -3886,7 +3904,11 @@ mod realm_native_fixture {
         assert!(
             store
                 .device_revocations()
-                .applet_managed_device_authority(&candidate.actor_id, &device, chrono::Utc::now())
+                .applet_managed_device_authority(
+                    &candidate.actor_id,
+                    &device,
+                    arkret_canonical::Timestamp::now()
+                )
                 .await
                 .is_err()
         );
@@ -3900,7 +3922,7 @@ mod realm_native_fixture {
             };
             *state = RealmActorDeviceRevocationState::Rejected;
             *decided_at = Some(arkret_canonical::normalize_timestamp_canonical(
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             ));
             let mut stale = authority.clone();
             stale.generation += 1;
@@ -3950,7 +3972,7 @@ mod realm_native_fixture {
                     .applet_managed_device_authority(
                         &candidate.actor_id,
                         &device,
-                        chrono::Utc::now()
+                        arkret_canonical::Timestamp::now()
                     )
                     .await
                     .is_err(),
@@ -3967,7 +3989,7 @@ mod realm_native_fixture {
                 .applet_managed_device_authority(
                     &candidate.actor_id,
                     &read_only_device,
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .await
                 .is_err(),
@@ -3982,7 +4004,7 @@ mod realm_native_fixture {
         };
         *state = RealmActorDeviceRevocationState::Rejected;
         *decided_at = Some(arkret_canonical::normalize_timestamp_canonical(
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         ));
         store
             .authority_commits()
@@ -4007,7 +4029,7 @@ mod realm_native_fixture {
                 .applet_managed_device_authority(
                     &candidate.actor_id,
                     &read_only_device,
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .await
                 .expect("read-only lookup must validate a retained rejected proposal"),
@@ -4020,7 +4042,7 @@ mod realm_native_fixture {
                 .native_backup_put_device_credential(
                     &candidate.actor_id,
                     &read_only_device,
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .await
                 .expect(
@@ -4096,7 +4118,11 @@ mod realm_native_fixture {
         assert!(
             store
                 .device_revocations()
-                .applet_managed_device_authority(&candidate.actor_id, &device, chrono::Utc::now())
+                .applet_managed_device_authority(
+                    &candidate.actor_id,
+                    &device,
+                    arkret_canonical::Timestamp::now()
+                )
                 .await
                 .is_err()
         );
@@ -4361,7 +4387,11 @@ mod realm_native_fixture {
         assert!(
             persistence
                 .device_revocations()
-                .applet_managed_device_authority(&candidate.actor_id, device, chrono::Utc::now())
+                .applet_managed_device_authority(
+                    &candidate.actor_id,
+                    device,
+                    arkret_canonical::Timestamp::now()
+                )
                 .await
                 .unwrap()
                 .is_some()
@@ -4473,7 +4503,11 @@ mod realm_native_fixture {
         assert!(
             persistence
                 .device_revocations()
-                .applet_managed_device_authority(&candidate.actor_id, device, chrono::Utc::now())
+                .applet_managed_device_authority(
+                    &candidate.actor_id,
+                    device,
+                    arkret_canonical::Timestamp::now()
+                )
                 .await
                 .is_err()
         );
@@ -4523,7 +4557,8 @@ mod realm_native_fixture {
             recovery_begin_ref: begin_ref.clone(),
             published_method_history_evidence: published.clone(),
         };
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let intent = arkret_event_draft::TypedEventDraft::<
             arkret_wire::event_spec::RealmActorControlReset,
         >::new(
@@ -4590,7 +4625,11 @@ mod realm_native_fixture {
         assert!(
             persistence
                 .device_revocations()
-                .applet_managed_device_authority(&candidate.actor_id, device, chrono::Utc::now())
+                .applet_managed_device_authority(
+                    &candidate.actor_id,
+                    device,
+                    arkret_canonical::Timestamp::now()
+                )
                 .await
                 .is_err()
         );
@@ -4680,14 +4719,19 @@ mod realm_native_fixture {
         assert_eq!(resumed["realm_actor_statusgovernance"], "active");
         let fenced_device = persistence
             .device_revocations()
-            .applet_managed_device_authority(&candidate.actor_id, device, chrono::Utc::now())
+            .applet_managed_device_authority(
+                &candidate.actor_id,
+                device,
+                arkret_canonical::Timestamp::now(),
+            )
             .await;
         assert!(
             fenced_device.is_err(),
             "old Device must stay fenced after both gates are active"
         );
         assert!(fenced_device.unwrap_err().to_string().contains("fenced"));
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let reset_devices = RealmActorDevicesResetPayload {
             expected_commit_id: accepted.commit.commit_id.clone(),
             expected_generation: 2,
@@ -4929,7 +4973,7 @@ mod realm_native_fixture {
                 "resources":[{"kind":"realm_actor","actor_id":actor}],"constraints":[],
                 "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,
                     "authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
-                "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}}),
+                "issued_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())}}),
         );
         let grant_request = SelfAuthoritySubmitRequestBody::Event(
             arkret_wire::EventAdmissionSubmission::new(grant.clone()),
@@ -4984,12 +5028,11 @@ mod realm_native_fixture {
         }));
         document["keyAgreement"] = json!([next_content_backup_recipient.key_agreement_ref]);
         for (seed, next) in [(46u8, 47u8), (47, 48)] {
-            let previous_time: chrono::DateTime<chrono::Utc> =
-                entries.last().unwrap()["versionTime"]
-                    .as_str()
-                    .unwrap()
-                    .parse()
-                    .unwrap();
+            let previous_time: arkret_canonical::Timestamp = entries.last().unwrap()["versionTime"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
             let rotation = arkret_signatures::webvh::prepare_service_rotation(
                 &arkret_signatures::webvh::ServiceRotationInput {
                     did: control.resolution.did.as_str(),
@@ -5003,8 +5046,8 @@ mod realm_native_fixture {
                                 .as_bytes(),
                         ),
                     version_created_at: std::cmp::max(
-                        chrono::Utc::now(),
-                        previous_time + chrono::Duration::seconds(1),
+                        arkret_canonical::Timestamp::now(),
+                        previous_time + jiff::SignedDuration::from_secs(1),
                     ),
                 },
             )
@@ -5012,9 +5055,11 @@ mod realm_native_fixture {
             entries.push(rotation.log_entry);
         }
         let last = entries.last().unwrap();
-        let published_at: chrono::DateTime<chrono::Utc> =
+        let published_at: arkret_canonical::Timestamp =
             last["versionTime"].as_str().unwrap().parse().unwrap();
-        if let Ok(delay) = (published_at - chrono::Utc::now()).to_std() {
+        if let Ok(delay) =
+            std::time::Duration::try_from(published_at - arkret_canonical::Timestamp::now())
+        {
             tokio::time::sleep(delay).await;
         }
         let head = canonical_sha256(last).unwrap();
@@ -5045,7 +5090,8 @@ mod realm_native_fixture {
             witness_records: vec![],
         };
         *native.actor_log.lock().unwrap() = entries;
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let inventory_digest = inventory.inventory_digest().unwrap();
         let offer =
             arkret_identity::realm_actor_backup_handover::sign_realm_actor_backup_handover_offer(
@@ -5056,7 +5102,7 @@ mod realm_native_fixture {
                     next_content_backup_recipient: next_content_backup_recipient.clone(),
                     inventory_digest: inventory_digest.clone(),
                     archive_revision: inventory.archive_revision,
-                    expires_at: at + chrono::Duration::minutes(5),
+                    expires_at: at + jiff::SignedDuration::from_mins(5),
                     nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
                 },
                 receiving.package.webhook_signature_policy.key_ref.clone(),
@@ -5126,7 +5172,7 @@ mod realm_native_fixture {
             )
         };
         let confirmation = import(arkret_canonical::normalize_timestamp_canonical(
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         ))
         .unwrap();
         pending
@@ -5134,7 +5180,7 @@ mod realm_native_fixture {
             .unwrap();
         let retained: FixtureManagerArchiveImport = receiving.archive.get(&imported_slot);
         let replay = import(arkret_canonical::normalize_timestamp_canonical(
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         ))
         .unwrap();
         pending
@@ -5154,7 +5200,8 @@ mod realm_native_fixture {
             arkret_canonical::canonical_json_bytes(&imported.inventory_manifest).unwrap(),
             arkret_canonical::canonical_json_bytes(&inventory).unwrap()
         );
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let transcript = RealmActorManagerAcceptanceTranscript {
             actor_id: actor.clone(),
             applet_id: candidate.applet_id.clone(),
@@ -5335,7 +5382,7 @@ mod realm_native_fixture {
                 &original_completion.applet_id,
                 &original_completion.request_digest,
                 &original_completion.idempotency_key,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await
             .unwrap_err();
@@ -5445,7 +5492,7 @@ mod realm_native_fixture {
                 "schema":"ak.schema.capability.v1","realm_id":fixture.realm,"issuer_actor_id":admin,"subject":admin,
                 "actions":["ak.realm.actor.manage"],"resources":[{"kind":"realm_actor","actor_id":candidate.actor_id}],"constraints":[],
                 "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
-                "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}}));
+                "issued_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())}}));
         let grant = arkret_wire::GrantId::from_event_id(&permission.event_id);
         let command = |kind, payload| {
             let mut event = fixture.admin_event(
@@ -5507,7 +5554,7 @@ mod realm_native_fixture {
                 "schema":"ak.schema.capability.v1","realm_id":fixture.realm,"issuer_actor_id":admin,"subject":admin,
                 "actions":["ak.realm.actor.audit"],"resources":[{"kind":"realm_actor","actor_id":candidate.actor_id}],"constraints":[],
                 "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
-                "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}}));
+                "issued_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())}}));
         accepted_admin_domain_event(fixture, audit_permission).await;
         let (status, response) = fixture
             .admin_post_network(
@@ -5520,7 +5567,7 @@ mod realm_native_fixture {
         assert_eq!(status, StatusCode::OK, "explicit Account audit: {response}");
         let material: RealmActorMaterialResponseBody = serde_json::from_value(response).unwrap();
         material
-            .validate_for_request(&audit_request, &admin, chrono::Utc::now())
+            .validate_for_request(&audit_request, &admin, arkret_canonical::Timestamp::now())
             .unwrap();
         let (status, response) = send(pause.clone()).await;
         assert_eq!(status, StatusCode::OK, "governance pause: {response}");
@@ -5692,7 +5739,7 @@ mod realm_native_fixture {
             .validate_for_request(
                 &request,
                 &ActorId::service(candidate.service_id.clone()),
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .unwrap();
         arkret_signatures::detached_object::verify_detached_object_signature(
@@ -5751,7 +5798,7 @@ mod realm_native_fixture {
             .validate_for_request(
                 &request,
                 &ActorId::service(candidate.service_id.clone()),
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .unwrap();
         let RealmActorMaterial::Event { event, .. } = material.material else {
@@ -5853,7 +5900,7 @@ mod realm_native_fixture {
         };
         let request = PeerKeysQueryRequestBody {
             request_id: arkret_wire::RequestId::new_v7_at(
-                chrono::Utc::now().timestamp_millis() as u64
+                arkret_canonical::Timestamp::now().as_millisecond() as u64,
             ),
             requester_account_id: None,
             requester_actor_id: Some(candidate.actor_id.clone()),
@@ -5892,7 +5939,7 @@ mod realm_native_fixture {
         arkret_signatures::device_projection::verify_device_projection_attestation(
             &row.device_projection_attestation,
             &account_station.state.station_signing_key().verifying_key(),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap();
         let mut changed = request.clone();
@@ -5983,7 +6030,12 @@ mod realm_native_fixture {
                 .state
                 .service_route_resolver()
                 .unwrap()
-                .resolve_carrier(&carrier, &service_id, "station", chrono::Utc::now())
+                .resolve_carrier(
+                    &carrier,
+                    &service_id,
+                    "station",
+                    arkret_canonical::Timestamp::now(),
+                )
                 .await
                 .expect("real peer discovery verifies the supplied endpoint hint");
         }
@@ -5997,7 +6049,7 @@ mod realm_native_fixture {
         let invite = fixture.admin_event(EventKind::InviteCreate, scope.clone(), json!({
             "invitee_account_id":account_station.pcr.history.account,
             "introduction_evidence_digest":format!("sha256:{}", "c".repeat(64)),
-            "expires_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now()+chrono::Duration::hours(1))
+            "expires_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_hours(1))
         }));
         accepted_admin_domain_event(fixture, invite.clone()).await;
         let authority = fixture
@@ -6097,7 +6149,7 @@ mod realm_native_fixture {
             "issuer_actor_id":ActorId::account(fixture.pcr.history.account.clone()),"subject":requester,
             "actions":["ak.realm.actor.audit"],"resources":[{"kind":"realm_actor","actor_id":candidate.actor_id}],"constraints":[],
             "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
-            "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}}));
+            "issued_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())}}));
         let grant_id = arkret_wire::GrantId::from_event_id(&grant.event_id);
         let (status, response) = fixture
             .admin_post(
@@ -6125,7 +6177,11 @@ mod realm_native_fixture {
         let peer_material: RealmActorMaterialResponseBody =
             serde_json::from_value(response.clone()).unwrap();
         peer_material
-            .validate_for_request(&valid_peer.request, &requester, chrono::Utc::now())
+            .validate_for_request(
+                &valid_peer.request,
+                &requester,
+                arkret_canonical::Timestamp::now(),
+            )
             .unwrap();
         arkret_signatures::detached_object::verify_detached_object_signature(
             &peer_material.signature,
@@ -6186,7 +6242,7 @@ mod realm_native_fixture {
         );
         let material: RealmActorMaterialResponseBody = serde_json::from_value(response).unwrap();
         material
-            .validate_for_request(&request, &requester, chrono::Utc::now())
+            .validate_for_request(&request, &requester, arkret_canonical::Timestamp::now())
             .unwrap();
         assert_eq!(material.governance_generation, authority.generation);
         assert_eq!(material.authority_ref, authority.authority_ref);
@@ -6195,7 +6251,7 @@ mod realm_native_fixture {
         let wrong = ActorId::account(wrong_account);
         assert!(
             material
-                .validate_for_request(&request, &wrong, chrono::Utc::now())
+                .validate_for_request(&request, &wrong, arkret_canonical::Timestamp::now())
                 .is_err()
         );
         let source = PgAuthorityCommitStore {
@@ -6220,7 +6276,9 @@ mod realm_native_fixture {
                 device_id: account_station.pcr.history.founding_device_id.to_string(),
                 authorization_ref,
             }),
-            credential_expires_at: Some(chrono::Utc::now() + chrono::Duration::minutes(1)),
+            credential_expires_at: Some(
+                arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(1),
+            ),
             ..Default::default()
         };
         let local = account_station.state.service_core_id();
@@ -6252,8 +6310,9 @@ mod realm_native_fixture {
                         .commit_id = arkret_wire::StreamCommitId::from_digest([91; 32])
                 }
                 "expired" => {
-                    rejected.credential_expires_at =
-                        Some(chrono::Utc::now() - chrono::Duration::seconds(1))
+                    rejected.credential_expires_at = Some(
+                        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1),
+                    )
                 }
                 _ => unreachable!(),
             }
@@ -6779,7 +6838,7 @@ mod realm_native_fixture {
         fixture: &Fixture,
         package: &AppletPackage,
         device: &arkret_bridge_runtime::managed_device::ManagedDevice,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
     ) -> Box<dyn coland_storage::AccountContentDeliveryGuard> {
         let persistence = fixture.state.test_persistence();
         let authority = persistence
@@ -6787,7 +6846,7 @@ mod realm_native_fixture {
             .applet_managed_device_authority(
                 &device.actor_id,
                 &device.device_id,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await
             .unwrap()
@@ -8207,8 +8266,9 @@ mod realm_native_fixture {
                     "effective_scope": parent_scope, "actions": ["ak.applet.join"]
                 }]))
                 .unwrap(),
-                not_before: chrono::Utc::now(),
-                expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+                not_before: arkret_canonical::Timestamp::now(),
+                expires_at: arkret_canonical::Timestamp::now()
+                    + jiff::SignedDuration::from_hours(1),
             };
             let parent = boxed_step(|| devices.authorize_initial_device(plan, &parent_scope))
                 .await
@@ -8640,7 +8700,7 @@ mod realm_native_fixture {
             &factory.fixture,
             package,
             &device,
-            chrono::Utc::now() + chrono::Duration::seconds(30),
+            arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(30),
         )
         .await;
         let retained = guard
@@ -8656,7 +8716,7 @@ mod realm_native_fixture {
             &factory.fixture,
             package,
             &device,
-            chrono::Utc::now() + chrono::Duration::seconds(30),
+            arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(30),
         )
         .await;
         assert!(
@@ -8678,7 +8738,7 @@ mod realm_native_fixture {
             &factory.fixture,
             package,
             &device,
-            chrono::Utc::now() + chrono::Duration::seconds(3),
+            arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(3),
         )
         .await;
         {
@@ -9396,7 +9456,7 @@ mod realm_native_fixture {
                     &factory,
                     &id,
                     "realm-native-control",
-                    chrono::Utc::now() + chrono::Duration::seconds(90),
+                    arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(90),
                 )
             })
             .await;

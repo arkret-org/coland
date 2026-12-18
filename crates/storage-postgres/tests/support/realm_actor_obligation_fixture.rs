@@ -38,7 +38,7 @@ async fn obligation_terminal_child(
     child
         .issuer_authority_refs
         .sort_by_key(|reference| arkret_canonical::canonical_json_bytes(reference).unwrap());
-    child.issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    child.issued_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     for constraint in &mut child.constraints {
         if constraint.constraint_subkind == Some(GrantConstraintSubkind::AppletAuthority) {
             constraint.executed_by = Some(actor.clone());
@@ -127,7 +127,7 @@ async fn realm_device_multi_parent_shared_ancestor_quota(
         "schema":"ak.schema.strand.v1","realm_id":fixture.realm,
         "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
         "metadata":{"title":"RealmDevice action-local quota"},"state":"active","created_by":admin,
-        "created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
+        "created_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())
     }}));
     strand.payload.get_mut("object").unwrap()["created_at"] = json!(
         arkret_canonical::format_timestamp_canonical(strand.created_at)
@@ -158,7 +158,7 @@ async fn realm_device_multi_parent_shared_ancestor_quota(
             authority_event_ref: fixture.authority_event_ref.clone().unwrap(),
             authority_generation: 0,
         }],
-        issued_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        issued_at: arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
     };
     let ancestor = boxed_step(|| obligation_admin_grant(fixture, ancestor_body.clone())).await;
     control.max_authority_depth = Some(1);
@@ -184,7 +184,7 @@ async fn realm_device_multi_parent_shared_ancestor_quota(
         }];
         // A different accepted timestamp yields an independent sibling original.
         body.issued_at = arkret_canonical::normalize_timestamp_canonical(
-            chrono::Utc::now() + chrono::Duration::milliseconds(index as i64),
+            arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_millis(index as i64),
         );
         let id = boxed_step(|| obligation_admin_grant(fixture, body.clone())).await;
         parents.push((id, body));
@@ -402,7 +402,7 @@ fn managed_transport_key(public_key: &[u8; 32]) -> String {
 async fn obligation_post_through_expiry<F>(
     fixture: &Fixture,
     other: &Fixture,
-    deadline: chrono::DateTime<chrono::Utc>,
+    deadline: arkret_canonical::Timestamp,
     post: F,
 ) -> ((StatusCode, Value), Value, Value)
 where
@@ -423,7 +423,7 @@ where
 async fn obligation_post_through_held_cut<F>(
     fixture: &Fixture,
     other: &Fixture,
-    deadline: chrono::DateTime<chrono::Utc>,
+    deadline: arkret_canonical::Timestamp,
     target: NativeWriterWaitTarget<'_>,
     post: F,
 ) -> ((StatusCode, Value), Value, Value)
@@ -447,11 +447,11 @@ where
         #[diesel(sql_type = Text)]
         nonce: String,
         #[diesel(sql_type = diesel::sql_types::Timestamptz)]
-        consumed_at: chrono::DateTime<chrono::Utc>,
+        consumed_at: arkret_canonical::Timestamp,
     }
     // Start the real writer wait inside the pool's five-second lock budget.
     // The monitor below must still observe the blocked writer before expiry.
-    if let Ok(delay) = (deadline - chrono::Utc::now() - chrono::Duration::seconds(3)).to_std() {
+    if let Ok(delay) = std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(3)) {
         tokio::time::sleep(delay).await;
     }
     let initial = boxed_step(|| obligation_mls_footprint(fixture)).await;
@@ -568,12 +568,12 @@ where
             if state.waiting {
                 break true;
             }
-            if std::time::Instant::now() >= until || chrono::Utc::now() >= deadline {
+            if std::time::Instant::now() >= until || arkret_canonical::Timestamp::now() >= deadline {
                 break false;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         };
-        let observed_at = chrono::Utc::now();
+        let observed_at = arkret_canonical::Timestamp::now();
         let authenticated_before_wait = if let NativeWriterWaitTarget::ConsumePackage {
             actor_id,
             public_key,
@@ -610,7 +610,7 @@ where
         let other_before = boxed_step(|| obligation_mls_footprint(other)).await;
         if observed {
             tokio::time::sleep(
-                (deadline - chrono::Utc::now()).to_std().unwrap_or_default()
+                std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now()).unwrap_or_default()
                     + std::time::Duration::from_millis(40),
             )
             .await;
@@ -658,7 +658,7 @@ where
         "the consume request must commit one fresh exact Device authentication nonce and reach its selected writer stage while the Device is still live",
     );
     assert!(
-        chrono::Utc::now() >= deadline,
+        arkret_canonical::Timestamp::now() >= deadline,
         "release must cross the actual wall-clock deadline"
     );
     (
@@ -681,7 +681,7 @@ async fn realm_device_claim_writer_wait_crosses_deadline(
         >()))
         .unwrap();
     command.expires_at = arkret_canonical::normalize_timestamp_canonical(
-        chrono::Utc::now() + chrono::Duration::seconds(15),
+        arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(15),
     );
     let method = match &command.requester_authorization {
         PeerKeyPackageRequesterAuthorization::RealmDevice {
@@ -708,7 +708,7 @@ async fn realm_device_claim_writer_wait_crosses_deadline(
     )
     .unwrap();
     command.validate_shape().unwrap();
-    assert!(chrono::Utc::now() < command.expires_at);
+    assert!(arkret_canonical::Timestamp::now() < command.expires_at);
     let (reply, before, target_before) = boxed_step(|| {
         obligation_post_through_expiry(
             fixture,
@@ -787,7 +787,7 @@ async fn realm_device_prepared_add_writer_wait_crosses_claim_deadline(
             fixture,
             other_recipient,
             authority,
-            chrono::Duration::seconds(60),
+            jiff::SignedDuration::from_secs(60),
             false,
         )
     })
@@ -797,7 +797,7 @@ async fn realm_device_prepared_add_writer_wait_crosses_claim_deadline(
             fixture,
             recipient,
             authority,
-            chrono::Duration::seconds(15),
+            jiff::SignedDuration::from_secs(15),
             false,
         )
     })
@@ -901,7 +901,7 @@ async fn realm_device_prepared_add_writer_wait_crosses_claim_deadline(
     });
 
     assert!(
-        chrono::Utc::now() < deadline,
+        arkret_canonical::Timestamp::now() < deadline,
         "the exact signed Add must be fully prepared while its real claim is live"
     );
     let other_before = boxed_step(|| obligation_mls_footprint(other_recipient)).await;
@@ -925,7 +925,7 @@ async fn realm_device_prepared_add_writer_wait_crosses_claim_deadline(
     })
     .await;
     assert!(
-        chrono::Utc::now() < other_claim.claim_receipt.expires_at,
+        arkret_canonical::Timestamp::now() < other_claim.claim_receipt.expires_at,
         "the second original reservation must still be live after its own row wait"
     );
     assert_eq!(
@@ -988,7 +988,7 @@ async fn realm_device_prepared_claim_guard_crosses_actual_deadline(
             fixture,
             fixture,
             authority,
-            chrono::Duration::seconds(15),
+            jiff::SignedDuration::from_secs(15),
             false,
         )
     })
@@ -1049,9 +1049,9 @@ async fn realm_device_prepared_claim_guard_crosses_actual_deadline(
         "actual current cut must authorize before signed claim expiry"
     );
     let deadline = outcome.claim_receipt.expires_at;
-    assert!(chrono::Utc::now() < deadline);
+    assert!(arkret_canonical::Timestamp::now() < deadline);
     tokio::time::sleep(
-        (deadline - chrono::Utc::now()).to_std().unwrap() + std::time::Duration::from_millis(40),
+        std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now()).unwrap() + std::time::Duration::from_millis(40),
     )
     .await;
     assert!(
@@ -1112,7 +1112,7 @@ async fn realm_device_owned_query_prepared_guard_crosses_deadline(
         .accepted_count,
         1
     );
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut request = KeyPackagesClaimRequestBody {
         leaf_allocation: None,
         mls_join_admission_receipt: None,
@@ -1129,7 +1129,7 @@ async fn realm_device_owned_query_prepared_guard_crosses_deadline(
         mls_group_id: scope.canonical_mls_group_id().unwrap(),
         claim_purpose: PeerKeyPackageClaimPurpose::RealmMembership,
         required_capabilities: vec![arkret_wire::NonEmptyString::new("ak.content.v1").unwrap()],
-        expires_at: at + chrono::Duration::seconds(15),
+        expires_at: at + jiff::SignedDuration::from_secs(15),
         target_device_ids: vec![authority.device_id.clone()],
         target_keypackage_ref: Some(
             arkret_wire::KeyPackageRef::new(upload.keypackages[0].keypackage_ref.as_str()).unwrap(),
@@ -1259,9 +1259,9 @@ async fn realm_device_owned_query_prepared_guard_crosses_deadline(
         .expect("real native recipient query has a prepared original material cut");
     assert!(guard.permits_handoff());
     let deadline = outcome.claim_receipt.expires_at;
-    assert!(chrono::Utc::now() < deadline);
+    assert!(arkret_canonical::Timestamp::now() < deadline);
     tokio::time::sleep(
-        (deadline - chrono::Utc::now()).to_std().unwrap() + std::time::Duration::from_millis(40),
+        std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now()).unwrap() + std::time::Duration::from_millis(40),
     )
     .await;
     assert!(
@@ -1454,7 +1454,7 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
     // Legal producer-declared Device lifetime, no mutation of an accepted row.
     // Its own expiry is earlier than the original four-minute claim intent.
     let expires_at = arkret_canonical::normalize_timestamp_canonical(
-        chrono::Utc::now() + chrono::Duration::seconds(45),
+        arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(45),
     );
     let recipient_device = boxed_step(|| {
         super::realm_native_fixture::authorize_obligation_device(
@@ -1471,7 +1471,7 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&candidate.actor_id, &recipient_device, chrono::Utc::now())
+        .applet_managed_device_authority(&candidate.actor_id, &recipient_device, arkret_canonical::Timestamp::now())
         .await
         .unwrap()
         .expect("the second independently authorized Device is actually current");
@@ -1530,7 +1530,7 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
         authority,
         fixture,
         upload.keypackages[0].keypackage_ref.as_str(),
-        chrono::Duration::minutes(4),
+        jiff::SignedDuration::from_mins(4),
     );
     request.target_account_id = None;
     request.target_actor_id = Some(recipient_authority.actor_id.clone());
@@ -1580,7 +1580,7 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
         Some(&recipient_authority.authorization_ref.event_id)
     );
     assert!(
-        claim.claim_receipt.expires_at > expires_at + chrono::Duration::minutes(2),
+        claim.claim_receipt.expires_at > expires_at + jiff::SignedDuration::from_mins(2),
         "the claim itself remains alive through Device expiry"
     );
     let scope = candidate.creation_scope.clone();
@@ -1667,7 +1667,7 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
         idempotency_key: arkret_wire::UuidV7::new(uuid::Uuid::now_v7()).unwrap(),
     });
     assert!(
-        chrono::Utc::now() < expires_at,
+        arkret_canonical::Timestamp::now() < expires_at,
         "the real Add/Welcome must be authored while the independent recipient is current"
     );
     let (status, value) = boxed_step(|| {
@@ -1791,7 +1791,7 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
         mls_epoch: restored.epoch(),
         welcome_ref: welcome.welcome_id.clone(),
         welcome_digest: welcome.durable_receipt_digest().unwrap(),
-        durable_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        durable_at: arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
         signature: KeyOperationSignature {
             kid: arkret_wire::NonEmptyString::new(recipient_method.to_string()).unwrap(),
             signature_algorithm: None,
@@ -1836,7 +1836,7 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
     );
     assert_eq!(read, json!(claim));
     assert!(
-        chrono::Utc::now() + chrono::Duration::seconds(5) < expires_at,
+        arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(5) < expires_at,
         "the valid body+transport must enter writer wait while the Device is genuinely live"
     );
     let (reply, before, other_before) = boxed_step(|| {
@@ -1892,7 +1892,7 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
         "the receipt signed before the finalization wait must never become observable",
     );
     assert!(
-        chrono::Utc::now() < claim.claim_receipt.expires_at,
+        arkret_canonical::Timestamp::now() < claim.claim_receipt.expires_at,
         "the failure must not be caused by the claim deadline"
     );
     assert_eq!(

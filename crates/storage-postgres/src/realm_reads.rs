@@ -33,7 +33,7 @@ pub(crate) async fn device_directory_shared_realm_in_connection(
     .load::<SharedRealm>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     for row in candidates {
         let realm = RealmId::new(row.realm_id).map_err(unavailable)?;
         if !crate::authority_commit::accepted_current_member_joined_in_connection(
@@ -89,8 +89,8 @@ pub(crate) async fn revalidate_in_connection(
 
 struct ReadGuard {
     lease: Option<crate::db::DeliveryLease>,
-    at: chrono::DateTime<chrono::Utc>,
-    expires: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
+    expires: arkret_canonical::Timestamp,
     proofs: Vec<(
         crate::realm_authorization_cut::RealmAuthorizationCut,
         Vec<arkret_wire::Event>,
@@ -99,7 +99,7 @@ struct ReadGuard {
 #[async_trait::async_trait]
 impl AccountContentDeliveryGuard for ReadGuard {
     fn permits_handoff(&self) -> bool {
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         now >= self.at
             && now < self.expires
             && self.proofs.iter().all(|(cut, events)| {
@@ -142,7 +142,7 @@ pub(crate) async fn ordinary_delivery_guard(
     }
     let mut guard = Box::new(ReadGuard {
         lease: Some(crate::db::DeliveryLease::acquire(pool, "realm_read").await?),
-        at: chrono::Utc::now(),
+        at: arkret_canonical::Timestamp::now(),
         expires: input
             .credential_expires_at
             .ok_or_else(|| unavailable("Realm reader credential expiry missing"))?,
@@ -189,7 +189,7 @@ pub(crate) async fn ordinary_delivery_guard(
                 .chain(list.links.iter().map(|link| link.realm_id.clone()))
         })
         .collect::<std::collections::BTreeSet<_>>();
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     for realm in business {
         let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read_accepted(
             conn, &realm, &actor,

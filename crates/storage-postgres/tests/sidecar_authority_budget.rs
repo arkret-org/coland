@@ -137,7 +137,7 @@ async fn unjoined_agent_provision_is_not_limited_by_sidecar_decoder_budget() {
             arkret_canonical::sha256_bytes(did.as_str().as_bytes()),
         );
         let agent_pcr = arkret_wire::RealmId::from_event_id(&future_genesis);
-        let at = head.committed_at + chrono::TimeDelta::seconds(1);
+        let at = head.committed_at + jiff::SignedDuration::from_secs(1);
         let mut event = sidecar_agent::agent_provision_event(
             controller,
             &head.require_realm_id().expect("Realm commit").clone(),

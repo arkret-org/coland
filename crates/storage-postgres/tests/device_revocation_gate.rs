@@ -1,7 +1,7 @@
 //! Real durable current-device checks: exact attempts replay, later checks
 //! of the same business intent obtain a new current decision.
+use arkret_canonical::Timestamp;
 use arkret_wire::{CommittedEventRef, DeviceRevocationDeniedAction, StreamRef};
-use chrono::{DateTime, TimeDelta, Utc};
 use coland_storage::{
     DeviceRevocationGateLinearizationRequest, DeviceRevocationGateSelector,
     DeviceRevocationGateStatus, DeviceRevocationStore, DeviceRevocationTransition,
@@ -9,6 +9,7 @@ use coland_storage::{
 };
 use coland_storage_postgres::PgDeviceRevocationStore;
 use coland_storage_postgres::test_database::TestDatabase;
+use jiff::SignedDuration;
 
 fn committed(seed: u8, position: u64) -> CommittedEventRef {
     let event =
@@ -44,9 +45,9 @@ fn request() -> DeviceRevocationGateLinearizationRequest {
         origin_current_selector: Some(selector),
         action_class: DeviceRevocationDeniedAction::SessionGrantIssueOrRefresh,
         intent_digest: format!("sha256:{}", "a".repeat(64)),
-        requested_at: DateTime::parse_from_rfc3339("2026-11-07T00:00:00.000Z")
-            .unwrap()
-            .with_timezone(&Utc),
+        requested_at: "2026-11-07T00:00:00.000Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap(),
     }
 }
 
@@ -66,13 +67,13 @@ async fn later_checks_of_one_intent_are_fresh_and_still_reject_revocation() {
     );
 
     let mut later = original.clone();
-    later.requested_at += TimeDelta::seconds(1);
+    later.requested_at += SignedDuration::from_secs(1);
     let second = store.linearize_gate(later.clone()).await.unwrap();
     assert_eq!(second.linearization_seq, first.linearization_seq + 1);
     assert_eq!(second.linearized_at, later.requested_at);
     assert_eq!(
         second.expires_at,
-        later.requested_at + TimeDelta::seconds(30)
+        later.requested_at + SignedDuration::from_secs(30)
     );
 
     let mut changed = later.clone();
@@ -86,17 +87,17 @@ async fn later_checks_of_one_intent_are_fresh_and_still_reject_revocation() {
 
     // An expired previous gate cannot prevent a fresh decision for the same
     // still-uncommitted business intent.
-    later.requested_at += TimeDelta::seconds(31);
+    later.requested_at += SignedDuration::from_secs(31);
     let third = store.linearize_gate(later.clone()).await.unwrap();
     assert_eq!(third.linearization_seq, second.linearization_seq + 1);
     assert_eq!(third.status, DeviceRevocationGateStatus::Active);
     let transition = DeviceRevocationTransition {
         selector: original.origin_current_selector.clone().unwrap(),
         revoke_ref: committed(2, 2),
-        committed_at: later.requested_at + TimeDelta::seconds(1),
+        committed_at: later.requested_at + SignedDuration::from_secs(1),
     };
     store.commit_revocation(&transition).await.unwrap();
-    later.requested_at += TimeDelta::seconds(2);
+    later.requested_at += SignedDuration::from_secs(2);
     let denied = store.linearize_gate(later).await.unwrap();
     assert_eq!(denied.linearization_seq, third.linearization_seq + 1);
     assert_eq!(
@@ -127,7 +128,7 @@ async fn concurrent_exact_attempts_share_one_durable_linearization() {
         );
     }
     let mut later = original;
-    later.requested_at += TimeDelta::seconds(1);
+    later.requested_at += SignedDuration::from_secs(1);
     assert_eq!(
         store.linearize_gate(later).await.unwrap().linearization_seq,
         first.linearization_seq + 1

@@ -604,8 +604,8 @@ pub(crate) async fn check_accept(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     payload: &InviteAcceptPayload,
-    at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
+    at: arkret_canonical::Timestamp,
+) -> PersistenceResult<arkret_canonical::Timestamp> {
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
@@ -732,7 +732,7 @@ struct OpenDirectedInviteRow {
     #[diesel(sql_type = Jsonb)]
     lifecycle: Value,
     #[diesel(sql_type = Timestamptz)]
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Jsonb)]
     invitee: Value,
 }
@@ -746,7 +746,7 @@ struct InviteCurrentRow {
     #[diesel(sql_type = Jsonb)]
     lifecycle: Value,
     #[diesel(sql_type = Timestamptz)]
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Jsonb)]
     invitee: Value,
 }
@@ -772,7 +772,7 @@ impl coland_storage::InviteCurrentStateStore for PgInviteCurrentStateStore {
     async fn check_realm_invite_link_preview(
         &self,
         request: &arkret_models_kernel::governance::realm_join_intake::PeerRealmJoinPreviewRequestBody,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         use diesel_async::AsyncConnection as _;
         let id = request

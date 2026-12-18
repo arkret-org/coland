@@ -49,7 +49,7 @@ async fn realm_native_read_boundaries(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&reader.actor_id, &reader.device_id, chrono::Utc::now())
+        .applet_managed_device_authority(&reader.actor_id, &reader.device_id, arkret_canonical::Timestamp::now())
         .await
         .unwrap()
         .unwrap();
@@ -57,7 +57,7 @@ async fn realm_native_read_boundaries(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&parent.actor_id, &parent.device_id, chrono::Utc::now())
+        .applet_managed_device_authority(&parent.actor_id, &parent.device_id, arkret_canonical::Timestamp::now())
         .await
         .unwrap()
         .unwrap();

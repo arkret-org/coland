@@ -1,9 +1,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use arkret_canonical::Timestamp;
 use arkret_event_draft::ProjectedEventOperation as Operation;
 use arkret_identifiers::RealmId;
-use chrono::{DateTime, Utc};
 use coland_domain::hlc::ServerHlc;
 use coland_domain::reducer::{
     ColandMembershipState, ColandRealmState, ProjectionEffect, ProjectionState,
@@ -581,8 +581,8 @@ impl ProjectionService {
         realm_id: &str,
         controller_actor_id: &str,
         deleted: bool,
-        created_at: DateTime<Utc>,
-        updated_at: DateTime<Utc>,
+        created_at: Timestamp,
+        updated_at: Timestamp,
     ) -> bool {
         let mut state = self.write_state();
         match state.realm_states.get_mut(realm_id) {
@@ -624,7 +624,7 @@ pub(crate) fn restore_invite_acceptance_membership(
     state: &mut ProjectionState,
     realm_id: &str,
     member: &str,
-    invite_created_at: DateTime<Utc>,
+    invite_created_at: Timestamp,
     operation: &Operation,
 ) {
     let membership_event_ref = Some(projection_event_ref(operation));
@@ -735,7 +735,7 @@ mod projection_service_tests {
         let writer_service = Arc::clone(&service);
         let (progress_tx, progress_rx) = mpsc::channel();
         let writer = std::thread::spawn(move || {
-            let now = Utc::now();
+            let now = arkret_canonical::Timestamp::now();
             progress_tx
                 .send(writer_service.reconcile_realm_owner(
                     "ak:realm:concurrent-rebuild",
@@ -773,7 +773,7 @@ mod projection_service_tests {
     #[test]
     fn concurrent_rebuilds_cannot_publish_over_an_installed_snapshot() {
         let service = service();
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         service.reconcile_realm_owner(
             "ak:realm:installed-rebuild",
             "ak:did_core:webvh:owner",
@@ -796,7 +796,7 @@ mod projection_service_tests {
     fn staged_bootstrap_install_preserves_concurrent_projection_updates() {
         let service = service();
         let staged = service.stage_realm_bootstrap(&[], false).unwrap();
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         assert!(service.reconcile_realm_owner(
             "ak:realm:concurrent-update",
             "ak:did_core:webvh:concurrent-owner",
@@ -831,7 +831,7 @@ mod projection_service_tests {
             actor,
             station,
             serde_json::json!({"object": {"purpose": "collaboration"}}),
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap();
         let join = arkret_wire::test_support::raw_event_for_actor_at(
@@ -841,7 +841,7 @@ mod projection_service_tests {
             },
             member.clone(),
             serde_json::json!({"member_actor_id": member, "membership": "join"}),
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap();
         let operation = Operation::from_accepted_event(
@@ -900,7 +900,7 @@ mod projection_service_tests {
             actor,
             station,
             serde_json::json!({"object": {"purpose": "collaboration"}}),
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap();
         let realm_id = genesis
@@ -964,7 +964,7 @@ mod projection_service_tests {
             actor.clone(),
             station.clone(),
             serde_json::json!({"object": {"purpose": "direct_conversation"}}),
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap();
         let founder = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
@@ -976,7 +976,7 @@ mod projection_service_tests {
             ScopeRef::Realm { realm_id: genesis.require_realm_id().expect("fixture Realm").clone() },
             founder.clone(),
             serde_json::json!({"member_actor_id": founder, "membership": "join", "reason": "direct_conversation_bootstrap"}),
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap();
         let operation = Operation::from_accepted_event(

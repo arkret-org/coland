@@ -927,7 +927,8 @@ async fn current_principal_survives_index_eviction_and_refuses_missing_typed_cur
         .unwrap()
         .parse()
         .unwrap();
-    let device_at = accepted.transactions[1].commit.committed_at + chrono::Duration::seconds(1);
+    let device_at =
+        accepted.transactions[1].commit.committed_at + jiff::SignedDuration::from_secs(1);
     assert_eq!(
         devices.pcr_device_generation(&account).await.unwrap(),
         Some(coland_storage::PcrDeviceGeneration {
@@ -1164,7 +1165,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
     let payload = serde_json::json!({
         "device_id": target,
         "revoked_by": authorizer,
-        "revoked_at": at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "revoked_at": at.utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
         "reason": "security_rotation"
     });
     let _: DeviceRevokePayload = serde_json::from_value(payload.clone()).unwrap();
@@ -1203,7 +1204,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
     covering.stream_position += 1;
     covering.previous_commit_ref = Some(genesis.transactions[1].commit.commit_id.clone());
     covering.event_ref = revoke.event_id.clone();
-    covering.committed_at += chrono::TimeDelta::seconds(1);
+    covering.committed_at += jiff::SignedDuration::from_secs(1);
     let station_key = SigningKey::from_bytes(&[83; 32]);
     let unsigned = arkret_canonical::canonical::unsigned_value(&covering, &["signature"]).unwrap();
     covering.signature = arkret_signatures::detached_object::sign_detached_object(
@@ -1275,7 +1276,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap(),
         account.clone(),
         authorizer.clone(),
-        at + chrono::TimeDelta::hours(1),
+        at + jiff::SignedDuration::from_hours(1),
         revoke_unit,
         hash("new-secret"),
         vec![rotation],
@@ -1406,7 +1407,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         .transaction
         .rotation_mut()
         .unwrap()
-        .created_at += chrono::TimeDelta::seconds(1);
+        .created_at += jiff::SignedDuration::from_secs(1);
     assert_eq!(
         reopened_transactions
             .commit_revoke_proposal(changed_proposal)
@@ -1457,14 +1458,14 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
             acceptor: SecurityTransactionAcceptor::Principal {
                 principal_id: station.clone(),
             },
-            accepted_at: at + chrono::TimeDelta::seconds(2),
+            accepted_at: at + jiff::SignedDuration::from_secs(2),
         });
     accepted.rotation_mut().unwrap().revoke_command_outcome =
         Some(SecurityRotationRevokeCommandOutcome {
             proposal_event_id: revoke.event_id.clone(),
             covering_commit_id: covering.commit_id.clone(),
             outcome: SecurityRotationRevokeCommandDecision::Accepted,
-            decided_at: at + chrono::TimeDelta::seconds(2),
+            decided_at: at + jiff::SignedDuration::from_secs(2),
         });
     let terminal = RevokeCommandTerminalWrite {
         step_outcome: Some(SecurityTransactionStepOutcomeRecord {
@@ -1537,7 +1538,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         .revoke_command_outcome
         .as_mut()
         .unwrap()
-        .decided_at += chrono::TimeDelta::seconds(1);
+        .decided_at += jiff::SignedDuration::from_secs(1);
     changed.step_outcome.as_mut().unwrap().response =
         serde_json::to_value(&changed.transaction.resource).unwrap();
     assert_eq!(
@@ -1574,7 +1575,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
             serde_json::json!({
                 "device_id": reject_target,
                 "revoked_by": authorizer,
-                "revoked_at": at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                "revoked_at": at.utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
                 "reason": "security_rotation"
             }),
         )
@@ -1589,7 +1590,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
     reject_commit.stream_position += 1;
     reject_commit.previous_commit_ref = Some(covering.commit_id.clone());
     reject_commit.event_ref = reject_event.event_id.clone();
-    reject_commit.committed_at += chrono::TimeDelta::seconds(1);
+    reject_commit.committed_at += jiff::SignedDuration::from_secs(1);
     let unsigned =
         arkret_canonical::canonical::unsigned_value(&reject_commit, &["signature"]).unwrap();
     reject_commit.signature = arkret_signatures::detached_object::sign_detached_object(
@@ -1604,7 +1605,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap(),
         account.clone(),
         authorizer.clone(),
-        at + chrono::TimeDelta::hours(1),
+        at + jiff::SignedDuration::from_hours(1),
         PreparedEventUnit::new(
             arkret_canonical::DigestSuite::Sha256,
             arkret_wire::EventAdmissionSubmission::new(reject_event.clone()),
@@ -1670,11 +1671,11 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
             proposal_event_id: reject_event.event_id,
             covering_commit_id: reject_commit.commit_id.clone(),
             outcome: SecurityRotationRevokeCommandDecision::Rejected,
-            decided_at: at + chrono::TimeDelta::seconds(3),
+            decided_at: at + jiff::SignedDuration::from_secs(3),
         });
     rejected.rotation_mut().unwrap().terminal_outcome =
         Some(SecurityTransactionTerminalOutcome::Aborted {
-            completed_at: at + chrono::TimeDelta::seconds(3),
+            completed_at: at + jiff::SignedDuration::from_secs(3),
             reason_code: Some("rejected".to_owned()),
         });
     let rejected_write = RevokeCommandTerminalWrite {
@@ -1748,7 +1749,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         .revoke_command_outcome
         .as_mut()
         .unwrap()
-        .decided_at += chrono::TimeDelta::seconds(1);
+        .decided_at += jiff::SignedDuration::from_secs(1);
     assert_eq!(
         transactions
             .commit_revoke_command_terminal(changed_terminal)
@@ -1792,7 +1793,7 @@ fn station_successor(
     commit.stream_position = previous.stream_position + 1;
     commit.previous_commit_ref = Some(previous.commit_id.clone());
     commit.event_ref = event.event_id.clone();
-    commit.committed_at = previous.committed_at + chrono::TimeDelta::seconds(offset_seconds);
+    commit.committed_at = previous.committed_at + jiff::SignedDuration::from_secs(offset_seconds);
     let identity =
         arkret_canonical::canonical::unsigned_value(&commit, &["commit_id", "signature"]).unwrap();
     commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
@@ -1839,9 +1840,9 @@ impl PointerAuthor {
             version,
             previous,
             source.clone(),
-            chrono::DateTime::parse_from_rfc3339("2026-09-24T00:00:00Z")
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            "2026-09-24T00:00:00Z"
+                .parse::<arkret_canonical::Timestamp>()
+                .unwrap(),
             self.method.clone(),
             ControllerBackupTrustAnchor {
                 authorize_event_id: authorize_event_id.clone(),
@@ -1876,7 +1877,7 @@ impl PointerAuthor {
             payload,
         )
         .unwrap();
-        event.created_at += chrono::TimeDelta::milliseconds(i64::from(nonce));
+        event.created_at += jiff::SignedDuration::from_millis(i64::from(nonce));
         device_history_fixture::sign_event(event, self.method.clone(), self.seed)
     }
 }
@@ -2413,7 +2414,7 @@ fn accepted_device_event(
     method: &DidUrl,
     producer_seed: [u8; 32],
     device_seed: [u8; 32],
-    not_before: chrono::DateTime<chrono::Utc>,
+    not_before: arkret_canonical::Timestamp,
     generation: u64,
 ) -> (DeviceId, arkret_wire::Event) {
     use arkret_models_kernel::events_payloads::device_identity::{
@@ -2671,7 +2672,7 @@ async fn accepted_device_unit_admits_only_a_current_active_approver() {
     );
     // A second authorization of the same device is a duplicate conflict.
     let mut again = approve_d.clone();
-    again.created_at += chrono::TimeDelta::milliseconds(1);
+    again.created_at += jiff::SignedDuration::from_millis(1);
     let again = device_history_fixture::sign_event(again, method_a.clone(), seed_a);
     let error = store
         .admit_accepted_device_authorization(
@@ -2872,7 +2873,7 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
             serde_json::json!({
                 "device_id": device_b,
                 "revoked_by": device_a,
-                "revoked_at": now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                "revoked_at": now.utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
                 "reason": "security_rotation"
             }),
         )
@@ -2909,7 +2910,7 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
         TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap(),
         account.clone(),
         device_a.clone(),
-        now + chrono::TimeDelta::hours(1),
+        now + jiff::SignedDuration::from_hours(1),
         PreparedEventUnit::new(
             arkret_canonical::DigestSuite::Sha256,
             arkret_wire::EventAdmissionSubmission::new(revoke.clone()),
@@ -3056,7 +3057,7 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
         .await
         .unwrap()
         .unwrap();
-    let decided_at = pending_at + chrono::TimeDelta::seconds(1);
+    let decided_at = pending_at + jiff::SignedDuration::from_secs(1);
     accepted
         .rotation_mut()
         .unwrap()
@@ -3255,7 +3256,7 @@ fn signed_backup(
     author: &PointerAuthor,
     device_id: &DeviceId,
     authorize_event_id: &arkret_wire::EventId,
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
     series: &BackupSeriesId,
     sequence: u64,
     predecessor: Option<&arkret_models_crypto::KeyBackup>,
@@ -3340,7 +3341,7 @@ async fn rotation_footprint(
 fn with_rotation_step(
     record: &SecurityTransactionRecord,
     station: &DidCoreId,
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
     step: SecurityTransactionStep,
 ) -> (
     SecurityTransactionRecord,
@@ -3527,7 +3528,7 @@ async fn security_rotation_worker_units_and_erase_completion_are_atomic() {
                 serde_json::json!({
                     "device_id": target,
                     "revoked_by": device_a,
-                    "revoked_at": now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                    "revoked_at": now.utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
                     "reason": "security_rotation"
                 }),
             )
@@ -3583,7 +3584,7 @@ async fn security_rotation_worker_units_and_erase_completion_are_atomic() {
             TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap(),
             account.clone(),
             device_a.clone(),
-            now + chrono::TimeDelta::hours(1),
+            now + jiff::SignedDuration::from_hours(1),
             PreparedEventUnit::new(
                 arkret_canonical::DigestSuite::Sha256,
                 arkret_wire::EventAdmissionSubmission::new(revoke.clone()),
@@ -3848,7 +3849,7 @@ async fn security_rotation_worker_units_and_erase_completion_are_atomic() {
     let (replay_next, replay_outcome) = with_rotation_step(
         &decided,
         &station,
-        covering.committed_at + chrono::TimeDelta::seconds(9),
+        covering.committed_at + jiff::SignedDuration::from_secs(9),
         SecurityTransactionStep::UploadNewMaterial,
     );
     let replayed = transactions
@@ -3952,7 +3953,7 @@ async fn security_rotation_worker_units_and_erase_completion_are_atomic() {
             transaction: switch_next,
             step_outcome: switch_outcome,
             commit: tx(pointer, switch_commit),
-            queued_at: chrono::Utc::now(),
+            queued_at: arkret_canonical::Timestamp::now(),
         })
         .await
         .unwrap();
@@ -4071,7 +4072,7 @@ async fn security_rotation_worker_units_and_erase_completion_are_atomic() {
                 principal_id: station.clone(),
             },
             accepted_at: switched_record.rotation().unwrap().accepted_steps[2].accepted_at
-                + chrono::TimeDelta::seconds(1),
+                + jiff::SignedDuration::from_secs(1),
         });
     let completed_at = erased
         .rotation()
@@ -4637,8 +4638,8 @@ fn accountability_grant_event(
     subject: &DidCoreId,
     scope: serde_json::Value,
     status: &str,
-    not_before: chrono::DateTime<chrono::Utc>,
-    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    not_before: arkret_canonical::Timestamp,
+    expires_at: Option<arkret_canonical::Timestamp>,
 ) -> arkret_wire::Event {
     use arkret_models_kernel::governance::accountability::AccountabilityGrantPayload;
     let mut value = serde_json::json!({
@@ -4984,7 +4985,7 @@ async fn profile_accountability_requires_active_grant_at_commit_cut() {
     let realms = [&issuer_realm, &subject_realm];
     // The profile's Commit instant is subject_head + 60s unless stated.
     let t0 = subject_head.committed_at;
-    let expires_at = t0 + chrono::TimeDelta::seconds(120);
+    let expires_at = t0 + jiff::SignedDuration::from_secs(120);
     let accountable_create = profile_event(
         &subject,
         &subject_realm,
@@ -5023,7 +5024,7 @@ async fn profile_accountability_requires_active_grant_at_commit_cut() {
         &subject.principal_id,
         serde_json::json!("employment"),
         "active",
-        t0 - chrono::TimeDelta::days(1),
+        t0 - jiff::SignedDuration::from_hours((1) * 24),
         Some(expires_at),
     );
     assert_eq!(
@@ -5049,7 +5050,7 @@ async fn profile_accountability_requires_active_grant_at_commit_cut() {
         &subject.principal_id,
         serde_json::json!(["employment"]),
         "active",
-        t0 - chrono::TimeDelta::days(1),
+        t0 - jiff::SignedDuration::from_hours((1) * 24),
         Some(expires_at),
     );
     let grant_commit = station_successor(&issuer_head, &grant, &station_did, 1);
@@ -5112,7 +5113,7 @@ async fn profile_accountability_requires_active_grant_at_commit_cut() {
         &subject.principal_id,
         serde_json::json!("employment"),
         "revoked",
-        t0 - chrono::TimeDelta::days(1),
+        t0 - jiff::SignedDuration::from_hours((1) * 24),
         Some(expires_at),
     );
     let revoke_commit = station_successor(&grant_commit, &revoke, &station_did, 1);
@@ -5230,8 +5231,8 @@ fn agent_provision_event(
     agent_id: &DidCoreId,
     agent_pcr_id: &RealmId,
     slug: &str,
-    created_at: chrono::DateTime<chrono::Utc>,
-    payload_created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
+    payload_created_at: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
     let mut event = arkret_wire::test_support::raw_event_at(
         EventKind::AgentProvision.as_str(),
@@ -5357,7 +5358,7 @@ async fn agent_provision_commits_four_families_or_none() {
         &agent,
         &agent_pcr,
         "summary",
-        signed_at + chrono::TimeDelta::milliseconds(1),
+        signed_at + jiff::SignedDuration::from_millis(1),
     );
     assert_eq!(
         admit(
@@ -5578,8 +5579,8 @@ async fn agent_profile_accountability_follows_the_provision_projection() {
         &agent.principal_id,
         &declared_pcr_id(&format!("{}:genesis", agent.principal_id)),
         "endorsed",
-        t0 - chrono::TimeDelta::days(1),
-        t0 - chrono::TimeDelta::days(1),
+        t0 - jiff::SignedDuration::from_hours((1) * 24),
+        t0 - jiff::SignedDuration::from_hours((1) * 24),
     );
     let unchanged = profile_footprint(&pool, &realms).await;
     let unchanged_provision = provision_footprint(&pool, &realms).await;
@@ -5680,7 +5681,7 @@ async fn agent_profile_accountability_follows_the_provision_projection() {
         &agent.principal_id,
         serde_json::json!(["agent_operator"]),
         "revoked",
-        t0 - chrono::TimeDelta::days(1),
+        t0 - jiff::SignedDuration::from_hours((1) * 24),
         None,
     );
     let revoke_commit = station_successor(&provision_commit, &revoke, &station_did, 1);
@@ -5735,7 +5736,7 @@ fn station_genesis_commit(
     template: &arkret_wire::StreamCommit,
     event: &arkret_wire::Event,
     station_did: &arkret_wire::Did,
-    committed_at: chrono::DateTime<chrono::Utc>,
+    committed_at: arkret_canonical::Timestamp,
 ) -> arkret_wire::StreamCommit {
     let realm_id = RealmId::from_event_id(&event.event_id);
     let mut commit = template.clone();
@@ -5870,7 +5871,7 @@ async fn agent_pcr_genesis_requires_its_provision_declaration() {
         arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned())
             .unwrap();
     let method_history_head = arkret_canonical::sha256_digest(agent_did.as_str().as_bytes());
-    let genesis_at = head.committed_at + chrono::TimeDelta::seconds(5);
+    let genesis_at = head.committed_at + jiff::SignedDuration::from_secs(5);
     let author = |executed_by: arkret_wire::ActorId, signing_seed: [u8; 32]| {
         let mut create_payload = arkret_event_draft::bootstrap::build_agent_pcr_create_payload(
             arkret_event_draft::bootstrap::AgentPcrCreatePayloadInput {
@@ -6079,7 +6080,7 @@ fn agent_key_authorization(
     fragment: &str,
     runtime_seed: [u8; 32],
     supersedes: Vec<(String, arkret_wire::EventId)>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     expected_control: &arkret_wire::StreamCommit,
 ) -> serde_json::Value {
     let mut payload = coland_test_support::agent_origin::agent_key_authorization(
@@ -6332,7 +6333,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         &head,
         &genesis,
         &station_did,
-        head.committed_at + chrono::TimeDelta::seconds(2),
+        head.committed_at + jiff::SignedDuration::from_secs(2),
     );
     historical_control_source::admit_genesis(
         &profiles,
@@ -6557,7 +6558,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
                 agent_pcr.clone(),
                 None,
                 t0,
-                t0 + chrono::TimeDelta::minutes(5),
+                t0 + jiff::SignedDuration::from_mins(5),
             )
             .unwrap()
         });
@@ -6836,7 +6837,7 @@ async fn genesis_resolution_uses_event_time_when_station_acceptance_is_later() {
     let mut accepted = unit(station);
     let mut previous = None;
     for tx in &mut accepted.transactions {
-        tx.commit.committed_at += chrono::TimeDelta::seconds(30);
+        tx.commit.committed_at += jiff::SignedDuration::from_secs(30);
         tx.commit.previous_commit_ref = previous.clone();
         let identity =
             arkret_canonical::canonical::unsigned_value(&tx.commit, &["commit_id", "signature"])

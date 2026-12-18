@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use chrono::{DateTime, Duration, Utc};
+use arkret_canonical::Timestamp;
+use jiff::SignedDuration;
 use parking_lot::Mutex;
 
-const REALM_JOIN_BOOTSTRAP_WINDOW: Duration = Duration::seconds(60);
+const REALM_JOIN_BOOTSTRAP_WINDOW: SignedDuration = SignedDuration::from_secs(60);
 const REALM_JOIN_BOOTSTRAP_MAX_PER_WINDOW: u32 = 10;
 const REALM_JOIN_BOOTSTRAP_TRACKER_MAX_ENTRIES: usize = 16_384;
 /// `crypto-media/device-lifecycle.md` §2.1.1 clauses 5 and 8 require the
@@ -12,12 +13,12 @@ const REALM_JOIN_BOOTSTRAP_TRACKER_MAX_ENTRIES: usize = 16_384;
 /// per `AccountId` and for the service as a whole. The tiers are cumulative:
 /// one noisy device cannot spend the account budget, and no account can spend
 /// the service budget.
-const DEVICE_PAIRING_HANDOFF_WINDOW: Duration = Duration::seconds(60);
+const DEVICE_PAIRING_HANDOFF_WINDOW: SignedDuration = SignedDuration::from_secs(60);
 const DEVICE_PAIRING_HANDOFF_MAX_PER_DEVICE_WINDOW: u32 = 10;
 const DEVICE_PAIRING_HANDOFF_MAX_PER_ACCOUNT_WINDOW: u32 = 30;
 const DEVICE_PAIRING_HANDOFF_MAX_PER_SERVICE_WINDOW: u32 = 600;
 const DEVICE_PAIRING_HANDOFF_TRACKER_MAX_ENTRIES: usize = 32_768;
-const KEY_BACKUP_DOWNLOAD_WINDOW: Duration = Duration::hours(24);
+const KEY_BACKUP_DOWNLOAD_WINDOW: SignedDuration = SignedDuration::from_hours(24);
 const KEY_BACKUP_DOWNLOAD_TRACKER_MAX_ENTRIES: usize = 16_384;
 pub const KEY_BACKUP_DAILY_DOWNLOAD_LIMIT_DEFAULT: u32 = 64;
 pub const KEY_BACKUP_DAILY_DOWNLOAD_LIMIT_MIN: u32 = 16;
@@ -46,8 +47,8 @@ struct RuntimeGuards {
 #[derive(Clone, Copy)]
 struct WindowRecord {
     count: u32,
-    window_started_at: DateTime<Utc>,
-    last_seen_at: DateTime<Utc>,
+    window_started_at: Timestamp,
+    last_seen_at: Timestamp,
 }
 
 impl Default for RuntimeGuardService {
@@ -69,9 +70,9 @@ impl RuntimeGuardService {
         &self,
         actor: &arkret_wire::ActorId,
         limit: u32,
-        window: Duration,
+        window: SignedDuration,
     ) -> bool {
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let mut records = self.inner.consent_requests.lock();
         prune_window_records(&mut records, now - window);
         record_window_attempt(&mut records, actor.to_string(), now, window, 32_768) > limit
@@ -81,10 +82,10 @@ impl RuntimeGuardService {
         &self,
         keys: &[String],
         limit: u32,
-        window: Duration,
+        window: SignedDuration,
     ) -> bool {
         let mut records = self.inner.peer_device_lookups.lock();
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         prune_window_records(&mut records, now - window);
         let mut limited = false;
         for key in keys {
@@ -103,7 +104,7 @@ impl RuntimeGuardService {
         account_key: &str,
     ) -> bool {
         let mut records = self.inner.device_pairing_handoffs.lock();
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         prune_window_records(&mut records, now - DEVICE_PAIRING_HANDOFF_WINDOW);
         let tiers = [
             (
@@ -139,7 +140,7 @@ impl RuntimeGuardService {
         applicant_account_id: &str,
     ) -> bool {
         let mut records = self.inner.realm_join_bootstraps.lock();
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         prune_window_records(&mut records, now - REALM_JOIN_BOOTSTRAP_WINDOW);
         let key = (realm_id.to_owned(), applicant_account_id.to_owned());
         record_window_attempt(
@@ -157,7 +158,7 @@ impl RuntimeGuardService {
         limit: u32,
     ) -> KeyBackupDownloadOutcome {
         let mut records = self.inner.key_backup_downloads.lock();
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         prune_window_records(&mut records, now - KEY_BACKUP_DOWNLOAD_WINDOW);
         let count = record_window_attempt(
             &mut records,
@@ -172,14 +173,14 @@ impl RuntimeGuardService {
             .filter(|_| rate_limited)
             .map(|record| {
                 (record.window_started_at + KEY_BACKUP_DOWNLOAD_WINDOW - now)
-                    .num_milliseconds()
+                    .as_millis()
                     .max(0)
             })
             .unwrap_or_default();
         KeyBackupDownloadOutcome {
             rate_limited,
             count,
-            retry_after_ms,
+            retry_after_ms: i64::try_from(retry_after_ms).unwrap_or(i64::MAX),
         }
     }
 }
@@ -197,7 +198,7 @@ pub fn clamp_key_backup_daily_download_limit(configured: Option<u32>) -> u32 {
 
 fn prune_window_records<K: Ord>(
     records: &mut BTreeMap<K, WindowRecord>,
-    expires_before: DateTime<Utc>,
+    expires_before: Timestamp,
 ) {
     records.retain(|_, record| record.last_seen_at >= expires_before);
 }
@@ -205,13 +206,13 @@ fn prune_window_records<K: Ord>(
 fn record_window_attempt<K: Ord + Clone>(
     records: &mut BTreeMap<K, WindowRecord>,
     key: K,
-    now: DateTime<Utc>,
-    window: Duration,
+    now: Timestamp,
+    window: SignedDuration,
     max_entries: usize,
 ) -> u32 {
     if !records.contains_key(&key) {
         evict_oldest_entries(records, max_entries, |record| {
-            record.last_seen_at.timestamp_millis()
+            record.last_seen_at.as_millisecond()
         });
     }
     let record = records.entry(key).or_insert(WindowRecord {

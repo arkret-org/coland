@@ -64,7 +64,7 @@ pub(crate) async fn committed_stream_cursor(
 ) -> Result<String, SyncCursorError> {
     let (subject, device, endpoint) = recipient_queue_cursor_binding(state, session)?;
     let target = json!({"endpoint":endpoint});
-    let cursor = arkret_wire::cursor::Cursor::new_at(Utc::now(), 3_600_000)
+    let cursor = arkret_wire::cursor::Cursor::new_at(arkret_canonical::Timestamp::now(), 3_600_000)
         .map_err(|_| SyncCursorError::Integrity("invalid committed stream expiry"))?;
     let handle = cursor.h.clone();
     state
@@ -79,8 +79,8 @@ pub(crate) async fn committed_stream_cursor(
             purpose: COMMITTED_STREAM_CURSOR_PURPOSE.to_owned(),
             positions: Some(positions),
             target: Some(target),
-            issued_at_ms: cursor.issued_at.timestamp_millis(),
-            expires_at_ms: cursor.expires_at.timestamp_millis(),
+            issued_at_ms: cursor.issued_at.as_millisecond(),
+            expires_at_ms: cursor.expires_at.as_millisecond(),
         })
         .await
         .map_err(|_| SyncCursorError::Integrity("cannot persist committed stream cursor"))?;
@@ -95,8 +95,9 @@ pub(crate) async fn parse_committed_stream_cursor(
     filter_digest: &str,
     token: &str,
 ) -> Result<Value, SyncCursorError> {
-    let now_ms = Utc::now().timestamp_millis();
-    let cursor = decode_sync_cursor_for(token, now_ms, &arkret_wire::cursor::CursorPurpose::Stream)?;
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
+    let cursor =
+        decode_sync_cursor_for(token, now_ms, &arkret_wire::cursor::CursorPurpose::Stream)?;
     if cursor.purpose != arkret_wire::cursor::CursorPurpose::Stream {
         return Err(SyncCursorError::Invalid(
             "committed stream outer purpose mismatch",
@@ -292,7 +293,7 @@ pub(crate) async fn sync_token_for_account_positions(
     detail_next_realm: Option<String>,
     input_authorities: &[CursorState],
 ) -> Result<String, SyncCursorError> {
-    let issued_at = chrono::Utc::now();
+    let issued_at = arkret_canonical::Timestamp::now();
     let (account_id, device_id) = cursor_account_device(state, session);
     let binding_subject = cursor_binding_subject(account_id.as_ref());
     let filter_digest = account_filter_digest(filter);
@@ -337,7 +338,7 @@ pub(crate) async fn sync_token_for_account_positions(
         .chain(global_deadline)
         .min();
     let ttl = deadline.map_or(3_600_000, |deadline| {
-        (deadline - issued_at.timestamp_millis()).min(3_600_000)
+        (deadline - issued_at.as_millisecond()).min(3_600_000)
     });
     if ttl <= 0 {
         return Err(SyncCursorError::Expired);
@@ -345,8 +346,8 @@ pub(crate) async fn sync_token_for_account_positions(
     let cursor = arkret_wire::cursor::Cursor::new_at(issued_at, ttl)
         .map_err(|_| SyncCursorError::Integrity("invalid account cursor expiry"))?;
     let handle = cursor.h.clone();
-    let issued_at_ms = cursor.issued_at.timestamp_millis();
-    let expires_at_ms = cursor.expires_at.timestamp_millis();
+    let issued_at_ms = cursor.issued_at.as_millisecond();
+    let expires_at_ms = cursor.expires_at.as_millisecond();
     state
         .sync()
         .upsert_cursor_with_inputs(
@@ -380,15 +381,15 @@ pub(crate) async fn sync_token_for_events_query(
     filter_digest: &str,
     event_id: &str,
 ) -> String {
-    let issued_at = chrono::Utc::now();
+    let issued_at = arkret_canonical::Timestamp::now();
     let (account_id, device_id) = cursor_account_device(state, session);
     let binding_subject = cursor_binding_subject(account_id.as_ref());
     let target = json!({ "event_id": event_id });
     let cursor = arkret_wire::cursor::Cursor::new_at(issued_at, 60 * 60 * 1000)
         .expect("one-hour stream cursor is valid");
     let handle = cursor.h.clone();
-    let issued_at_ms = cursor.issued_at.timestamp_millis();
-    let expires_at_ms = cursor.expires_at.timestamp_millis();
+    let issued_at_ms = cursor.issued_at.as_millisecond();
+    let expires_at_ms = cursor.expires_at.as_millisecond();
     upsert_sync_cursor_record(
         state,
         CursorState {
@@ -452,8 +453,8 @@ pub fn spawn_sync_cursor_ttl_sweeper(state: AppState) -> tokio::task::JoinHandle
             if state.is_draining() {
                 break;
             }
-            let now = chrono::Utc::now();
-            let now_ms = now.timestamp_millis();
+            let now = arkret_canonical::Timestamp::now();
+            let now_ms = now.as_millisecond();
             match state.sync().prune_expired_cursors(now_ms).await {
                 Ok(0) => {}
                 Ok(pruned) => tracing::debug!(
@@ -571,7 +572,8 @@ pub(crate) async fn parse_account_cursor(
     now_ms: i64,
     replace_filter: bool,
 ) -> Result<SyncCursor, SyncCursorError> {
-    let cursor = decode_sync_cursor_for(token, now_ms, &arkret_wire::cursor::CursorPurpose::Stream)?;
+    let cursor =
+        decode_sync_cursor_for(token, now_ms, &arkret_wire::cursor::CursorPurpose::Stream)?;
     if cursor.purpose != arkret_wire::cursor::CursorPurpose::Stream {
         return Err(SyncCursorError::Invalid(
             "after must be a v1 account cursor",
@@ -743,7 +745,8 @@ pub(crate) async fn parse_and_validate_events_query_cursor(
             "events query cursor must be a ak:cursor token",
         ));
     }
-    let cursor = decode_sync_cursor_for(token, now_ms, &arkret_wire::cursor::CursorPurpose::Stream)?;
+    let cursor =
+        decode_sync_cursor_for(token, now_ms, &arkret_wire::cursor::CursorPurpose::Stream)?;
     if cursor.purpose != arkret_wire::cursor::CursorPurpose::Stream {
         return Err(SyncCursorError::Invalid(
             "cursor purpose does not match stream",
@@ -789,7 +792,8 @@ pub(crate) async fn parse_and_validate_barrier_cursor(
     session: &SessionIdentityState,
     now_ms: i64,
 ) -> Result<String, SyncCursorError> {
-    let cursor = decode_sync_cursor_for(token, now_ms, &arkret_wire::cursor::CursorPurpose::Barrier)?;
+    let cursor =
+        decode_sync_cursor_for(token, now_ms, &arkret_wire::cursor::CursorPurpose::Barrier)?;
     if cursor.purpose != arkret_wire::cursor::CursorPurpose::Barrier {
         return Err(SyncCursorError::Invalid(
             "X-Arkret-Wait-For requires a barrier cursor",
@@ -863,7 +867,10 @@ pub(crate) async fn parse_and_validate_barrier_cursor(
     Ok(event_id.to_owned())
 }
 
-fn decode_sync_cursor(token: &str, now_ms: i64) -> Result<arkret_wire::cursor::Cursor, SyncCursorError> {
+fn decode_sync_cursor(
+    token: &str,
+    now_ms: i64,
+) -> Result<arkret_wire::cursor::Cursor, SyncCursorError> {
     arkret_wire::cursor::Cursor::decode_at(token, now_ms).map_err(|error| {
         if error.error_code() == Some(arkret_wire::ErrorCode::CursorExpired) {
             SyncCursorError::Expired
@@ -994,7 +1001,8 @@ pub(super) async fn account_input_authorities(
     tokens.extend(wait_for);
     let mut records = Vec::new();
     for token in tokens {
-        let cursor = decode_sync_cursor(token, Utc::now().timestamp_millis())?;
+        let cursor =
+            decode_sync_cursor(token, arkret_canonical::Timestamp::now().as_millisecond())?;
         let record = stored_sync_cursor_record_by_handle(state, &cursor.h).await?;
         if !records
             .iter()
@@ -1061,7 +1069,8 @@ pub(crate) async fn cursor_authority_revoked(
     record: &CursorState,
     now_ms: i64,
 ) -> Result<bool, SyncCursorError> {
-    let now = chrono::DateTime::from_timestamp_millis(now_ms)
+    let now = arkret_canonical::Timestamp::from_millisecond(now_ms)
+        .ok()
         .ok_or(SyncCursorError::Integrity("invalid cursor clock"))?;
     let entries = state
         .sync()
@@ -1104,11 +1113,11 @@ pub(crate) async fn realm_list_token(
     let subject = cursor_binding_subject(account.as_ref());
     let mut target = serde_json::to_value(position)
         .map_err(|_| SyncCursorError::Integrity("invalid list position"))?;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     if let Some(holder) = agent_cursor_holder(Some(session)) {
         target["agent_holder"] = holder;
     }
-    let ttl = position.expires_at_ms - now.timestamp_millis();
+    let ttl = position.expires_at_ms - now.as_millisecond();
     if ttl <= 0 {
         return Err(SyncCursorError::Expired);
     }
@@ -1128,14 +1137,16 @@ pub(crate) async fn realm_list_token(
     }
     let mut inputs = input_authorities.to_vec();
     if let Some(token) = position.snapshot_cursor.as_ref() {
-        let cursor = decode_sync_cursor(token.as_str(), now.timestamp_millis())?;
+        let cursor = decode_sync_cursor(token.as_str(), now.as_millisecond())?;
         let record = stored_sync_cursor_record_by_handle(state, &cursor.h).await?;
         if !inputs.iter().any(|input| input.handle == record.handle) {
             inputs.push(record);
         }
     }
-    let issued_at = chrono::DateTime::from_timestamp_millis(position.expires_at_ms - 3_600_000)
-        .ok_or(SyncCursorError::Integrity("invalid list snapshot time"))?;
+    let issued_at =
+        arkret_canonical::Timestamp::from_millisecond(position.expires_at_ms - 3_600_000)
+            .ok()
+            .ok_or(SyncCursorError::Integrity("invalid list snapshot time"))?;
     let cursor = arkret_wire::cursor::Cursor::new_at(issued_at, 3_600_000)
         .map_err(|_| SyncCursorError::Integrity("invalid list expiry"))?;
     let handle = cursor.h.clone();
@@ -1152,8 +1163,8 @@ pub(crate) async fn realm_list_token(
                 purpose: "realm_list".to_owned(),
                 positions: None,
                 target: Some(target),
-                issued_at_ms: cursor.issued_at.timestamp_millis(),
-                expires_at_ms: cursor.expires_at.timestamp_millis(),
+                issued_at_ms: cursor.issued_at.as_millisecond(),
+                expires_at_ms: cursor.expires_at.as_millisecond(),
             },
             &inputs,
         )
@@ -1172,7 +1183,7 @@ pub(crate) async fn parse_realm_list_cursor(
     session: &SessionIdentityState,
     token: &str,
 ) -> Result<RealmListPosition, SyncCursorError> {
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = arkret_canonical::Timestamp::now().as_millisecond();
     let cursor = decode_sync_cursor_for(token, now, &arkret_wire::cursor::CursorPurpose::Stream)?;
     let stored = stored_sync_cursor_record_by_handle(state, &cursor.h).await?;
     let (account, device) = cursor_account_device(state, Some(session));
@@ -1245,7 +1256,7 @@ pub(crate) async fn device_messages_cursor(
 ) -> Result<String, SyncCursorError> {
     let (subject, device, endpoint) = recipient_queue_cursor_binding(state, session)?;
     let target = json!({"queue_position":position,"endpoint":endpoint});
-    let cursor = arkret_wire::cursor::Cursor::new_at(chrono::Utc::now(), 3_600_000)
+    let cursor = arkret_wire::cursor::Cursor::new_at(arkret_canonical::Timestamp::now(), 3_600_000)
         .map_err(|_| SyncCursorError::Integrity("invalid queue expiry"))?;
     let handle = cursor.h.clone();
     state
@@ -1260,8 +1271,8 @@ pub(crate) async fn device_messages_cursor(
             purpose: DEVICE_MESSAGES_CURSOR_PURPOSE.to_owned(),
             positions: None,
             target: Some(target),
-            issued_at_ms: cursor.issued_at.timestamp_millis(),
-            expires_at_ms: cursor.expires_at.timestamp_millis(),
+            issued_at_ms: cursor.issued_at.as_millisecond(),
+            expires_at_ms: cursor.expires_at.as_millisecond(),
         })
         .await
         .map_err(|_| SyncCursorError::Integrity("cannot persist queue cursor"))?;
@@ -1276,7 +1287,8 @@ pub(crate) async fn parse_device_messages_cursor(
     session: &SessionIdentityState,
     now_ms: i64,
 ) -> Result<i64, SyncCursorError> {
-    let cursor = decode_sync_cursor_for(token, now_ms, &arkret_wire::cursor::CursorPurpose::Stream)?;
+    let cursor =
+        decode_sync_cursor_for(token, now_ms, &arkret_wire::cursor::CursorPurpose::Stream)?;
     if cursor.purpose != arkret_wire::cursor::CursorPurpose::Stream {
         return Err(SyncCursorError::Invalid(
             "queue cursor outer purpose mismatch",

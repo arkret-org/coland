@@ -119,7 +119,7 @@ fn fixture_commit_batch_step(
 fn fixture_bootstrap_step(
     pool: &coland_storage_postgres::PgPool,
     unit: &coland_storage::OrdinaryRealmBootstrapCommitUnit,
-    queued_at: chrono::DateTime<chrono::Utc>,
+    queued_at: arkret_canonical::Timestamp,
 ) -> FixtureStoreFuture<coland_storage::OrdinaryRealmBootstrapCommitOutcome> {
     let pool = pool.clone();
     let unit = unit.clone();
@@ -183,7 +183,7 @@ fn fixture_snapshot_step(
                     material,
                     method.clone(),
                     &key,
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
             };
@@ -290,7 +290,7 @@ async fn accepted_controller(
             display_name: None,
             biography: None,
             avatar_blob_ref: None,
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         })
         .await
         .unwrap();
@@ -372,7 +372,7 @@ async fn try_submit_sidecar_mls(
         ))
         .unwrap(),
         created_at: tx.commit.committed_at,
-        expires_at: tx.commit.committed_at + chrono::Duration::days(30),
+        expires_at: tx.commit.committed_at + jiff::SignedDuration::from_hours((30) * 24),
     });
     let accepted = PgAuthorityCommitStore { pool: pool.clone() }
         .commit_sidecar_control(&tx.event, &position)
@@ -735,7 +735,7 @@ async fn case_sidecar_cut_requires_exact_controller_and_survives_source_project_
         EventKind::MemberState,
         &controller.principal_id,
         serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(controller.clone()),"membership":"join"}),
-        last.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        last.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let join = Box::pin(ordinary_realm::source_request(&pool, join)).await;
     uow.commit_event(join.clone()).await.unwrap();
@@ -954,7 +954,7 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
         &genesis.commit,
         &key_event,
         station_did,
-        (key_at - genesis.commit.committed_at).num_seconds() + 1,
+        (key_at - genesis.commit.committed_at).as_secs() + 1,
     );
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     historical_control_source::admit_control(
@@ -1032,7 +1032,7 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
             "agent_controller_binding": {"controller_account_id":controller,
                 "controller_membership_generation_event_id":parent.event.event_id}}),
         key_commit.committed_at.max(parent.commit.committed_at)
-            + chrono::TimeDelta::milliseconds(1),
+            + jiff::SignedDuration::from_millis(1),
     );
     let join = ordinary_realm::source_request(&pool, join).await;
     uow.commit_event(join.clone()).await.unwrap();
@@ -1070,7 +1070,9 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
         not_joined.participant_authority_digest
     );
     // The member read below samples the live clock at delivery.
-    if let Ok(delay) = (join.authority_commit.commit.committed_at - chrono::Utc::now()).to_std() {
+    if let Ok(delay) = std::time::Duration::try_from(
+        join.authority_commit.commit.committed_at - arkret_canonical::Timestamp::now(),
+    ) {
         tokio::time::sleep(delay).await;
     }
     let member_reader = PgAuthorityCommitStore { pool: pool.clone() };
@@ -1111,7 +1113,7 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
         EventKind::MemberState,
         &controller.principal_id,
         serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(controller.clone()),"membership":"leave"}),
-        join.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        join.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let controller_leave = ordinary_realm::source_request(&pool, controller_leave).await;
     uow.commit_event(controller_leave.clone()).await.unwrap();
@@ -1171,7 +1173,8 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
         EventKind::MemberState,
         &controller.principal_id,
         serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(controller.clone()),"membership":"join"}),
-        controller_leave.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        controller_leave.authority_commit.commit.committed_at
+            + jiff::SignedDuration::from_millis(1),
     );
     let controller_rejoin = ordinary_realm::source_request(&pool, controller_rejoin).await;
     uow.commit_event(controller_rejoin.clone()).await.unwrap();
@@ -1225,7 +1228,8 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
         EventKind::MemberState,
         arkret_wire::ActorId::account(agent.clone()),
         serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(agent.clone()),"membership":"leave"}),
-        controller_rejoin.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        controller_rejoin.authority_commit.commit.committed_at
+            + jiff::SignedDuration::from_millis(1),
     );
     // The v1 ingress has no Agent cleanup carrier. An invalidated Agent
     // self-leave cannot rewrite canonical membership or revive its generation.
@@ -1247,7 +1251,8 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
         serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
             "agent_controller_binding":{"controller_account_id":controller,
                 "controller_membership_generation_event_id":controller_rejoin.authority_commit.event.event_id}}),
-        controller_rejoin.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        controller_rejoin.authority_commit.commit.committed_at
+            + jiff::SignedDuration::from_millis(1),
     );
     // A new controller generation cannot turn the existing Agent join into
     // another join without an accepted canonical leave transition.
@@ -1414,7 +1419,7 @@ async fn confirm_welcome_audience(
         genesis_event_ref: Some(genesis.clone()),
     };
     payload.validate().unwrap();
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
         .max(head.commit.committed_at);
     let event = ordinary_realm::event_for_actor(
         EventKind::SidecarAudienceConfirm,
@@ -1520,7 +1525,9 @@ async fn owned_welcome_held_delivery_scenario(
     .unwrap();
     let input = AccountContentDeliveryInput {
         future_materials: vec![welcome.clone()],
-        credential_expires_at: Some(chrono::Utc::now() + chrono::TimeDelta::minutes(10)),
+        credential_expires_at: Some(
+            arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(10),
+        ),
         agent_session_scope: Some((scope.actions.clone(), details)),
         agent_endpoint: Some(endpoint),
         qualified_agent_scope_evidence: Some(evidence),
@@ -1555,7 +1562,7 @@ async fn owned_welcome_held_delivery_scenario(
             EventKind::MemberState,
             arkret_wire::ActorId::account(controller.clone()),
             serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(controller.clone()),"membership":"leave"}),
-            realm_parent.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+            realm_parent.commit.committed_at + jiff::SignedDuration::from_millis(1),
         );
         let leave = Box::pin(ordinary_realm::source_request(pool, leave)).await;
         let guard = fixture_delivery_step(pool, agent, &agent.station_id, &input)
@@ -1599,8 +1606,8 @@ async fn owned_welcome_held_delivery_scenario(
         return;
     }
     if matches!(case, OwnedWelcomeCase::AcceptedKeyRevoke) {
-        let at =
-            chrono::Utc::now().max(key_commit.committed_at + chrono::TimeDelta::milliseconds(1));
+        let at = arkret_canonical::Timestamp::now()
+            .max(key_commit.committed_at + jiff::SignedDuration::from_millis(1));
         let payload = arkret_models_collaboration::events_payloads::agent::AgentKeyRevokePayload {
             agent_id: agent.principal_id.clone(),
             key_id: arkret_wire::NonEmptyString::new(
@@ -1632,7 +1639,7 @@ async fn owned_welcome_held_delivery_scenario(
             &revoke,
             &principal.history.station_did,
             (at - key_commit.committed_at)
-                .num_seconds()
+                .as_secs()
                 .saturating_add(1)
                 .max(1),
         );
@@ -1707,7 +1714,8 @@ async fn owned_welcome_held_delivery_scenario(
         .0
         .retain(|action| action != arkret_wire::CapabilityActionId::EventRead.as_str());
     let mut expired = input.clone();
-    expired.credential_expires_at = Some(chrono::Utc::now() - chrono::TimeDelta::seconds(1));
+    expired.credential_expires_at =
+        Some(arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1));
     let mut foreign = input.clone();
     let foreign_realm = &principal.unit.transactions[0]
         .event
@@ -1968,7 +1976,7 @@ async fn consumed_sidecar_agent_scenario(
             .committed_event(&provision_ref).await.unwrap().is_some());
         let delegation = genesis.event.event_id.to_string();
         let key_at = arkret_canonical::normalize_timestamp_canonical(
-            chrono::Utc::now() - chrono::TimeDelta::seconds(2),
+            arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(2),
         ).max(genesis.commit.committed_at);
         let mut authorization = sidecar_agent::runtime_key_authorization(
             &agent_did, controller, &genesis.commit.commit_id, key_at,
@@ -1981,7 +1989,7 @@ async fn consumed_sidecar_agent_scenario(
             &principal.history, &agent, &genesis.event.require_realm_id().expect("Realm fixture"), &delegation,
             authorization, key_at,
         );
-        let key_commit = sidecar_agent::station_successor(&genesis.commit, &key_event, &station_did, (key_at - genesis.commit.committed_at).num_seconds() + 1);
+        let key_commit = sidecar_agent::station_successor(&genesis.commit, &key_event, &station_did, (key_at - genesis.commit.committed_at).as_secs() + 1);
         let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
         historical_control_source::admit_control(
             &profiles,
@@ -2093,10 +2101,10 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
                 ed25519_dalek::SigningKey::from_bytes(&[0x61; 32]),
             ),
         )
-        .unwrap().with_endpoint_auth_bundle(coland_storage::PersistenceStore::endpoint_auth_bundle(&coland_storage_postgres::PgPersistenceStore::new(pool.clone()),controller,&key_event.event_id,chrono::Utc::now()).await.unwrap()).unwrap();
+        .unwrap().with_endpoint_auth_bundle(coland_storage::PersistenceStore::endpoint_auth_bundle(&coland_storage_postgres::PgPersistenceStore::new(pool.clone()),controller,&key_event.event_id,arkret_canonical::Timestamp::now()).await.unwrap()).unwrap();
         let mut package = identity.key_package_record().unwrap();
         let now =
-            chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap();
+            arkret_canonical::Timestamp::from_millisecond(arkret_canonical::Timestamp::now().as_millisecond()).ok().unwrap();
         #[derive(diesel::QueryableByName)]
         struct LocalAccount {
             #[diesel(sql_type=BigInt)]
@@ -2160,15 +2168,15 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
                 capabilities_digest: arkret_canonical::canonical_sha256(&package.capabilities).unwrap(),
                 last_resort: false,
                 last_resort_realm_id: None,
-                lifetime_not_before: now.timestamp() - 1,
-                lifetime_not_after: now.timestamp() + 3600,
+                lifetime_not_before: now.as_second() - 1,
+                lifetime_not_after: now.as_second() + 3600,
                 claimed_by_mls_group_id: None,
                 device_authorize_event_id: None,
                 agent_key_authorize_event_id: Some(key_event.event_id.to_string()),
                 claimed_at: None,
                 claim_expires_at_unix_ms: None,
                 consumed_at: None,
-                created_at: now.timestamp(),
+                created_at: now.as_second(),
             })
             .await
             .unwrap();
@@ -2193,7 +2201,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             claim_purpose: arkret_models_crypto::PeerKeyPackageClaimPurpose::RealmMembership,
             required_capabilities: package.capabilities.iter()
                 .map(|capability| arkret_wire::NonEmptyString::new(capability).unwrap()).collect(),
-            expires_at: now + chrono::TimeDelta::minutes(4), target_device_ids: vec![],
+            expires_at: now + jiff::SignedDuration::from_mins(4), target_device_ids: vec![],
             target_keypackage_ref: Some(arkret_wire::KeyPackageRef::new(package.keypackage_ref.to_string()).unwrap()),
             target_agent_id: Some(agent.principal_id.clone()),
             target_agent_verification_method: Some(method.clone()),
@@ -2248,10 +2256,10 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             outcome: Some(serde_json::to_value(&claim_outcome).unwrap()),
             terminal_receipt: None,
             consume_receipt: None,
-            claim_expires_at_unix_ms: Some(claim_command.expires_at.timestamp_millis()),
-            expires_at: now.timestamp() + 86400,
+            claim_expires_at_unix_ms: Some(claim_command.expires_at.as_millisecond()),
+            expires_at: now.as_second() + 86400,
             state: "claimed".into(),
-            updated_at: now.timestamp(),
+            updated_at: now.as_second(),
         };
         let claim_admission = std::sync::Arc::new(coland_storage::MlsKeyPackageClaimAdmission {
             sign_claim: std::sync::Arc::new(|bytes| ed25519_dalek::Signer::sign(&ed25519_dalek::SigningKey::from_bytes(&[83;32]), bytes).to_bytes()),
@@ -2270,8 +2278,8 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
                     device_authorize_event_id: None,
                     agent_key_authorize_event_id: Some(key_event.event_id.as_str()),
                     device_revocation_gate: None,
-                    claimed_at_unix_ms: now.timestamp_millis(),
-                    claim_expires_at_unix_ms: claim_admission.request.expires_at.timestamp_millis(),
+                    claimed_at_unix_ms: now.as_millisecond(),
+                    claim_expires_at_unix_ms: claim_admission.request.expires_at.as_millisecond(),
                     ledger: &ledger,
                 })
                 .await
@@ -2611,8 +2619,8 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         let consume = durable.clone();
         let new_key = [84; 32];
         let claim_history = &resolution;
-        let rotation_at = now + chrono::Duration::seconds(1);
-        let consumed_at = rotation_at + chrono::Duration::seconds(1);
+        let rotation_at = now + jiff::SignedDuration::from_secs(1);
+        let consumed_at = rotation_at + jiff::SignedDuration::from_secs(1);
         let resolution = historical_station.rotated_authority_history(rotation_at, &new_key);
         let mut receipt = KeyPackageConsumeReceipt {
             domain: arkret_wire::NonEmptyString::new(
@@ -2653,7 +2661,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         ).unwrap();
         for (candidate, issuer_resolution) in [(&receipt, &missing_history), (&swapped_key, &resolution)] {
             assert!(packages.consume_claim(
-                &package.keypackage_id, group_id.as_str(), consumed_at.timestamp_millis(),
+                &package.keypackage_id, group_id.as_str(), consumed_at.as_millisecond(),
                 Some(coland_storage::MlsKeyPackageConsumeEvidence {
                     request: &consume,
                     receipt: candidate,
@@ -2667,7 +2675,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         let mut changed_command = consume.clone();
         changed_command.signature.signature = arkret_wire::Base64UrlString::new("AQ").unwrap();
         assert!(packages.consume_claim(
-            &package.keypackage_id, group_id.as_str(), consumed_at.timestamp_millis(),
+            &package.keypackage_id, group_id.as_str(), consumed_at.as_millisecond(),
             Some(coland_storage::MlsKeyPackageConsumeEvidence { request:&changed_command,receipt:&receipt,issuer_resolution:&resolution }),
         ).await.is_err(), "changing only the recipient signature must not reuse a consume receipt");
         assert!(packages.get(&package.keypackage_id).await.unwrap().unwrap().consumed_at.is_none());
@@ -2684,7 +2692,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             .consume_claim(
                 &package.keypackage_id,
                 group_id.as_str(),
-                consumed_at.timestamp_millis(),
+                consumed_at.as_millisecond(),
                 Some(coland_storage::MlsKeyPackageConsumeEvidence {
                     request: &consume,
                     receipt: &receipt,
@@ -2843,7 +2851,9 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             agent_session_scope: Some((scope.actions.clone(), details)),
             agent_endpoint: Some(endpoint),
             qualified_agent_scope_evidence: Some(evidence),
-            credential_expires_at: Some(chrono::Utc::now() + chrono::Duration::minutes(10)),
+            credential_expires_at: Some(
+                arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(10),
+            ),
             ..Default::default()
         };
         let reader = coland_storage::OwnerSidecarHistoryReader {
@@ -2881,7 +2891,8 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             .unwrap()
             .event;
         project.commit = head;
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let id = format!("ak:policy:{}", uuid::Uuid::now_v7());
         let founder = arkret_wire::ActorId::account(controller.clone());
         let policy = ordinary_realm::next_request_for_actor(
@@ -2924,7 +2935,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             controller,
             &agent,
             None,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await;
         assert!(
@@ -2939,7 +2950,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             controller,
             &agent,
             Some(&project_parent.event.event_id),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await;
         assert_ne!(
@@ -3065,7 +3076,7 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
         EventKind::MemberState,
         ActorId::account(foreign.clone()),
         serde_json::json!({"member_actor_id":ActorId::account(foreign.clone()),"membership":"join"}),
-        strand.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        strand.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let join = Box::pin(ordinary_realm::source_request(&pool, join)).await;
     uow.commit_event(join).await.unwrap();
@@ -3076,7 +3087,7 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
             material,
             method.clone(),
             &key,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
     };
@@ -3109,7 +3120,8 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
                             .authorized_generation_ref,
                     },
                 ),
-                credential_expires_at: chrono::Utc::now() + chrono::Duration::minutes(10),
+                credential_expires_at: arkret_canonical::Timestamp::now()
+                    + jiff::SignedDuration::from_mins(10),
                 account_status_observation: native_status.observations.into_iter().next(),
             }
             .into(),
@@ -3239,7 +3251,7 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
                 }
             ))
     );
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     let window_request = coland_storage::AccountRealmWindowRequest {
         realm_id: realm.clone(),
         account: controller.clone(),
@@ -3735,7 +3747,7 @@ async fn provision_owned_agent_binding_phase_at_head(
         &controller_head,
         &genesis,
         &station_did,
-        provision_commit.committed_at + chrono::TimeDelta::seconds(1),
+        provision_commit.committed_at + jiff::SignedDuration::from_secs(1),
     );
     let genesis_write = AgentPcrGenesisAdmissionWrite {
         commit: transaction(
@@ -3856,7 +3868,7 @@ async fn ordinary_member_owned_agent_join_scenario() {
         EventKind::MemberState,
         arkret_wire::ActorId::account(controller.clone()),
         serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(controller.clone()),"membership":"join"}),
-        parent.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        parent.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let member_join = ordinary_realm::source_request(&pool, member_join).await;
     fixture_commit_step(&pool, member_join.clone())
@@ -3873,7 +3885,7 @@ async fn ordinary_member_owned_agent_join_scenario() {
         EventKind::MemberState,
         arkret_wire::ActorId::account(controller.clone()),
         serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(outsider.clone()),"membership":"join"}),
-        member_join.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        member_join.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let human_add = ordinary_realm::source_request(&pool, human_add).await;
     let error = fixture_commit_step(&pool, human_add).await.unwrap_err();
@@ -3893,7 +3905,7 @@ async fn ordinary_member_owned_agent_join_scenario() {
             .commit
             .committed_at
             .max(member_join.authority_commit.commit.committed_at)
-            + chrono::TimeDelta::milliseconds(1),
+            + jiff::SignedDuration::from_millis(1),
     );
     let agent_join = ordinary_realm::source_request(&pool, agent_join).await;
     fixture_commit_step(&pool, agent_join.clone())
@@ -3932,7 +3944,7 @@ async fn ordinary_member_owned_agent_join_scenario() {
                     "policy_kind":"agent", "rules":rules, "default_effect":"allow",
                     "created_by":arkret_wire::ActorId::account(founder.clone()),
                     "created_at":arkret_canonical::format_timestamp_canonical(previous.commit.committed_at)}}),
-            previous.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+            previous.commit.committed_at + jiff::SignedDuration::from_millis(1),
         )
     };
     let ban = ordinary_realm::source_request(
@@ -3960,7 +3972,7 @@ async fn ordinary_member_owned_agent_join_scenario() {
         EventKind::MemberState,
         arkret_wire::ActorId::account(founder.clone()),
         serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(agent.clone()),"membership":"leave"}),
-        ban.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        ban.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let removal = ordinary_realm::source_request(&pool, removal).await;
     fixture_commit_step(&pool, removal.clone()).await.unwrap();
@@ -3972,7 +3984,7 @@ async fn ordinary_member_owned_agent_join_scenario() {
             serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
                 "agent_controller_binding":{"controller_account_id":controller,
                 "controller_membership_generation_event_id":member_join.authority_commit.event.event_id}}),
-            previous.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+            previous.commit.committed_at + jiff::SignedDuration::from_millis(1),
         )
     };
     let rejected =
@@ -4063,7 +4075,7 @@ async fn case_administrator_can_remove_agent_without_controller_join_binding() {
             "membership":"join","agent_controller_binding":{
                 "controller_account_id":controller,
                 "controller_membership_generation_event_id":parent.event.event_id}}),
-        genesis.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        genesis.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let join = ordinary_realm::source_request(&pool, join).await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
@@ -4079,7 +4091,7 @@ async fn case_administrator_can_remove_agent_without_controller_join_binding() {
         EventKind::MemberState,
         arkret_wire::ActorId::account(outsider.clone()),
         serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(outsider.clone()),"membership":"join"}),
-        join.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        join.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let outsider_join = ordinary_realm::source_request(&pool, outsider_join).await;
     uow.commit_event(outsider_join.clone()).await.unwrap();
@@ -4088,7 +4100,7 @@ async fn case_administrator_can_remove_agent_without_controller_join_binding() {
         EventKind::MemberState,
         arkret_wire::ActorId::account(outsider),
         serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(agent.clone()),"membership":"leave"}),
-        outsider_join.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        outsider_join.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let unauthorized_leave = ordinary_realm::source_request(&pool, unauthorized_leave).await;
     let error = uow.commit_event(unauthorized_leave).await.unwrap_err();
@@ -4098,7 +4110,7 @@ async fn case_administrator_can_remove_agent_without_controller_join_binding() {
         EventKind::MemberState,
         &controller.principal_id,
         serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(agent.clone()),"membership":"leave"}),
-        outsider_join.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        outsider_join.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let leave = ordinary_realm::source_request(&pool, leave).await;
     uow.commit_event(leave).await.unwrap();
@@ -4208,7 +4220,7 @@ async fn case_encrypted_agent_join_rechecks_claimability_and_writes_nothing_on_r
     .await
     .unwrap();
 
-    let at = key_commit.committed_at + chrono::TimeDelta::milliseconds(1);
+    let at = key_commit.committed_at + jiff::SignedDuration::from_millis(1);
     let scope = arkret_wire::ScopeRef::Realm {
         realm_id: realm_id.clone(),
     };
@@ -4357,7 +4369,7 @@ async fn case_encrypted_agent_join_rechecks_claimability_and_writes_nothing_on_r
             &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
             controller,
             &key_event.event_id,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap(),
@@ -4378,15 +4390,15 @@ async fn case_encrypted_agent_join_rechecks_claimability_and_writes_nothing_on_r
         capabilities_digest: arkret_canonical::canonical_sha256(&package.capabilities).unwrap(),
         last_resort: false,
         last_resort_realm_id: None,
-        lifetime_not_before: at.timestamp() - 1,
-        lifetime_not_after: at.timestamp() + 3600,
+        lifetime_not_before: at.as_second() - 1,
+        lifetime_not_after: at.as_second() + 3600,
         claimed_by_mls_group_id: None,
         device_authorize_event_id: None,
         agent_key_authorize_event_id: Some(key_event.event_id.to_string()),
         claimed_at: None,
         claim_expires_at_unix_ms: None,
         consumed_at: None,
-        created_at: at.timestamp(),
+        created_at: at.as_second(),
     };
     packages.put(&package).await.unwrap();
     let mut mutations = vec![
@@ -4494,7 +4506,7 @@ fn agent_mode_request(
         principal,
         agent,
         guard,
-        previous.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        previous.commit.committed_at + jiff::SignedDuration::from_millis(1),
     )
 }
 
@@ -4505,7 +4517,7 @@ fn agent_mode_request_at(
     principal: &pcr_genesis::PcrGenesisFixture,
     agent: &AccountId,
     guard: &coland_storage::DeviceRevocationGateSelector,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> coland_storage::EventCommitRequest {
     let controller = &principal.history.account;
     let payload = arkret_models_collaboration::agent_interaction::AgentInteractionSetPayload {
@@ -4685,7 +4697,7 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         &genesis.commit,
         &key_event,
         &station_did,
-        (key_at - genesis.commit.committed_at).num_seconds() + 1,
+        (key_at - genesis.commit.committed_at).as_secs() + 1,
     );
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     historical_control_source::admit_control(
@@ -4732,7 +4744,7 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         key_commit
             .committed_at
             .max(create.authority_commit.commit.committed_at)
-            + chrono::TimeDelta::milliseconds(1),
+            + jiff::SignedDuration::from_millis(1),
     );
     let join = ordinary_realm::source_request(&pool, join).await;
     fixture_commit_step(&pool, join.clone()).await.unwrap();
@@ -4782,7 +4794,7 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
     };
     // A membership Commit can win after the Station builds a candidate. The
     // exact signed mode Event remains valid; only its Station Commit is stale.
-    let retry_at = join.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1);
+    let retry_at = join.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1);
     let stale_candidate =
         agent_mode_request_at(parent, "public", None, &principal, &agent, &guard, retry_at);
     let stale_candidate = ordinary_realm::source_request(&pool, stale_candidate).await;
@@ -4962,7 +4974,7 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         EventKind::MessageCreate,
         &agent.principal_id,
         serde_json::json!({}),
-        private.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        private.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let agent_event = device_authorization_history::sign_event(
         private_write.authority_commit.event,
@@ -4972,7 +4984,7 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
     let mut private_write = ordinary_realm::request_for_event(
         &private.authority_commit,
         agent_event,
-        private.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        private.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     assert!(
         private_write
@@ -5313,7 +5325,7 @@ async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_paused_self
         .unwrap();
     assert!(baseline.3);
     assert_eq!(baseline.1, vec![agent.principal_id.clone()]);
-    let now = key_commit.committed_at + chrono::TimeDelta::seconds(10);
+    let now = key_commit.committed_at + jiff::SignedDuration::from_secs(10);
     let mut authorization =
         sidecar_agent::runtime_key_authorization(agent_did, controller, &key_commit.commit_id, now);
     authorization["agent_key_scope"] = key_event.payload["agent_key_scope"].clone();
@@ -5945,7 +5957,7 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
         EventKind::MemberState,
         ActorId::account(controller.clone()),
         serde_json::json!({"member_actor_id":ActorId::account(controller.clone()),"membership":"join"}),
-        parent.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        parent.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let controller_join = ordinary_realm::source_request(&pool, controller_join).await;
     fixture_commit_step(&pool, controller_join.clone())
@@ -5975,10 +5987,10 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
         serde_json::from_value(serde_json::to_value(&genesis.event.payload).unwrap()).unwrap();
     let agent_did = payload.object.initial_resolution.unwrap().did;
     let key_at = arkret_canonical::normalize_timestamp_canonical(
-        chrono::Utc::now() - chrono::TimeDelta::seconds(2),
+        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(2),
     )
     .max(genesis.commit.committed_at);
-    let expiry = chrono::Utc::now() + chrono::TimeDelta::seconds(10);
+    let expiry = arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(10);
     let mut authorization = sidecar_agent::runtime_key_authorization(
         &agent_did,
         controller,
@@ -6003,7 +6015,7 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
         &genesis.commit,
         &key_event,
         &station.did,
-        (key_at - genesis.commit.committed_at).num_seconds() + 1,
+        (key_at - genesis.commit.committed_at).as_secs() + 1,
     );
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     historical_control_source::admit_control(
@@ -6040,7 +6052,7 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
         key_commit
             .committed_at
             .max(controller_join.authority_commit.commit.committed_at)
-            + chrono::TimeDelta::milliseconds(1),
+            + jiff::SignedDuration::from_millis(1),
     );
     let agent_join = ordinary_realm::source_request(&pool, agent_join).await;
     fixture_commit_step(&pool, agent_join.clone())
@@ -6117,7 +6129,7 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
         .unwrap()
         .unwrap();
         input.snapshots.push(snapshot);
-        let created_at = delivery_parent.commit.committed_at + chrono::TimeDelta::milliseconds(1);
+        let created_at = delivery_parent.commit.committed_at + jiff::SignedDuration::from_millis(1);
         let strand = ordinary_realm::next_request_for_actor(
             &delivery_parent,
             EventKind::StrandCreate,
@@ -6187,7 +6199,8 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
             "capability_grant_ids":[],"policy_refs":[]
         }))
         .unwrap();
-        input.credential_expires_at = Some(chrono::Utc::now() + chrono::TimeDelta::minutes(10));
+        input.credential_expires_at =
+            Some(arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(10));
         assert!(
             fixture_delivery_step(&pool, &agent, &agent.station_id, &input)
                 .await
@@ -6294,7 +6307,7 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
             "the same accepted key is initially current"
         );
         if matches!(expiry_case, DeliveryExpiryCase::HeldLease) {
-            while chrono::Utc::now() <= expiry {
+            while arkret_canonical::Timestamp::now() <= expiry {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
             assert!(
@@ -6334,7 +6347,7 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
                     .await
                     .is_err()
             );
-            while chrono::Utc::now() <= expiry {
+            while arkret_canonical::Timestamp::now() <= expiry {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
             diesel::sql_query("ROLLBACK")
@@ -6357,7 +6370,7 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
     eprintln!(
         "owned delivery cancellation phase=baseline_acquired elapsed_ms={} at={}",
         acquisition_started.elapsed().as_millis(),
-        chrono::Utc::now().to_rfc3339(),
+        arkret_canonical::Timestamp::now().format_rfc3339(false),
     );
     #[derive(diesel::QueryableByName)]
     struct DeliveryLockOwner {
@@ -6405,7 +6418,7 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
         EventKind::MemberState,
         ActorId::account(controller.clone()),
         serde_json::json!({"member_actor_id":ActorId::account(controller.clone()),"membership":"leave"}),
-        delivery_parent.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        delivery_parent.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let leave = ordinary_realm::source_request(&pool, leave).await;
     let guard = fixture_delivery_step(&pool, &agent, &agent.station_id, &input)
@@ -6486,7 +6499,7 @@ async fn import_agent_management_policy(
         EventKind::PolicySet,
         &controller.principal_id,
         serde_json::to_value(&payload).unwrap(),
-        previous.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        previous.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let request = ordinary_realm::source_request(pool, request).await;
     if operation == "publish" {
@@ -6578,7 +6591,7 @@ async fn owned_agent_incomplete_binding_scenario() {
             "agent_controller_binding":{"controller_account_id":controller,"controller_membership_generation_event_id":joined.event["event_id"]}
         }),
         genesis.commit.committed_at.max(parent.commit.committed_at)
-            + chrono::TimeDelta::milliseconds(1),
+            + jiff::SignedDuration::from_millis(1),
     );
     let candidate = ordinary_realm::source_request(&pool, candidate).await;
     let before = agent_mode_footprint(
@@ -6628,7 +6641,7 @@ async fn owned_agent_incomplete_binding_scenario() {
 fn management_native_vote(
     principal: &pcr_genesis::PcrGenesisFixture,
     request: &coland_storage::management_review::ManagementReviewRequestBody,
-    approved_at: chrono::DateTime<chrono::Utc>,
+    approved_at: arkret_canonical::Timestamp,
     nonce: &str,
 ) -> coland_storage::ApprovalHistoricalMethod {
     use arkret_wire::{
@@ -6871,7 +6884,9 @@ fn management_signed_status(
             status,
             reason_code: None,
             reason: None,
-            issued_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+            issued_at: arkret_canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::now(),
+            ),
             expires_at: None,
         },
         method,
@@ -6917,7 +6932,7 @@ async fn management_append_status(
             account_id: record.account_id.clone(),
             status_sequence: record.status_sequence,
             receiver_id: station.core.clone(),
-            accepted_at: chrono::Utc::now(),
+            accepted_at: arkret_canonical::Timestamp::now(),
             verification_method: method,
         },
         &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
@@ -7014,7 +7029,7 @@ async fn management_review_atomic_join_scenario(
     let join=Box::pin(ordinary_realm::source_request(&pool,ordinary_realm::next_request_for_actor(
         parent,EventKind::MemberState,ActorId::account(controller.clone()),
         serde_json::json!({"member_actor_id":ActorId::account(controller.clone()),"membership":"join"}),
-        parent.commit.committed_at+chrono::TimeDelta::milliseconds(1),
+        parent.commit.committed_at+jiff::SignedDuration::from_millis(1),
     ))).await;
     fixture_commit_step(&pool, join.clone()).await.unwrap();
     let (agent, genesis, _) = Box::pin(provision_owned_agent(&pool, &requester)).await;
@@ -7076,7 +7091,7 @@ async fn management_review_atomic_join_scenario(
                 "rules":[{"rule_id":"review_original_controller_join","kind":"agent","effect":"require_review",
                     "agent_target":{"kind":"all"},"agent_operations":["join","publish"],
                     "review_requirement":{"approver_actor_ids":designated_administrators,"min_approver_count":1,"max_age_ms":max_age_ms}}]}}),
-        genesis.commit.committed_at.max(join.authority_commit.commit.committed_at)+chrono::TimeDelta::milliseconds(1),
+        genesis.commit.committed_at.max(join.authority_commit.commit.committed_at)+jiff::SignedDuration::from_millis(1),
     ))).await;
     fixture_commit_step(&pool, policy.clone()).await.unwrap();
     let mut candidate = Box::pin(ordinary_realm::source_request(
@@ -7088,7 +7103,7 @@ async fn management_review_atomic_join_scenario(
             serde_json::json!({"member_actor_id":ActorId::account(agent.clone()),"membership":"join",
             "agent_controller_binding":{"controller_account_id":controller,
                 "controller_membership_generation_event_id":join.authority_commit.event.event_id}}),
-            policy.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+            policy.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1),
         ),
     ))
     .await;
@@ -7162,7 +7177,7 @@ async fn management_review_atomic_join_scenario(
                 &body,
                 Some(&producer),
                 &attempted,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             ))
             .await
             .unwrap_err();
@@ -7225,7 +7240,7 @@ async fn management_review_atomic_join_scenario(
             &body,
             Some(&producer),
             &current,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap();
@@ -7241,7 +7256,7 @@ async fn management_review_atomic_join_scenario(
             &duplicate,
             Some(&producer),
             &current,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap_err();
@@ -7298,7 +7313,7 @@ async fn management_review_atomic_join_scenario(
                     &body.requester_actor_id,
                     &lookup,
                     &current,
-                    chrono::Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .await;
             if delta > 0 {
@@ -7324,7 +7339,7 @@ async fn management_review_atomic_join_scenario(
     let self_vote = management_native_vote(
         &requester,
         &body,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
         "review-self-vote-128-bit-nonce",
     );
     let error = reviews
@@ -7338,7 +7353,7 @@ async fn management_review_atomic_join_scenario(
             },
             &[self_vote],
             &current,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap_err();
@@ -7347,7 +7362,7 @@ async fn management_review_atomic_join_scenario(
     let vote = management_native_vote(
         &approver,
         &body,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
         "review-admin-original-128-bit-nonce",
     );
     let mut wrong = vote.clone();
@@ -7365,7 +7380,7 @@ async fn management_review_atomic_join_scenario(
             &decision(&wrong),
             &[wrong.clone()],
             &current,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap_err();
@@ -7386,7 +7401,7 @@ async fn management_review_atomic_join_scenario(
                 &body.requester_actor_id,
                 &lookup,
                 &current,
-                chrono::Utc::now()
+                arkret_canonical::Timestamp::now()
             )
             .await
             .unwrap()
@@ -7417,7 +7432,7 @@ async fn management_review_atomic_join_scenario(
                 EventKind::PolicySet,
                 administrator.clone(),
                 revised,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             ),
         ))
         .await;
@@ -7428,7 +7443,7 @@ async fn management_review_atomic_join_scenario(
                     &body.requester_actor_id,
                     &lookup,
                     &current,
-                    chrono::Utc::now()
+                    arkret_canonical::Timestamp::now()
                 )
                 .await
                 .unwrap()
@@ -7489,7 +7504,7 @@ async fn management_review_atomic_join_scenario(
                     &body.requester_actor_id,
                     &lookup,
                     &fresh,
-                    chrono::Utc::now()
+                    arkret_canonical::Timestamp::now()
                 ))
                 .await
                 .unwrap()
@@ -7506,7 +7521,7 @@ async fn management_review_atomic_join_scenario(
             &body.requester_actor_id
         };
         let expected = if case == ManagementAaCase::RealExpiry {
-            while chrono::Utc::now() < approved.expires_at {
+            while arkret_canonical::Timestamp::now() < approved.expires_at {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
             ManagementReviewStatus::Expired
@@ -7531,7 +7546,7 @@ async fn management_review_atomic_join_scenario(
                 status_caller,
                 &lookup,
                 &current,
-                chrono::Utc::now()
+                arkret_canonical::Timestamp::now()
             ))
             .await
             .unwrap()
@@ -7543,7 +7558,7 @@ async fn management_review_atomic_join_scenario(
             ordinary_realm::request_for_event(
                 &policy.authority_commit,
                 candidate.authority_commit.event.clone(),
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             ),
         ))
         .await;
@@ -7576,17 +7591,17 @@ async fn management_review_atomic_join_scenario(
             .collect::<Vec<_>>();
         // Native versionTime is second-granularity; rotate only after the
         // original signed approval instant, rather than backdating this update.
-        let rotation_at = chrono::DateTime::from_timestamp(
+        let rotation_at = arkret_canonical::Timestamp::from_parts(
             vote.signature
                 .input
                 .approved_at
-                .timestamp()
+                .as_second()
                 .checked_add(1)
                 .unwrap(),
             0,
         )
         .unwrap();
-        while chrono::Utc::now() < rotation_at {
+        while arkret_canonical::Timestamp::now() < rotation_at {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         let rotation = arkret_signatures::webvh::prepare_principal_rotation(
@@ -7643,7 +7658,7 @@ async fn management_review_atomic_join_scenario(
                     &body.requester_actor_id,
                     &lookup,
                     &current,
-                    chrono::Utc::now()
+                    arkret_canonical::Timestamp::now()
                 )
                 .await
                 .unwrap()
@@ -7658,7 +7673,7 @@ async fn management_review_atomic_join_scenario(
                 EventKind::MemberState,
                 administrator.clone(),
                 serde_json::json!({"member_actor_id":administrator,"membership":"leave"}),
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             ),
         ))
         .await;
@@ -7670,7 +7685,7 @@ async fn management_review_atomic_join_scenario(
                     &body.requester_actor_id,
                     &lookup,
                     &current,
-                    chrono::Utc::now()
+                    arkret_canonical::Timestamp::now()
                 )
                 .await
                 .unwrap()
@@ -7682,7 +7697,7 @@ async fn management_review_atomic_join_scenario(
             ordinary_realm::request_for_event(
                 &leave.authority_commit,
                 candidate.authority_commit.event.clone(),
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             ),
         ))
         .await;
@@ -7722,7 +7737,7 @@ async fn management_review_atomic_join_scenario(
         ordinary_realm::request_for_event(
             &policy.authority_commit,
             original_event.clone(),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         ),
     ))
     .await;
@@ -7758,7 +7773,7 @@ async fn management_review_atomic_join_scenario(
                 &body.requester_actor_id,
                 &lookup,
                 &current,
-                chrono::Utc::now()
+                arkret_canonical::Timestamp::now()
             )
             .await
             .unwrap()
@@ -7790,7 +7805,7 @@ async fn management_review_atomic_join_scenario(
                 &body.requester_actor_id,
                 &lookup,
                 &current,
-                chrono::Utc::now()
+                arkret_canonical::Timestamp::now()
             )
             .await
             .unwrap()
@@ -7823,7 +7838,7 @@ async fn management_review_atomic_join_scenario(
                 &body,
                 Some(&producer),
                 &terminal,
-                chrono::Utc::now()
+                arkret_canonical::Timestamp::now()
             ))
             .await
             .unwrap()
@@ -7850,7 +7865,7 @@ async fn management_review_atomic_join_scenario(
             &body,
             Some(&producer),
             &current,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap();
@@ -7867,7 +7882,7 @@ async fn management_review_atomic_join_scenario(
             agent_account_id:agent.clone(),
             interaction_mode:arkret_models_collaboration::agent_interaction::AgentInteractionMode::Public,
             expected_commit_id:None,
-        }).unwrap(),chrono::Utc::now(),
+        }).unwrap(),arkret_canonical::Timestamp::now(),
     ))).await;
     publish.self_producer_guard = Some(producer.clone());
     let mut public_body = ManagementReviewRequestBody {
@@ -7886,7 +7901,7 @@ async fn management_review_atomic_join_scenario(
             &public_body,
             Some(&producer),
             &current,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap();
@@ -7903,7 +7918,7 @@ async fn management_review_atomic_join_scenario(
             &cancellation,
             &[],
             &current,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap();
@@ -7915,7 +7930,7 @@ async fn management_review_atomic_join_scenario(
                 &public_body,
                 Some(&producer),
                 &current,
-                chrono::Utc::now()
+                arkret_canonical::Timestamp::now()
             )
             .await
             .unwrap()
@@ -7925,7 +7940,7 @@ async fn management_review_atomic_join_scenario(
     let cancelled_vote = management_native_vote(
         &approver,
         &public_body,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
         "review-cancelled-publish-128-bit-nonce",
     );
     let error = reviews
@@ -7939,7 +7954,7 @@ async fn management_review_atomic_join_scenario(
             },
             &[cancelled_vote],
             &current,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap_err();
@@ -7954,7 +7969,7 @@ async fn management_review_atomic_join_scenario(
                 &public_body,
                 Some(&producer),
                 &current,
-                chrono::Utc::now()
+                arkret_canonical::Timestamp::now()
             )
             .await
             .unwrap()
@@ -7964,7 +7979,7 @@ async fn management_review_atomic_join_scenario(
     let public_vote = management_native_vote(
         &approver,
         &public_body,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
         "review-public-original-128-bit-nonce",
     );
     assert_eq!(
@@ -7979,7 +7994,7 @@ async fn management_review_atomic_join_scenario(
                 },
                 std::slice::from_ref(&public_vote),
                 &current,
-                chrono::Utc::now()
+                arkret_canonical::Timestamp::now()
             )
             .await
             .unwrap()
@@ -7997,7 +8012,7 @@ async fn management_review_atomic_join_scenario(
                 EventKind::AgentInteractionSet,
                 body.requester_actor_id.clone(),
                 payload,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             ),
         ))
         .await;
@@ -8012,7 +8027,7 @@ async fn management_review_atomic_join_scenario(
                     &body.requester_actor_id,
                     &lookup,
                     &current,
-                    chrono::Utc::now()
+                    arkret_canonical::Timestamp::now()
                 )
                 .await
                 .unwrap()
@@ -8028,7 +8043,7 @@ async fn management_review_atomic_join_scenario(
         ordinary_realm::request_for_event(
             &execution.authority_commit,
             publish.authority_commit.event.clone(),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         ),
     ))
     .await;
@@ -8061,7 +8076,7 @@ async fn management_review_atomic_join_scenario(
                     request_id: public_body.request_id.clone(),
                 },
                 &current,
-                chrono::Utc::now()
+                arkret_canonical::Timestamp::now()
             )
             .await
             .unwrap()
@@ -8203,7 +8218,7 @@ async fn management_review_http_fixture(
                     body,
                     &ed25519_dalek::SigningKey::from_bytes(&[83; 32]).verifying_key(),
                     &policy,
-                    chrono::Utc::now().timestamp(),
+                    arkret_canonical::Timestamp::now().as_second(),
                 )
                 .unwrap();
                 let records = server_aa_records
@@ -8296,7 +8311,7 @@ async fn check_controller_rejoin(
                 EventKind::MemberState,
                 actor.clone(),
                 serde_json::json!({"member_actor_id":actor,"membership":membership}),
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             ),
         ))
         .await;
@@ -8309,7 +8324,7 @@ async fn check_controller_rejoin(
     };
     assert_eq!(
         reviews
-            .management_review_status(actor, &lookup, current, chrono::Utc::now())
+            .management_review_status(actor, &lookup, current, arkret_canonical::Timestamp::now())
             .await
             .unwrap()
             .status,
@@ -8335,7 +8350,7 @@ async fn check_controller_rejoin(
             EventKind::MemberState,
             actor.clone(),
             payload,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         ),
     ))
     .await;
@@ -8353,7 +8368,7 @@ async fn check_controller_rejoin(
                 &fresh_request,
                 Some(producer),
                 current,
-                chrono::Utc::now()
+                arkret_canonical::Timestamp::now()
             )
             .await
             .unwrap()
@@ -8523,7 +8538,7 @@ async fn management_review_writer_held_cut(
                 &review_caller,
                 &review_lookup,
                 &observed,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             ),
         )
         .await
@@ -8916,7 +8931,7 @@ async fn owned_consumer_fixture_with_prepared_scope(
         EventKind::MemberState,
         controller_actor.clone(),
         serde_json::json!({"realm_id": parent.event.require_realm_id().unwrap(), "member_actor_id":controller_actor,"membership":"join"}),
-        parent.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        parent.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let join = Box::pin(ordinary_realm::source_request(&pool, join)).await;
     fixture_commit_step(&pool, join.clone()).await.unwrap();
@@ -8966,7 +8981,7 @@ async fn owned_consumer_fixture_with_prepared_scope(
         .await;
         assert!(genesis.commit.committed_at >= controller_head.committed_at);
         let key_at = arkret_canonical::normalize_timestamp_canonical(
-            chrono::Utc::now() - chrono::TimeDelta::seconds(2),
+            arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(2),
         )
         .max(genesis.commit.committed_at);
         let mut authorization = sidecar_agent::runtime_key_authorization(
@@ -8990,7 +9005,7 @@ async fn owned_consumer_fixture_with_prepared_scope(
             &genesis.commit,
             &key,
             &station.did,
-            (key_at - genesis.commit.committed_at).num_seconds() + 1,
+            (key_at - genesis.commit.committed_at).as_secs() + 1,
         );
         let key_write = AgentControlAdmissionWrite {
             commit: coland_storage::AuthorityCommitTransaction {
@@ -9022,7 +9037,7 @@ async fn owned_consumer_fixture_with_prepared_scope(
                 "agent_controller_binding":{"controller_account_id":controller.history.account,
                     "controller_membership_generation_event_id":join.authority_commit.event.event_id}}),
             head.commit.committed_at.max(committed.committed_at)
-                + chrono::TimeDelta::milliseconds(1),
+                + jiff::SignedDuration::from_millis(1),
         );
         let agent_join = Box::pin(ordinary_realm::source_request(&pool, agent_join)).await;
         fixture_commit_step(&pool, agent_join.clone())
@@ -9134,7 +9149,7 @@ fn owned_consumer_signed_request(
     kind: EventKind,
     scope: arkret_wire::ScopeRef,
     payload: serde_json::Value,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> coland_storage::EventCommitRequest {
     let event = ordinary_realm::event_for_actor(
         kind,
@@ -9253,9 +9268,9 @@ async fn owned_consumer_root_grant(
             .commit
             .committed_at
             .max(arkret_canonical::normalize_timestamp_canonical(
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             ))
-            + chrono::TimeDelta::milliseconds(1),
+            + jiff::SignedDuration::from_millis(1),
     );
     let mut request = Box::pin(ordinary_realm::source_request(&fixture.pool, request)).await;
     if let Some(agent) = fixture
@@ -9308,7 +9323,7 @@ async fn owned_consumer_quota_scenario() {
         .require_realm_id()
         .expect("Realm fixture");
     let controller = ActorId::account(fixture.controller.history.account.clone());
-    let at = fixture.head.commit.committed_at + chrono::TimeDelta::milliseconds(1);
+    let at = fixture.head.commit.committed_at + jiff::SignedDuration::from_millis(1);
     let strand = Box::pin(ordinary_realm::source_request(
         &fixture.pool,
         ordinary_realm::next_request_for_actor(
@@ -9332,7 +9347,7 @@ async fn owned_consumer_quota_scenario() {
         ordinary_realm::next_request_for_actor(&strand.authority_commit, EventKind::RealmSetDefaultStrand,
             ActorId::account(fixture.founder.clone()),
             serde_json::json!({"realm_id":realm,"strand_id":strand_id,"expected_default_strand_id":null}),
-            at + chrono::TimeDelta::milliseconds(1)))).await;
+            at + jiff::SignedDuration::from_millis(1)))).await;
     fixture_commit_step(&fixture.pool, default.clone())
         .await
         .unwrap();
@@ -9347,7 +9362,7 @@ async fn owned_consumer_quota_scenario() {
         arkret_wire::GrantId::from_event_id(&quota.authority_commit.event.event_id);
     let mut head = quota.authority_commit.clone();
     for agent in &fixture.agents {
-        let issued = head.commit.committed_at + chrono::TimeDelta::milliseconds(1);
+        let issued = head.commit.committed_at + jiff::SignedDuration::from_millis(1);
         let source =
             arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef::OwnedAgent {
                 realm_id: realm.clone(),
@@ -9386,7 +9401,7 @@ async fn owned_consumer_quota_scenario() {
             EventKind::MessageCreate,
             scope.clone(),
             ordinary_realm::message_payload(&strand_id, "first real Agent"),
-            head.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+            head.commit.committed_at + jiff::SignedDuration::from_millis(1),
         ),
         owned_consumer_signed_request(
             &head,
@@ -9394,7 +9409,7 @@ async fn owned_consumer_quota_scenario() {
             EventKind::MessageCreate,
             scope,
             ordinary_realm::message_payload(&strand_id, "second real Agent"),
-            head.commit.committed_at + chrono::TimeDelta::milliseconds(2),
+            head.commit.committed_at + jiff::SignedDuration::from_millis(2),
         ),
     ];
     assert_ne!(
@@ -9436,7 +9451,7 @@ async fn owned_consumer_quota_scenario() {
     let mut retry = ordinary_realm::request_for_event(
         &winner_request.authority_commit,
         loser_request.authority_commit.event.clone(),
-        winner_request.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        winner_request.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     retry.self_producer_guard = loser_request.self_producer_guard.clone();
     retry.realm_fanout_source = loser_request.realm_fanout_source.clone();
@@ -9486,7 +9501,7 @@ struct OwnedConsumerHttpFixture {
     issuer_task: tokio::task::JoinHandle<()>,
     issuer_status: std::sync::Arc<std::sync::atomic::AtomicU16>,
     object_storage: Option<std::sync::Arc<dyn coland_services::delivery::ObjectStoragePort>>,
-    grant_expires_at: chrono::DateTime<chrono::Utc>,
+    grant_expires_at: arkret_canonical::Timestamp,
     delivery_session_scope: (Vec<String>, arkret_models_identity::SessionGrantScope),
     _receiver_directory: Option<OwnedCertificateDirectory>,
     // Keep the foreign Station's exclusive migrated database lease alive for
@@ -9540,7 +9555,7 @@ async fn owned_consumer_http_for_endpoint(
             vault,
         },
         None,
-        chrono::TimeDelta::hours(1),
+        jiff::SignedDuration::from_hours(1),
         None,
     )
     .await
@@ -9559,7 +9574,7 @@ struct ConsumerEndpointFixture<'a> {
 async fn owned_consumer_http_for_endpoint_with_storage(
     fixture: ConsumerEndpointFixture<'_>,
     object_storage: Option<std::sync::Arc<dyn coland_services::delivery::ObjectStoragePort>>,
-    grant_lifetime: chrono::TimeDelta,
+    grant_lifetime: jiff::SignedDuration,
     receiving_station: Option<&historical_control_source::HistoricalControlStation>,
 ) -> OwnedConsumerHttpFixture {
     let ConsumerEndpointFixture {
@@ -9720,14 +9735,15 @@ async fn owned_consumer_http_for_endpoint_with_storage(
         "realm_ids":[realm],"strand_ids":[],"resources":{"realm_ids":[realm],"strand_ids":[]},
         "constraints":{"allowed_tracks":[],"allowed_data_labels":[],"allowed_endpoints":[]},
         "capability_grant_ids":[],"policy_refs":[]});
-    let grant_expires_at =
-        arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now() + grant_lifetime);
+    let grant_expires_at = arkret_canonical::normalize_timestamp_canonical(
+        arkret_canonical::Timestamp::now() + grant_lifetime,
+    );
     let grant = SessionGrantValidationMetadata {
             metadata: arkret_models_identity::SessionGrantMetadata {
         id:arkret_identifiers::SessionGrantId::new(format!("ak:session_grant:{}",uuid::Uuid::now_v7())).unwrap(),
         issuer_id:state.service_core_id(), account_id:agent.clone(),device_id:None,
         audience_id:state.service_core_id(),scopes:{let mut actions=scope.actions.clone();actions.sort();actions.dedup();actions},
-        not_before: chrono::Utc::now()-chrono::TimeDelta::seconds(1),
+        not_before: arkret_canonical::Timestamp::now()-jiff::SignedDuration::from_secs(1),
         expires_at:grant_expires_at,
         session_id:uuid::Uuid::now_v7().to_string(),proof_kind:None,
         session_public_key:CanonicalSessionPublicJwk::new(serde_json::to_string(&serde_json::json!({
@@ -10195,7 +10211,7 @@ async fn owned_consumer_http_read_scenario(policy_deny: bool) {
             ActorId::account(fixture.founder.clone()),
             serde_json::json!({"grant_id":arkret_wire::GrantId::from_event_id(&parent.authority_commit.event.event_id),
                 "expected_commit_id":parent.authority_commit.commit.commit_id}),
-            permission.authority_commit.commit.committed_at+chrono::TimeDelta::milliseconds(1)))).await;
+            permission.authority_commit.commit.committed_at+jiff::SignedDuration::from_millis(1)))).await;
     fixture_commit_step(&fixture.pool, revoke.clone())
         .await
         .unwrap();
@@ -10214,7 +10230,7 @@ async fn owned_consumer_http_read_scenario(policy_deny: bool) {
         matches!(baseline, arkret_wire::CommittedEventView::Full(_)),
         "conventional joined-member reading does not require explicit EventRead grant"
     );
-    let at = revoke.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1);
+    let at = revoke.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1);
     let removal = if policy_deny {
         let policy_id = format!("ak:policy:{}", uuid::Uuid::now_v7());
         ordinary_realm::next_request_for_actor(
@@ -10358,7 +10374,7 @@ async fn owned_consumer_policy_event(
     effect: &str,
     previous: Option<&coland_storage::AuthorityCommitTransaction>,
 ) -> coland_storage::EventCommitRequest {
-    let at = head.commit.committed_at + chrono::TimeDelta::milliseconds(1);
+    let at = head.commit.committed_at + jiff::SignedDuration::from_millis(1);
     let policy_id = previous
         .map(|row| row.event.payload["policy_id"].as_str().unwrap().to_owned())
         .unwrap_or_else(|| format!("ak:policy:{}", uuid::Uuid::now_v7()));
@@ -10481,7 +10497,7 @@ async fn owned_consumer_subscription_scenario(policy_deny: bool) {
                 arkret_wire::ActorId::account(fixture.controller.history.account.clone()),
                 serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(fixture.controller.history.account.clone()),
                     "membership":"leave"}),
-                allow.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1)))).await
+                allow.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1)))).await
     };
     fixture_commit_step(&fixture.pool, changed).await.unwrap();
     let before = owned_consumer_footprint(&fixture.pool, realm).await;
@@ -10525,7 +10541,7 @@ async fn owned_consumer_blob_source(
         .event
         .require_realm_id()
         .expect("Realm fixture");
-    let at = fixture.head.commit.committed_at + chrono::TimeDelta::milliseconds(1);
+    let at = fixture.head.commit.committed_at + jiff::SignedDuration::from_millis(1);
     let strand = Box::pin(ordinary_realm::source_request(
         &fixture.pool,
         ordinary_realm::next_request_for_actor(
@@ -10588,7 +10604,7 @@ async fn owned_consumer_blob_source(
     .unwrap();
     let mut payload = ordinary_realm::message_payload(&strand_id, "Accepted attachment source");
     payload["blob_refs"] = serde_json::json!([reference]);
-    let message_at = at + chrono::TimeDelta::milliseconds(1);
+    let message_at = at + jiff::SignedDuration::from_millis(1);
     // Signed refs do not bypass the original MessageCreate send cut. This
     // current joined controller has read grants, but no MessageCreate grant.
     let denied = Box::pin(ordinary_realm::source_request(
@@ -10767,7 +10783,7 @@ async fn owned_consumer_blob_scenario(policy_deny: bool) {
             bytes.as_ref() == expected
         });
     }
-    let at = source.commit.committed_at + chrono::TimeDelta::milliseconds(1);
+    let at = source.commit.committed_at + jiff::SignedDuration::from_millis(1);
     let changed = if policy_deny {
         Box::pin(owned_consumer_policy_event(&fixture, &source, "deny", None)).await
     } else {
@@ -10866,7 +10882,7 @@ async fn owned_consumer_blob_held_writer_scenario() {
         ordinary_realm::next_request_for_actor(&source,EventKind::MemberState,
             arkret_wire::ActorId::account(fixture.controller.history.account.clone()),
             serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(fixture.controller.history.account.clone()),
-                "membership":"leave"}),source.commit.committed_at+chrono::TimeDelta::milliseconds(1)))).await;
+                "membership":"leave"}),source.commit.committed_at+jiff::SignedDuration::from_millis(1)))).await;
     let mut response = Box::pin(owned_consumer_http_blob_request(&http, &path, false, None)).await;
     owned_consumer_assert_http_status(
         &mut response,
@@ -11136,7 +11152,7 @@ async fn owned_consumer_device_messages_refusal(
                 arkret_wire::ActorId::account(controller.clone()),
                 serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(controller.clone()),
                     "membership":"leave"}),
-                parent.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+                parent.commit.committed_at + jiff::SignedDuration::from_millis(1),
             ),
         ))
         .await;
@@ -11602,7 +11618,7 @@ async fn owned_consumer_websocket_scenario(policy_deny: bool) {
             base_url: &base,
             session_grant: &http.token,
             nonce: &nonce,
-            issued_at: chrono::Utc::now(),
+            issued_at: arkret_canonical::Timestamp::now(),
             jti: &uuid::Uuid::now_v7().to_string(),
         },
         &http.key,
@@ -11618,7 +11634,7 @@ async fn owned_consumer_websocket_scenario(policy_deny: bool) {
     )
     .await;
     assert!(
-        matches!(owned_consumer_ws_non_ping(&mut ws).await,WebSocketServerFrame::Welcome{limits, authentication_expires_at} if limits.max_channel_count > 0 && limits.max_frame_bytes > 0 && authentication_expires_at > chrono::Utc::now())
+        matches!(owned_consumer_ws_non_ping(&mut ws).await,WebSocketServerFrame::Welcome{limits, authentication_expires_at} if limits.max_channel_count > 0 && limits.max_frame_bytes > 0 && authentication_expires_at > arkret_canonical::Timestamp::now())
     );
     let channel = "owned-current-delivery".to_owned();
     owned_consumer_ws_send(
@@ -11709,7 +11725,7 @@ async fn owned_consumer_websocket_scenario(policy_deny: bool) {
         Box::pin(ordinary_realm::source_request(&fixture.pool,ordinary_realm::next_request_for_actor(&allow.authority_commit,
             EventKind::MemberState,arkret_wire::ActorId::account(fixture.controller.history.account.clone()),
             serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(fixture.controller.history.account.clone()),"membership":"leave"}),
-            allow.authority_commit.commit.committed_at+chrono::TimeDelta::milliseconds(1)))).await
+            allow.authority_commit.commit.committed_at+jiff::SignedDuration::from_millis(1)))).await
     };
     fixture_commit_step(&fixture.pool, changed).await.unwrap();
     let before = owned_consumer_footprint(
@@ -11858,7 +11874,9 @@ async fn owned_consumer_remote_barrier_scenario() {
         agent_session_scope: Some((scope.actions.clone(), details)),
         agent_endpoint: Some(agent.endpoint.clone()),
         qualified_agent_scope_evidence: Some(evidence),
-        credential_expires_at: Some(chrono::Utc::now() + chrono::TimeDelta::minutes(5)),
+        credential_expires_at: Some(
+            arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(5),
+        ),
         ..Default::default()
     };
     let before = owned_consumer_footprint(
@@ -11920,7 +11938,7 @@ async fn owned_consumer_remote_barrier_scenario() {
                 vault: &agent._vault,
             },
             None,
-            chrono::TimeDelta::hours(1),
+            jiff::SignedDuration::from_hours(1),
             Some(&receiver),
         ))
         .await,
@@ -11965,7 +11983,8 @@ async fn owned_consumer_remote_barrier_scenario() {
     assert!(http.key.verifying_key() == remote.key.verifying_key());
     assert!(http.delivery_session_scope == remote.delivery_session_scope);
     assert!(
-        http.grant_expires_at > chrono::Utc::now() && remote.grant_expires_at > chrono::Utc::now()
+        http.grant_expires_at > arkret_canonical::Timestamp::now()
+            && remote.grant_expires_at > arkret_canonical::Timestamp::now()
     );
     assert!(remote.base_url == remote.state.config().public_base_url.trim_end_matches('/'));
     assert!(
@@ -12166,7 +12185,7 @@ async fn owned_consumer_queue_later_welcome(
     head.commit = current;
     head.mls_state = None;
     head.welcomes.clear();
-    let at = head.commit.committed_at + chrono::TimeDelta::milliseconds(1);
+    let at = head.commit.committed_at + jiff::SignedDuration::from_millis(1);
     let cut = read(pool, realm_id, sidecar, controller)
         .await
         .unwrap()
@@ -12197,15 +12216,18 @@ async fn owned_consumer_queue_later_welcome(
             &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
             controller,
             &key_event.event_id,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .unwrap(),
     )
     .unwrap();
     let mut package = identity.key_package_record().unwrap();
-    let now =
-        chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap();
+    let now = arkret_canonical::Timestamp::from_millisecond(
+        arkret_canonical::Timestamp::now().as_millisecond(),
+    )
+    .ok()
+    .unwrap();
     #[derive(diesel::QueryableByName)]
     struct LocalAccount {
         #[diesel(sql_type=BigInt)]
@@ -12318,15 +12340,15 @@ async fn owned_consumer_queue_later_welcome(
             capabilities_digest: arkret_canonical::canonical_sha256(&package.capabilities).unwrap(),
             last_resort: false,
             last_resort_realm_id: None,
-            lifetime_not_before: now.timestamp() - 1,
-            lifetime_not_after: now.timestamp() + 3600,
+            lifetime_not_before: now.as_second() - 1,
+            lifetime_not_after: now.as_second() + 3600,
             claimed_by_mls_group_id: None,
             device_authorize_event_id: None,
             agent_key_authorize_event_id: Some(key_event.event_id.to_string()),
             claimed_at: None,
             claim_expires_at_unix_ms: None,
             consumed_at: None,
-            created_at: now.timestamp(),
+            created_at: now.as_second(),
         })
         .await
         .unwrap();
@@ -12359,10 +12381,10 @@ async fn owned_consumer_queue_later_welcome(
         outcome: Some(serde_json::to_value(&claim_outcome).unwrap()),
         terminal_receipt: None,
         consume_receipt: None,
-        claim_expires_at_unix_ms: Some(now.timestamp_millis() + 3_000_000),
-        expires_at: now.timestamp() + 86400,
+        claim_expires_at_unix_ms: Some(now.as_millisecond() + 3_000_000),
+        expires_at: now.as_second() + 86400,
         state: "claimed".into(),
-        updated_at: now.timestamp(),
+        updated_at: now.as_second(),
     };
     let group_id = scope.canonical_mls_group_id().unwrap();
     assert!(matches!(
@@ -12376,8 +12398,8 @@ async fn owned_consumer_queue_later_welcome(
                 device_authorize_event_id: None,
                 agent_key_authorize_event_id: Some(key_event.event_id.as_str()),
                 device_revocation_gate: None,
-                claimed_at_unix_ms: now.timestamp_millis(),
-                claim_expires_at_unix_ms: now.timestamp_millis() + 3_000_000,
+                claimed_at_unix_ms: now.as_millisecond(),
+                claim_expires_at_unix_ms: now.as_millisecond() + 3_000_000,
                 ledger: &ledger,
             })
             .await
@@ -12835,7 +12857,7 @@ async fn owned_consumer_blob_two_chunk_expiry_scenario() {
             vault: &agent._vault,
         },
         Some(storage.clone()),
-        chrono::TimeDelta::seconds(10),
+        jiff::SignedDuration::from_secs(10),
         None,
     ))
     .await;
@@ -12865,7 +12887,7 @@ async fn owned_consumer_blob_two_chunk_expiry_scenario() {
         "blob_two_chunk_before_expiry",
     )
     .await;
-    assert!(chrono::Utc::now() < http.grant_expires_at);
+    assert!(arkret_canonical::Timestamp::now() < http.grant_expires_at);
     let mut body = response.take_body();
     let first = owned_consumer_poll_body_frame(&mut body)
         .await
@@ -12881,11 +12903,14 @@ async fn owned_consumer_blob_two_chunk_expiry_scenario() {
         0
     );
     // Use the actual finite issuer deadline, not a replacement clock or TTL.
-    let remaining = http.grant_expires_at - chrono::Utc::now();
-    if remaining > chrono::TimeDelta::zero() {
-        tokio::time::sleep(remaining.to_std().unwrap() + std::time::Duration::from_millis(2)).await;
+    let remaining = http.grant_expires_at - arkret_canonical::Timestamp::now();
+    if remaining > jiff::SignedDuration::ZERO {
+        tokio::time::sleep(
+            std::time::Duration::try_from(remaining).unwrap() + std::time::Duration::from_millis(2),
+        )
+        .await;
     }
-    assert!(chrono::Utc::now() >= http.grant_expires_at);
+    assert!(arkret_canonical::Timestamp::now() >= http.grant_expires_at);
     storage.release_second.add_permits(1);
     // The original Blob production guard must observe expiry after the backend
     // delivers its next chunk and before emitting any of those physical bytes.
@@ -12938,7 +12963,7 @@ async fn owned_consumer_blob_two_chunk_expiry_scenario() {
         ordinary_realm::next_request_for_actor(&source, EventKind::MemberState,
             arkret_wire::ActorId::account(fixture.controller.history.account.clone()),
             serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(fixture.controller.history.account.clone()),"membership":"leave"}),
-            source.commit.committed_at + chrono::TimeDelta::milliseconds(1)))).await;
+            source.commit.committed_at + jiff::SignedDuration::from_millis(1)))).await;
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
         fixture_commit_step(&fixture.pool, leave),
@@ -13066,7 +13091,8 @@ async fn native_reply_human_scoped_request(
     actor: arkret_wire::ActorId,
     payload: serde_json::Value,
 ) -> coland_storage::EventCommitRequest {
-    let at = previous.unwrap_or(template).commit.committed_at + chrono::TimeDelta::milliseconds(1);
+    let at =
+        previous.unwrap_or(template).commit.committed_at + jiff::SignedDuration::from_millis(1);
     let event = ordinary_realm::event_for_actor(kind, scope.clone(), actor, payload, at);
     let mut request = ordinary_realm::request_for_event(template, event, at);
     request.authority_commit.commit.stream_ref =
@@ -13090,7 +13116,8 @@ async fn native_reply_key_revoke_request(
         .await
         .unwrap()
         .unwrap();
-    let at = chrono::Utc::now().max(key.commit.committed_at + chrono::TimeDelta::milliseconds(1));
+    let at = arkret_canonical::Timestamp::now()
+        .max(key.commit.committed_at + jiff::SignedDuration::from_millis(1));
     let payload = arkret_models_collaboration::events_payloads::agent::AgentKeyRevokePayload {
         agent_id: agent.account.principal_id.clone(),
         key_id: arkret_wire::NonEmptyString::new(agent.endpoint.verification_method.as_str())
@@ -13135,7 +13162,7 @@ async fn native_reply_key_revoke_request(
         &event,
         &fixture.original.station.did,
         (at - key.commit.committed_at)
-            .num_seconds()
+            .as_secs()
             .saturating_add(1)
             .max(1),
     );
@@ -13192,7 +13219,7 @@ struct NativeReplyPreparationFixture {
 async fn native_reply_preparation_fixture(
     controller_constraints: Option<serde_json::Value>,
     grant_message: bool,
-    lifetime: chrono::TimeDelta,
+    lifetime: jiff::SignedDuration,
 ) -> NativeReplyPreparationFixture {
     native_reply_preparation_fixture_with_body(
         controller_constraints,
@@ -13206,7 +13233,7 @@ async fn native_reply_preparation_fixture(
 fn native_reply_preparation_fixture_with_body(
     controller_constraints: Option<serde_json::Value>,
     grant_message: bool,
-    lifetime: chrono::TimeDelta,
+    lifetime: jiff::SignedDuration,
     grant_body: bool,
 ) -> Pin<Box<dyn Future<Output = NativeReplyPreparationFixture> + Send>> {
     fixture_step(fixture_future(|| async move {
@@ -13223,7 +13250,7 @@ fn native_reply_preparation_fixture_with_body(
 async fn build_native_reply_preparation_fixture(
     controller_constraints: Option<serde_json::Value>,
     grant_message: bool,
-    lifetime: chrono::TimeDelta,
+    lifetime: jiff::SignedDuration,
     grant_body: bool,
 ) -> NativeReplyPreparationFixture {
     use coland_storage::AgentParticipationStore;
@@ -13299,7 +13326,7 @@ async fn build_native_reply_preparation_fixture(
     let _effective_scope = arkret_wire::ScopeRef::Realm {
         realm_id: realm.clone(),
     };
-    let at = head.commit.committed_at + chrono::TimeDelta::milliseconds(1);
+    let at = head.commit.committed_at + jiff::SignedDuration::from_millis(1);
     let strand_request = Box::pin(ordinary_realm::source_request(
         &original.pool,
         ordinary_realm::next_request_for_actor(
@@ -13327,7 +13354,7 @@ async fn build_native_reply_preparation_fixture(
             EventKind::MessageCreate,
             arkret_wire::ActorId::account(original.founder.clone()),
             ordinary_realm::message_payload(&strand, "Accepted third-party native reply source"),
-            at + chrono::TimeDelta::milliseconds(1),
+            at + jiff::SignedDuration::from_millis(1),
         ),
     ))
     .await;
@@ -13481,7 +13508,7 @@ async fn native_reply_refused_unchanged(
 }
 
 async fn native_reply_policy_deny(fixture: &NativeReplyPreparationFixture, operation: &str) {
-    let at = fixture.head.commit.committed_at + chrono::TimeDelta::milliseconds(1);
+    let at = fixture.head.commit.committed_at + jiff::SignedDuration::from_millis(1);
     let policy = format!("ak:policy:{}", uuid::Uuid::now_v7());
     let request = Box::pin(ordinary_realm::source_request(&fixture.original.pool,
         ordinary_realm::next_request_for_actor(&fixture.head, EventKind::PolicySet,
@@ -13507,7 +13534,7 @@ async fn native_public_reply_unreserved_guard_uses_exact_accepted_source() {
         let fixture = Box::pin(native_reply_preparation_fixture(
             None,
             true,
-            chrono::TimeDelta::hours(1),
+            jiff::SignedDuration::from_hours(1),
         ))
         .await;
         let before =
@@ -13565,13 +13592,13 @@ async fn native_public_reply_quota_or_unknown_future_fields_never_consume() {
                 "max_operation_count":1,"period":"P1D","constraint_scope":"per_realm"}]),
             serde_json::json!([{"constraint_kind":"field_access","effect":"allow","allowed_write_fields":["metadata.title"]}]),
         ] {
-            let fixture = Box::pin(native_reply_preparation_fixture(Some(constraints), true, chrono::TimeDelta::hours(1))).await;
+            let fixture = Box::pin(native_reply_preparation_fixture(Some(constraints), true, jiff::SignedDuration::from_hours(1))).await;
             let footprint = owned_consumer_footprint(&fixture.original.pool, &fixture.source.event.require_realm_id().expect("Realm fixture")).await;
             assert_eq!(footprint["extra"]["quota"], serde_json::json!([]));
             assert_eq!(footprint["extra"]["quota_consumptions"], serde_json::json!([]));
             native_reply_refused_unchanged(&fixture, &fixture.input, ParticipationBits::ALL).await;
         }
-        let fixture=Box::pin(native_reply_preparation_fixture(None,true,chrono::TimeDelta::hours(1))).await;
+        let fixture=Box::pin(native_reply_preparation_fixture(None,true,jiff::SignedDuration::from_hours(1))).await;
         let guard=native_reply_preparation_step(&fixture,&fixture.input,ParticipationBits::ALL).await.unwrap();
         assert!(guard.permits_handoff());guard.finish().await.unwrap();
         let denying=Box::pin(owned_consumer_root_grant(&fixture.original,&fixture.head,
@@ -13590,13 +13617,13 @@ async fn native_public_reply_execute_serve_and_public_participation_are_independ
     use coland_storage::AgentParticipationStore;
     fixture_step(fixture_future(|| async {
         for operation in ["execute", "serve"] {
-            let fixture = Box::pin(native_reply_preparation_fixture(None, true, chrono::TimeDelta::hours(1))).await;
+            let fixture = Box::pin(native_reply_preparation_fixture(None, true, jiff::SignedDuration::from_hours(1))).await;
             let guard = native_reply_preparation_step(&fixture, &fixture.input, ParticipationBits::ALL).await.unwrap();
             assert!(guard.permits_handoff()); guard.finish().await.unwrap();
             native_reply_policy_deny(&fixture, operation).await;
             native_reply_refused_unchanged(&fixture, &fixture.input, ParticipationBits::ALL).await;
         }
-        let fixture = Box::pin(native_reply_preparation_fixture(None, true, chrono::TimeDelta::hours(1))).await;
+        let fixture = Box::pin(native_reply_preparation_fixture(None, true, jiff::SignedDuration::from_hours(1))).await;
         let mut deployment = ParticipationBits::ALL;
         deployment.third_party_mention_delivery_allowed = false;
         native_reply_refused_unchanged(&fixture, &fixture.input, deployment).await;
@@ -13633,21 +13660,21 @@ async fn native_public_reply_caller_membership_and_controller_upper_bound_are_re
     use arkret_models_kernel::governance::agent_participation::ParticipationBits;
     fixture_step(fixture_future(|| async {
         let no_body = Box::pin(native_reply_preparation_fixture_with_body(
-            None, true, chrono::TimeDelta::hours(1), false,
+            None, true, jiff::SignedDuration::from_hours(1), false,
         )).await;
         // The exact original Event GET already succeeded in setup and the
         // MessageCreate grant exists. Neither substitutes for body permission.
         native_reply_refused_unchanged(&no_body, &no_body.input, ParticipationBits::ALL).await;
-        let denied = Box::pin(native_reply_preparation_fixture(None, false, chrono::TimeDelta::hours(1))).await;
+        let denied = Box::pin(native_reply_preparation_fixture(None, false, jiff::SignedDuration::from_hours(1))).await;
         native_reply_refused_unchanged(&denied, &denied.input, ParticipationBits::ALL).await;
-        let fixture = Box::pin(native_reply_preparation_fixture(None, true, chrono::TimeDelta::hours(1))).await;
+        let fixture = Box::pin(native_reply_preparation_fixture(None, true, jiff::SignedDuration::from_hours(1))).await;
         let guard = native_reply_preparation_step(&fixture, &fixture.input, ParticipationBits::ALL).await.unwrap();
         assert!(guard.permits_handoff()); guard.finish().await.unwrap();
         let leave = Box::pin(ordinary_realm::source_request(&fixture.original.pool,
             ordinary_realm::next_request_for_actor(&fixture.head, EventKind::MemberState,
                 arkret_wire::ActorId::account(fixture.original.founder.clone()),
                 serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(fixture.original.founder.clone()),"membership":"leave"}),
-                fixture.head.commit.committed_at+chrono::TimeDelta::milliseconds(1)))).await;
+                fixture.head.commit.committed_at+jiff::SignedDuration::from_millis(1)))).await;
         fixture_commit_step(&fixture.original.pool, leave).await.unwrap();
         native_reply_refused_unchanged(&fixture, &fixture.input, ParticipationBits::ALL).await;
     })).await;
@@ -13660,16 +13687,17 @@ async fn native_public_reply_real_session_expiry_and_accepted_key_revoke_close_h
         let fixture = Box::pin(native_reply_preparation_fixture(
             None,
             true,
-            chrono::TimeDelta::seconds(10),
+            jiff::SignedDuration::from_secs(10),
         ))
         .await;
         let guard = native_reply_preparation_step(&fixture, &fixture.input, ParticipationBits::ALL)
             .await
             .unwrap();
         assert!(guard.permits_handoff());
-        let duration = (fixture._http.grant_expires_at - chrono::Utc::now())
-            .to_std()
-            .unwrap_or_default();
+        let duration = std::time::Duration::try_from(
+            fixture._http.grant_expires_at - arkret_canonical::Timestamp::now(),
+        )
+        .unwrap_or_default();
         tokio::time::sleep(duration + std::time::Duration::from_millis(1)).await;
         assert!(
             !guard.permits_handoff(),
@@ -13680,7 +13708,7 @@ async fn native_public_reply_real_session_expiry_and_accepted_key_revoke_close_h
         let fixture = Box::pin(native_reply_preparation_fixture(
             None,
             true,
-            chrono::TimeDelta::hours(1),
+            jiff::SignedDuration::from_hours(1),
         ))
         .await;
         let live = native_reply_preparation_step(&fixture, &fixture.input, ParticipationBits::ALL)
@@ -13710,7 +13738,7 @@ async fn native_public_reply_guard_holds_actual_writer_until_finish_or_cancel() 
     fixture_step(fixture_future(|| async {
         // Original PCR lock contention must refuse without waiting while
         // the business cut is held. No caller/owner PCR proof is skipped.
-        let contended = Box::pin(native_reply_preparation_fixture(None,true,chrono::TimeDelta::hours(1))).await;
+        let contended = Box::pin(native_reply_preparation_fixture(None,true,jiff::SignedDuration::from_hours(1))).await;
         let mut blocker = contended.original.pool.get().await.unwrap();
         diesel::sql_query("BEGIN").execute(&mut *blocker).await.unwrap();
         diesel::sql_query("SELECT realm_id FROM realm_authorities WHERE realm_id=$1 FOR UPDATE")
@@ -13740,12 +13768,12 @@ async fn native_public_reply_guard_holds_actual_writer_until_finish_or_cancel() 
         assert!(guard.permits_handoff());guard.finish().await.unwrap();
         for (cancel,pcr_writer) in [(false,false),(true,false),(false,true),(true,true)] {
 
-            let fixture = Box::pin(native_reply_preparation_fixture(None, true, chrono::TimeDelta::hours(1))).await;
+            let fixture = Box::pin(native_reply_preparation_fixture(None, true, jiff::SignedDuration::from_hours(1))).await;
             let leave = Box::pin(ordinary_realm::source_request(&fixture.original.pool,
                 ordinary_realm::next_request_for_actor(&fixture.head,EventKind::MemberState,
                     arkret_wire::ActorId::account(fixture.original.controller.history.account.clone()),
                     serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(fixture.original.controller.history.account.clone()),"membership":"leave"}),
-                    fixture.head.commit.committed_at+chrono::TimeDelta::milliseconds(1)))).await;
+                    fixture.head.commit.committed_at+jiff::SignedDuration::from_millis(1)))).await;
             let revoke = native_reply_key_revoke_request(&fixture).await;
             let guard = native_reply_preparation_step(&fixture, &fixture.input, ParticipationBits::ALL).await.unwrap();
             assert!(guard.permits_handoff());
@@ -13808,7 +13836,7 @@ async fn content_session_source(
 ) -> coland_storage::PersistenceResult<coland_storage::AgentSessionAuthorityView> {
     use coland_storage::CapabilityGrantCurrentStateStore;
     coland_storage_postgres::PgCapabilityGrantCurrentStateStore { pool: pool.clone() }
-        .agent_session_authority(request, chrono::Utc::now())
+        .agent_session_authority(request, arkret_canonical::Timestamp::now())
         .await
 }
 
@@ -13857,7 +13885,7 @@ async fn agent_content_session_membership_needs_no_literal_grant_and_rechecks_wi
             diesel::sql_query("UPDATE agent_principals SET requested_scope=$2 WHERE id=$1")
                 .bind::<Text,_>(request.agent_account_id.principal_id.as_str()).bind::<Jsonb,_>(&original).execute(&mut *conn).await.unwrap();
         }
-        let at = fixture.head.commit.committed_at + chrono::TimeDelta::milliseconds(1);
+        let at = fixture.head.commit.committed_at + jiff::SignedDuration::from_millis(1);
         let create = ordinary_realm::next_request_for_actor(
             &fixture.head, EventKind::StrandCreate,
             arkret_wire::ActorId::account(fixture.founder.clone()),
@@ -13892,7 +13920,7 @@ async fn agent_content_session_membership_needs_no_literal_grant_and_rechecks_wi
             &create.authority_commit, EventKind::MemberState,
             arkret_wire::ActorId::account(fixture.controller.history.account.clone()),
             serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(fixture.controller.history.account.clone()),"membership":"leave"}),
-            at + chrono::TimeDelta::milliseconds(1));
+            at + jiff::SignedDuration::from_millis(1));
         let leave = Box::pin(ordinary_realm::source_request(pool, leave)).await;
         fixture_commit_step(pool, leave).await.unwrap();
         expect_content_session_current_denial(pool, &request).await;
@@ -13932,7 +13960,7 @@ async fn project_agent_change(
     controller: &AccountId,
     agent: &AccountId,
     controller_join: Option<&arkret_wire::EventId>,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> coland_storage::EventCommitRequest {
     let mut payload = serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(agent.clone()),"membership":"leave"});
     if let Some(join) = controller_join {
@@ -13945,7 +13973,7 @@ async fn project_agent_change(
         EventKind::MemberState,
         &controller.principal_id,
         payload,
-        at.max(previous.commit.committed_at) + chrono::TimeDelta::milliseconds(1),
+        at.max(previous.commit.committed_at) + jiff::SignedDuration::from_millis(1),
     );
     let request = Box::pin(ordinary_realm::source_request(pool, request)).await;
     fixture_commit_step(pool, request.clone()).await.unwrap();
@@ -14018,7 +14046,7 @@ assert_eq!(admitted.desired_agents[0].agent_join_event_ref,agent.join.event.even
             "capability_grant_ids": [], "policy_refs": [],
         })).unwrap();
         let credentials = coland_storage::AccountContentDeliveryInput {
-            credential_expires_at: Some(chrono::Utc::now() + chrono::Duration::minutes(10)),
+            credential_expires_at: Some(arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(10)),
             agent_session_scope: Some((vec![arkret_wire::CapabilityActionId::EVENT_READ.to_owned()], details)),
             agent_endpoint: Some(agent.endpoint.clone()),
             qualified_agent_scope_evidence: Some(evidence),
@@ -14048,7 +14076,7 @@ assert_eq!(admitted.desired_agents[0].agent_join_event_ref,agent.join.event.even
             !matches!(original, Ok(Some(_))),
             "an exact create id never grants an Agent an original"
         );
-let leave=project_agent_change(&fixture.pool,&project_strand.authority_commit,&fixture.founder,&agent.account,None,chrono::Utc::now()).await;
+let leave=project_agent_change(&fixture.pool,&project_strand.authority_commit,&fixture.founder,&agent.account,None,arkret_canonical::Timestamp::now()).await;
         let disabled = read(
             &fixture.pool,
             home,
@@ -14060,7 +14088,7 @@ let leave=project_agent_change(&fixture.pool,&project_strand.authority_commit,&f
         .unwrap();
         assert!(disabled.desired_agents.is_empty());
 assert_ne!(cut.participant_authority_digest,disabled.participant_authority_digest);
-let rejoin=project_agent_change(&fixture.pool,&leave.authority_commit,&fixture.controller.history.account,&agent.account,Some(&fixture.controller_join.event.event_id),chrono::Utc::now()).await;
+let rejoin=project_agent_change(&fixture.pool,&leave.authority_commit,&fixture.controller.history.account,&agent.account,Some(&fixture.controller_join.event.event_id),arkret_canonical::Timestamp::now()).await;
 assert_ne!(agent.join.event.event_id,rejoin.authority_commit.event.event_id);
         let access = coland_storage_postgres::sidecar_authority_cut::read_access(
             &fixture.pool,
@@ -14106,7 +14134,7 @@ async fn agent_content_session_owned_grant_requires_current_source_and_never_rev
         let realm = &fixture.head.event.require_realm_id().expect("Realm fixture");
         let controller = ActorId::account(fixture.controller.history.account.clone());
         let agent = &fixture.agents[0];
-        let mut at = fixture.head.commit.committed_at + chrono::TimeDelta::milliseconds(1);
+        let mut at = fixture.head.commit.committed_at + jiff::SignedDuration::from_millis(1);
         let create = ordinary_realm::next_request_for_actor(&fixture.head, EventKind::StrandCreate,
             ActorId::account(fixture.founder.clone()), serde_json::json!({"object":{
                 "schema":"ak.schema.strand.v1","realm_id":realm,"tracks":{"discussion":{"primary":true,"profile":"discussion"}},
@@ -14122,7 +14150,7 @@ async fn agent_content_session_owned_grant_requires_current_source_and_never_rev
         let mut request = content_session_request(&fixture, Some(strand));
         request.requested_scope = vec!["ak.message.create".to_owned()];
         assert!(content_session_source(pool, &request).await.unwrap().granted_scope.is_empty());
-        at = parent.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1);
+        at = parent.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1);
         let source = arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef::OwnedAgent {
             realm_id: realm.clone(), controller_account_id: fixture.controller.history.account.clone(),
             controller_join_event_id: fixture.controller_join.event.event_id.clone(), agent_join_event_id: agent.join.event.event_id.clone(),
@@ -14138,13 +14166,13 @@ async fn agent_content_session_owned_grant_requires_current_source_and_never_rev
         let actual = content_session_source(pool, &request).await.unwrap();
         assert_eq!(actual.granted_scope, request.requested_scope);
         assert_eq!(actual.capability_grant_refs, vec![arkret_wire::GrantId::from_event_id(&granted.authority_commit.event.event_id)]);
-        at += chrono::TimeDelta::milliseconds(1);
+        at += jiff::SignedDuration::from_millis(1);
         let leave = ordinary_realm::next_request_for_actor(&granted.authority_commit, EventKind::MemberState, controller.clone(),
             serde_json::json!({"member_actor_id":controller,"membership":"leave"}), at);
         let leave = Box::pin(ordinary_realm::source_request(pool, leave)).await;
         fixture_commit_step(pool, leave.clone()).await.unwrap();
         expect_content_session_current_denial(pool, &request).await;
-        at += chrono::TimeDelta::milliseconds(1);
+        at += jiff::SignedDuration::from_millis(1);
         let rejoin = ordinary_realm::next_request_for_actor(&leave.authority_commit, EventKind::MemberState, controller.clone(),
             serde_json::json!({"member_actor_id":controller,"membership":"join"}), at);
         let rejoin = Box::pin(ordinary_realm::source_request(pool, rejoin)).await;
@@ -14196,7 +14224,7 @@ async fn owned_agent_signed_current_source_journey() {
         .commit
         .committed_at
         .max(arkret_canonical::normalize_timestamp_canonical(
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         ));
     let source = IssuerAuthorityRef::OwnedAgent {
         realm_id: realm.clone(),
@@ -14210,7 +14238,7 @@ async fn owned_agent_signed_current_source_journey() {
         "constraints":[{"constraint_kind":"authority_control","effect":"allow",
             "max_authority_depth":0,"authority_regrant_allowed":false}],
         "issuer_authority_refs":[source],
-        "issued_at":arkret_canonical::format_timestamp_canonical(at + chrono::TimeDelta::seconds(2))});
+        "issued_at":arkret_canonical::format_timestamp_canonical(at + jiff::SignedDuration::from_secs(2))});
     let currents = PgCapabilityGrantCurrentStateStore { pool: pool.clone() };
     // A wrong immutable generation and an unsupported admin action cannot
     // turn the current principal projection into an issuance source.
@@ -14233,7 +14261,7 @@ async fn owned_agent_signed_current_source_journey() {
             EventKind::CapabilityGrant,
             ActorId::account(controller.clone()),
             serde_json::json!({"grant":invalid_body}),
-            at + chrono::TimeDelta::seconds(2),
+            at + jiff::SignedDuration::from_secs(2),
         );
         let candidate = owned_current_signed_request(&fixture, candidate, &evidence).await;
         assert!(
@@ -14327,7 +14355,7 @@ async fn owned_agent_signed_current_source_journey() {
             EventKind::CapabilityGrant,
             ActorId::account(controller.clone()),
             serde_json::json!({"grant":body}),
-            at + chrono::TimeDelta::seconds(2),
+            at + jiff::SignedDuration::from_secs(2),
         );
         let candidate = owned_current_signed_request(&fixture, candidate, &evidence).await;
         assert!(
@@ -14391,7 +14419,7 @@ async fn owned_agent_signed_current_source_journey() {
         EventKind::CapabilityGrant,
         ActorId::account(controller.clone()),
         serde_json::json!({"grant":body}),
-        at + chrono::TimeDelta::seconds(2),
+        at + jiff::SignedDuration::from_secs(2),
     );
     let missing = owned_current_signed_request(&fixture, missing, &evidence).await;
     assert!(fixture_commit_step(pool, missing.clone()).await.is_err());
@@ -14436,7 +14464,7 @@ async fn owned_agent_signed_current_source_journey() {
         EventKind::CapabilityGrant,
         ActorId::account(controller.clone()),
         serde_json::json!({"grant":body}),
-        at + chrono::TimeDelta::seconds(2),
+        at + jiff::SignedDuration::from_secs(2),
     );
     let create = owned_current_signed_request(&fixture, create, &evidence).await;
     fixture_commit_step(pool, create.clone()).await.unwrap();
@@ -14464,7 +14492,7 @@ async fn owned_agent_signed_current_source_journey() {
         EventKind::MemberState,
         ActorId::account(controller.clone()),
         serde_json::json!({"member_actor_id":ActorId::account(controller.clone()),"membership":"leave"}),
-        at + chrono::TimeDelta::seconds(3),
+        at + jiff::SignedDuration::from_secs(3),
     );
     let leave = owned_current_signed_request(&fixture, leave, &evidence).await;
     fixture_commit_step(pool, leave.clone()).await.unwrap();
@@ -14473,7 +14501,7 @@ async fn owned_agent_signed_current_source_journey() {
         EventKind::CapabilityRevoke,
         ActorId::account(controller.clone()),
         serde_json::json!({"grant_id":grant_id,"expected_commit_id":current.revision}),
-        at + chrono::TimeDelta::seconds(4),
+        at + jiff::SignedDuration::from_secs(4),
     );
     let revoke = owned_current_signed_request(&fixture, revoke, &evidence).await;
     fixture_commit_step(pool, revoke.clone()).await.unwrap();

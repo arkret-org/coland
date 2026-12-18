@@ -105,7 +105,7 @@ mod applet_formal_admission_tests {
     use super::*;
 
     fn session(actor_id: &str) -> SessionRecord {
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         SessionRecord {
             account_pk: None,
             token_hash: "fixture".to_owned(),
@@ -114,7 +114,7 @@ mod applet_formal_admission_tests {
             audience: "ak:did_core:web:ps.example".to_owned(),
             session_public_key: None,
             session_grant: None,
-            expires_at: now + chrono::Duration::minutes(5),
+            expires_at: now + jiff::SignedDuration::from_mins(5),
             created_at: now,
             revoked_at: None,
         }
@@ -320,9 +320,9 @@ mod received_at_stamp_tests {
 
     #[test]
     fn received_at_stamp_only_mutates_membership_projection_payloads() {
-        let received_at = chrono::DateTime::parse_from_rfc3339("2026-07-07T05:20:58.398662Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let received_at = "2026-07-07T05:20:58.398662Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let mut device_authorize = operation_for_kind("ak.device.authorize", 1);
         let mut member_state = operation_for_kind(arkret_wire::EventKind::MemberState, 2);
 

@@ -77,14 +77,14 @@ async fn resolve_once<T: DeserializeOwned>(
         &arkret_wire::cursor::CursorPurpose::Stream,
         context,
         Some(&record),
-        chrono::Utc::now().timestamp_millis(),
+        arkret_canonical::Timestamp::now().as_millisecond(),
     )
     .map_err(cursor_error)?;
     check(&cursor, &stored).await?;
     let position = record.positions;
     let position = serde_json::from_value(position)
         .map_err(|_| crate::app_error!(CursorIntegrityInvalid, "invalid collection position"))?;
-    Ok((position, cursor.expires_at.timestamp_millis()))
+    Ok((position, cursor.expires_at.as_millisecond()))
 }
 
 pub(super) async fn issue(
@@ -160,7 +160,7 @@ async fn check_revocation(
         state,
         cursor,
         record,
-        chrono::Utc::now().timestamp_millis(),
+        arkret_canonical::Timestamp::now().as_millisecond(),
     )
     .await
     .map_err(super::events::sync::cursor_revoke_error)?

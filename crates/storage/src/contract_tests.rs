@@ -14,7 +14,7 @@ use arkret_wire::{
     AccountStatusRecordId, Did, DidCoreId, DidUrl, Hash, PayloadProof, ProofContextId, RealmId,
     ReceiptId, SchemaId, project_did_to_core_id,
 };
-use chrono::{Duration, Utc};
+use jiff::SignedDuration;
 
 use super::{
     AccountLocalpartStore, AccountPk, AccountRecord, AccountStatusReplicaAppend,
@@ -145,7 +145,7 @@ pub async fn assert_device_message_snapshot_guard_contract(
     // Moving the target's inventory row is what invalidates a snapshot; a
     // metadata refresh through the production write path moves it the same
     // way a revocation does, without fabricating a revocation.
-    let touch_target = |at: chrono::DateTime<Utc>| {
+    let touch_target = |at: arkret_canonical::Timestamp| {
         let record = crate::DeviceInventoryMetadata {
             actor: actor.clone(),
             device_id: device_b.clone(),
@@ -159,7 +159,7 @@ pub async fn assert_device_message_snapshot_guard_contract(
     let stale_snapshot = snapshot().await;
     let request_key = format!("repair:{namespace}");
     let request_digest = format!("sha256:{namespace}");
-    let expires_at = now + Duration::days(1);
+    let expires_at = now + jiff::SignedDuration::from_hours((1) * 24);
     let mut batch = DeviceMessageBatchRecord {
         request_key: request_key.clone(),
         request_digest: request_digest.clone(),
@@ -198,14 +198,14 @@ pub async fn assert_device_message_snapshot_guard_contract(
                         } else {
                             authorization_b
                         },
-                        now - Duration::hours(2),
+                        now - SignedDuration::from_hours(2),
                     ),
                 }),
             })
             .collect(),
     };
 
-    touch_target(now + Duration::seconds(1))
+    touch_target(now + SignedDuration::from_secs(1))
         .await
         .expect("move the target device row");
     assert_eq!(
@@ -265,7 +265,7 @@ pub async fn assert_device_message_snapshot_guard_contract(
         DeviceMessageBatchInspection::Fresh { .. }
     ));
 
-    touch_target(now + Duration::seconds(2))
+    touch_target(now + SignedDuration::from_secs(2))
         .await
         .expect("move the target device row after durable commit");
     let replay = messages
@@ -301,7 +301,7 @@ pub async fn assert_device_message_snapshot_guard_contract(
 pub fn test_device_message_envelope(
     sender: &DeviceRevocationGateSelector,
     recipient: &DeviceRevocationGateSelector,
-    sent_at: chrono::DateTime<Utc>,
+    sent_at: arkret_canonical::Timestamp,
 ) -> arkret_models_kernel::device_messages::DeviceMessageEnvelope {
     use arkret_models_kernel::device_messages::{DeviceMessageEnvelope, DeviceMessageSender};
     let sent_at = arkret_canonical::normalize_timestamp_canonical(sent_at);
@@ -327,15 +327,18 @@ pub fn test_device_message_envelope(
         recipient_device_id: arkret_wire::DeviceId::new(recipient.device_id.clone())
             .expect("recipient selector carries a typed device id"),
         sent_at,
-        expires_at: sent_at + Duration::hours(1),
+        expires_at: sent_at + SignedDuration::from_hours(1),
         content: BTreeMap::new(),
         unsigned: None,
     }
 }
 
-fn database_timestamp_now() -> chrono::DateTime<Utc> {
-    chrono::DateTime::from_timestamp_micros(Utc::now().timestamp_micros())
-        .expect("current timestamp is representable")
+fn database_timestamp_now() -> arkret_canonical::Timestamp {
+    arkret_canonical::Timestamp::from_microsecond(
+        arkret_canonical::Timestamp::now().as_microsecond(),
+    )
+    .ok()
+    .expect("current timestamp is representable")
 }
 
 pub async fn assert_organization_registration_store_contract(
@@ -389,7 +392,7 @@ pub async fn assert_organization_registration_store_contract(
         1,
         OrganizationRegistrationStatus::Active,
         "version-1",
-        now + Duration::seconds(1),
+        now + SignedDuration::from_secs(1),
         true,
     );
     let created = store
@@ -398,7 +401,7 @@ pub async fn assert_organization_registration_store_contract(
             canonical_request_digest: digest_1.clone(),
             expected_current_generation: None,
             new_outcome: Some(first_outcome.clone()),
-            committed_at: now + Duration::seconds(1),
+            committed_at: now + SignedDuration::from_secs(1),
         })
         .await
         .expect("create first generation");
@@ -411,7 +414,7 @@ pub async fn assert_organization_registration_store_contract(
             canonical_request_digest: digest_1.clone(),
             expected_current_generation: Some(999),
             new_outcome: None,
-            committed_at: now + Duration::seconds(2),
+            committed_at: now + SignedDuration::from_secs(2),
         })
         .await
         .expect("exact digest replay returns committed outcome");
@@ -429,7 +432,7 @@ pub async fn assert_organization_registration_store_contract(
                 )),
                 expected_current_generation: Some(1),
                 new_outcome: None,
-                committed_at: now + Duration::seconds(2),
+                committed_at: now + SignedDuration::from_secs(2),
             })
             .await
             .is_err(),
@@ -443,7 +446,7 @@ pub async fn assert_organization_registration_store_contract(
         &organization_did,
         &first_admin,
         &first_scopes,
-        now + Duration::seconds(3),
+        now + SignedDuration::from_secs(3),
     );
     store
         .prepare_challenge(challenge_unchanged.clone())
@@ -455,7 +458,7 @@ pub async fn assert_organization_registration_store_contract(
             canonical_request_digest: test_hash(&format!("{namespace}:request:ensure-unchanged")),
             expected_current_generation: Some(1),
             new_outcome: None,
-            committed_at: now + Duration::seconds(4),
+            committed_at: now + SignedDuration::from_secs(4),
         })
         .await
         .expect("unchanged active delegation reuses current receipt");
@@ -472,7 +475,7 @@ pub async fn assert_organization_registration_store_contract(
         &organization_did,
         &second_admin,
         &second_scopes,
-        now + Duration::seconds(5),
+        now + SignedDuration::from_secs(5),
     );
     store
         .prepare_challenge(challenge_2.clone())
@@ -486,7 +489,7 @@ pub async fn assert_organization_registration_store_contract(
         2,
         OrganizationRegistrationStatus::Active,
         "version-2",
-        now + Duration::seconds(6),
+        now + SignedDuration::from_secs(6),
         true,
     );
     let ensure_2_digest = test_hash(&format!("{namespace}:request:ensure-2"));
@@ -497,7 +500,7 @@ pub async fn assert_organization_registration_store_contract(
                 canonical_request_digest: ensure_2_digest.clone(),
                 expected_current_generation: Some(0),
                 new_outcome: Some(second_outcome.clone()),
-                committed_at: now + Duration::seconds(6),
+                committed_at: now + SignedDuration::from_secs(6),
             })
             .await
             .is_err(),
@@ -519,7 +522,7 @@ pub async fn assert_organization_registration_store_contract(
             canonical_request_digest: ensure_2_digest,
             expected_current_generation: Some(1),
             new_outcome: Some(second_outcome.clone()),
-            committed_at: now + Duration::seconds(6),
+            committed_at: now + SignedDuration::from_secs(6),
         })
         .await
         .expect("atomically supersede first generation");
@@ -557,7 +560,7 @@ pub async fn assert_organization_registration_store_contract(
             canonical_request_digest: digest_1,
             expected_current_generation: Some(2),
             new_outcome: None,
-            committed_at: now + Duration::seconds(7),
+            committed_at: now + SignedDuration::from_secs(7),
         })
         .await
         .expect("historical exact replay remains available");
@@ -577,7 +580,7 @@ pub async fn assert_organization_registration_store_contract(
                 &organization_id,
                 2,
                 "ak:organization_registration_receipt:wrong",
-                now + Duration::seconds(8),
+                now + SignedDuration::from_secs(8),
             )
             .await
             .is_err(),
@@ -588,7 +591,7 @@ pub async fn assert_organization_registration_store_contract(
             &organization_id,
             2,
             &second_outcome_id,
-            now + Duration::seconds(8),
+            now + SignedDuration::from_secs(8),
         )
         .await
         .expect("mark current registration stale");
@@ -604,7 +607,7 @@ pub async fn assert_organization_registration_store_contract(
         &organization_did,
         &second_admin,
         &second_scopes,
-        now + Duration::seconds(9),
+        now + SignedDuration::from_secs(9),
     );
     store
         .prepare_challenge(refresh_challenge.clone())
@@ -618,7 +621,7 @@ pub async fn assert_organization_registration_store_contract(
         2,
         OrganizationRegistrationStatus::Active,
         "version-2-refresh",
-        now + Duration::seconds(10),
+        now + SignedDuration::from_secs(10),
         false,
     );
     store
@@ -628,7 +631,7 @@ pub async fn assert_organization_registration_store_contract(
             expected_current_generation: 2,
             expected_current_outcome_id: second_outcome_id,
             outcome: refreshed_outcome.clone(),
-            committed_at: now + Duration::seconds(10),
+            committed_at: now + SignedDuration::from_secs(10),
         })
         .await
         .expect("refresh stays in the current generation");
@@ -655,7 +658,7 @@ pub async fn assert_organization_registration_store_contract(
         2,
         OrganizationRegistrationStatus::Revoked,
         "version-2-revoked",
-        now + Duration::seconds(11),
+        now + SignedDuration::from_secs(11),
         false,
     );
     store
@@ -665,7 +668,7 @@ pub async fn assert_organization_registration_store_contract(
             expected_current_outcome_id: refreshed_outcome_id,
             outcome: revoked_outcome.clone(),
             reason: OrganizationRegistrationTerminalReason::OrganizationRegistrationWithdrawn,
-            committed_at: now + Duration::seconds(11),
+            committed_at: now + SignedDuration::from_secs(11),
         })
         .await
         .expect("revoke current generation");
@@ -690,7 +693,7 @@ pub async fn assert_organization_registration_store_contract(
         &organization_did,
         &second_admin,
         &second_scopes,
-        now + Duration::seconds(12),
+        now + SignedDuration::from_secs(12),
     );
     store
         .prepare_challenge(terminal_refresh_challenge.clone())
@@ -704,7 +707,7 @@ pub async fn assert_organization_registration_store_contract(
         2,
         OrganizationRegistrationStatus::Active,
         "version-2-impossible-refresh",
-        now + Duration::seconds(13),
+        now + SignedDuration::from_secs(13),
         false,
     );
     assert!(
@@ -720,7 +723,7 @@ pub async fn assert_organization_registration_store_contract(
                     .registration_receipt_id
                     .clone(),
                 outcome: impossible_refresh,
-                committed_at: now + Duration::seconds(13),
+                committed_at: now + SignedDuration::from_secs(13),
             })
             .await
             .is_err(),
@@ -743,7 +746,7 @@ pub async fn assert_organization_registration_store_contract(
         &organization_did,
         &second_admin,
         &second_scopes,
-        now + Duration::seconds(14),
+        now + SignedDuration::from_secs(14),
     );
     store
         .prepare_challenge(challenge_3.clone())
@@ -757,7 +760,7 @@ pub async fn assert_organization_registration_store_contract(
         3,
         OrganizationRegistrationStatus::Active,
         "version-3",
-        now + Duration::seconds(15),
+        now + SignedDuration::from_secs(15),
         true,
     );
     store
@@ -766,7 +769,7 @@ pub async fn assert_organization_registration_store_contract(
             canonical_request_digest: test_hash(&format!("{namespace}:request:ensure-3")),
             expected_current_generation: Some(2),
             new_outcome: Some(third_outcome.clone()),
-            committed_at: now + Duration::seconds(15),
+            committed_at: now + SignedDuration::from_secs(15),
         })
         .await
         .expect("revocation opens the next generation");
@@ -778,7 +781,7 @@ pub async fn assert_organization_registration_store_contract(
         3,
         OrganizationRegistrationStatus::Revoked,
         "version-3-deactivated",
-        now + Duration::seconds(16),
+        now + SignedDuration::from_secs(16),
         false,
     );
     assert!(
@@ -790,7 +793,7 @@ pub async fn assert_organization_registration_store_contract(
                     .to_owned(),
                 outcome: deactivated_outcome.clone(),
                 reason: OrganizationRegistrationTerminalReason::ExternalDidDeactivated,
-                committed_at: now + Duration::seconds(16),
+                committed_at: now + SignedDuration::from_secs(16),
             })
             .await
             .is_err(),
@@ -814,7 +817,7 @@ pub async fn assert_organization_registration_store_contract(
             expected_current_outcome_id: third_outcome.registration_receipt.registration_receipt_id,
             outcome: deactivated_outcome,
             reason: OrganizationRegistrationTerminalReason::ExternalDidDeactivated,
-            committed_at: now + Duration::seconds(16),
+            committed_at: now + SignedDuration::from_secs(16),
         })
         .await
         .expect("DID deactivation forces terminal revocation");
@@ -869,7 +872,7 @@ fn registration_challenge(
     organization_did: &Did,
     local_admin_subject_id: &DidCoreId,
     scopes: &[OrganizationRegistrationScope],
-    created_at: chrono::DateTime<Utc>,
+    created_at: arkret_canonical::Timestamp,
 ) -> OrganizationRegistrationChallenge {
     let challenge_hash = test_hash_hex(&format!("{namespace}:challenge:{label}"));
     OrganizationRegistrationChallenge {
@@ -885,7 +888,7 @@ fn registration_challenge(
             .expect("valid service trust domain"),
         local_admin_subject_id: local_admin_subject_id.clone(),
         requested_scopes: scopes.to_vec(),
-        expires_at: created_at + Duration::seconds(300),
+        expires_at: created_at + SignedDuration::from_secs(300),
         created_at,
     }
 }
@@ -899,7 +902,7 @@ fn registration_outcome(
     generation: u64,
     status: OrganizationRegistrationStatus,
     version_id: &str,
-    issued_at: chrono::DateTime<Utc>,
+    issued_at: arkret_canonical::Timestamp,
     created: bool,
 ) -> OrganizationRegistrationResponseBody {
     let issuer = DidCoreId::new("ak:did_core:webvh:zService").expect("valid service core id");
@@ -923,7 +926,7 @@ fn registration_outcome(
         delegated_scopes: scopes.to_vec(),
         status,
         issued_at,
-        expires_at: issued_at + Duration::days(30),
+        expires_at: issued_at + jiff::SignedDuration::from_hours((30) * 24),
         issuer_id: issuer.clone(),
         proof: PayloadProof {
             verification_method: arkret_wire::DidUrl::new(format!("{issuer_did}#registry-key-1"))
@@ -971,7 +974,7 @@ pub async fn assert_idempotency_store_contract(store: &dyn IdempotencyStore, nam
         response_status: 200,
         response_body: serde_json::json!({"accepted": true}),
         created_at: now,
-        expires_at: now + Duration::hours(1),
+        expires_at: now + SignedDuration::from_hours(1),
     };
     store.record(&first).await.expect("record first response");
     assert_eq!(
@@ -1044,7 +1047,7 @@ pub async fn assert_idempotency_store_contract(store: &dyn IdempotencyStore, nam
         response_status: 102,
         response_body: serde_json::json!({"reservation_id": namespace}),
         created_at: now,
-        expires_at: now + Duration::minutes(1),
+        expires_at: now + SignedDuration::from_mins(1),
     };
     store
         .record(&reservation)
@@ -1053,7 +1056,7 @@ pub async fn assert_idempotency_store_contract(store: &dyn IdempotencyStore, nam
     let mut completed = reservation.clone();
     completed.response_status = 200;
     completed.response_body = serde_json::json!({"accepted": true});
-    completed.expires_at = now + Duration::hours(1);
+    completed.expires_at = now + SignedDuration::from_hours(1);
     let mut competing_reservation = reservation.clone();
     competing_reservation.response_body = serde_json::json!({"reservation_id": "competitor"});
     assert!(
@@ -1099,7 +1102,7 @@ pub async fn assert_mimi_consent_correlation_store_contract(
         source_id: Some(format!("ak:did_core:web:{namespace}-provider.example")),
         source_class: MimiConsentSourceClass::Service,
         created_at: now,
-        expires_at: Some(now + Duration::hours(1)),
+        expires_at: Some(now + SignedDuration::from_hours(1)),
     };
     store.put(&first).await.expect("record MIMI correlation");
     assert_eq!(
@@ -1172,7 +1175,7 @@ fn contract_genesis_authority(realm_id: &arkret_identifiers::RealmId) -> Current
 /// method's controller to a service id, so the method has to name the same
 /// service the genesis authority carries.
 fn contract_authority_signature(
-    created_at: chrono::DateTime<Utc>,
+    created_at: arkret_canonical::Timestamp,
 ) -> arkret_wire::DetachedObjectSignature {
     arkret_wire::DetachedObjectSignature {
         verification_method: DidUrl::new("did:web:station.example#authority")
@@ -1267,7 +1270,7 @@ fn canonical_wire_event_record(
     actor_id: &str,
     realm_id: &str,
     sequence: u64,
-    now: chrono::DateTime<Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> CanonicalEventRecord {
     let event_kind = if event_kind.is_empty() {
         arkret_wire::EventKind::MessageCreate.as_str()
@@ -1851,7 +1854,7 @@ pub async fn assert_applet_formal_commit_transaction_contract(
     let right_record = contract_installation(&stores, &loser).await;
     let station = identity["target_station_id"].as_str().unwrap();
     let at = database_timestamp_now();
-    let right_at = at + chrono::Duration::milliseconds(1);
+    let right_at = at + jiff::SignedDuration::from_millis(1);
     let mut left_replacement = left_record.clone();
     let mut right_replacement = right_record.clone();
     for (replacement, fenced_at) in [
@@ -1940,7 +1943,7 @@ pub async fn assert_atomic_event_admission_contract(
         &atomic_principal_id,
         &atomic_realm_id,
         1,
-        now + Duration::milliseconds(1),
+        now + SignedDuration::from_millis(1),
     );
     let failed_event_id = arkret_wire::EventId::new(failed_event.event_id.clone()).unwrap();
     let mut broken_transaction = atomic_stream.order(&failed_event);
@@ -1986,7 +1989,7 @@ fn contract_outbox_record(
     id: &str,
     namespace: &str,
     idempotency_key: String,
-    now: chrono::DateTime<Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> FederationOutboxRecord {
     FederationOutboxRecord {
         id: id.to_owned(),
@@ -2003,7 +2006,7 @@ fn contract_outbox_record(
         realm_fanout: None,
         attempts: 0,
         semantic_attempts: 0,
-        next_attempt_at: now.timestamp(),
+        next_attempt_at: now.as_second(),
         last_http_status: None,
         last_error_code: None,
         last_response_excerpt: None,
@@ -2012,7 +2015,7 @@ fn contract_outbox_record(
         lease_expires_at: None,
         policy_version: None,
         supersedes_outbox_id: None,
-        created_at: now.timestamp(),
+        created_at: now.as_second(),
         completed_at: None,
     }
 }
@@ -2048,7 +2051,7 @@ pub async fn assert_event_commit_unit_of_work_contract(
         response_status: 200,
         response_body: serde_json::json!({"event_id": event_id}),
         created_at: now,
-        expires_at: now + Duration::hours(1),
+        expires_at: now + SignedDuration::from_hours(1),
     });
     request.outbox = vec![contract_outbox_record(
         &outbox_id,
@@ -2217,7 +2220,7 @@ pub async fn assert_event_commit_unit_of_work_contract(
             response_status: 200,
             response_body: serde_json::json!({"status": "accepted"}),
             created_at: now,
-            expires_at: now + Duration::hours(1),
+            expires_at: now + SignedDuration::from_hours(1),
         }),
         outbox: vec![FederationOutboxRecord::pending(
             contact_outbox_id.clone(),
@@ -2226,7 +2229,7 @@ pub async fn assert_event_commit_unit_of_work_contract(
             "/_arkret/peer/contacts".to_owned(),
             format!("peer-contact:{contact_event_id}"),
             "{}".to_owned(),
-            now.timestamp(),
+            now.as_second(),
         )],
         realm_fanout_source: None,
     };
@@ -2283,7 +2286,7 @@ pub async fn assert_event_commit_unit_of_work_contract(
     let failed_contact_event_id = failed_contact_event.event_id.clone();
     let failed_contact_outbox_id = format!("contact-outbox-failed:{namespace}:{event_uuid}");
     let mut conflicting_contact = contact_record.clone();
-    conflicting_contact.updated_at = now + Duration::seconds(2);
+    conflicting_contact.updated_at = now + SignedDuration::from_secs(2);
     let failed_contact_commit = stores
         .unit_of_work
         .commit_event(EventCommitRequest {
@@ -2304,7 +2307,7 @@ pub async fn assert_event_commit_unit_of_work_contract(
             contact_projection: Some(ContactProjectionCommit {
                 completion_intent: None,
                 record: Box::new(conflicting_contact),
-                expected_updated_at: Some(now + Duration::seconds(1)),
+                expected_updated_at: Some(now + SignedDuration::from_secs(1)),
                 conflict_code: "contact_lineage_conflict".to_owned(),
                 verified_mirror: None,
                 invite_policy: None,
@@ -2322,7 +2325,7 @@ pub async fn assert_event_commit_unit_of_work_contract(
                 "/_arkret/peer/contacts".to_owned(),
                 format!("peer-contact:{failed_contact_event_id}"),
                 "{}".to_owned(),
-                now.timestamp(),
+                now.as_second(),
             )],
             realm_fanout_source: None,
         })
@@ -2376,7 +2379,7 @@ pub async fn assert_event_commit_unit_of_work_contract(
         response_status: 200,
         response_body: serde_json::json!({}),
         created_at: now,
-        expires_at: now + Duration::hours(1),
+        expires_at: now + SignedDuration::from_hours(1),
     });
     failed.outbox = vec![contract_outbox_record(
         &rollback_outbox_id,
@@ -3648,7 +3651,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
     ));
 }
 
-fn account_status_base_time() -> chrono::DateTime<Utc> {
+fn account_status_base_time() -> arkret_canonical::Timestamp {
     "2026-08-16T00:00:00.000Z"
         .parse()
         .expect("account-status fixture base timestamp")
@@ -3657,7 +3660,7 @@ fn account_status_base_time() -> chrono::DateTime<Utc> {
 fn account_status_fixture_proof(
     verification_method: &DidUrl,
     payload_digest: Hash,
-    created_at: chrono::DateTime<Utc>,
+    created_at: arkret_canonical::Timestamp,
 ) -> PayloadProof {
     PayloadProof {
         verification_method: verification_method.clone(),
@@ -3679,7 +3682,7 @@ fn account_status_record(
     status: AccountStatus,
     issued_offset: i64,
 ) -> AccountStatusRecord {
-    let issued_at = account_status_base_time() + Duration::seconds(issued_offset);
+    let issued_at = account_status_base_time() + SignedDuration::from_secs(issued_offset);
     let verification_method = DidUrl::new("did:web:authority.example#account-status-key")
         .expect("account authority verification method");
     let unsigned = UnsignedAccountStatusRecord {
@@ -3715,7 +3718,8 @@ fn account_status_record(
 }
 
 fn account_status_receipt(record: &AccountStatusRecord, suffix: u32) -> AccountStatusReceipt {
-    let accepted_at = account_status_base_time() + Duration::seconds(600 + i64::from(suffix));
+    let accepted_at =
+        account_status_base_time() + SignedDuration::from_secs(600 + i64::from(suffix));
     let unsigned = UnsignedAccountStatusReceipt {
         receipt_id: ReceiptId::new(format!("ak:receipt:01904100-0000-7000-8000-{suffix:012}"))
             .expect("account-status receipt id"),
@@ -4127,7 +4131,7 @@ pub async fn assert_realm_meta_store_contract(store: &dyn RealmMetaStore, namesp
 
     let mut updated = record.clone();
     updated.owner = format!("did:web:{namespace}-successor.example");
-    updated.updated_at = now + Duration::seconds(1);
+    updated.updated_at = now + SignedDuration::from_secs(1);
     store
         .put(&realm_id, &updated)
         .await
@@ -4167,7 +4171,7 @@ pub async fn assert_message_store_contract(store: &dyn MessageStore, namespace: 
         thread_id: thread_id.clone(),
         content: serde_json::json!({"body": "second"}),
         encrypted: true,
-        created_at: now + Duration::seconds(1),
+        created_at: now + SignedDuration::from_secs(1),
     };
     store.put(&first).await.expect("write first message");
     store.put(&second).await.expect("write second message");
@@ -4283,7 +4287,7 @@ pub async fn assert_invite_new_source_ledger_contract(
 
     // Sliding the short window forward frees rate but keeps the retention
     // total, so the previously denied source is now admitted.
-    let later = now + Duration::seconds(4_000);
+    let later = now + SignedDuration::from_secs(4_000);
     assert_eq!(
         ledger
             .admit_new_source(holder, &format!("{namespace}-c"), later, &quota)
@@ -4304,7 +4308,7 @@ pub async fn assert_invite_new_source_ledger_contract(
 
     // Past the retention window every row expires, so a brand new contact is
     // admitted again and the expired rows are physically gone.
-    let past_retention = now + Duration::seconds(12_000);
+    let past_retention = now + SignedDuration::from_secs(12_000);
     assert_eq!(
         ledger
             .admit_new_source(holder, &format!("{namespace}-e"), past_retention, &quota)

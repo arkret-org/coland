@@ -152,8 +152,8 @@ mod tests {
             audience: state.service_id().clone(),
             session_public_key: None,
             session_grant: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
-            created_at: chrono::Utc::now(),
+            expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_hours(1),
+            created_at: arkret_canonical::Timestamp::now(),
             revoked_at: None,
         }
     }
@@ -230,7 +230,7 @@ mod tests {
                     display_name: None,
                     biography: None,
                     avatar_blob_ref: None,
-                    created_at: chrono::Utc::now(),
+                    created_at: arkret_canonical::Timestamp::now(),
                 })
                 .await
                 .unwrap();

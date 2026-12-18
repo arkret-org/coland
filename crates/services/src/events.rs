@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use arkret_canonical::Timestamp;
 use arkret_identifiers::{DidCoreId, RealmId};
 use arkret_wire::ScopeRef;
-use chrono::{DateTime, Utc};
 pub use coland_storage::PublicationEvidenceRecord;
 use coland_storage::RealmEventStats;
 use serde_json::Value;
@@ -32,7 +32,7 @@ pub struct RealmDirectoryEntry {
     pub category: Option<String>,
     pub realm_class: Option<String>,
     pub default_join_rule: Option<String>,
-    pub evaluated_at: DateTime<Utc>,
+    pub evaluated_at: Timestamp,
     pub source_refs: Vec<String>,
     pub policy_revision: String,
     /// Caller-visible Directory data exists only after a verified direct
@@ -47,8 +47,8 @@ pub struct PublicRealmMetadataRecord {
     pub summary: Option<String>,
     pub public_locator: Option<String>,
     pub avatar_blob_ref: Option<arkret_wire::BlobRef>,
-    pub indexed_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub indexed_at: Timestamp,
+    pub expires_at: Timestamp,
 }
 
 /// Where a directory entry's `source_refs` comes from.
@@ -97,8 +97,11 @@ impl RealmDirectoryEntry {
             category: None,
             realm_class: None,
             default_join_rule: None,
-            evaluated_at: DateTime::from_timestamp_millis(Utc::now().timestamp_millis())
-                .expect("current time is representable at millisecond precision"),
+            evaluated_at: arkret_canonical::Timestamp::from_millisecond(
+                arkret_canonical::Timestamp::now().as_millisecond(),
+            )
+            .ok()
+            .expect("current time is representable at millisecond precision"),
             source_refs: provenance.source_refs(),
             policy_revision: "local".to_owned(),
             public_metadata: None,
@@ -288,8 +291,8 @@ pub struct ProjectedEvent {
     pub operation_id: Option<String>,
     pub sender: Option<String>,
     pub payload: Value,
-    pub created_at: DateTime<Utc>,
-    pub received_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub received_at: Timestamp,
 }
 
 pub use coland_storage::MessageRecord as MessageState;
@@ -396,7 +399,7 @@ pub trait AppletPort: Send + Sync {
     async fn widget_tokens(
         &self,
         _install: &coland_storage::AppletWidgetInstallSelector,
-        _at: chrono::DateTime<chrono::Utc>,
+        _at: arkret_canonical::Timestamp,
     ) -> ServiceResult<Vec<coland_storage::AppletWidgetTokenRecord>> {
         Err(coland_storage::PersistenceError::Internal(
             "widget token inventory is unavailable".into(),
@@ -407,7 +410,7 @@ pub trait AppletPort: Send + Sync {
     async fn check_widget_token(
         &self,
         _gate: &coland_storage::AppletWidgetTokenGateSelector,
-        _at: chrono::DateTime<chrono::Utc>,
+        _at: arkret_canonical::Timestamp,
     ) -> ServiceResult<coland_storage::AppletWidgetTokenRecord> {
         Err(coland_storage::PersistenceError::Internal(
             "widget token inventory is unavailable".into(),
@@ -419,7 +422,7 @@ pub trait AppletPort: Send + Sync {
         &self,
         _install: &coland_storage::AppletWidgetInstallSelector,
         _token_ref: &str,
-        _at: chrono::DateTime<chrono::Utc>,
+        _at: arkret_canonical::Timestamp,
     ) -> ServiceResult<coland_storage::AppletWidgetTokenInvalidation> {
         Err(coland_storage::PersistenceError::Internal(
             "widget token inventory is unavailable".into(),
@@ -466,7 +469,7 @@ pub trait AppletPort: Send + Sync {
         target_station_id: &str,
         expected: &Value,
         replacement: Value,
-        fenced_at: DateTime<Utc>,
+        fenced_at: Timestamp,
     ) -> ServiceResult<coland_storage::AppletInstallationFenceOutcome>;
     async fn begin_applet_transaction(
         &self,
@@ -497,7 +500,7 @@ pub trait AppletPort: Send + Sync {
         _applet_id: &arkret_wire::AppletId,
         _request_digest: &arkret_wire::Hash,
         _idempotency_key: &str,
-        _at: DateTime<Utc>,
+        _at: Timestamp,
     ) -> ServiceResult<()> {
         Err(coland_storage::PersistenceError::Internal(
             "durable Applet completion acknowledgement is unavailable".to_owned(),
@@ -516,8 +519,8 @@ pub struct IdempotentResponse {
     pub request_hash: String,
     pub status: i32,
     pub body: Value,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
 }
 
 /// One outbound delivery intent committed together with its Event. Same type
@@ -960,7 +963,7 @@ impl EventQueryService {
         target_station_id: &str,
         expected: &Value,
         replacement: Value,
-        fenced_at: DateTime<Utc>,
+        fenced_at: Timestamp,
     ) -> ServiceResult<coland_storage::AppletInstallationFenceOutcome> {
         self.applets
             .fence_applet_installation(
@@ -1066,14 +1069,14 @@ impl EventQueryService {
     pub async fn widget_tokens(
         &self,
         install: &coland_storage::AppletWidgetInstallSelector,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> ServiceResult<Vec<coland_storage::AppletWidgetTokenRecord>> {
         self.applets.widget_tokens(install, at).await
     }
     pub async fn check_widget_token(
         &self,
         gate: &coland_storage::AppletWidgetTokenGateSelector,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> ServiceResult<coland_storage::AppletWidgetTokenRecord> {
         self.applets.check_widget_token(gate, at).await
     }
@@ -1081,7 +1084,7 @@ impl EventQueryService {
         &self,
         install: &coland_storage::AppletWidgetInstallSelector,
         token_ref: &str,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> ServiceResult<coland_storage::AppletWidgetTokenInvalidation> {
         self.applets
             .invalidate_widget_token(install, token_ref, at)
@@ -1100,7 +1103,7 @@ impl EventQueryService {
         applet_id: &arkret_wire::AppletId,
         request_digest: &arkret_wire::Hash,
         idempotency_key: &str,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> ServiceResult<()> {
         self.applets
             .acknowledge_applet_authoring_completion(applet_id, request_digest, idempotency_key, at)
@@ -1256,7 +1259,7 @@ pub trait MlsKeyPackageMaintenancePort: Send + Sync {
         records: &[MlsKeyPackageState],
         native: Option<(
             &coland_storage::AppletManagedDeviceScopeGuard,
-            chrono::DateTime<chrono::Utc>,
+            arkret_canonical::Timestamp,
         )>,
         body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
     ) -> ServiceResult<Vec<MlsKeyPackageState>>;
@@ -1266,7 +1269,7 @@ pub trait MlsKeyPackageMaintenancePort: Send + Sync {
         &self,
         record: &MlsKeyPackageState,
         guard: &coland_storage::AppletManagedDeviceScopeGuard,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
         body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
     ) -> ServiceResult<bool>;
 
@@ -1331,12 +1334,12 @@ pub trait MlsKeyPackageMaintenancePort: Send + Sync {
         &self,
         request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
         source: &coland_storage::AppletManagedDeviceScopeGuard,
-        transport_expires_at: chrono::DateTime<chrono::Utc>,
+        transport_expires_at: arkret_canonical::Timestamp,
     ) -> ServiceResult<bool>;
     async fn prepare_ordinary_claim_source(
         &self,
         _request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
-        _transport_expires_at: chrono::DateTime<chrono::Utc>,
+        _transport_expires_at: arkret_canonical::Timestamp,
     ) -> ServiceResult<bool> {
         Err(crate::ServiceError::Conflict(
             "failed_precondition: ordinary claim origin retention unavailable".into(),
@@ -1435,7 +1438,7 @@ impl MlsKeyPackageService {
         records: &[MlsKeyPackageState],
         native: Option<(
             &coland_storage::AppletManagedDeviceScopeGuard,
-            chrono::DateTime<chrono::Utc>,
+            arkret_canonical::Timestamp,
         )>,
         body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
     ) -> ServiceResult<Vec<MlsKeyPackageState>> {
@@ -1451,7 +1454,7 @@ impl MlsKeyPackageService {
         &self,
         record: &MlsKeyPackageState,
         guard: &coland_storage::AppletManagedDeviceScopeGuard,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
         body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
     ) -> ServiceResult<bool> {
         self.key_packages
@@ -1524,7 +1527,7 @@ impl MlsKeyPackageService {
         &self,
         request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
         source: &coland_storage::AppletManagedDeviceScopeGuard,
-        transport_expires_at: chrono::DateTime<chrono::Utc>,
+        transport_expires_at: arkret_canonical::Timestamp,
     ) -> ServiceResult<bool> {
         self.key_packages
             .prepare_realm_claim_source(request, source, transport_expires_at)
@@ -1533,7 +1536,7 @@ impl MlsKeyPackageService {
     pub async fn prepare_ordinary_claim_source(
         &self,
         request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
-        transport_expires_at: chrono::DateTime<chrono::Utc>,
+        transport_expires_at: arkret_canonical::Timestamp,
     ) -> ServiceResult<bool> {
         self.key_packages
             .prepare_ordinary_claim_source(request, transport_expires_at)
@@ -1746,25 +1749,25 @@ pub trait InviteLocatorPort: Send + Sync {
         &self,
         record: &InviteLocatorState,
         active_limit: usize,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<InviteLocatorInsertResult>;
     async fn pending_resolution(
         &self,
         token_digest: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<Option<InviteLocatorState>>;
     async fn rotate(
         &self,
         account_id: &arkret_wire::AccountId,
         old_locator_id: &str,
         mutation: &InviteLocatorRotateCommand,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<Option<InviteLocatorState>>;
     async fn revoke(
         &self,
         account_id: &arkret_wire::AccountId,
         locator_id: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<Option<InviteLocatorState>>;
 }
 
@@ -1784,7 +1787,7 @@ impl InviteLocatorService {
         &self,
         record: &InviteLocatorState,
         active_limit: usize,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<InviteLocatorInsertResult> {
         self.locators.insert(record, active_limit, now).await
     }
@@ -1792,7 +1795,7 @@ impl InviteLocatorService {
     pub async fn pending_resolution_locator(
         &self,
         token_digest: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<Option<InviteLocatorState>> {
         self.locators.pending_resolution(token_digest, now).await
     }
@@ -1802,7 +1805,7 @@ impl InviteLocatorService {
         account_id: &arkret_wire::AccountId,
         old_locator_id: &str,
         mutation: &InviteLocatorRotateCommand,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<Option<InviteLocatorState>> {
         self.locators
             .rotate(account_id, old_locator_id, mutation, now)
@@ -1813,7 +1816,7 @@ impl InviteLocatorService {
         &self,
         account_id: &arkret_wire::AccountId,
         locator_id: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<Option<InviteLocatorState>> {
         self.locators.revoke(account_id, locator_id, now).await
     }
@@ -1901,7 +1904,7 @@ mod tests {
     fn authority_commit_fixture(
         event_id: &arkret_identifiers::EventId,
         realm_id: &arkret_identifiers::RealmId,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> coland_storage::AuthorityCommitTransaction {
         let stream_ref = arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
@@ -1967,7 +1970,7 @@ mod tests {
 
     #[tokio::test]
     async fn accepted_event_command_is_committed_through_one_port() {
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let event_id = arkret_identifiers::EventId::from_digest(
             arkret_canonical::DigestSuite::Sha256,
             [0x31; 32],
@@ -2032,7 +2035,7 @@ mod tests {
                     coalescing_key: None,
                     coalescing_position: None,
                     realm_fanout: None,
-                    created_at: now.timestamp(),
+                    created_at: now.as_second(),
                 }],
                 realm_fanout_source: None,
             })

@@ -517,7 +517,7 @@ pub(crate) async fn confirmed_key_backup_pointer_for_active_device(
     pool: &PgPool,
     account_id: &AccountId,
     device_id: &DeviceId,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<BackupActiveSeriesState>> {
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<Option<BackupActiveSeriesState>, PgTransactionError, _>(async |conn| {
@@ -537,7 +537,7 @@ pub(crate) async fn confirmed_key_backup_pointer_for_active_device_in_connection
     conn: &mut AsyncPgConnection,
     account_id: &AccountId,
     device_id: &DeviceId,
-    now: chrono::DateTime<chrono::Utc>,
+    now: arkret_canonical::Timestamp,
 ) -> Result<Option<BackupActiveSeriesState>, PgTransactionError> {
     let cut = crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
         conn, account_id, device_id, now,
@@ -724,9 +724,9 @@ mod tests {
         position: u64,
         previous: Option<arkret_wire::StreamCommitId>,
     ) -> StreamCommit {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-09-24T00:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let now = "2026-09-24T00:00:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         StreamCommit {
             producer_signer_fact_digest: None,
             commit_id: arkret_wire::StreamCommitId::from_digest([position as u8 + 10; 32]),

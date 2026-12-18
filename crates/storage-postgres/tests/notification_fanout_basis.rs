@@ -69,7 +69,7 @@ fn watch(
             .actor_id
             .signing_principal_id(),
         payload,
-        discussion.committed_at() + chrono::Duration::seconds(offset),
+        discussion.committed_at() + jiff::SignedDuration::from_secs(offset),
     )
 }
 

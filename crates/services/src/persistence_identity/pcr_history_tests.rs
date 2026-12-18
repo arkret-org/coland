@@ -52,7 +52,7 @@ pub(super) async fn status(
     let key = ed25519_dalek::SigningKey::from_bytes(&[94; 32]);
     let method =
         arkret_wire::DidUrl::new(format!("{}#status", fixture.pcr.history.station_did)).unwrap();
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let record = sign_account_status_record(
         UnsignedAccountStatusRecord {
             schema: arkret_wire::SchemaId::ACCOUNT_STATUS_RECORD_V1.to_owned(),
@@ -126,7 +126,8 @@ pub(super) fn reader(
                     .authorized_generation_ref,
             },
         ),
-        credential_expires_at: chrono::Utc::now() + chrono::Duration::minutes(5),
+        credential_expires_at: arkret_canonical::Timestamp::now()
+            + jiff::SignedDuration::from_mins(5),
         account_status_observation: status
             .map(AccountStatusCurrentObservation::after_authenticated_resolve),
     }
@@ -159,7 +160,8 @@ async fn add_public_profile_history(pool: &PgPool, fixture: &RootFixture) -> ark
             )
         };
         let event = fixture.pcr.history.event(kind, payload);
-        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let transaction = app
             .prepare_self_event_transaction(
                 &event,
@@ -286,7 +288,8 @@ async fn own_pcr_archive_rechecks_device_credential_and_current_account_status()
                         .unwrap()
             }
             "expiry" => {
-                changed.credential_expires_at = chrono::Utc::now() - chrono::Duration::seconds(1)
+                changed.credential_expires_at =
+                    arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1)
             }
             "station" => {
                 station = arkret_wire::DidCoreId::new("ak:did_core:web:foreign.example").unwrap()

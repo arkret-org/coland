@@ -32,7 +32,7 @@ arkret-test-kit.workspace = true
 arkret-wire = { workspace = true, features = ["test-support"] }
 async-trait.workspace = true
 bytes.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 ed25519-dalek.workspace = true
 futures-util.workspace = true
 parking_lot.workspace = true

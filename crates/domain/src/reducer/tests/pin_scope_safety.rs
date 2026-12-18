@@ -5,7 +5,7 @@ const STRAND_ID: &str = "ak:strand:AUAf2-oZl31wupPqnQLO-zloaqgMoX5xk2tpVSbi8zjD"
 const MESSAGE_EVENT_ID: &str = "ak:event:AYqEzQ3jW02EHkMjxFQTlyeowxPQXJE4fI6JGOnzi23t";
 
 fn seed_scoped_message(state: &mut ProjectionState, hlc: &ServerHlc) {
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     state.realm_states.insert(
         REALM_ID.to_owned(),
         ColandRealmState {

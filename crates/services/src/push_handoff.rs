@@ -163,10 +163,10 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
+    use arkret_canonical::Timestamp;
     use arkret_identifiers::PushTargetId;
     use arkret_push::PushRegistrationHandoffRequestBody;
     use arkret_wire::{AccountId, DeviceId, DidCoreId};
-    use chrono::{DateTime, Utc};
     use coland_storage::PushRegistrationHandoffRouteLocator;
     use serde_json::json;
 
@@ -215,9 +215,9 @@ mod tests {
         .unwrap();
         let device_id = request.device_id().clone();
         let digest = Hash::new(format!("sha256:{}", "2".repeat(64))).unwrap();
-        let now = DateTime::parse_from_rfc3339("2026-09-22T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = "2026-09-22T12:00:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let mut record = PushRegistrationHandoffIntentRecord::prepare(
             source.clone(),
             PushRegistrationHandoffRouteLocator {
@@ -435,7 +435,7 @@ mod tests {
             (0..65)
                 .map(|index| {
                     let mut record = base.clone();
-                    record.updated_at = base.updated_at + chrono::Duration::seconds(index);
+                    record.updated_at = base.updated_at + jiff::SignedDuration::from_secs(index);
                     record
                 })
                 .collect::<Vec<_>>(),

@@ -14,7 +14,7 @@ struct Confirmation {
     #[diesel(sql_type=Jsonb)]
     value: serde_json::Value,
     #[diesel(sql_type=Timestamptz)]
-    committed_at: chrono::DateTime<chrono::Utc>,
+    committed_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Jsonb)]
     controller_actor_id: serde_json::Value,
 }
@@ -46,7 +46,7 @@ async fn controller(
     conn: &mut AsyncPgConnection,
     agent: &arkret_wire::DidCoreId,
     expected: &AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<ActorId> {
     let agent_account = AccountId::new(agent.clone(), expected.station_id.clone());
     if crate::boxed_future(|| {

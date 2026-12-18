@@ -4,8 +4,8 @@
 
 use arkret_models_kernel::governance::erasure::ErasureStorageBoundary;
 use arkret_wire::AccountStatusRecordId;
-use chrono::{Duration, Utc};
 use coland_storage::{AccountErasureExecution, AccountErasureExecutionState as ExecutionState};
+use jiff::SignedDuration;
 
 use crate::error::AppError;
 use crate::state::AppState;
@@ -79,7 +79,7 @@ pub async fn ensure_intent(
 async fn store_execution(
     state: &AppState,
     execution: &AccountErasureExecution,
-    created_at: chrono::DateTime<Utc>,
+    created_at: arkret_canonical::Timestamp,
 ) -> Result<(), AppError> {
     state
         .jobs()
@@ -97,7 +97,7 @@ async fn store_execution(
                 AppError::internal(format!("erasure execution encode: {error}"))
             })?,
             created_at,
-            expires_at: created_at + Duration::days(36_500),
+            expires_at: created_at + jiff::SignedDuration::from_hours((36_500) * 24),
         })
         .await
         .map_err(|error| AppError::internal(format!("erasure execution store: {error}")))

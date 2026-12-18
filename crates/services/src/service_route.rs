@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use arkret_canonical::Timestamp;
 use arkret_models_identity::{
     AuthenticatedServiceResolution, ServiceResolutionCarrier, VerifiedServiceRoute,
 };
@@ -9,7 +10,6 @@ use arkret_wire::{
     operation_bundles_for_service_kind,
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use coland_storage::{MonotonicRouteWrite, ServiceResolutionForkEvidence, ServiceRouteStore};
 
 use crate::{ServiceError, ServiceResult};
@@ -37,11 +37,11 @@ pub struct ResolvedServiceRoute {
     pub protocol_version: String,
     pub supported_operation_bundles: Vec<String>,
     pub supported_profiles: Vec<String>,
-    pub describe_verified_at: DateTime<Utc>,
-    pub describe_cache_expires_at: DateTime<Utc>,
+    pub describe_verified_at: Timestamp,
+    pub describe_cache_expires_at: Timestamp,
 }
 impl ResolvedServiceRoute {
-    pub fn is_routable_at(&self, now: DateTime<Utc>) -> bool {
+    pub fn is_routable_at(&self, now: Timestamp) -> bool {
         self.route.is_routable_at(now) && now < self.describe_cache_expires_at
     }
     #[must_use]
@@ -137,7 +137,7 @@ impl ServiceRouteResolver {
         &self,
         service_id: &DidCoreId,
         service_kind: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
         force_refresh: bool,
     ) -> ServiceResult<ResolvedServiceRoute> {
         let key = (service_id.to_string(), service_kind.to_owned());
@@ -174,7 +174,7 @@ impl ServiceRouteResolver {
         &self,
         service_id: &DidCoreId,
         service_kind: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
         force_refresh: bool,
     ) -> ServiceResult<VerifiedServiceRoute> {
         if self.store.is_quarantined(service_id, service_kind).await? {
@@ -200,7 +200,7 @@ impl ServiceRouteResolver {
         carrier: &ServiceResolutionCarrier,
         service_id: &DidCoreId,
         service_kind: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<VerifiedServiceRoute> {
         let candidate = self
             .fetcher
@@ -214,7 +214,7 @@ impl ServiceRouteResolver {
         service_id: &DidCoreId,
         service_kind: &str,
         candidate: VerifiedRouteCandidate,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ServiceResult<VerifiedServiceRoute> {
         if self.store.is_quarantined(service_id, service_kind).await? {
             return Err(ServiceError::Conflict(
@@ -462,7 +462,12 @@ mod tests {
         let resolver = ServiceRouteResolver::new(store.clone(), Arc::new(StaticFetcher(candidate)));
 
         let error = resolver
-            .resolve(&service_id, "station", Utc::now(), true)
+            .resolve(
+                &service_id,
+                "station",
+                arkret_canonical::Timestamp::now(),
+                true,
+            )
             .await
             .expect_err("a formal route may not admit a reserved trust domain");
 
@@ -487,7 +492,7 @@ mod tests {
         let (_, candidate) = route_candidate("ak:trust_domain:peer.production.example");
         let mut projection = candidate.evidence.projection().unwrap();
         projection.service_kind = service_kind.as_str().to_owned();
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let route = VerifiedServiceRoute::new(projection, now);
         ResolvedServiceRoute {
             authenticated_resolution: None,

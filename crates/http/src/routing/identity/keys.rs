@@ -177,15 +177,15 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
     {
         return Ok(None);
     }
-    let attested_at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
-        crate::wire::now().timestamp_millis(),
-    )
-    .ok_or_else(|| ServiceError::internal("current attestation time is invalid"))?;
-    let expires_at = (attested_at + chrono::Duration::minutes(5)).min(
+    let attested_at =
+        arkret_canonical::Timestamp::from_millisecond(crate::wire::now().as_millisecond())
+            .ok()
+            .ok_or_else(|| ServiceError::internal("current attestation time is invalid"))?;
+    let expires_at = (attested_at + jiff::SignedDuration::from_mins(5)).min(
         authorization
             .expires_at
             .flatten()
-            .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC),
+            .unwrap_or(arkret_canonical::Timestamp::MAX),
     );
     if expires_at <= attested_at {
         return Ok(None);
@@ -391,7 +391,7 @@ async fn verified_remote_device_projection(
     super::current_signer_evidence::verify_current_device_projection(
         attestation,
         &document,
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .ok()?;
     let core = &attestation.attestation;
@@ -419,7 +419,7 @@ async fn verified_remote_device_projection(
             account_id,
             device_id,
             &core.device_authorize_event_id,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .ok()?;
@@ -784,7 +784,9 @@ pub(crate) async fn realm_mls_device_projection(
         .as_realm_actor_id()
         .ok_or_else(|| AppError::param_invalid("MLS requester must be a Realm actor"))?;
     let request = arkret_models_crypto::PeerKeysQueryRequestBody {
-        request_id: arkret_wire::RequestId::new_v7_at(chrono::Utc::now().timestamp_millis() as u64),
+        request_id: arkret_wire::RequestId::new_v7_at(
+            arkret_canonical::Timestamp::now().as_millisecond() as u64,
+        ),
         requester_account_id: None,
         requester_actor_id: Some(requester.clone()),
         purpose: arkret_models_crypto::PeerKeysQueryPurpose::MlsGroupAdmission,
@@ -873,7 +875,9 @@ pub(crate) async fn current_device_projection_for_signer(
         return record.project_verified_row(account, device).ok();
     }
     let request = arkret_models_crypto::PeerKeysQueryRequestBody {
-        request_id: arkret_wire::RequestId::new_v7_at(chrono::Utc::now().timestamp_millis() as u64),
+        request_id: arkret_wire::RequestId::new_v7_at(
+            arkret_canonical::Timestamp::now().as_millisecond() as u64,
+        ),
         requester_account_id: Some(recipient.clone()),
         requester_actor_id: None,
         purpose: arkret_models_crypto::PeerKeysQueryPurpose::E2eeMessageEncryption,

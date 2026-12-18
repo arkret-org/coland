@@ -35,7 +35,7 @@ pub(crate) async fn write_push_device_route_in_transaction(
     conn: &mut AsyncPgConnection,
     authorization: &coland_storage::DeviceRevocationGateSelector,
     mut registration: arkret_push::PushRegistrationRecord,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     mode: PushDeviceRouteWriteMode,
     public_handoff: bool,
 ) -> PersistenceResult<()> {
@@ -102,12 +102,12 @@ pub(crate) async fn write_push_device_route_in_transaction(
                 .filter(|entry| at < entry.retained_until)
                 .collect();
             if old.push_target_id != registration.push_target_id {
-                registration.retained_push_targets.push(
-                    arkret_push::RetainedPushTarget {
+                registration
+                    .retained_push_targets
+                    .push(arkret_push::RetainedPushTarget {
                         push_target_id: old.push_target_id,
-                        retained_until: at + chrono::Duration::hours(24),
-                    },
-                );
+                        retained_until: at + jiff::SignedDuration::from_hours(24),
+                    });
             }
         }
     }
@@ -165,8 +165,8 @@ impl PushDeviceStore for PgPushDeviceStore {
         device: Value,
     ) -> PersistenceResult<()> {
         use diesel_async::AsyncConnection;
-        let registration: arkret_push::PushRegistrationRecord =
-            serde_json::from_value(device).map_err(|error| {
+        let registration: arkret_push::PushRegistrationRecord = serde_json::from_value(device)
+            .map_err(|error| {
                 PersistenceError::Internal(format!(
                     "invalid authenticated push registration: {error}"
                 ))
@@ -181,7 +181,7 @@ impl PushDeviceStore for PgPushDeviceStore {
             )
             .await?;
             crate::ensure_gate_allowed_in_transaction(conn, authorization).await?;
-            let at = chrono::Utc::now();
+            let at = arkret_canonical::Timestamp::now();
             write_push_device_route_in_transaction(
                 conn,
                 authorization,
@@ -219,7 +219,7 @@ impl PushDeviceStore for PgPushDeviceStore {
     }
 
     async fn snapshot_all(&self) -> PersistenceResult<Vec<Value>> {
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
@@ -387,20 +387,21 @@ mod tests {
         assert_eq!(rows.len(), 1);
         let rotated: arkret_push::PushRegistrationRecord =
             serde_json::from_value(rows[0].clone()).unwrap();
-        assert!(rotated.accepts_target(&first_target, chrono::Utc::now()));
+        assert!(rotated.accepts_target(&first_target, arkret_canonical::Timestamp::now()));
         assert!(rotated.visible_notification_opt_in);
         assert!(!rotated.accepts_target(
             &first_target,
-            chrono::Utc::now() + chrono::Duration::hours(25)
+            arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_hours(25)
         ));
         let mut expired_alias = rotated.clone();
         expired_alias.retained_push_targets[0].retained_until =
-            chrono::Utc::now() - chrono::Duration::seconds(1);
+            arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1);
         let live_alias = arkret_push::RetainedPushTarget {
             push_target_id: "ak:pseudonym:push:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
                 .parse()
                 .unwrap(),
-            retained_until: chrono::Utc::now() + chrono::Duration::hours(1),
+            retained_until: arkret_canonical::Timestamp::now()
+                + jiff::SignedDuration::from_hours(1),
         };
         expired_alias.retained_push_targets.push(live_alias.clone());
         {
@@ -420,7 +421,9 @@ mod tests {
             cleaned.retained_push_targets[0].push_target_id,
             live_alias.push_target_id
         );
-        assert!(cleaned.retained_push_targets[0].retained_until > chrono::Utc::now());
+        assert!(
+            cleaned.retained_push_targets[0].retained_until > arkret_canonical::Timestamp::now()
+        );
         assert_eq!(cleaned.push_key, rotated.push_key);
         assert_eq!(cleaned.push_target_id, rotated.push_target_id);
         {
@@ -446,7 +449,8 @@ mod tests {
             serde_json::from_value(rows[0].clone()).unwrap();
         assert!(replaced.retained_push_targets.is_empty());
         assert!(!replaced.visible_notification_opt_in);
-        record.expires_at = Some(chrono::Utc::now() - chrono::Duration::milliseconds(1));
+        record.expires_at =
+            Some(arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_millis(1));
         store
             .register(&authorization, serde_json::to_value(&record).unwrap())
             .await

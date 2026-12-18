@@ -24,7 +24,6 @@ use arkret_wire::{
     AccountId, ActorId, Base64UrlString, DidUrl, EventAdmissionSubmission, EventKind,
     StreamScanDirection, StreamScanRequestBody,
 };
-use chrono::{Duration, Utc};
 use coland_services::identity::{SessionEndpointState, SessionIdentityState};
 use coland_services::service_route::{
     ServiceRouteFetcher, VerifiedRouteCandidate, VerifiedServiceDescribeMetadata,
@@ -36,6 +35,7 @@ use coland_storage::{
 use coland_storage_postgres::{
     PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgPersistenceStore, PgPool,
 };
+use jiff::SignedDuration;
 
 use super::*;
 
@@ -120,7 +120,7 @@ async fn foreign_request(
     // Earlier fixture commits advance a logical clock, while the forwarding
     // Station attests against wall time. Issue the evidence only after the
     // signed event and its predecessor, without rewriting an attestation.
-    let at = previous.commit.committed_at + Duration::milliseconds(1);
+    let at = previous.commit.committed_at + SignedDuration::from_millis(1);
     let event = historical_human::signed_ordinary_event(joining, previous, kind, payload, at);
     let mut request = historical_human::request_for_event(joining, previous, event, at);
 
@@ -136,7 +136,7 @@ async fn foreign_request(
         mls_group_state_material: None,
     };
     let mut forward = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(unsigned);
-    if let Ok(delay) = (at - Utc::now()).to_std() {
+    if let Ok(delay) = std::time::Duration::try_from(at - arkret_canonical::Timestamp::now()) {
         tokio::time::sleep(delay).await;
     }
     super::fresh_device_request(
@@ -200,7 +200,7 @@ async fn register_local_account(
             display_name: None,
             biography: None,
             avatar_blob_ref: None,
-            created_at: Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         })
         .await
         .unwrap()
@@ -239,8 +239,8 @@ async fn authenticated_context(
             });
             grant
         }),
-        expires_at: Utc::now() + Duration::hours(1),
-        created_at: Utc::now(),
+        expires_at: arkret_canonical::Timestamp::now() + SignedDuration::from_hours(1),
+        created_at: arkret_canonical::Timestamp::now(),
         revoked_at: None,
     }
 }
@@ -305,7 +305,9 @@ fn bootstrap_admission_on_default_worker_stack(operation_target: bool) {
                 realm_id: event.require_realm_id().expect("Realm fixture"),
                 initiating_actor_id: event.actor_id.clone(),
                 approver_did: did,
-                approved_at: arkret_canonical::normalize_timestamp_canonical(Utc::now()),
+                approved_at: arkret_canonical::normalize_timestamp_canonical(
+                    arkret_canonical::Timestamp::now(),
+                ),
                 nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
             },
             proof: arkret_wire::ApprovalSignatureProof {
@@ -801,7 +803,7 @@ async fn accepted_forward_witness_recovery_scenario() {
     let session = authenticated_context(&origin_pool, &human).await;
     let actor = ActorId::account(human.pcr.history.account.clone());
     let previous = governor.unit.transactions.last().unwrap();
-    let at = previous.commit.committed_at + Duration::seconds(1);
+    let at = previous.commit.committed_at + SignedDuration::from_secs(1);
     let owner = ActorId::account(governor.pcr.history.account.clone());
     let strand_event = historical_human::signed_ordinary_event(
         &governor,
@@ -855,7 +857,7 @@ async fn accepted_forward_witness_recovery_scenario() {
     );
     let root_generation = u64::try_from(root_cut.authority_generation).unwrap();
     let previous = &strand.authority_commit;
-    let grant_at = previous.commit.committed_at + Duration::seconds(1);
+    let grant_at = previous.commit.committed_at + SignedDuration::from_secs(1);
     let grant_payload: arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload =
         serde_json::from_value(serde_json::json!({"grant": {
             "schema":"ak.schema.capability.v1",
@@ -944,7 +946,7 @@ async fn accepted_forward_witness_recovery_scenario() {
             .service_verification_method("station-signing")
             .unwrap(),
         &key,
-        Utc::now(),
+        arkret_canonical::Timestamp::now(),
     )
     .unwrap();
     arkret_signatures::detached_object::verify_detached_object_signature(
@@ -1073,7 +1075,7 @@ async fn accepted_forward_witness_recovery_scenario() {
     }
     let authority = arkret_identity::verify_realm_authority_bundle(
         &bundle,
-        &arkret_identity::RealmAuthorityFreshness::new(Utc::now(), nonce),
+        &arkret_identity::RealmAuthorityFreshness::new(arkret_canonical::Timestamp::now(), nonce),
         &keys,
     )
     .unwrap();
@@ -1442,7 +1444,7 @@ async fn accepted_forward_witness_recovery_scenario() {
         Some(commit.clone())
     );
     let mut fork = commit.clone();
-    fork.committed_at += Duration::milliseconds(1);
+    fork.committed_at += SignedDuration::from_millis(1);
     seal_service_commit(&mut fork, &governor_state);
     assert!(
         scenario_future(|| async {
@@ -1467,7 +1469,7 @@ async fn accepted_forward_witness_recovery_scenario() {
         Some(held.clone())
     );
     let mut expired = session.clone();
-    expired.expires_at = Utc::now() - Duration::seconds(1);
+    expired.expires_at = arkret_canonical::Timestamp::now() - SignedDuration::from_secs(1);
     assert!(
         scenario_future(|| async {
             super::super::replica_anchor::ensure_forwarded_target(
@@ -1654,7 +1656,7 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
     let session = authenticated_context(&origin_pool, &human).await;
     let actor = ActorId::account(human.pcr.history.account.clone());
     let previous = governor.unit.transactions.last().unwrap();
-    let at = previous.commit.committed_at + Duration::seconds(1);
+    let at = previous.commit.committed_at + SignedDuration::from_secs(1);
     let owner = ActorId::account(governor.pcr.history.account.clone());
     let strand_event = historical_human::signed_ordinary_event(
         &governor,
@@ -1711,7 +1713,7 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
     );
     let root_generation = u64::try_from(root_cut.authority_generation).unwrap();
     let previous = &strand.authority_commit;
-    let grant_at = previous.commit.committed_at + Duration::seconds(1);
+    let grant_at = previous.commit.committed_at + SignedDuration::from_secs(1);
     let grant_payload: arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload =
         serde_json::from_value(serde_json::json!({"grant": {
             "schema":"ak.schema.capability.v1",
@@ -1819,7 +1821,7 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
     }
     let authority = arkret_identity::verify_realm_authority_bundle(
         &bundle,
-        &arkret_identity::RealmAuthorityFreshness::new(Utc::now(), nonce),
+        &arkret_identity::RealmAuthorityFreshness::new(arkret_canonical::Timestamp::now(), nonce),
         &keys,
     )
     .unwrap();
@@ -2093,7 +2095,7 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
     let bob = historical_human::HumanFixture::new(&origin_pool, origin.service_did()).await;
     let bob_session = authenticated_context(&origin_pool, &bob).await;
     let bob_actor = ActorId::account(bob.pcr.history.account.clone());
-    let gap_at = commit.committed_at + Duration::seconds(1);
+    let gap_at = commit.committed_at + SignedDuration::from_secs(1);
     let gap_event = historical_human::signed_ordinary_event(
         &governor,
         &join.authority_commit,
@@ -2425,7 +2427,7 @@ fn accepted_own_leave_scenario(
         let session = authenticated_context(&origin_pool, &human).await;
         let actor = ActorId::account(human.pcr.history.account.clone());
         let previous = governor.unit.transactions.last().unwrap();
-        let at = previous.commit.committed_at + Duration::seconds(1);
+        let at = previous.commit.committed_at + SignedDuration::from_secs(1);
         let owner = ActorId::account(governor.pcr.history.account.clone());
         let strand_event = historical_human::signed_ordinary_event(
             &governor,
@@ -2482,7 +2484,7 @@ fn accepted_own_leave_scenario(
         );
         let root_generation = u64::try_from(root_cut.authority_generation).unwrap();
         let previous = &strand.authority_commit;
-        let grant_at = previous.commit.committed_at + Duration::seconds(1);
+        let grant_at = previous.commit.committed_at + SignedDuration::from_secs(1);
         let grant_payload: arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload =
             serde_json::from_value(serde_json::json!({"grant": {
                 "schema":"ak.schema.capability.v1",
@@ -2745,7 +2747,10 @@ fn accepted_own_leave_scenario(
         }
         let authority = arkret_identity::verify_realm_authority_bundle(
             &bundle,
-            &arkret_identity::RealmAuthorityFreshness::new(Utc::now(), nonce),
+            &arkret_identity::RealmAuthorityFreshness::new(
+                arkret_canonical::Timestamp::now(),
+                nonce,
+            ),
             &keys,
         )
         .unwrap();
@@ -3146,7 +3151,7 @@ fn accepted_own_leave_scenario(
         ));
         // The governor has a real later Full, but the departed peer's original
         // interval ends at the leave, including its terminal node only.
-        let future_at = lc.committed_at + Duration::seconds(1);
+        let future_at = lc.committed_at + SignedDuration::from_secs(1);
         let future_event = historical_human::signed_ordinary_event(
             &governor,
             &leave.authority_commit,
@@ -3484,7 +3489,7 @@ async fn tcp_opening_bootstrap(
         let key = ed25519_dalek::SigningKey::from_bytes(&historical_human::station_authority_seed());
         let snapshot = coland_services::authority_commit::build_signed_realm_state_snapshot(
             &material, governor.service_verification_method("station-signing").unwrap(),
-            &key, Utc::now(),
+            &key, arkret_canonical::Timestamp::now(),
         ).unwrap();
         let nonce = crate::routing::realm_join::nonce_for_request(&actual.request_id).unwrap();
         let authority_bundle = crate::routing::realm_join::local_authority_bundle(

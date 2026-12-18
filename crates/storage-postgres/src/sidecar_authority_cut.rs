@@ -144,7 +144,15 @@ pub(crate) async fn in_connection(
     controller: &AccountId,
 ) -> PersistenceResult<Option<SidecarParticipantAuthorityCut>> {
     crate::project_head::require_current(conn, realm, &controller.station_id).await?;
-    in_connection_for_state(conn, realm, sidecar, controller, true, chrono::Utc::now()).await
+    in_connection_for_state(
+        conn,
+        realm,
+        sidecar,
+        controller,
+        true,
+        arkret_canonical::Timestamp::now(),
+    )
+    .await
 }
 
 /// This gate governs membership of the project-wide audience. It grants no
@@ -154,7 +162,7 @@ pub(crate) fn project_management_allows(
     realm: &RealmId,
     controller: &AccountId,
     agent: &AccountId,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<bool> {
     use arkret_models_kernel::governance::operation_wire::AgentPolicyOperation;
     use arkret_policy::agent_management::{AgentManagementContext, evaluate_agent_management};
@@ -191,8 +199,8 @@ fn policy_interruptions(
     controller: &AccountId,
     agent: &AccountId,
     confirmed_position: i64,
-    confirmed_at: chrono::DateTime<chrono::Utc>,
-    now: chrono::DateTime<chrono::Utc>,
+    confirmed_at: arkret_canonical::Timestamp,
+    now: arkret_canonical::Timestamp,
 ) -> PersistenceResult<u64> {
     if now < confirmed_at {
         return Err(invalid("project policy clock precedes confirmation"));
@@ -253,7 +261,7 @@ async fn in_connection_for_state(
     sidecar: &RealmId,
     controller: &AccountId,
     require_active: bool,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<SidecarParticipantAuthorityCut>> {
     let owner = sql_query("SELECT s.controller_account_id,s.create_event_id FROM sidecar_current_states s \
         JOIN stream_commits c ON c.stream_ref=s.source_stream_ref AND c.commit_id=s.current_commit_id \
@@ -451,7 +459,7 @@ async fn in_connection_for_state(
                 #[diesel(sql_type=diesel::sql_types::Nullable<BigInt>)]
                 confirmed_project_position: Option<i64>,
                 #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::Timestamptz>)]
-                confirmed_at: Option<chrono::DateTime<chrono::Utc>>,
+                confirmed_at: Option<arkret_canonical::Timestamp>,
             }
             let held=sql_query("SELECT generation,confirmed_project_position,confirmed_at FROM sidecar_admission_generations WHERE sidecar_id=$1 AND agent_account_id=$2")
                 .bind::<Text,_>(sidecar.as_str()).bind::<Jsonb,_>(serde_json::json!(agent_account_id))
@@ -729,7 +737,7 @@ pub(crate) async fn locked_cut_with_time(
     controller: &AccountId,
 ) -> PersistenceResult<(
     Option<SidecarParticipantAuthorityCut>,
-    chrono::DateTime<chrono::Utc>,
+    arkret_canonical::Timestamp,
 )> {
     #[derive(QueryableByName)]
     struct RealmRow {
@@ -762,7 +770,7 @@ pub(crate) async fn locked_cut_with_time(
         .bind::<Text, _>(controller.station_id.as_str())
         .load::<RealmRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     crate::project_head::require_current(conn, realm, &controller.station_id).await?;
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let cut = in_connection_for_state(conn, realm, sidecar, controller, true, at).await?;
     Ok((cut, at))
 }
@@ -939,7 +947,7 @@ async fn access_for_cut(
 pub(crate) async fn audience_revision(
     conn: &mut AsyncPgConnection,
     cut: &SidecarParticipantAuthorityCut,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<u64> {
     #[derive(QueryableByName)]
     struct Revision {
@@ -953,7 +961,7 @@ pub(crate) async fn audience_revision(
         #[diesel(sql_type = BigInt)]
         confirmed_project_position: i64,
         #[diesel(sql_type = diesel::sql_types::Timestamptz)]
-        confirmed_at: chrono::DateTime<chrono::Utc>,
+        confirmed_at: arkret_canonical::Timestamp,
     }
     let mut revision: u64 = sql_query("SELECT public.sidecar_revision($1,$2)::text AS revision")
         .bind::<Text, _>(cut.realm_id.as_str())
@@ -1016,7 +1024,7 @@ async fn audience_projection(
     cut: &SidecarParticipantAuthorityCut,
     sidecar: &arkret_models_collaboration::sidecar::Sidecar,
     row: &Value,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     effective: &[DidCoreId],
     group: Option<&arkret_wire::MlsGroupValue>,
 ) -> PersistenceResult<AudienceProjection> {
@@ -1063,7 +1071,7 @@ async fn audience_projection(
 pub(crate) async fn locked_audience(
     conn: &mut AsyncPgConnection,
     cut: SidecarParticipantAuthorityCut,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<arkret_models_collaboration::sidecar::SidecarAudienceUnsigned> {
     #[derive(QueryableByName)]
     struct Row {
@@ -1114,7 +1122,7 @@ pub(crate) async fn list_views(
         let mut views = Vec::with_capacity(rows.len());
         for row in rows {
             let mut sidecar: Sidecar = serde_json::from_value(row.value["sidecar"].clone()).map_err(PersistenceError::database)?;
-            let at = chrono::Utc::now();
+            let at = arkret_canonical::Timestamp::now();
             let Some(cut) = in_connection_for_state(conn, &sidecar.source_realm_id, &sidecar.id, controller, false, at).await? else {
                 // The private history directory is independent. Do not invent a
                 // current owner join or hide another project's active view.

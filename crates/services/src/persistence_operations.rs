@@ -485,7 +485,7 @@ impl crate::governance::GovernanceRecordsPort for PersistenceGovernanceRecords {
 impl crate::jobs::MaintenancePort for PersistenceMaintenance {
     async fn prune_expired_idempotency(
         &self,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<usize> {
         Ok(self.0.idempotency_keys().prune_expired(now).await?)
     }
@@ -661,7 +661,7 @@ impl crate::sync::CursorStorePort for PersistenceCursorStore {
 
     async fn active_revocations(
         &self,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<Vec<crate::sync::CursorRevocationState>> {
         Ok(self.0.sync_cursors().active_revocations(now).await?)
     }
@@ -735,10 +735,7 @@ impl crate::sync::WebsocketAuthPort for PersistenceWebsocketAuth {
             .await?)
     }
 
-    async fn prune_expired(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> crate::ServiceResult<usize> {
+    async fn prune_expired(&self, now: arkret_canonical::Timestamp) -> crate::ServiceResult<usize> {
         Ok(self.0.websocket_auth().prune_expired(now).await?)
     }
 }

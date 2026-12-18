@@ -99,7 +99,7 @@ pub(crate) async fn commit(
             &state.service_core_id(),
             method,
             state.station_signing_key().as_ref(),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await?;
     match state
@@ -239,7 +239,7 @@ pub(crate) async fn submit_self(
                 &state.service_core_id(),
                 method,
                 state.station_signing_key().as_ref(),
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await?
         {
@@ -357,7 +357,7 @@ async fn submit_account_profile(
             "Profile avatar must reference an existing public unencrypted image",
         ));
     }
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let method = arkret_wire::DidUrl::new(
         crate::routing::federation::federation_service_signature_key_id(
             state.service_did().as_str(),

@@ -21,8 +21,8 @@
 //! decisions, and consumers must neither parse nor display its substructure.
 //! Those concerns use their existing typed audit and policy-decision APIs.
 
+use arkret_canonical::Timestamp;
 pub use arkret_wire::PolicyEffect;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -68,7 +68,7 @@ pub struct AdminPolicyDocument {
     pub payload: AdminPolicyPayload,
     pub active: bool,
     #[serde(with = "arkret_canonical::serde_helpers::canonical_timestamp")]
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 
 /// Cursor page of policy documents.

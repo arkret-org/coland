@@ -28,7 +28,7 @@ async fn save_service_pairing_controller(state: &AppState, account_id: arkret_wi
             display_name: None,
             biography: None,
             avatar_blob_ref: None,
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         })
         .await
         .unwrap();
@@ -282,16 +282,16 @@ fn test_session(actor: &str) -> SessionRecord {
         audience: "did:web:coland.test".to_owned(),
         session_public_key: None,
         session_grant: None,
-        expires_at: now() + chrono::Duration::minutes(5),
+        expires_at: now() + jiff::SignedDuration::from_mins(5),
         created_at: now(),
         revoked_at: None,
     }
 }
 
 fn agent_record(agent_id: &str, controller_principal_id: &str) -> AgentPrincipalRecord {
-    let created_at = chrono::DateTime::parse_from_rfc3339("2026-06-11T00:00:00.000Z")
-        .expect("fixture timestamp")
-        .with_timezone(&chrono::Utc);
+    let created_at = "2026-06-11T00:00:00.000Z"
+        .parse::<arkret_canonical::Timestamp>()
+        .expect("fixture timestamp");
     let mut record = AgentPrincipalRecord::new(
         agent_id.to_owned(),
         controller_principal_id.to_owned(),
@@ -331,9 +331,9 @@ fn pending_pairing_record(
     );
     record.pairing_code = Some(pairing_code.to_owned());
     record.pairing_expires_at = Some(
-        chrono::DateTime::parse_from_rfc3339(pairing_expires_at)
-            .expect("fixture pairing expiry")
-            .with_timezone(&chrono::Utc),
+        pairing_expires_at
+            .parse::<arkret_canonical::Timestamp>()
+            .expect("fixture pairing expiry"),
     );
     record
 }
@@ -471,8 +471,8 @@ fn runtime_approval_request_body(
             None,
         )
         .expect("runtime key binding digest");
-    let created_at = chrono::Utc::now();
-    let expires_at = created_at + chrono::Duration::minutes(5);
+    let created_at = arkret_canonical::Timestamp::now();
+    let expires_at = created_at + jiff::SignedDuration::from_mins(5);
     let mut proof_of_possession =
         arkret_models_collaboration::agent_scope::AgentRuntimeKeyPossessionProof {
             kind: arkret_models_collaboration::agent_scope::AgentRuntimeKeyPossessionProofKind::AgentRuntimeKeyPossession,
@@ -525,7 +525,7 @@ fn key_pair_request_body(
         AgentRequestedScopeDisclosure, AgentRequestedScopeDisclosureProof,
     };
     let issued_at = "2026-07-06T00:00:00.000Z"
-        .parse::<chrono::DateTime<chrono::Utc>>()
+        .parse::<arkret_canonical::Timestamp>()
         .unwrap();
     let mut requested_scope_disclosure = AgentRequestedScopeDisclosure {
         schema: arkret_wire::SchemaId::AgentRequestedScopeDisclosureV1,
@@ -543,7 +543,7 @@ fn key_pair_request_body(
         .unwrap(),
         challenge: arkret_wire::NonEmptyString::new("pairing-challenge-0001").unwrap(),
         issued_at,
-        expires_at: issued_at + chrono::Duration::minutes(5),
+        expires_at: issued_at + jiff::SignedDuration::from_mins(5),
         proofs: [AgentRequestedScopeDisclosureProof {
             verification_method: arkret_wire::DidUrl::new(
                 "did:web:controller.example#ak:device:01904100-0000-7000-8000-000000000002"
@@ -596,7 +596,7 @@ fn compact_scope_receipt_is_bound_to_one_valid_proof_and_its_original_cut() {
     assert!(disclosure.validate_at(disclosure.expires_at).is_err());
     assert!(
         disclosure
-            .validate_at(disclosure.proofs[0].created_at - chrono::Duration::milliseconds(1))
+            .validate_at(disclosure.proofs[0].created_at - jiff::SignedDuration::from_millis(1))
             .is_err()
     );
     let original = serde_json::to_value(&disclosure).unwrap();
@@ -752,9 +752,9 @@ fn agent_view_projects_spec_shape_dropping_internal_columns() {
 
 #[test]
 fn selector_slug_reservation_releases_only_terminal_agents() {
-    let now = chrono::DateTime::parse_from_rfc3339("2026-07-07T00:00:00.000Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
+    let now = "2026-07-07T00:00:00.000Z"
+        .parse::<arkret_canonical::Timestamp>()
+        .unwrap();
     // A keyed agent (authorized_event_ref set) reserves its slug for any
     // non-terminal lifecycle intent (key-management.md §3.6.1).
     let mut active = agent_record(AGENT_CORE, CONTROLLER_CORE);
@@ -1435,9 +1435,9 @@ impl QualifiedAgentHistoryFixture {
                 current_update_seed: &self.update_seeds[index],
                 next_update_public_key_multibase: &next_public,
                 version_created_at: "2026-07-01T00:00:00Z"
-                    .parse::<chrono::DateTime<chrono::Utc>>()
+                    .parse::<arkret_canonical::Timestamp>()
                     .unwrap()
-                    + chrono::Duration::seconds(index as i64),
+                    + jiff::SignedDuration::from_secs(index as i64),
             },
         )
         .unwrap();
@@ -1579,7 +1579,7 @@ async fn qualified_agent_scope_rejects_service_row_without_accepted_pcr_source()
             &state,
             &record,
             &digest,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .await
         .is_err()
@@ -1747,7 +1747,7 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
             method.clone(),
             serde_json::from_value(serde_json::to_value(jwk).unwrap()).unwrap(),
             control_commit_id.clone(),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )
         .unwrap();
     let compact_evidence =
@@ -1793,14 +1793,14 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
         authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
             auth_event_ref.clone(),
         ),
-        committed_at: chrono::Utc::now(),
+        committed_at: arkret_canonical::Timestamp::now(),
         producer_signer_fact_digest: Some(sample_hash(9)),
         signature: arkret_wire::DetachedObjectSignature {
             verification_method: arkret_wire::DidUrl::new(
                 "did:web:station.example#station-signing".to_owned(),
             )
             .unwrap(),
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
             signature: arkret_wire::Base64UrlString::new("A".repeat(86)).unwrap(),
         },
     };
@@ -1853,7 +1853,7 @@ fn agent_runtime_key_claim_verifies_pop_and_rejects_outer_expected_commit_id() {
         [21; 32],
     ));
     let signing_key = ed25519_dalek::SigningKey::from_bytes(&[77; 32]);
-    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let claim = arkret_signatures::agent::build_agent_runtime_key_claim(
         &signing_key,
         agent_account_id.clone(),
@@ -1861,7 +1861,7 @@ fn agent_runtime_key_claim_verifies_pop_and_rejects_outer_expected_commit_id() {
         realm_id.clone(),
         None,
         now,
-        now + chrono::Duration::seconds(300),
+        now + jiff::SignedDuration::from_secs(300),
     )
     .unwrap();
     let (raw_pk, _) =

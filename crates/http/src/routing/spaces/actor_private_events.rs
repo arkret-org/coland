@@ -85,7 +85,7 @@ pub(super) async fn submit_actor_private_event(
     let producer_guard = crate::state::verify_self_event_producer(state, &session, &event)
         .await
         .map_err(crate::state::actor_private_refusal)?;
-    let accepted_at = chrono::Utc::now();
+    let accepted_at = arkret_canonical::Timestamp::now();
     let canonical_event_digest = crate::state::canonical_event_digest(&event)
         .map_err(crate::state::actor_private_refusal)?;
     let effect = admit_effect(state, &event, &owner, decoded, accepted_at).await?;
@@ -172,7 +172,7 @@ async fn admit_effect(
     event: &Event,
     owner: &AccountId,
     decoded: DecodedEffect,
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
 ) -> Result<ActorPrivateEventEffect, AppError> {
     match decoded {
         DecodedEffect::PushRoute(payload) => {
@@ -231,7 +231,7 @@ async fn require_agent_controller(
     state: &AppState,
     agent_id: &DidCoreId,
     controller: &AccountId,
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
 ) -> Result<(), AppError> {
     let record = state
         .agent_pairings()

@@ -9,7 +9,7 @@ pub(crate) async fn resolve_native_identity_control(
     principal_did: &Did,
     expected_core: &DidCoreId,
     method: &DidUrl,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
     purpose: DirectIdentityControlPurpose,
 ) -> Result<
     (
@@ -42,11 +42,11 @@ pub(crate) async fn resolve_native_identity_control(
 
 #[cfg(test)]
 mod tests {
+    use arkret_canonical::Timestamp;
     use arkret_signatures::webvh::{
         PrincipalInceptionInput, PrincipalRotationInput, prepare_principal_inception,
         prepare_principal_rotation,
     };
-    use chrono::{DateTime, Utc};
     use ed25519_dalek::SigningKey;
 
     use super::*;
@@ -83,9 +83,9 @@ mod tests {
             crate::config::AppConfig::test_default(),
             coland_storage_postgres::Db { pool: None },
         );
-        let inception_at: DateTime<Utc> = "2026-07-01T00:00:00Z".parse().unwrap();
-        let claim_at = inception_at + chrono::TimeDelta::hours(12);
-        let rotation_at = inception_at + chrono::TimeDelta::days(1);
+        let inception_at: Timestamp = "2026-07-01T00:00:00Z".parse().unwrap();
+        let claim_at = inception_at + jiff::SignedDuration::from_hours(12);
+        let rotation_at = inception_at + jiff::SignedDuration::from_hours((1) * 24);
         let endpoint = "https://claim-subject.example/".parse().unwrap();
         let old_seed = [0x31; 32];
         let rotated_seed = [0x32; 32];
@@ -199,7 +199,7 @@ mod tests {
                 &did,
                 &principal,
                 &method(&old_seed),
-                inception_at - chrono::TimeDelta::milliseconds(1),
+                inception_at - jiff::SignedDuration::from_millis(1),
                 purpose,
             )
             .await

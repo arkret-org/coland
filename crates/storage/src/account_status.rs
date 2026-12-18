@@ -35,7 +35,7 @@ impl AccountStatusAffectedServiceSource {
 pub struct AccountStatusAffectedServiceObservation {
     pub service_id: arkret_wire::DidCoreId,
     pub source: AccountStatusAffectedServiceSource,
-    pub observed_at: chrono::DateTime<chrono::Utc>,
+    pub observed_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -63,8 +63,8 @@ pub struct AccountStatusPropagationProjection {
     pub status_sequence: u64,
     pub state: AccountStatusPropagationProjectionState,
     pub pending_destination_count: u64,
-    pub deadline_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub deadline_at: arkret_canonical::Timestamp,
+    pub updated_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -166,7 +166,7 @@ impl AccountErasureExecution {
 /// persists its immutable completion. A signing/storage error rolls back both.
 pub type AccountErasureCompletionSigner<'a> = &'a (
         dyn Fn(
-    chrono::DateTime<chrono::Utc>,
+    arkret_canonical::Timestamp,
 ) -> PersistenceResult<
     arkret_models_kernel::governance::erasure::ErasureReceiptPackage,
 > + Send
@@ -229,7 +229,7 @@ pub trait AccountStatusReplicaStore: Send + Sync {
         &self,
         account_id: &arkret_wire::AccountId,
         holder_service_id: &arkret_wire::DidCoreId,
-        observed_at: chrono::DateTime<chrono::Utc>,
+        observed_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Vec<AccountStatusAffectedServiceObservation>>;
 
     async fn affected_services(
@@ -245,8 +245,8 @@ pub trait AccountStatusReplicaStore: Send + Sync {
         &self,
         record: &AccountStatusRecord,
         destinations: &[arkret_wire::DidCoreId],
-        deadline_at: chrono::DateTime<chrono::Utc>,
-        now: chrono::DateTime<chrono::Utc>,
+        deadline_at: arkret_canonical::Timestamp,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<AccountStatusPropagationProjection>;
 
     /// Apply one receiver `accepted | duplicate` ack and recompute the
@@ -255,7 +255,7 @@ pub trait AccountStatusReplicaStore: Send + Sync {
         &self,
         account_status_record_id: &arkret_wire::AccountStatusRecordId,
         destination_id: &arkret_wire::DidCoreId,
-        acknowledged_at: chrono::DateTime<chrono::Utc>,
+        acknowledged_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Option<AccountStatusPropagationProjectionTransition>>;
 
     /// Read the latest record projection for this exact account while
@@ -263,7 +263,7 @@ pub trait AccountStatusReplicaStore: Send + Sync {
     async fn current_propagation_projection(
         &self,
         account_id: &arkret_wire::AccountId,
-        now: chrono::DateTime<chrono::Utc>,
+        now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Option<AccountStatusPropagationProjectionTransition>>;
 }
 

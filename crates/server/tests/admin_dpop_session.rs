@@ -122,7 +122,7 @@ async fn grant_session(slug: &str, configure: impl FnOnce(&mut AppConfig)) -> Gr
             display_name: None,
             biography: None,
             avatar_blob_ref: None,
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         })
         .await
         .expect("seed the grant's Account");
@@ -150,10 +150,10 @@ async fn grant_session(slug: &str, configure: impl FnOnce(&mut AppConfig)) -> Gr
                 arkret_models_identity::admin_grant::admin_scopes::ADMIN_READ,
                 "ak.self.account.read.viewer.v1",
             ],
-            "not_before": arkret_canonical::format_timestamp_canonical(chrono::Utc::now() - chrono::Duration::seconds(1)),
+            "not_before": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1)),
             "session_id": format!("session-{}", uuid::Uuid::now_v7()),
             "expires_at": arkret_canonical::format_timestamp_canonical(
-                chrono::Utc::now() + chrono::Duration::minutes(5),
+                arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(5),
             ),
             "revocation_ref": format!("ak:session:{}", uuid::Uuid::now_v7().simple()),
             "session_public_key": format!(

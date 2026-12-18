@@ -21,7 +21,7 @@ use crate::{AuthorityCommitTransaction, PersistenceResult};
 #[derive(Clone, Debug)]
 pub struct ActorProfileAdmissionWrite {
     pub commit: AuthorityCommitTransaction,
-    pub queued_at: chrono::DateTime<chrono::Utc>,
+    pub queued_at: arkret_canonical::Timestamp,
 }
 
 /// The profile value one accepted profile Event produced, with that exact
@@ -46,7 +46,7 @@ pub enum ActorProfileAdmissionOutcome {
 #[derive(Clone, Debug)]
 pub struct AccountabilityGrantAdmissionWrite {
     pub commit: AuthorityCommitTransaction,
-    pub queued_at: chrono::DateTime<chrono::Utc>,
+    pub queued_at: arkret_canonical::Timestamp,
 }
 
 /// One `identity_accountability` current row with its head Commit.
@@ -68,7 +68,7 @@ pub enum AccountabilityGrantAdmissionOutcome {
 #[derive(Clone, Debug)]
 pub struct AgentProvisionAdmissionWrite {
     pub commit: AuthorityCommitTransaction,
-    pub queued_at: chrono::DateTime<chrono::Utc>,
+    pub queued_at: arkret_canonical::Timestamp,
 }
 
 /// The four typed current values one accepted `ak.agent.provision` wrote
@@ -96,7 +96,7 @@ pub enum AgentProvisionAdmissionOutcome {
 #[derive(Clone, Debug)]
 pub struct AgentPcrGenesisAdmissionWrite {
     pub commit: AuthorityCommitTransaction,
-    pub queued_at: chrono::DateTime<chrono::Utc>,
+    pub queued_at: arkret_canonical::Timestamp,
 }
 
 #[derive(Clone, Debug)]
@@ -113,7 +113,7 @@ pub enum AgentPcrGenesisAdmissionOutcome {
 #[derive(Clone, Debug)]
 pub struct AgentControlAdmissionWrite {
     pub commit: AuthorityCommitTransaction,
-    pub queued_at: chrono::DateTime<chrono::Utc>,
+    pub queued_at: arkret_canonical::Timestamp,
     pub agent_runtime_key_claim: Option<arkret_wire::agent_runtime_key_claim::AgentRuntimeKeyClaim>,
 }
 
@@ -260,6 +260,6 @@ pub trait ActorProfileStore: Send + Sync {
         &self,
         issuer_id: &DidCoreId,
         subject_id: &DidCoreId,
-        at: chrono::DateTime<chrono::Utc>,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool>;
 }

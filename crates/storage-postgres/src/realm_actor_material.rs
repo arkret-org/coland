@@ -29,7 +29,7 @@ pub(crate) async fn retain_outcome(
     subject: &ActorId,
     digest: &arkret_wire::Hash,
     outcome: &arkret_wire::AuthoritySubmitResponseBody,
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let event_realm_id = event
         .require_realm_id()
@@ -85,7 +85,7 @@ pub(crate) async fn read(
     if authority.value["service_id"] != json!(governor) {
         return Err(unavailable("Realm is governed elsewhere"));
     }
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let outcome_row = if let RealmActorMaterialRequestBody::RequestStatus {
         target_request_digest,
         ..
@@ -147,7 +147,7 @@ pub(crate) async fn read(
             }
             (
                 ActorId::service(service_id.clone()),
-                at + chrono::Duration::seconds(60),
+                at + jiff::SignedDuration::from_secs(60),
             )
         }
         RealmActorMaterialCaller::Account {
@@ -267,7 +267,7 @@ pub(crate) async fn read(
             )
         }
     };
-    let expires_at = std::cmp::min(at + chrono::Duration::seconds(60), credential_expiry);
+    let expires_at = std::cmp::min(at + jiff::SignedDuration::from_secs(60), credential_expiry);
     if expires_at <= at {
         return Err(hidden());
     }
@@ -480,8 +480,8 @@ pub(crate) async fn require_account_audit(
     conn: &mut AsyncPgConnection,
     actor: &ActorId,
     requester: &ActorId,
-    at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
+    at: arkret_canonical::Timestamp,
+) -> PersistenceResult<arkret_canonical::Timestamp> {
     let subject = actor.as_realm_actor_id().ok_or_else(hidden)?;
     if requester.as_account_id().is_none() {
         return Err(hidden());

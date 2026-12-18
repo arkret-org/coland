@@ -83,7 +83,7 @@ pub(crate) async fn commit_contact_event_unit(
     submission: &EventAdmissionSubmission,
     guard: SelfProducerCommitGuard,
     projection: coland_services::events::CommitContactProjection,
-    accepted_at: chrono::DateTime<chrono::Utc>,
+    accepted_at: arkret_canonical::Timestamp,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
     submission
         .validate()

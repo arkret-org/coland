@@ -209,7 +209,7 @@ impl BlobStore for PgBlobStore {
     async fn complete_resumable_blob_upload(
         &self,
         upload_id: &str,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: arkret_canonical::Timestamp,
         blob_ref: &str,
         blob: BlobRecord,
         account_limit: u64,
@@ -491,7 +491,7 @@ struct BlobRow {
     #[diesel(sql_type = Text)]
     uploaded_by: String,
     #[diesel(sql_type = Timestamptz)]
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: arkret_canonical::Timestamp,
 }
 impl TryFrom<BlobRow> for BlobRecord {
     type Error = PersistenceError;
@@ -712,7 +712,7 @@ async fn private_access(
                 conn,
                 &full,
                 actor,
-                chrono::Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await?
         {
@@ -738,7 +738,7 @@ mod tests {
         let actor = arkret_wire::ActorId::service(
             arkret_wire::DidCoreId::new("ak:did_core:web:quota.example").unwrap(),
         );
-        let expires = chrono::Utc::now() + chrono::Duration::minutes(3);
+        let expires = arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(3);
         let make = |bytes: &[u8]| {
             let digest = arkret_canonical::sha256_digest(bytes);
             let reference = arkret_wire::BlobRef::new(format!("ak:blob:{digest}")).unwrap();
@@ -755,7 +755,7 @@ mod tests {
                 redacted: false,
                 visibility: BlobVisibility::Public,
                 uploaded_by: actor.to_string(),
-                created_at: chrono::Utc::now(),
+                created_at: arkret_canonical::Timestamp::now(),
             };
             let outcome = BlobUploadResponseBody {
                 blob_ref: reference.clone(),
@@ -841,7 +841,7 @@ mod tests {
             redacted: true,
             visibility: BlobVisibility::Public,
             uploaded_by: "ak:did_core:web:original.example".into(),
-            created_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         };
         store.put(&blob_ref, &original).await.unwrap();
         let mut cached = original.clone();

@@ -8948,7 +8948,7 @@ mod realm_native_fixture {
                 &factory.fixture,
                 &mut human_group,
                 &content_scope,
-                plaintext.strand_id.as_ref().expect("Realm strand"),
+                &plaintext.strand_id,
             )
         })
         .await;

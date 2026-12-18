@@ -86,7 +86,7 @@ async fn enforce_realm_snapshot_capacity_in_connection(
         purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
         history_basis: None,
         snapshot_id: arkret_wire::RealmSnapshotId::from_digest([0; 32]),
-        realm_id: Some(material.realm_id.clone()),
+        realm_id: material.realm_id.clone(),
         governance_generation: material.governance_generation,
         visible_stream_heads: material.visible_stream_heads,
         current_state_entries: material.current_state_entries,
@@ -121,7 +121,7 @@ mod snapshot_capacity_tests {
             purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
             snapshot_id: arkret_wire::RealmSnapshotId::from_digest([2; 32]),
-            realm_id: Some(realm_id),
+            realm_id,
             governance_generation: 0,
             visible_stream_heads: vec![arkret_wire::CommitStreamHead {
                 stream_ref: stream_ref.clone(),

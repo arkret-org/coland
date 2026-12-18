@@ -3139,7 +3139,7 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
         .expect("signed private head");
     assert!(guard.prepare_handoff().await);
     guard.finish().await.unwrap();
-    assert_eq!(head.realm_id.as_ref(), Some(&private_realm));
+    assert_eq!(head.realm_id, private_realm);
     assert_eq!(head.history_basis.as_ref().unwrap().stream_ref, stream);
     head.validate_purpose().unwrap();
     let (exact, mut guard) = store
@@ -3447,7 +3447,7 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
         original_guard.finish().await.unwrap();
         assert_eq!(same_original, history);
         assert_eq!(history.snapshot_id, basis.snapshot_ref);
-        assert_eq!(history.realm_id.as_ref(), Some(&private_realm));
+        assert_eq!(history.realm_id, private_realm);
         assert_eq!(history.governance_generation, frozen.governance_generation);
         assert_eq!(history.purpose, arkret_wire::RealmSnapshotPurpose::StreamHistory);
         history.validate_purpose().unwrap();

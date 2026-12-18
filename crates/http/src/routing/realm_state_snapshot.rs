@@ -334,7 +334,7 @@ pub(crate) fn require_visible_stream(
     snapshot: &arkret_wire::RealmStateSnapshot,
     stream: &arkret_wire::StreamRef,
 ) -> Result<(), crate::error::AppError> {
-    if snapshot.realm_id.as_ref() != stream.realm_id()
+    if Some(&snapshot.realm_id) != stream.realm_id()
         || snapshot
             .history_basis
             .as_ref()

@@ -7745,7 +7745,7 @@ impl PgAuthorityCommitStore {
         .map_err(invalid)?;
         if heads_digest != handoff.final_stream_heads_digest
             || snapshot.snapshot_id != handoff.snapshot_ref
-            || snapshot.realm_id != Some(handoff.realm_id.clone())
+            || snapshot.realm_id != handoff.realm_id
             || snapshot.governance_generation != handoff.from_generation
             || snapshot.visible_stream_heads != final_stream_heads
             || signature_service_id(&snapshot.signature)? != handoff.from_service_id
@@ -7879,7 +7879,7 @@ impl PgAuthorityCommitStore {
                  VALUES ($1, $2, $3, $4, $5) ON CONFLICT (snapshot_id) DO NOTHING",
             )
             .bind::<Text, _>(snapshot.snapshot_id.as_str())
-            .bind::<Text, _>(snapshot.realm_id.as_ref().ok_or_else(|| coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into()))?.as_str())
+            .bind::<Text, _>(snapshot.realm_id.as_str())
             .bind::<BigInt, _>(to_i64(snapshot.governance_generation, "snapshot governance generation")?)
             .bind::<Jsonb, _>(&snapshot_json)
             .bind::<Timestamptz, _>(snapshot.created_at)

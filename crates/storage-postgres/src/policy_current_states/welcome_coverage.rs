@@ -140,7 +140,7 @@ async fn covers_policy_history(
     let head = u64::try_from(selected.head_pos).map_err(PersistenceError::database)?;
     let snapshot_pos = u64::try_from(selected.snapshot_pos).map_err(PersistenceError::database)?;
     if snapshot.require_full_recovery().is_err()
-        || snapshot.realm_id != Some(realm.clone())
+        || &snapshot.realm_id != realm
         || snapshot.snapshot_id.as_str() != selected.snapshot_id
         || crate::issued_realm_snapshots::derived_snapshot_id(&snapshot)? != snapshot.snapshot_id
         || !snapshot.visible_stream_heads.iter().any(|h| {

@@ -2019,7 +2019,7 @@ pub(super) async fn install_replica_anchor_in_connection(
 
     let installed_at = chrono::Utc::now();
     let snapshot = &install.verified_snapshot;
-    if snapshot.realm_id != Some(install.realm_id.clone())
+    if snapshot.realm_id != install.realm_id
         || snapshot.governance_generation != install.governance_generation
         || snapshot.visible_stream_heads != install.visible_stream_heads
         || snapshot.current_state_entries != install.current_state_entries
@@ -2040,15 +2040,7 @@ pub(super) async fn install_replica_anchor_in_connection(
         &coland_storage::RealmStateSnapshotMaterial {
             purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
-            realm_id: snapshot
-                .realm_id
-                .as_ref()
-                .ok_or_else(|| {
-                    coland_storage::PersistenceError::SchemaViolation(
-                        "Realm snapshot required".into(),
-                    )
-                })?
-                .clone(),
+            realm_id: snapshot.realm_id.clone(),
             governance_generation: snapshot.governance_generation,
             visible_stream_heads: snapshot.visible_stream_heads.clone(),
             current_state_entries: snapshot.current_state_entries.clone(),

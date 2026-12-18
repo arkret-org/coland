@@ -728,7 +728,7 @@ async fn prepare_history_original(
     governor: &DidCoreId,
     head: &CommitStreamHead,
 ) -> Result<(), String> {
-    let realm_id = issued.realm_id.as_ref().ok_or("Realm snapshot required")?;
+    let realm_id = &issued.realm_id;
     let membership_commit_id = material
         .current_state_entries
         .iter()
@@ -836,10 +836,7 @@ fn complete_snapshot_tails<'a>(
                 .ok_or("the disclosed stream has no installed replica anchor")?;
             fill_to_head(
                 state,
-                snapshot
-                    .realm_id
-                    .as_ref()
-                    .ok_or("Realm snapshot required")?,
+                &snapshot.realm_id,
                 &governance,
                 &anchor,
                 located,
@@ -929,9 +926,7 @@ async fn verified_account_snapshot(
     .await?;
     let outcome: PeerRealmJoinBootstrapResponseBody =
         serde_json::from_slice(&body).map_err(temporary)?;
-    if outcome.request_id != request.request_id
-        || outcome.snapshot.realm_id != Some(realm_id.clone())
-    {
+    if outcome.request_id != request.request_id || outcome.snapshot.realm_id != *realm_id {
         return Err("bootstrap answer does not bind the Account Snapshot request".to_owned());
     }
     let nonce = crate::routing::realm_join::nonce_for_request(&request.request_id)
@@ -1676,9 +1671,7 @@ async fn verify_snapshot(
             .verify_commit(&commit, &located.keys)
             .map_err(temporary)?;
     }
-    let Some(snapshot_realm_id) = snapshot.realm_id.as_ref() else {
-        return Err("bootstrap snapshot is missing realm_id".to_owned());
-    };
+    let snapshot_realm_id = &snapshot.realm_id;
     let realm_scope = arkret_wire::ScopeRef::Realm {
         realm_id: snapshot_realm_id.clone(),
     };
@@ -1817,9 +1810,7 @@ async fn anchor_stream_with_forward_source(
     }
     let outcome: PeerRealmJoinBootstrapResponseBody =
         serde_json::from_slice(&body).map_err(temporary)?;
-    if outcome.request_id != request.request_id
-        || outcome.snapshot.realm_id != Some(realm_id.clone())
-    {
+    if outcome.request_id != request.request_id || outcome.snapshot.realm_id != *realm_id {
         return Err("bootstrap answer does not bind the request".to_owned());
     }
     let nonce = crate::routing::realm_join::nonce_for_request(&request.request_id)

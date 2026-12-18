@@ -64,13 +64,7 @@ pub(super) async fn prepare(
     let material = coland_storage::RealmStateSnapshotMaterial {
         purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
         history_basis: None,
-        realm_id: snapshot
-            .realm_id
-            .as_ref()
-            .ok_or_else(|| {
-                coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into())
-            })?
-            .clone(),
+        realm_id: snapshot.realm_id.clone(),
         governance_generation: snapshot.governance_generation,
         visible_stream_heads: snapshot.visible_stream_heads.clone(),
         current_state_entries: snapshot.current_state_entries.clone(),

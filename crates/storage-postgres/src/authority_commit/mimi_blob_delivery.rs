@@ -188,7 +188,7 @@ pub(super) async fn acquire(
             .map_err(coland_storage::PersistenceError::wire_validation)?
             != realm
         || event.scope_ref != scope
-        || payload.strand_id.as_ref() != Some(strand)
+        || &payload.strand_id != strand
         || !payload
             .blob_refs
             .iter()

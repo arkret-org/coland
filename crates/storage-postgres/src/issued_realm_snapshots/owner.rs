@@ -992,7 +992,7 @@ pub(crate) async fn by_ref(
     };
     let snapshot: RealmStateSnapshot = serde_json::from_value(row.snapshot_json)
         .map_err(|_| undisclosable("invalid retained snapshot"))?;
-    if &snapshot.snapshot_id != id || snapshot.realm_id.as_ref() != Some(private_realm) {
+    if &snapshot.snapshot_id != id || &snapshot.realm_id != private_realm {
         return Err(undisclosable("stored history coordinates differ"));
     }
 

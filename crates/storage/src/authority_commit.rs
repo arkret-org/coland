@@ -459,15 +459,12 @@ pub fn signed_snapshot_matches_material(
     snapshot: &RealmStateSnapshot,
     material: &RealmStateSnapshotMaterial,
 ) -> bool {
-    snapshot.realm_id.as_ref()
+    Some(&snapshot.realm_id)
         == material
             .visible_stream_heads
             .first()
             .and_then(|head| head.stream_ref.realm_id())
-        && snapshot
-            .realm_id
-            .as_ref()
-            .is_none_or(|realm| realm == &material.realm_id)
+        && snapshot.realm_id == material.realm_id
         && snapshot.purpose == material.purpose
         && snapshot.history_basis == material.history_basis
         && snapshot.governance_generation == material.governance_generation
@@ -2055,7 +2052,7 @@ impl AccountContentDeliveryInput {
 
     pub fn snapshot(snapshot: &arkret_wire::RealmStateSnapshot) -> Self {
         Self {
-            realms: snapshot.realm_id.iter().cloned().collect(),
+            realms: std::iter::once(snapshot.realm_id.clone()).collect(),
             snapshots: vec![snapshot.clone()],
             ..Self::default()
         }

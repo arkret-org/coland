@@ -192,7 +192,7 @@ impl HostedAgentHistoryRead for HostedRead {
         let conn = self.held.connection();
         let present = sql_query("SELECT EXISTS(SELECT 1 FROM realm_state_snapshots s JOIN realm_state_snapshot_issuances i USING(snapshot_id)
             WHERE s.snapshot_id=$1 AND s.realm_id=$2 AND i.account_id=$3 AND s.snapshot_json=$4) AS present")
-            .bind::<Text,_>(snapshot.snapshot_id.as_str()).bind::<Text,_>(snapshot.realm_id.as_ref().ok_or_else(|| coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into()))?.as_str())
+            .bind::<Text,_>(snapshot.snapshot_id.as_str()).bind::<Text,_>(snapshot.realm_id.as_str())
             .bind::<Text,_>(account.canonical_key().map_err(PersistenceError::database)?)
             .bind::<Jsonb,_>(serde_json::json!(snapshot)).get_result::<crate::query_rows::ExistsRow>(conn).await.map_err(PersistenceError::database)?;
         if !present.present {
@@ -208,7 +208,7 @@ impl HostedAgentHistoryRead for HostedRead {
                     || session.constraints.allowed_strand_ids.is_some()
             });
         if restricted {
-            let realm = snapshot.realm_id.as_ref().ok_or_else(denied)?;
+            let realm = &snapshot.realm_id;
             let actor = ActorId::account(account.clone());
             let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read_accepted(
                 self.held.connection(),
@@ -255,7 +255,7 @@ impl HostedAgentHistoryRead for HostedRead {
             || basis.account_id != *account
             || basis.stream_ref != scan.stream_ref
             || snapshot.governance_generation != self.generation
-            || snapshot.realm_id.as_ref() != scan.stream_ref.realm_id()
+            || Some(&snapshot.realm_id) != scan.stream_ref.realm_id()
             || snapshot
                 .active_realm_member_revision(&ActorId::account(account.clone()))
                 .is_none_or(|r| r.commit_id != self.query.membership_commit_id)
@@ -381,15 +381,7 @@ impl HostedAgentHistoryRead for HostedRead {
         .await?;
         coland_storage::enforce_inline_realm_state_snapshot_capacity(snapshot)?;
         let material = coland_storage::RealmStateSnapshotMaterial {
-            realm_id: snapshot
-                .realm_id
-                .as_ref()
-                .ok_or_else(|| {
-                    coland_storage::PersistenceError::SchemaViolation(
-                        "Realm snapshot required".into(),
-                    )
-                })?
-                .clone(),
+            realm_id: snapshot.realm_id.clone(),
             governance_generation: snapshot.governance_generation,
             purpose: snapshot.purpose,
             history_basis: snapshot.history_basis.clone(),

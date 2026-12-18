@@ -1536,8 +1536,8 @@ pub(crate) async fn acquire_native_message_reply_preparation(
         || source.event.actor_id.as_account_id() != Some(caller)
         || caller == agent
         || caller == controller
-        || payload.strand_id.as_ref() != Some(strand)
-        || payload.track_name.as_deref() != Some("discussion")
+        || &payload.strand_id != strand
+        || payload.track_name != "discussion"
         || source
             .event
             .require_realm_id()
@@ -1579,8 +1579,7 @@ pub(crate) async fn acquire_native_message_reply_preparation(
                 full.event.kind != arkret_wire::EventKind::MessageCreate
                     || full.event.scope_ref != source.event.scope_ref
                     || payload.as_ref().map_or(true, |payload| {
-                        payload.strand_id.as_ref() != Some(strand)
-                            || payload.track_name.as_deref() != Some("discussion")
+                        &payload.strand_id != strand || payload.track_name != "discussion"
                     })
             }
             CommittedEventView::Withheld(_) => true,
@@ -2555,7 +2554,7 @@ async fn revalidate_content_inputs_in_connection(
         let snapshots = input
             .snapshots
             .iter()
-            .filter(|snapshot| snapshot.realm_id.as_ref() == Some(realm));
+            .filter(|snapshot| &snapshot.realm_id == realm);
         if input
             .current_views
             .iter()
@@ -2563,7 +2562,7 @@ async fn revalidate_content_inputs_in_connection(
             || input
                 .snapshots
                 .iter()
-                .any(|snapshot| snapshot.realm_id.as_ref() == Some(realm))
+                .any(|snapshot| &snapshot.realm_id == realm)
         {
             let current = if input
                 .current_views
@@ -2591,7 +2590,7 @@ async fn revalidate_content_inputs_in_connection(
                     input
                         .snapshots
                         .iter()
-                        .filter(|snapshot| snapshot.realm_id.as_ref() == Some(realm))
+                        .filter(|snapshot| &snapshot.realm_id == realm)
                         .flat_map(|snapshot| &snapshot.current_state_entries),
                 )
             {
@@ -2757,7 +2756,7 @@ async fn acquire_with_native_reply(
             input
                 .snapshots
                 .iter()
-                .filter_map(|snapshot| snapshot.realm_id.as_ref()),
+                .filter_map(|snapshot| Some(&snapshot.realm_id)),
         )
         .chain(
             input
@@ -3309,8 +3308,7 @@ async fn acquire_owned_delivery_guard(
                     .iter()
                     .any(|view| &view.realm_id == realm && view.entries.is_empty())
                 || input.snapshots.iter().any(|snapshot| {
-                    snapshot.realm_id.as_ref() == Some(realm)
-                        && snapshot.current_state_entries.is_empty()
+                    &snapshot.realm_id == realm && snapshot.current_state_entries.is_empty()
                 })
             {
                 clock.scope_operations.push((
@@ -3446,8 +3444,7 @@ async fn acquire_owned_delivery_guard(
                         .iter()
                         .any(|view| &view.realm_id == realm && view.entries.is_empty())
                     || input.snapshots.iter().any(|snapshot| {
-                        snapshot.realm_id.as_ref() == Some(realm)
-                            && snapshot.current_state_entries.is_empty()
+                        &snapshot.realm_id == realm && snapshot.current_state_entries.is_empty()
                     })
                 {
                     clock.scope_operations.push((

@@ -84,7 +84,10 @@ pub fn build_signed_realm_state_snapshot(
         realm_id: material
             .visible_stream_heads
             .first()
-            .and_then(|head| head.stream_ref.realm_id().cloned()),
+            .and_then(|head| head.stream_ref.realm_id().cloned())
+            .ok_or_else(|| {
+                ServiceError::SchemaViolation("Realm snapshot requires its Realm ID".to_owned())
+            })?,
         governance_generation: material.governance_generation,
         purpose: material.purpose,
         history_basis: material.history_basis.clone(),

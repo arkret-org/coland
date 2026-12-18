@@ -92,7 +92,7 @@ impl CommitStreamProjection {
             || snapshot
                 .visible_stream_heads
                 .iter()
-                .any(|head| head.stream_ref.realm_id() != snapshot.realm_id.as_ref())
+                .any(|head| head.stream_ref.realm_id() != Some(&snapshot.realm_id))
         {
             return Err(arkret_wire::WireError::Protocol(
                 "snapshot stream heads must be sorted, unique, and belong to its Realm".to_owned(),

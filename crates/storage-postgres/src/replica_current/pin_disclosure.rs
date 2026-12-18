@@ -36,15 +36,7 @@ impl DisclosureCut {
         Ok(Self {
             snapshot_id: Some(snapshot.snapshot_id.clone()),
             reader: reader.clone(),
-            realm: snapshot
-                .realm_id
-                .as_ref()
-                .ok_or_else(|| {
-                    coland_storage::PersistenceError::SchemaViolation(
-                        "Realm snapshot required".into(),
-                    )
-                })?
-                .clone(),
+            realm: snapshot.realm_id.clone(),
             generation: snapshot.governance_generation,
             heads: snapshot.visible_stream_heads.clone(),
             floors: snapshot.retention_and_history_floor.stream_floors.clone(),

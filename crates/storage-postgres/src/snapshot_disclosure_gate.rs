@@ -818,7 +818,7 @@ async fn prove_handoff_tenure_in_connection(
         serde_json::from_value(row.snapshot_json).map_err(rejected)?;
     handoff.validate_shape().map_err(rejected)?;
     if snapshot.snapshot_id != handoff.snapshot_ref
-        || snapshot.realm_id != Some(material.realm_id.clone())
+        || snapshot.realm_id != material.realm_id
         || snapshot.governance_generation != handoff.from_generation
         || arkret_wire::Hash::new(
             arkret_canonical::canonical_sha256(&snapshot.visible_stream_heads).map_err(rejected)?,
@@ -1641,7 +1641,7 @@ pub(crate) async fn owner_history_material(
             .history_basis
             .as_ref()
             .ok_or_else(|| rejected("missing owner history basis"))?;
-        if signed.realm_id.as_ref() != Some(private_realm)
+        if &signed.realm_id != private_realm
             || &basis.account_id != reader.account()
             || &basis.stream_ref != stream
             || basis.anchor_position > anchor.stream_position

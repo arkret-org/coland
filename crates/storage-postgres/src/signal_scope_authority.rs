@@ -252,7 +252,7 @@ async fn history(
                     || handoff.from_generation != generation
                     || handoff.from_service_id != service
                     || snapshot.snapshot_id != handoff.snapshot_ref
-                    || snapshot.realm_id != Some(handoff.realm_id.clone())
+                    || snapshot.realm_id != handoff.realm_id
                     || snapshot.governance_generation != generation
                     || !snapshot
                         .visible_stream_heads
@@ -318,13 +318,10 @@ impl Cut {
         use arkret_wire::{CurrentSelector as S, CurrentState};
         let mut cut = Self::default();
         let mut genesis_present = false;
-        if snapshot.realm_id
-            != Some(
-                stream
-                    .require_realm_id()
-                    .map_err(coland_storage::PersistenceError::wire_validation)?
-                    .clone(),
-            )
+        if &snapshot.realm_id
+            != stream
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
             || !snapshot.visible_stream_heads.contains(head)
         {
             return Err(unavailable("snapshot does not bind this source head"));
@@ -397,20 +394,14 @@ impl Cut {
                     let value: arkret_models_kernel::governance::operation_wire::PolicySetValue =
                         serde_json::from_value(value.clone()).map_err(unavailable)?;
                     if let arkret_models_kernel::governance::operation_wire::PolicySetValue::Governance(policy) = value {
-                        if policy.id != *policy_id || policy.realm_id.as_ref() != Some(snapshot.realm_id.as_ref().ok_or_else(|| coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into()))?) { return Err(unavailable("Signal Policy identity differs")); }
+                        if policy.id != *policy_id || policy.realm_id.as_ref() != Some(&snapshot.realm_id) { return Err(unavailable("Signal Policy identity differs")); }
                         cut.policies.insert(policy_id.clone(), *policy);
                     }
                 }
                 S::CapabilityGrant { grant_id } => {
                     let grant: CapabilityGrant =
                         serde_json::from_value(value.clone()).map_err(unavailable)?;
-                    if grant.id != *grant_id
-                        || grant.realm_id.as_ref()
-                            != Some(snapshot.realm_id.as_ref().ok_or_else(|| {
-                                coland_storage::PersistenceError::SchemaViolation(
-                                    "Realm snapshot required".into(),
-                                )
-                            })?)
+                    if grant.id != *grant_id || grant.realm_id.as_ref() != Some(&snapshot.realm_id)
                     {
                         return Err(unavailable("snapshot grant identity differs"));
                     }

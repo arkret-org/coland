@@ -349,16 +349,8 @@ async fn commit_message_create_current_state_in_connection_inner(
         admitted_actor,
     )
     .await?;
-    require_active_discussion_strand(
-        conn,
-        &event_realm_id,
-        typed
-            .strand_id
-            .as_ref()
-            .ok_or_else(|| conflict("missing discussion Strand"))?,
-        &event.scope_ref,
-    )
-    .await?;
+    require_active_discussion_strand(conn, &event_realm_id, &typed.strand_id, &event.scope_ref)
+        .await?;
     crate::message_interactions::require_message_actor(conn, event, commit.committed_at).await?;
     crate::message_interactions::require_poll_content_in_connection(conn, event, commit, &typed)
         .await?;
@@ -424,8 +416,8 @@ async fn insert_message_create_current(
 }
 
 /// Private Messages use the native participant cut, never a parent capability.
-/// The source Strand is a placement context; the current carrier stays on the
-/// Sidecar stream and is disclosed through that stream's private floor.
+/// The target Strand is native to the Sidecar stream and the current carrier
+/// is disclosed through that stream's private floor.
 async fn admit_sidecar_message(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
@@ -475,9 +467,11 @@ async fn admit_sidecar_message(
             "private Message requires the registered encrypted carriers",
         ));
     }
-    if payload.strand_id.is_some() || payload.track_name.is_some() {
-        return Err(conflict("private Messages have no Strand or track"));
+    if payload.track_name != "discussion" {
+        return Err(conflict("private Message requires the discussion track"));
     }
+    require_active_discussion_strand(conn, &sidecar_id, &payload.strand_id, &event.scope_ref)
+        .await?;
     crate::message_interactions::require_reply_and_mentions_in_connection(
         conn, event, commit, &payload,
     )
@@ -776,9 +770,7 @@ pub(crate) async fn locked_message_target(
         current_commit_id: revision.current_commit_id,
         author: created.actor_id,
         created_at: created.created_at,
-        strand_id: payload
-            .strand_id
-            .ok_or_else(|| conflict("missing discussion Strand"))?,
+        strand_id: payload.strand_id,
         scope_ref: created.scope_ref,
     })
 }

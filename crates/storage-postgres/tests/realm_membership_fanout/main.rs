@@ -62,7 +62,7 @@ fn bootstrap_snapshot(
         purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
         history_basis: None,
         snapshot_id: arkret_wire::RealmSnapshotId::from_digest([0; 32]),
-        realm_id: Some(realm.clone()),
+        realm_id: realm.clone(),
         governance_generation: generation,
         visible_stream_heads: heads.to_vec(),
         current_state_entries: entries.to_vec(),

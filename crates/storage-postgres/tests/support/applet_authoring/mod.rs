@@ -5886,7 +5886,18 @@ mod realm_native_fixture {
         let task = tokio::spawn(async move {
             salvo::Server::new(acceptor).serve(service(state)).await;
         });
-        (fixture, NetworkStation(task))
+        let station = NetworkStation(task);
+        let did_log = format!(
+            "{}/webvh/service/did.jsonl",
+            fixture.state.config().public_base_url.trim_end_matches('/')
+        );
+        let response = native_http_client(std::time::Duration::from_secs(10))
+            .get(did_log)
+            .send()
+            .await
+            .expect("native HTTPS Station must be reachable through its run-scoped certificate");
+        assert!(response.status().is_success(), "native HTTPS Station DID log");
+        (fixture, station)
     }
 
     async fn realm_peer_device_lookup(

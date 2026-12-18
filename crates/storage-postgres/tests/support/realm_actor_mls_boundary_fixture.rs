@@ -1199,7 +1199,10 @@ async fn boundary_publish_first_root(
         retained.contents[0].root_context.as_ref(),
         Some(&root.root_context)
     );
-    assert_eq!(retained.contents[0].root_ref.as_ref(), Some(&root.root_ref));
+    assert_eq!(
+        retained.contents[0].root_ref.as_ref().map(|reference| reference.as_str()),
+        Some(root.root_ref.as_str())
+    );
     directory
 }
 

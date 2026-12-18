@@ -362,6 +362,14 @@ pub(crate) async fn submit_account_data(
         )));
     }
 
+    if !payload.tombstone
+        && descriptor.storage == "encrypted_account_data"
+        && payload.encrypted_payload.is_none()
+    {
+        return Err(AppError::schema_violation(
+            "encrypted account data requires encrypted_payload",
+        ));
+    }
     let content = if payload.tombstone {
         Value::Null
     } else {

@@ -1,3 +1,5 @@
+pub(crate) mod core_keys;
+
 use diesel_async::AsyncConnection;
 
 use super::{
@@ -79,6 +81,9 @@ pub(crate) async fn lock_backup_series_in_connection(
     conn: &mut crate::AsyncPgConnection,
     actor: &arkret_wire::ActorId,
 ) -> PersistenceResult<()> {
+    if let Some(account) = actor.as_account_id() {
+        core_keys::lock_account(conn, account).await?;
+    }
     sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind::<Text, _>(format!("key-backup-series:{actor}"))
         .execute(&mut *conn)
@@ -327,6 +332,7 @@ pub(crate) async fn put_key_backup_in_connection(
             )),
         };
     }
+    core_keys::guard_put(conn, &typed).await?;
     require_personal_root_writer(conn, admission, &typed).await?;
     let predecessor = sql_query(format!("SELECT {IDENTITY_COLUMNS} FROM key_backup_identities WHERE actor_id=$1 AND series_id=$2 ORDER BY series_sequence DESC LIMIT 1 FOR SHARE"))
         .bind::<Text,_>(&actor).bind::<Text,_>(typed.series_id.as_str())
@@ -375,7 +381,7 @@ pub(crate) async fn put_key_backup_in_connection(
             .map_err(PersistenceError::database)?,
     );
     let account = typed.actor_id.as_account_id();
-    sql_query("INSERT INTO key_backup_identities(id,actor_id,series_id,series_sequence,envelope_digest,signing_payload_digest,content_index,writer_admission,subject_principal_id,subject_station_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(id) DO NOTHING")
+    sql_query("INSERT INTO key_backup_identities(id,actor_id,series_id,series_sequence,envelope_digest,signing_payload_digest,content_index,writer_admission,subject_principal_id,subject_station_id,core_secret_index) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO NOTHING")
         .bind::<sql_types::Uuid,_>(uuid).bind::<Text,_>(&actor).bind::<Text,_>(typed.series_id.as_str())
         .bind::<super::BigInt,_>(i64::try_from(typed.series_sequence).map_err(PersistenceError::database)?)
         .bind::<Text,_>(&digest).bind::<Text,_>(&signing_digest)
@@ -383,6 +389,7 @@ pub(crate) async fn put_key_backup_in_connection(
         .bind::<Jsonb,_>(serde_json::to_value(admission).map_err(PersistenceError::database)?)
         .bind::<Nullable<Text>,_>(account.map(|account| account.principal_id.as_str()))
         .bind::<Nullable<Text>,_>(account.map(|account| account.station_id.as_str()))
+        .bind::<Jsonb,_>(serde_json::to_value(typed.contents.iter().filter(|entry| entry.key_ref.is_some()).collect::<Vec<_>>()).map_err(PersistenceError::database)?)
         .execute(&mut *conn).await.map_err(map_key_backup_put_error)?;
     // Different subjects have different actor locks; UUID reservation still
     // compares the winner after the global identity constraint serializes them.
@@ -958,6 +965,7 @@ impl KeyBackupStore for PgKeyBackupStore {
                 )
                 .into());
             }
+            core_keys::guard_delete(conn, &typed).await?;
             crate::content_dependencies::guard_delete_in_connection(conn, &typed).await?;
             let deleted = sql_query("DELETE FROM key_backups WHERE id=$1 AND payload=$2")
                 .bind::<sql_types::Uuid, _>(uuid)
@@ -1127,6 +1135,7 @@ impl KeyBackupStore for PgKeyBackupStore {
             let actor: arkret_wire::ActorId = serde_json::from_value(backup["actor_id"].clone()).map_err(PersistenceError::database)?;
             let typed: arkret_models_crypto::KeyBackup = serde_json::from_value(backup.clone()).map_err(PersistenceError::database)?;
             if typed.actor_id != actor { return Err(PersistenceError::SchemaViolation("backup deletion actor mismatch".into()).into()); }
+            core_keys::guard_delete(conn, &typed).await?;
             crate::content_dependencies::guard_delete_in_connection(conn, &typed).await?;
             let now=arkret_canonical::Timestamp::now();
             let row=sql_query(format!("SELECT {DELETE_CHALLENGE_COLUMNS} FROM key_backup_delete_challenges WHERE challenge_id=$1 AND consumed_at IS NULL AND expires_at>$2 FOR UPDATE"))

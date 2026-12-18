@@ -412,6 +412,16 @@ pub(super) async fn put_key_backup(
                     return crate::app_error!(Conflict, "backup successor sequence is not current")
                         .with_reason_code(arkret_wire::ReasonCode::SERIES_SEQ_NOT_MONOTONIC);
                 }
+                Some(
+                    code @ (ConflictCode::BackupOmitsInUseSecret
+                    | ConflictCode::SecretIdReusedForDifferentKey),
+                ) => {
+                    return crate::app_error!(
+                        FailedPrecondition,
+                        "core backup does not satisfy recovery coverage"
+                    )
+                    .with_reason_code(code.as_str());
+                }
                 Some(ConflictCode::FailedPrecondition) => {
                     tracing::warn!(%error, "key backup authority precondition failed");
                     return crate::app_error!(

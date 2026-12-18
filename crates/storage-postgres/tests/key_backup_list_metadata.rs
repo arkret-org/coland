@@ -3,9 +3,10 @@
 //!
 //! `keys-operations.schema.json#/$defs/backup_metadata` is a closed allowlist
 //! projection of the signed envelope (key-management §7.6.1): the ciphertext,
-//! `domain_separation`, `contents`, `signature_proof`, `plaintext_commitment`,
+//! `domain_separation`, `signature_proof`, `plaintext_commitment`,
 //! `mixed_secret_storage`, `x_*` extensions and every `encryption` member other
-//! than `recipient_kind` / `recipient_key_ref` are withheld. The initial
+//! than `recipient_kind` / `recipient_key_ref` are withheld. The signed public
+//! `contents` index is required for recovery coverage. The initial
 //! schema generates the list row from the stored envelope, so every page row
 //! is decided twice here: by the live Spec schema and by the SDK DTO.
 
@@ -144,6 +145,7 @@ async fn stored_envelopes_list_as_the_closed_backup_metadata_projection() {
             "updated_at",
             "expires_at",
             "retention",
+            "contents",
         ] {
             if let Some(value) = source.get(field).filter(|v| !v.is_null()) {
                 expected[field] = value.clone();
@@ -244,7 +246,6 @@ async fn list_row_is_generated_and_cannot_be_supplied_or_widened() {
         "schema",
         "ciphertext",
         "domain_separation",
-        "contents",
         "signature_proof",
         "plaintext_commitment",
         "x_client_hint",
@@ -255,7 +256,16 @@ async fn list_row_is_generated_and_cannot_be_supplied_or_widened() {
         row["encryption"],
         json!({"recipient_kind": widened["encryption"]["recipient_kind"]})
     );
+    assert_eq!(row["contents"], widened["contents"]);
     assert_closed_summary(&registry, row);
+    let mut missing_index = row.clone();
+    missing_index.as_object_mut().unwrap().remove("contents");
+    assert!(
+        registry
+            .validate_value(METADATA_SCHEMA, &missing_index)
+            .is_err()
+    );
+    assert!(serde_json::from_value::<KeyBackupSummary>(missing_index).is_err());
 
     // The pre-fix producer shape is what the schema and the DTO both refuse.
     let mut old_shape = widened.clone();

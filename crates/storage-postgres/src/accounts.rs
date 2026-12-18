@@ -871,6 +871,14 @@ pub(crate) async fn compare_account_data_in_transaction(
         serde_json::from_str(&record.actor).map_err(PersistenceError::database)?;
     if let Some(account) = actor.as_account_id() {
         crate::pcr_private_authority::require_active_account_owner(conn, account).await?;
+        crate::key_backup::core_keys::guard_account_data_write(
+            conn,
+            account,
+            &record.account_data_key,
+            &record.payload,
+            record.tombstone,
+        )
+        .await?;
     }
     let expected_revision = i64::try_from(expected_revision).map_err(|_| {
         PersistenceError::Conflict("account_data revision exceeds i64 storage range".to_owned())

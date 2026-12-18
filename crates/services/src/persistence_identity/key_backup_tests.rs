@@ -281,7 +281,8 @@ async fn root_package_identity_is_immutable_and_exact_retry_survives_reopen() {
     put(&store, &original).await.unwrap();
     put(&store, &original).await.unwrap();
     let mut changed = original.clone();
-    changed.contents[0].root_ref = Some(Hash::new(format!("sha256:{}", "7".repeat(64))).unwrap());
+    changed.contents[0].root_ref =
+        Some(arkret_wire::Sha256Digest::new(format!("sha256:{}", "7".repeat(64))).unwrap());
     sign(&mut changed);
     let error = put(&store, &changed).await.unwrap_err();
     assert_eq!(

@@ -264,6 +264,10 @@ pub enum ConflictCode {
     EventNotAccepted,
     /// A declared precondition does not hold.
     FailedPrecondition,
+    AccountDataKeyNotBackedUp,
+    BackupOmitsInUseSecret,
+    BackupDeleteBreaksLiveKeyCoverage,
+    SecretIdReusedForDifferentKey,
     /// A different device has won this Call, or this invitation was consumed.
     CallAlreadyAnswered,
     /// A Strand transition or Message targets an archived Strand.
@@ -433,7 +437,7 @@ pub enum ConflictCode {
 
 impl ConflictCode {
     /// Every registered code, in the order the variants are declared.
-    pub const ALL: [Self; 104] = [
+    pub const ALL: [Self; 108] = [
         Self::AccountDeactivated,
         Self::AccountErased,
         Self::ApprovalNonceReused,
@@ -460,6 +464,10 @@ impl ConflictCode {
         Self::EventIdDigestMismatch,
         Self::EventNotAccepted,
         Self::FailedPrecondition,
+        Self::AccountDataKeyNotBackedUp,
+        Self::BackupOmitsInUseSecret,
+        Self::BackupDeleteBreaksLiveKeyCoverage,
+        Self::SecretIdReusedForDifferentKey,
         Self::CallAlreadyAnswered,
         Self::StrandNotActive,
         Self::StrandNotArchived,
@@ -592,6 +600,16 @@ impl ConflictCode {
             Self::AccountDeactivated => arkret_wire::ErrorCode::ACCOUNT_DEACTIVATED,
             Self::AccountErased => arkret_wire::ErrorCode::ACCOUNT_ERASED,
             Self::FailedPrecondition => "failed_precondition",
+            Self::AccountDataKeyNotBackedUp => {
+                arkret_wire::ReasonCode::ACCOUNT_DATA_KEY_NOT_BACKED_UP
+            }
+            Self::BackupOmitsInUseSecret => arkret_wire::ReasonCode::BACKUP_OMITS_IN_USE_SECRET,
+            Self::BackupDeleteBreaksLiveKeyCoverage => {
+                arkret_wire::ReasonCode::BACKUP_DELETE_BREAKS_LIVE_KEY_COVERAGE
+            }
+            Self::SecretIdReusedForDifferentKey => {
+                arkret_wire::ReasonCode::SECRET_ID_REUSED_FOR_DIFFERENT_KEY
+            }
             Self::CallAlreadyAnswered => arkret_wire::ErrorCode::CALL_ALREADY_ANSWERED,
             Self::StrandNotActive => arkret_wire::ReasonCode::STRAND_NOT_ACTIVE,
             Self::StrandNotArchived => arkret_wire::ReasonCode::STRAND_NOT_ARCHIVED,

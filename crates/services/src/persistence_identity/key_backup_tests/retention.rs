@@ -207,7 +207,12 @@ fn sealed(mut package: KeyBackup) -> KeyBackup {
         .unwrap();
     let public = arkret_canonical::decode_multibase_base58btc(encoded).unwrap();
     assert_eq!(&public[..2], &[0xec, 0x01]);
-    package.contents = bag.items.iter().map(|item| item.content_index()).collect();
+    package.contents = bag
+        .items
+        .iter()
+        .map(|item| item.content_index())
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     arkret_crypto::content_history::seal_content_root_backup(package, &bag, &public[2..], |bytes| {
         Ok(SigningKey::from_bytes(&[81; 32])
             .sign(bytes)
@@ -227,7 +232,7 @@ async fn seed_retained_original(pool: &PgPool, fixture: &RootFixture, package: &
             stream_ref: source.stream_ref.clone(),
             stream_position: source.stream_position,
         },
-        root_refs: vec![root.root_ref.clone().unwrap()],
+        root_refs: vec![root.root_ref.clone().unwrap().into()],
         blob_refs: vec![],
     };
     let mut conn = pool.get().await.unwrap();
@@ -453,7 +458,7 @@ fn history_selection(
             stream_ref: source.stream_ref.clone(),
             stream_position: source.stream_position,
         },
-        root_refs: vec![package.contents[0].root_ref.clone().unwrap()],
+        root_refs: vec![package.contents[0].root_ref.clone().unwrap().into()],
     }
 }
 

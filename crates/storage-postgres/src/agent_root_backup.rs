@@ -532,7 +532,7 @@ async fn covered_root(
         return Ok(Some(
             arkret_models_crypto::SidecarCurrentEpochCoveredBackup {
                 backup_id: backup.backup_id,
-                root_ref: item.root_ref.clone().ok_or_else(denied)?,
+                root_ref: item.root_ref.clone().ok_or_else(denied)?.into(),
             },
         ));
     }

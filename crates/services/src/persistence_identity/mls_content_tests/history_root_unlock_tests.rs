@@ -147,7 +147,7 @@ pub(super) async fn exercise(
                 stream_ref: original.commit.stream_ref.clone(),
                 stream_position: original.commit.stream_position,
             },
-            root_refs: vec![package.contents[0].root_ref.clone().unwrap()],
+            root_refs: vec![package.contents[0].root_ref.clone().unwrap().into()],
         }),
     };
     let issued = store

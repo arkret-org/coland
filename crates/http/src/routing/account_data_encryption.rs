@@ -11,6 +11,7 @@ const EXACT_ENCRYPTED_ACCOUNT_DATA_KEYS: &[&str] = &[
     AccountDataKey::PRESENCE_PREFERENCE,
     AccountDataKey::PRESENCE_VISIBILITY,
     AccountDataKey::PUSH_RULES,
+    AccountDataKey::PROFILE_PRIVATE_FIELDS,
     AccountDataKey::READ_RECEIPT_PREFERENCES,
 ];
 
@@ -190,21 +191,14 @@ pub(crate) fn validate_encrypted_account_data_value_for_actor(
     }
     if is_account_data_set_operation_payload(object) {
         reject_operation_plaintext_fields(object)?;
-        for field in ["body", "encrypted_payload", "encrypted_content"] {
-            if let Some(carrier) = object.get(field) {
-                return validate_encrypted_carrier(account_data_key, carrier, expected_actor_id);
-            }
+        if let Some(carrier) = object.get("encrypted_payload") {
+            return validate_encrypted_carrier(account_data_key, carrier, expected_actor_id);
         }
         return Err(AccountDataEncryptionError::MissingEncryptedCarrier);
     }
     reject_content_plaintext_fields(object)?;
     if validate_encrypted_carrier(account_data_key, value, expected_actor_id).is_ok() {
         return Ok(());
-    }
-    for field in ["encrypted_payload", "encrypted_content"] {
-        if let Some(carrier) = object.get(field) {
-            return validate_encrypted_carrier(account_data_key, carrier, expected_actor_id);
-        }
     }
     if object.contains_key("ciphertext") {
         return Err(AccountDataEncryptionError::InvalidEnvelopeMetadata);
@@ -245,7 +239,6 @@ fn reject_operation_plaintext_fields(
 ) -> Result<(), AccountDataEncryptionError> {
     if FORBIDDEN_PLAINTEXT_FIELDS
         .iter()
-        .filter(|field| **field != "body")
         .any(|field| object.contains_key(*field))
     {
         Err(AccountDataEncryptionError::PlaintextField)

@@ -39,7 +39,9 @@ pub fn original_material(
         .iter()
         .filter(|b| b.actor_id == event.actor_id)
         .flat_map(|b| &b.contents)
-        .find(|item| item.root_ref.as_ref() == Some(root_ref))
+        .find(|item| {
+            item.root_ref.as_ref().map(|reference| reference.as_str()) == Some(root_ref.as_str())
+        })
         .and_then(|i| i.root_context.clone())
         .context("original content waits for its retained root context")?;
     ensure!(
@@ -109,7 +111,11 @@ pub fn retained_material(
                 arkret_crypto::content_history::content_root_ref(&root, context)? == *root_ref,
                 "retained backup index differs from actual epoch root"
             );
-            matches.push((context.clone(), root_ref.clone(), backup.backup_id.clone()));
+            matches.push((
+                context.clone(),
+                arkret_wire::Hash::from(root_ref.clone()),
+                backup.backup_id.clone(),
+            ));
         }
     }
     let (context, root_ref, _) = matches

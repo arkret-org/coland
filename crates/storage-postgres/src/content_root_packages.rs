@@ -80,7 +80,7 @@ pub(crate) async fn read_in_connection(
         .iter()
         .filter_map(|entry| match (&entry.root_ref, &entry.root_context) {
             (Some(root), Some(context)) if wanted.iter().any(|wanted| wanted == root.as_str()) => {
-                Some((root.clone(), context.clone()))
+                Some((root.clone().into(), context.clone()))
             }
             _ => None,
         })
@@ -176,7 +176,7 @@ pub(crate) async fn original_index_in_connection(
             return Err(invalid());
         }
         roots.push((
-            entry.root_ref.ok_or_else(invalid)?,
+            entry.root_ref.ok_or_else(invalid)?.into(),
             entry.root_context.ok_or_else(invalid)?,
         ));
     }

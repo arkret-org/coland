@@ -331,7 +331,17 @@ pub(super) async fn consume_key_backup_delete_challenge(
         )
         .await
         .map_err(|error| {
-            AppError::internal(format!("delete challenge could not be consumed: {error}"))
+            if error.conflict_code()
+                == Some(coland_storage::ConflictCode::BackupDeleteBreaksLiveKeyCoverage)
+            {
+                crate::app_error!(
+                    FailedPrecondition,
+                    "backup deletion would remove live recovery key coverage"
+                )
+                .with_reason_code(arkret_wire::ReasonCode::BACKUP_DELETE_BREAKS_LIVE_KEY_COVERAGE)
+            } else {
+                AppError::internal(format!("delete challenge could not be consumed: {error}"))
+            }
         })?;
     if consumed {
         return Ok(());

@@ -795,6 +795,7 @@ pub(super) async fn apply_erase_progress(
     {
         return Err(fail());
     }
+    crate::key_backup::core_keys::lock_account(conn, &r.account_id).await?;
     for plan in &r.prepared_plan.backup_rotations {
         let binding = &plan.binding;
         if &request.series[0] != binding {
@@ -861,6 +862,7 @@ pub(super) async fn apply_erase_progress(
                 return Err(fail());
             }
             if !replacement {
+                crate::key_backup::core_keys::guard_delete(conn, &backup).await?;
                 crate::content_dependencies::guard_delete_in_connection(conn, &backup).await?;
                 if window(conn, &record).await? <= arkret_canonical::Timestamp::now() {
                     return Err(fail());

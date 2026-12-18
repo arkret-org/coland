@@ -8472,12 +8472,9 @@ mod realm_native_fixture {
                 ))
                 .unwrap()
             );
+            let root_ref = arkret_wire::Hash::from(packet.contents[0].root_ref.clone().unwrap());
             let repaired = boxed_step(|| {
-                devices.repair_content_root_publication(
-                    &device,
-                    &operation,
-                    packet.contents[0].root_ref.as_ref().unwrap(),
-                )
+                devices.repair_content_root_publication(&device, &operation, &root_ref)
             })
             .await
             .unwrap();

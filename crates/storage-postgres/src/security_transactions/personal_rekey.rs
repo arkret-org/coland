@@ -273,7 +273,7 @@ pub(crate) async fn finish_root(
                 stream_position: commit.stream_position,
             },
             remaining_old_leaf_count: 0,
-            root_refs: vec![root.clone()],
+            root_refs: vec![root.clone().into()],
             backup_refs: vec![backup.backup_id.clone()],
         };
         sql_query("INSERT INTO content_recovery_scope_results(authorization_event_ref,scope_key,winning_commit_id,scope_cleanup)

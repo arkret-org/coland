@@ -140,6 +140,11 @@ pub(crate) fn actor_private_refusal(error: ServiceError) -> AppError {
     match &error {
         ServiceError::SchemaViolation(detail) => AppError::schema_violation(detail.clone()),
         ServiceError::Conflict(detail) => match error.conflict_code() {
+            Some(ConflictCode::AccountDataKeyNotBackedUp) => crate::app_error!(
+                FailedPrecondition,
+                "account data core key lacks mandatory recovery coverage"
+            )
+            .with_reason_code(arkret_wire::ReasonCode::ACCOUNT_DATA_KEY_NOT_BACKED_UP),
             Some(
                 code @ (ConflictCode::DuplicateConflict
                 | ConflictCode::AccountDeactivated

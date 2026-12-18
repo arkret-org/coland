@@ -2447,7 +2447,8 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
         'expires_at', 'created_at',
         'updated_at', 'ciphertext_digest', 'encryption', 'retention'
     ) AND NOT (payload#>>'{actor_id,kind}' = 'realm' AND member.key IN ('expires_at', 'retention')))
-       OR (payload#>>'{actor_id,kind}' = 'realm' AND member.key = 'authorization_binding'))
+       OR (payload#>>'{actor_id,kind}' = 'realm' AND member.key = 'authorization_binding')
+       OR (payload#>>'{actor_id,kind}' = 'account' AND member.key = 'contents'))
 $$;
 
 -- First admission survives ordinary ciphertext deletion. Only hashes, public
@@ -2461,6 +2462,7 @@ CREATE TABLE public.key_backup_identities (
     envelope_digest text NOT NULL CHECK (envelope_digest ~ '^sha256:[0-9a-f]{64}$'),
     signing_payload_digest text NOT NULL CHECK (signing_payload_digest ~ '^sha256:[0-9a-f]{64}$'),
     content_index jsonb NOT NULL CHECK (jsonb_typeof(content_index) = 'array'),
+    core_secret_index jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(core_secret_index) = 'array'),
     writer_admission jsonb NOT NULL CHECK (jsonb_typeof(writer_admission) = 'object'),
     subject_principal_id text,
     subject_station_id text,

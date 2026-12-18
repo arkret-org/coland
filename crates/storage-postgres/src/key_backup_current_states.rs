@@ -89,6 +89,7 @@ pub(crate) async fn commit_key_backup_pointer_in_connection(
         .actor_id
         .as_account_id()
         .ok_or_else(|| invalid("KeyBackup pointer actor is not an account"))?;
+    let coverage_policy = crate::key_backup::core_keys::lock_account(conn, account).await?;
     let current_key =
         derive_key_backup_active_series_current_key(&record.actor_id, record.backup_kind)
             .map_err(|error| invalid(error.to_string()))?;
@@ -137,6 +138,14 @@ pub(crate) async fn commit_key_backup_pointer_in_connection(
             "key_backup_active_series_pointer_version_not_advanced".to_owned(),
         ));
     }
+    crate::key_backup::core_keys::guard_pointer_activation(
+        conn,
+        account,
+        prior.as_ref().map(|prior| &prior.active_series_id),
+        &record.active_series_id,
+        coverage_policy.as_ref(),
+    )
+    .await?;
     let position = i64::try_from(commit.stream_position)
         .map_err(|_| invalid("KeyBackup pointer stream position overflow"))?;
     let value = serde_json::to_value(&record).map_err(PersistenceError::database)?;

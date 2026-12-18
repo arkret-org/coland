@@ -521,12 +521,12 @@ mod tests {
         assert!(publish_transition(None, &private).unwrap().is_none());
         private.profile_fields.insert(
             "applet_interaction".into(),
-            json!({"effective_scope":scope,"mode":"private"}),
+            json!({"effective_scope":scope,"interaction_visibility":"private"}),
         );
         let mut public = private.clone();
         public.profile_fields.insert(
             "applet_interaction".into(),
-            json!({"effective_scope":scope,"mode":"public"}),
+            json!({"effective_scope":scope,"interaction_visibility":"public"}),
         );
         assert_eq!(
             publish_transition(None, &public).unwrap(),
@@ -553,7 +553,7 @@ mod tests {
         ));
         renamed.profile_fields.insert(
             "applet_interaction".into(),
-            json!({"effective_scope":other,"mode":"public"}),
+            json!({"effective_scope":other,"interaction_visibility":"public"}),
         );
         assert_eq!(
             publish_transition(Some(&public), &renamed).unwrap(),
@@ -567,7 +567,7 @@ mod tests {
         );
         renamed.profile_fields.insert(
             "applet_interaction".into(),
-            json!({"effective_scope":scope,"mode":"public","extra":true}),
+            json!({"effective_scope":scope,"interaction_visibility":"public","extra":true}),
         );
         assert!(publish_transition(Some(&public), &renamed).is_err());
     }

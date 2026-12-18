@@ -1101,6 +1101,7 @@ fn deferred_current(
 ) -> Result<PeerContactSubmitResponseBody, AppError> {
     Ok(PeerContactSubmitResponseBody::ControlDeferred(
         PeerContactControlDeferredResponseBody {
+            operation_kind: arkret_models_collaboration::contact_operations::PeerContactDeferredOperationKind::ControlDeferred,
             status: PeerContactAdmissionAttemptOutcome::Deferred,
             request_kind: kind,
             control_receipt: sign_contact_control_receipt(

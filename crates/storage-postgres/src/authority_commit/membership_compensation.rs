@@ -152,12 +152,13 @@ async fn executor(
             }
             Ok(CompensationExecutorSignerFact::AccountDevice(f))
         }
-        MembershipCompensationExecutorSource::ForwardedDevice(device, resolutions) => {
+        MembershipCompensationExecutorSource::ForwardedDevice(device, resolutions, empty_sources_present) => {
             let digest =
                 authority_forward_body_digest(&PeerAuthorityForwardCompensationRequestBody {
                     endpoint_auth_bundles: Vec::new(),
                     branch: AuthorityForwardBranch::AuthorityForward,
                     atomic_submission: unit.clone(),
+                    content_backup_sources: empty_sources_present.then(Vec::new),
                     producer_device_evidence: None,
                     service_resolutions: resolutions.clone(),
                 })

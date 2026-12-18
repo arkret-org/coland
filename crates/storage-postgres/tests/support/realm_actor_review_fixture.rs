@@ -1407,7 +1407,7 @@ async fn realm_review_profile_case(pool: PgPool) {
             &candidate,
             current,
             &profile_id,
-            json!({"profile_fields.applet_interaction":{"effective_scope":candidate.creation_scope,"mode":"public"}}),
+            json!({"profile_fields.applet_interaction":{"effective_scope":candidate.creation_scope,"interaction_visibility":"public"}}),
         )
     };
     let stale = make_public(&current);

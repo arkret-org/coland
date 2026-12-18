@@ -7302,7 +7302,6 @@ fn identity_payload(unit: &OrdinaryRealmBootstrapCommitUnit, name: &str) -> serd
             "subject_actor_id":actor,"display_profile":{"display_name":name},
             "asserted_at":arkret_canonical::format_timestamp_canonical(unit.transactions[0].commit.committed_at),
             "proof":{"verification_method":"did:web:bootstrap-actor.example#key",
-                "signature_algorithm":"Ed25519","payload_digest":format!("sha256:{}","0".repeat(64)),
                 "signature":"AAAA"}
         }}
     })

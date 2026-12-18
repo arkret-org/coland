@@ -307,6 +307,7 @@ pub enum MembershipCompensationExecutorSource {
     ForwardedDevice(
         Box<arkret_models_identity::ForwardAccountDeviceSignerEvidence>,
         Vec<arkret_models_identity::AuthenticatedServiceResolution>,
+        bool,
     ),
     LocalDevice(crate::DeviceRevocationGateSelector),
 }

@@ -215,6 +215,7 @@ pub(super) async fn peer(
             MembershipCompensationExecutorSource::ForwardedDevice(
                 Box::new(device),
                 request.service_resolutions,
+                request.content_backup_sources.is_some(),
             )
         }
         _ => return Err(invalid("invalid compensation executor source")),
@@ -271,6 +272,7 @@ pub(super) async fn submit_self(
         endpoint_auth_bundles: Vec::new(),
         branch: AuthorityForwardBranch::AuthorityForward,
         atomic_submission: unit,
+        content_backup_sources: None,
         service_resolutions: vec![
             crate::routing::system::service_resolution::current_authenticated_service_resolution(
                 state,

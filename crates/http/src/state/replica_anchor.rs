@@ -770,9 +770,7 @@ async fn prepare_history_original(
     request
         .validate_history_snapshot(history)
         .map_err(temporary)?;
-    if outcome.request_id != request.request_id
-        || outcome.visible_stream_heads != history.visible_stream_heads
-    {
+    if outcome.request_id != request.request_id {
         return Err("history response differs from requested coverage".into());
     }
     if history.governance_generation != issued.governance_generation
@@ -1348,9 +1346,7 @@ pub(crate) async fn verify_foreign_project_history(
     .await?;
     let outcome: PeerRealmJoinBootstrapResponseBody =
         serde_json::from_slice(&body).map_err(|_| unavailable())?;
-    if outcome.request_id != request.request_id
-        || outcome.visible_stream_heads != outcome.snapshot.visible_stream_heads
-    {
+    if outcome.request_id != request.request_id {
         return Err(unavailable());
     }
     request

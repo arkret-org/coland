@@ -331,7 +331,6 @@ async fn bootstrap_response(
         request_id,
         authority_bundle: bundle,
         producer_signer_fact,
-        visible_stream_heads: snapshot.visible_stream_heads.clone(),
         snapshot,
     };
     outcome.genesis_original().map_err(unavailable)?;

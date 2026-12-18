@@ -3500,7 +3500,7 @@ async fn tcp_opening_bootstrap(
             .await
             .unwrap();
         arkret_models_kernel::governance::realm_join_intake::PeerRealmJoinBootstrapResponseBody {
-            request_id: actual.request_id, visible_stream_heads: snapshot.visible_stream_heads.clone(), snapshot, authority_bundle, producer_signer_fact,
+            request_id: actual.request_id, snapshot, authority_bundle, producer_signer_fact,
         }
     });
     let body = arkret_canonical::canonical_json_bytes(&outcome).unwrap();

@@ -801,7 +801,7 @@ async fn call_current_handoff_scenario() {
     );
     let mut joined = Box::pin(isolated_request(&fixture, &pool, &service.authority_commit,
         EventKind::CallState, serde_json::json!({"call_id":call_id,
-            "focus":{"mode":"sfu","session_focus":"handoff-media"},
+            "focus":{"call_topology_kind":"sfu","session_focus":"handoff-media"},
             "roster_delta":{"operation":"join","participant":{
                 "actor_id":watcher,"device_id":device,"focus_id":"handoff-media",
                 "participant_id":participant,"media":{"audio":true,"video":false,"screen":false},

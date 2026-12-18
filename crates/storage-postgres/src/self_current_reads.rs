@@ -463,7 +463,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
     if let ExactCurrentStateSelector::Sidecar(selector) = &request.selector {
         use arkret_models_applet::exact_current_state::{
             NeverWrittenExactCurrentSelector, SidecarExactCurrentState,
-            SidecarExactSelector as Selected, SidecarExactValue, SidecarRowSelector,
+            SidecarExactSelector as Selected, SidecarExactValue,
         };
         use arkret_wire::{CurrentSelector, CurrentState};
         request
@@ -524,42 +524,52 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
             } = row;
             let source_stream_ref = request.stream_ref.clone();
             let (key, value) = match (selector, key) {
-                (Selected::Sidecar {}, CurrentSelector::Sidecar { realm_id }) => (
-                    SidecarRowSelector::Sidecar { realm_id },
-                    SidecarExactValue::Sidecar(
-                        serde_json::from_value(value).map_err(PersistenceError::database)?,
-                    ),
-                ),
+                (Selected::Sidecar {}, CurrentSelector::Sidecar { realm_id })
+                    if request.stream_ref.realm_id() == Some(&realm_id) =>
+                {
+                    (
+                        Selected::Sidecar {},
+                        SidecarExactValue::Sidecar(
+                            serde_json::from_value(value).map_err(PersistenceError::database)?,
+                        ),
+                    )
+                }
                 (
                     Selected::SidecarContext { source_context_ref },
                     CurrentSelector::SidecarContext {
                         realm_id,
                         source_context_ref: context,
                     },
-                ) if source_context_ref == &context => (
-                    SidecarRowSelector::SidecarContext {
-                        realm_id,
-                        source_context_ref: context,
-                    },
-                    SidecarExactValue::Context(
-                        serde_json::from_value(value).map_err(PersistenceError::database)?,
-                    ),
-                ),
+                ) if source_context_ref == &context
+                    && request.stream_ref.realm_id() == Some(&realm_id) =>
+                {
+                    (
+                        Selected::SidecarContext {
+                            source_context_ref: context,
+                        },
+                        SidecarExactValue::Context(
+                            serde_json::from_value(value).map_err(PersistenceError::database)?,
+                        ),
+                    )
+                }
                 (
                     Selected::SidecarExchangeControls { strand_id },
                     CurrentSelector::SidecarExchangeControls {
                         realm_id,
                         strand_id: expected_strand_id,
                     },
-                ) if strand_id == &expected_strand_id => (
-                    SidecarRowSelector::SidecarExchangeControls {
-                        realm_id,
-                        strand_id: expected_strand_id,
-                    },
-                    SidecarExactValue::ExchangeControls(
-                        serde_json::from_value(value).map_err(PersistenceError::database)?,
-                    ),
-                ),
+                ) if strand_id == &expected_strand_id
+                    && request.stream_ref.realm_id() == Some(&realm_id) =>
+                {
+                    (
+                        Selected::SidecarExchangeControls {
+                            strand_id: expected_strand_id,
+                        },
+                        SidecarExactValue::ExchangeControls(
+                            serde_json::from_value(value).map_err(PersistenceError::database)?,
+                        ),
+                    )
+                }
                 _ => continue,
             };
             let _ = source_stream_ref;

@@ -134,7 +134,7 @@ fn call_create_derives_call_id_and_establishes_initial_state() {
         realm,
         serde_json::json!({
             "initial_state": "ringing",
-            "focus": {"mode": "sfu", "session_focus": "fra-1"}
+            "focus": {"call_topology_kind": "sfu", "session_focus": "fra-1"}
         }),
     );
     expect_rejected(
@@ -241,7 +241,7 @@ fn call_state_projects_independent_state_focus_and_roster_facets() {
         serde_json::json!({
             "call_id": call_id,
             "state_transition": {"from": "ringing", "to": "connecting"},
-            "focus": {"mode": "sfu", "session_focus": "fra-1"},
+            "focus": {"call_topology_kind": "sfu", "session_focus": "fra-1"},
             "roster_delta": {"operation": "join", "participant": participant}
         }),
     );
@@ -277,7 +277,7 @@ fn focus_update_cannot_omit_or_replace_committed_session_focus() {
         realm,
         serde_json::json!({
             "call_id": call_id,
-            "focus": {"mode": "sfu", "session_focus": "fra-1"}
+            "focus": {"call_topology_kind": "sfu", "session_focus": "fra-1"}
         }),
     );
     assert_eq!(
@@ -286,8 +286,8 @@ fn focus_update_cannot_omit_or_replace_committed_session_focus() {
     );
 
     for value in [
-        serde_json::json!({"mode": "mcu"}),
-        serde_json::json!({"mode": "sfu", "session_focus": "iad-1"}),
+        serde_json::json!({"call_topology_kind": "mcu"}),
+        serde_json::json!({"call_topology_kind": "sfu", "session_focus": "iad-1"}),
     ] {
         let update = call_input(
             arkret_wire::EventKind::CallState.as_str(),

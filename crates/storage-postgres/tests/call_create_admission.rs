@@ -503,7 +503,7 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
         &media.authority_commit,
         EventKind::CallState,
         founder.clone(),
-        json!({"call_id":call_id,"focus":{"mode":"sfu","session_focus":"permission-cut"}}),
+        json!({"call_id":call_id,"focus":{"call_topology_kind":"sfu","session_focus":"permission-cut"}}),
         at,
     );
     uow.commit_event(focus.clone()).await.unwrap();
@@ -956,7 +956,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
             previous,
             EventKind::CallState,
             founder.clone(),
-            json!({"call_id":call_id,"focus":{"mode":"sfu","session_focus":"direct-actor"},
+            json!({"call_id":call_id,"focus":{"call_topology_kind":"sfu","session_focus":"direct-actor"},
             "roster_delta":{"operation":"join","participant":{
                 "actor_id":founder,"device_id":device,"focus_id":"direct-actor",
                 "participant_id":participant,"media":{"audio":true,"video":false,"screen":false},

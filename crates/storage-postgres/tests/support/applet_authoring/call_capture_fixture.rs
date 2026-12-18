@@ -224,7 +224,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
     realm_native_fixture::boxed_step(|| accepted_admin_domain_event(&factory.fixture, create))
         .await;
     let active = factory.fixture.admin_event(EventKind::CallState, scope.clone(), json!({"call_id":call,
-        "state_transition":{"from":"ringing","to":"active"},"focus":{"mode":"sfu","session_focus":"capture-focus"}}));
+        "state_transition":{"from":"ringing","to":"active"},"focus":{"call_topology_kind":"sfu","session_focus":"capture-focus"}}));
     realm_native_fixture::boxed_step(|| {
         accepted_admin_domain_event(&factory.fixture, active.clone())
     })
@@ -489,7 +489,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
     );
     mixed.payload.insert(
         "focus".into(),
-        json!({"mode":"sfu","session_focus":"capture-focus"}),
+        json!({"call_topology_kind":"sfu","session_focus":"capture-focus"}),
     );
     mixed.producer_proof = None;
     let signer = arkret_test_kit::seeded_signer_for_seed(

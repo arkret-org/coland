@@ -5,8 +5,6 @@
 //! and the idempotency outcome become visible in the same transaction.
 //!
 //! Surfaces:
-//! - `POST   /_arkret/gate/account/agent-key-pair`               —
-//!   `ak.gate.account.command.pair_agent_key.v1`
 //! - `POST   /_arkret/self/agents`                             —
 //!   `ak.self.agent.command.provision.v1`
 //! - `GET    /_arkret/self/agents`                             — `ak.self.agent.read.list.v1`

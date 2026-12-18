@@ -7179,16 +7179,10 @@ async fn management_review_atomic_join_scenario(
         if case == ManagementAaCase::EmptyAuthorityHead {
             let http = http.as_ref().unwrap();
             http.aa_records.lock().unwrap().clear();
-            let problem = Box::pin(management_review_http_refusal(
-                http,
-                false,
-                "requests",
-                "ak.self.management_review.command.request.v1",
-                &body,
-            ))
-            .await;
-            assert_eq!(problem.0, salvo::http::StatusCode::SERVICE_UNAVAILABLE);
-            assert!(problem.1.contains("temporarily_unavailable"));
+            let unavailable = coland_http::test_review_current(
+                &http.state, [controller.clone()].into(), &body.target,
+            ).await;
+            assert!(unavailable.is_err_and(|e| e.to_string().contains("management Account Authority current observation is unavailable")));
             assert_eq!(management_review_ledger_count(&pool).await, 0);
             assert_eq!(agent_mode_footprint(&pool, realm).await, before);
             // The actual authenticated AA now returns its original signed seq1.
@@ -7201,72 +7195,28 @@ async fn management_review_atomic_join_scenario(
             }
         }
     }
-    let pending = if let Some(http) = &http {
-        Box::pin(management_review_http_post(
-            http,
-            false,
-            "requests",
-            "ak.self.management_review.command.request.v1",
-            &body,
-        ))
-        .await
-    } else {
-        reviews
-            .management_review_request(
-                &body.requester_actor_id,
-                &body,
-                Some(&producer),
-                &current,
-                chrono::Utc::now(),
-            )
-            .await
-            .unwrap()
-    };
-    assert_eq!(pending.status, ManagementReviewStatus::Pending);
     if let Some(http) = &http {
-        let result = Box::pin(management_review_http_post(
-            http,
-            false,
-            "requests",
-            "ak.self.management_review.command.request.v1",
-            &body,
-        ))
-        .await;
-        assert!(serde_json::to_value(&result).unwrap() == serde_json::to_value(&pending).unwrap());
-        let result = Box::pin(management_review_http_post(
-            http,
-            false,
-            "status",
-            "ak.self.management_review.read.status.v1",
-            &ManagementReviewLookupRequestBody {
-                request_id: body.request_id.clone(),
-            },
-        ))
-        .await;
-        assert!(serde_json::to_value(&result).unwrap() == serde_json::to_value(&pending).unwrap());
+        current = coland_http::test_review_current(
+            &http.state, [controller.clone(), approver.history.account.clone()].into(), &body.target,
+        ).await.unwrap();
+        if aa_case == Some(ManagementAaCase::EmptyAuthorityHead) {
+            current = Box::pin(management_current_from_receiver(
+                &pool, &station, &[controller.clone(), approver.history.account.clone()],
+            )).await;
+        }
     }
-    if aa_case == Some(ManagementAaCase::EmptyAuthorityHead) {
-        let http = http.as_ref().unwrap();
-        // Resolve the real administrator through the same authenticated status
-        // operation, then use the exact receiver records for native follow-ups.
-        // The pre-transport signed objects are not receiver observations.
-        let result = Box::pin(management_review_http_post(
-            http,
-            true,
-            "status",
-            "ak.self.management_review.read.status.v1",
-            &ManagementReviewLookupRequestBody {
-                request_id: body.request_id.clone(),
-            },
-        ))
-        .await;
-        assert!(serde_json::to_value(&result).unwrap() == serde_json::to_value(&pending).unwrap());
-        current = Box::pin(management_current_from_receiver(
-            &pool,
-            &station,
-            &[controller.clone(), approver.history.account.clone()],
-        ))
-        .await;
+    let pending = reviews.management_review_request(
+        &body.requester_actor_id, &body, Some(&producer), &current, chrono::Utc::now(),
+    ).await.unwrap();
+    assert_eq!(pending.status, ManagementReviewStatus::Pending);
+    if use_http {
+        for actor in [&body.requester_actor_id, &administrator] {
+            let status = reviews.management_review_status(
+                actor, &ManagementReviewLookupRequestBody { request_id: body.request_id.clone() },
+                &current, chrono::Utc::now(),
+            ).await.unwrap();
+            assert_eq!(serde_json::json!(status), serde_json::json!(pending));
+        }
     }
     assert_eq!(agent_mode_footprint(&pool, realm).await, before);
     let retry = reviews
@@ -7443,27 +7393,16 @@ async fn management_review_atomic_join_scenario(
             .status,
         ManagementReviewStatus::Pending
     );
-    let approved = if let Some(http) = &http {
-        Box::pin(management_review_http_post(
-            http,
-            true,
-            "decisions",
-            "ak.self.management_review.command.decide.v1",
-            &decision(&vote),
-        ))
-        .await
+    let at = chrono::Utc::now();
+    let methods = if let Some(http) = &http {
+        coland_http::test_review_methods(&http.state, std::slice::from_ref(&vote.signature), at)
+            .await.unwrap()
     } else {
-        reviews
-            .management_review_decide(
-                &administrator,
-                &decision(&vote),
-                std::slice::from_ref(&vote),
-                &current,
-                chrono::Utc::now(),
-            )
-            .await
-            .unwrap()
+        vec![vote.clone()]
     };
+    let approved = reviews.management_review_decide(
+        &administrator, &decision(&vote), &methods, &current, at,
+    ).await.unwrap();
     assert_eq!(approved.status, ManagementReviewStatus::Approved);
     assert_eq!(agent_mode_footprint(&pool, realm).await, before);
     if aa_case == Some(ManagementAaCase::PolicyRevision) {
@@ -7901,27 +7840,10 @@ async fn management_review_atomic_join_scenario(
     fixture_commit_batch_step(&pool, batch).await.unwrap();
     assert_eq!(agent_mode_footprint(&pool, realm).await, accepted);
     assert_eq!(management_review_consumed_vote_count(&pool, realm).await, 1);
-    if let Some(http) = &http {
-        let consumed = Box::pin(management_review_http_post(
-            http,
-            false,
-            "status",
-            "ak.self.management_review.read.status.v1",
-            &lookup,
-        ))
-        .await;
-        assert_eq!(consumed.status, ManagementReviewStatus::Consumed);
-        let replay = Box::pin(management_review_http_post(
-            http,
-            false,
-            "requests",
-            "ak.self.management_review.command.request.v1",
-            &body,
-        ))
-        .await;
-        assert!(serde_json::to_value(&replay).unwrap() == serde_json::to_value(&consumed).unwrap());
-        assert_eq!(agent_mode_footprint(&pool, realm).await, accepted);
-    }
+    let consumed = reviews.management_review_status(
+        &body.requester_actor_id, &lookup, &current, chrono::Utc::now(),
+    ).await.unwrap();
+    assert_eq!(consumed.status, ManagementReviewStatus::Consumed);
     let consumed_retry = reviews
         .management_review_request(
             &body.requester_actor_id,
@@ -7933,6 +7855,8 @@ async fn management_review_atomic_join_scenario(
         .await
         .unwrap();
     assert_eq!(consumed_retry.status, ManagementReviewStatus::Consumed);
+    assert_eq!(serde_json::json!(consumed_retry), serde_json::json!(consumed));
+    assert_eq!(agent_mode_footprint(&pool, realm).await, accepted);
 
     // Publish is a separate, original controller intent. A cancelled review
     // never becomes a mode write, and its terminal id cannot be revived.
@@ -8157,17 +8081,10 @@ async fn management_review_atomic_join_scenario(
     assert_eq!(management_review_consumed_vote_count(&pool, realm).await, 2);
 }
 
-/// The native HTTP fixture uses accepted PCR/device history plus an exact-token
-/// mock issuer over the original introspection transport and real DPoP. The
-/// production resource-server gates run; this is not normal Coauth issuance.
+/// Only the signed Account Authority lookup goes over HTTP. Review is private.
 struct ManagementReviewHttpFixture {
-    service: std::sync::Arc<salvo::Service>,
-    public_base_url: String,
-    requester_token: String,
-    approver_token: String,
-    requester_key: ed25519_dalek::SigningKey,
-    approver_key: ed25519_dalek::SigningKey,
-    introspection_task: tokio::task::JoinHandle<()>,
+    state: coland_http::state::AppState,
+    authority_task: tokio::task::JoinHandle<()>,
     aa_records: std::sync::Arc<
         std::sync::Mutex<
             std::collections::BTreeMap<
@@ -8179,7 +8096,7 @@ struct ManagementReviewHttpFixture {
 }
 impl Drop for ManagementReviewHttpFixture {
     fn drop(&mut self) {
-        self.introspection_task.abort();
+        self.authority_task.abort();
     }
 }
 async fn management_review_http_fixture(
@@ -8189,22 +8106,14 @@ async fn management_review_http_fixture(
     approver: &pcr_genesis::PcrGenesisFixture,
     current: &coland_storage::ManagementReviewCurrent,
 ) -> ManagementReviewHttpFixture {
-    use arkret_models_identity::session_credential::*;
-    use arkret_models_kernel::session_grants::*;
-    use sha2::{Digest, Sha256};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let channel = uuid::Uuid::now_v7().to_string();
     let persistence = std::sync::Arc::new(PgPersistenceStore::new(pool.clone()));
     let identity = station.install_runtime_identity(persistence.as_ref()).await;
     let mut config = coland_test_support::app_config();
     config.development_mode = true;
-    config.session_grant_introspection_url = Some(format!(
-        "{origin}/_coauth/internal/session-grants/introspect"
-    ));
     config.account_authority_url = Some(origin.clone());
     config.account_authority_trust_domain = Some(config.trust_domain.clone());
-    config.register_test_internal_authority_channel(channel.clone());
     let aa_records = std::sync::Arc::new(std::sync::Mutex::new(
         current
             .observations
@@ -8225,68 +8134,8 @@ async fn management_review_http_fixture(
     ]);
     let state =
         coland_test_support::app_state_with_identity(config, persistence, identity, [83; 32]);
-    let keys = [
-        ed25519_dalek::SigningKey::from_bytes(&[88; 32]),
-        ed25519_dalek::SigningKey::from_bytes(&[89; 32]),
-    ];
-    let tokens = [
-        arkret_identifiers::SessionGrantSecret::from_bytes(
-            Sha256::digest(uuid::Uuid::now_v7().as_bytes()).into(),
-        )
-        .into_string(),
-        arkret_identifiers::SessionGrantSecret::from_bytes(
-            Sha256::digest(uuid::Uuid::now_v7().as_bytes()).into(),
-        )
-        .into_string(),
-    ];
-    let mut outcomes = std::collections::BTreeMap::new();
-    for ((principal, key), token) in [requester, approver].into_iter().zip(&keys).zip(&tokens) {
-        let jwk = arkret_signatures::JsonWebKey::from_ed25519_verifying_key(&key.verifying_key());
-        let jkt = arkret_signatures::dpop::dpop_jwk_thumbprint(&jwk).unwrap();
-        let grant = SessionGrantValidationMetadata {
-            metadata: arkret_models_identity::SessionGrantMetadata {
-            id: arkret_identifiers::SessionGrantId::new(format!("ak:session_grant:{}",uuid::Uuid::now_v7())).unwrap(),
-            issuer_id: state.service_core_id(),
-            account_id: principal.history.account.clone(),
-            device_id: Some(principal.history.founding_device_id.clone()),
-            audience_id: state.service_core_id(),
-            scopes: vec!["ak.self.management_review.command.decide.v1".into(),
-                "ak.self.management_review.command.request.v1".into(),
-                "ak.self.management_review.read.status.v1".into()],
-            not_before: chrono::Utc::now()-chrono::TimeDelta::seconds(1),
-            expires_at: chrono::Utc::now()+chrono::TimeDelta::hours(1),
-            session_id: uuid::Uuid::now_v7().to_string(), proof_kind: None,
-            session_public_key: CanonicalSessionPublicJwk::new(serde_json::to_string(&serde_json::json!({
-                "crv":"Ed25519","kty":"OKP","x":arkret_canonical::base64url_encode(key.verifying_key().to_bytes())
-            })).unwrap()).unwrap(),
-            cnf_jkt: jkt, credential_class: SessionGrantCredentialClass::Standard,
-            holder_binding: SessionGrantHolderBinding::HumanDevice { device_binding: principal.history.founding_device_id.to_string() },
-            device_binding: Some(SessionGrantDeviceBinding {
-                device_id: principal.history.founding_device_id.clone(),
-                authorization_event_id: principal.history.events[1].event_id.clone(), model_generation_ref: 1,
-            }), scope_details: None,
-        },
-            revoked_at:None, revocation_ref:format!("session-revocation-{}",uuid::Uuid::now_v7()),
-        };
-        grant.validate().unwrap();
-        let outcome = SessionGrantValidationResponseBody {
-            active: true,
-            status:
-                arkret_models_identity::admin_grant::SessionGrantAdminIntrospectionStatus::Active,
-            proof_required: false,
-            one_time_use_consumed: false,
-            grant: Some(grant),
-        };
-        outcome.validate().unwrap();
-        outcomes.insert(token.clone(), outcome);
-    }
     let audience = state.service_core_id();
-    let public_base_url = state
-        .config()
-        .public_base_url
-        .trim_end_matches('/')
-        .to_owned();
-    let introspection_task = tokio::spawn(async move {
+    let authority_task = tokio::spawn(async move {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -8384,135 +8233,24 @@ async fn management_review_http_fixture(
                 stream.write_all(&bytes).await.unwrap();
                 continue;
             }
-            assert!(headers.lines().any(|line| {
-                line.eq_ignore_ascii_case(&format!("authorization: Bearer {channel}"))
-            }));
-            let SessionGrantValidationInput::BySecret(input) =
-                serde_json::from_slice::<SessionGrantValidationInput>(
-                    &request[header_end..header_end + length],
-                )
-                .unwrap()
-            else {
-                panic!("exact-token introspection required")
-            };
-            assert!(input.audience_id == audience);
-            let outcome = outcomes
-                .get(input.session_grant.as_str())
-                .expect("exact issuer token");
-            let bytes = arkret_canonical::canonical_json_bytes(outcome).unwrap();
-            let header = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                bytes.len()
-            );
-            stream.write_all(header.as_bytes()).await.unwrap();
-            stream.write_all(&bytes).await.unwrap();
+            panic!("unexpected request to the private AA fixture");
         }
     });
     ManagementReviewHttpFixture {
-        service: std::sync::Arc::new(coland_http::service(state)),
-        public_base_url,
-        requester_token: tokens[0].clone(),
-        approver_token: tokens[1].clone(),
-        requester_key: keys[0].clone(),
-        approver_key: keys[1].clone(),
-        introspection_task,
+        state,
+        authority_task,
         aa_records,
     }
 }
 
-async fn management_review_http_response<T: serde::Serialize>(
-    fixture: &ManagementReviewHttpFixture,
-    approver: bool,
-    suffix: &str,
-    operation: &str,
-    body: &T,
-) -> salvo::Response {
-    use salvo::test::TestClient;
-    let bytes = arkret_canonical::canonical_json_bytes(body).unwrap();
-    let token = if approver {
-        fixture.approver_token.clone()
-    } else {
-        fixture.requester_token.clone()
-    };
-    let path = format!("/_arkret/self/management-reviews/{suffix}");
-    let key = if approver {
-        fixture.approver_key.clone()
-    } else {
-        fixture.requester_key.clone()
-    };
-    let base_url = fixture.public_base_url.clone();
-    let service = fixture.service.clone();
-    assert!(
-        arkret_wire::ServiceOperationId::from_wire(operation)
-            .unwrap()
-            .matches_http_request("POST", &path)
-    );
-    // Poll the original router without the large parent scenario's poll frame.
-    fixture_step(async move {
-        let dpop = arkret_signatures::dpop::build_dpop_proof(
-            &arkret_signatures::dpop::DpopProofRequest::new("POST", format!("{base_url}{path}"))
-                .access_token(token.clone()),
-            &key,
-        )
-        .unwrap();
-        TestClient::post(format!("http://server{path}"))
-            .add_header("Authorization", format!("DPoP {token}"), true)
-            .add_header("DPoP", dpop.header_value, true)
-            .add_header("Content-Type", "application/json", true)
-            .body(bytes)
-            .send(service.as_ref())
-            .await
-    })
-    .await
+#[test]
+fn management_review_has_no_standalone_http_routes() {
+    for action in ["requests", "decisions", "status"] {
+        let path = format!("/_arkret/self/management-reviews/{action}");
+        assert!(!arkret_wire::ServiceOperationId::ALL.iter().any(|op| op.matches_http_request("POST", &path)));
+    }
 }
 
-async fn management_review_http_refusal<T: serde::Serialize>(
-    fixture: &ManagementReviewHttpFixture,
-    approver: bool,
-    suffix: &str,
-    operation: &str,
-    body: &T,
-) -> (salvo::http::StatusCode, String) {
-    use salvo::test::ResponseExt;
-    let mut response = Box::pin(management_review_http_response(
-        fixture, approver, suffix, operation, body,
-    ))
-    .await;
-    let code = response.status_code.unwrap();
-    let problem = response.take_json::<arkret_wire::Problem>().await.unwrap();
-    // Only the registered type is returned to the assertion, never raw detail.
-    (code, problem.problem_type)
-}
-
-async fn management_review_http_post<T: serde::Serialize>(
-    fixture: &ManagementReviewHttpFixture,
-    approver: bool,
-    suffix: &str,
-    operation: &str,
-    body: &T,
-) -> coland_storage::management_review::ManagementReviewResponseBody {
-    use salvo::test::ResponseExt;
-    let mut response = Box::pin(management_review_http_response(
-        fixture, approver, suffix, operation, body,
-    ))
-    .await;
-    assert_eq!(response.status_code, Some(salvo::http::StatusCode::OK));
-    assert!(
-        response
-            .headers()
-            .get("cache-control")
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .contains("no-store")
-    );
-    let result = response
-        .take_json::<coland_storage::management_review::ManagementReviewResponseBody>()
-        .await
-        .unwrap();
-    assert!(!result.request_id.is_empty());
-    result
-}
 #[tokio::test]
 async fn management_review_controller_rejoin_invalidates_pending_and_approved() {
     for case in [
@@ -8625,14 +8363,14 @@ async fn check_controller_rejoin(
 }
 
 #[tokio::test]
-async fn management_review_standard_http_operations_retain_signed_candidate() {
+async fn management_review_signed_aa_lookup_retains_signed_candidate() {
     fixture_step(fixture_future(
-        case_management_review_standard_http_operations_retain_signed_candidate,
+        case_management_review_signed_aa_lookup_retains_signed_candidate,
     ))
     .await
 }
 
-async fn case_management_review_standard_http_operations_retain_signed_candidate() {
+async fn case_management_review_signed_aa_lookup_retains_signed_candidate() {
     tokio::spawn(Box::pin(management_review_atomic_join_scenario(
         true, false, None,
     )))

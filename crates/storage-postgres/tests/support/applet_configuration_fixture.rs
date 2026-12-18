@@ -510,28 +510,8 @@ pub(super) async fn run_configuration(pool: PgPool) {
         arkret_canonical::canonical_sha256(candidate).unwrap()
     );
     let vote = configuration_review_vote(&factory.fixture, &material.request);
-    let decision = coland_storage::management_review::ManagementReviewDecisionRequestBody {
-        request_id: review_id.to_string(),
-        expected_status: coland_storage::management_review::ManagementReviewStatus::Pending,
-        decision: coland_storage::management_review::ManagementReviewDecision::Approve,
-        approval_signatures: vec![vote],
-    };
-    let decision_body = json!(decision);
-    let (status, approved) = boxed_step(|| {
-        factory.fixture.admin_post(
-            "/_arkret/self/management-reviews/decisions",
-            "ak.self.management_review.command.decide.v1",
-            &decision_body,
-            Some(review_id.as_str()),
-        )
-    })
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "real configuration approval: {approved}"
-    );
-    assert_eq!(approved["status"], "approved");
+    // The registered configuration command carries the original approval on recovery.
+    request.approval_signatures = Some(vec![vote]);
     *native.managed_router.lock().unwrap() = Some(make_router());
     request.command = Command::Recover;
     let (status, admitted) = boxed_step(|| submit(request.clone())).await;
@@ -563,6 +543,7 @@ pub(super) async fn run_configuration(pool: PgPool) {
         material.outcome.status,
         coland_storage::management_review::ManagementReviewStatus::Consumed
     );
+    request.approval_signatures = None;
     request.intent.request_id = arkret_wire::new_prefixed_uuid7("ak:request:")
         .parse()
         .unwrap();

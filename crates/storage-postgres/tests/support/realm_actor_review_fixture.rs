@@ -74,21 +74,17 @@ async fn realm_review_open_and_approve(
         },
     };
     request.validate().unwrap();
-    let (status, pending) = fixture
-        .service_post(
-            package,
-            "/_arkret/self/management-reviews/requests",
-            "ak.self.management_review.command.request.v1",
-            &json!(request),
-            &format!("review-request-{}", uuid::Uuid::now_v7()),
-        )
-        .await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "actual Service review request: {pending}"
-    );
-    assert_eq!(pending["status"], "pending");
+    // Registration is a private station operation. The final Event still
+    // traverses the signed Service submit route with the original approval.
+    let admin = fixture.pcr.history.account.clone();
+    let current = coland_http::test_review_current(
+        &fixture.state, [admin.clone()].into(), &request.target,
+    ).await.unwrap();
+    let store = fixture.state.test_persistence();
+    let pending = store.agents().management_review_request(
+        &request.requester_actor_id, &request, None, &current, chrono::Utc::now(),
+    ).await.unwrap();
+    assert_eq!(pending.status, coland_storage::management_review::ManagementReviewStatus::Pending);
     let material = fixture
         .state
         .test_persistence()
@@ -116,18 +112,26 @@ async fn realm_review_open_and_approve(
         },
         action,
     );
-    let (status, approved) = fixture.admin_post(
-        "/_arkret/self/management-reviews/decisions",
-        "ak.self.management_review.command.decide.v1",
-        &json!({"request_id":request.request_id,"expected_status":"pending","decision":"approve","approval_signatures":[vote.clone()]}),
-        Some(request.request_id.as_str()),
-    ).await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "actual Account approval: {approved}"
-    );
-    assert_eq!(approved["status"], "approved");
+    use coland_storage::management_review::{
+        ManagementReviewDecision, ManagementReviewDecisionRequestBody, ManagementReviewStatus,
+    };
+    let decision = ManagementReviewDecisionRequestBody {
+        request_id: request.request_id.clone(),
+        expected_status: ManagementReviewStatus::Pending,
+        decision: ManagementReviewDecision::Approve,
+        approval_signatures: vec![vote.clone()],
+    };
+    let at = chrono::Utc::now();
+    let methods = coland_http::test_review_methods(&fixture.state, &decision.approval_signatures, at)
+        .await.unwrap();
+    let mut accounts = material.accounts.into_iter().collect::<std::collections::BTreeSet<_>>();
+    accounts.insert(admin.clone());
+    let current = coland_http::test_review_current(&fixture.state, accounts, &request.target)
+        .await.unwrap();
+    let approved = store.agents().management_review_decide(
+        &ActorId::account(admin), &decision, &methods, &current, at,
+    ).await.unwrap();
+    assert_eq!(approved.status, ManagementReviewStatus::Approved);
     {
         use diesel_async::SimpleAsyncConnection;
         let mut conn = fixture.pool.get().await.unwrap();

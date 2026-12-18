@@ -7,7 +7,7 @@
 //!   Event builds its outbox rows *before* the commit and hands them to the storage unit-of-work
 //!   instead.
 //! - [`FederationDispatcher`] / [`spawn`] — background tokio task. Every [`POLL_INTERVAL`] it
-//!   atomically claims up to [`POLL_BATCH_LIMIT`] due rows under a lease, POSTs each one to its
+//!   claims up to [`POLL_BATCH_LIMIT`] due rows one at a time, POSTs each one to its
 //!   peer with the spec-required headers, and applies the resulting terminal-or-retry transition
 //!   under the same lease token.
 //!
@@ -87,7 +87,7 @@ const SEMANTIC_BACKOFF_BASE_SECS: u64 = 1;
 const SEMANTIC_BACKOFF_CAP_SECS: u64 = 300;
 /// Fraction of the computed backoff spread randomly on top of it, so a fleet
 /// that failed together does not retry together when the peer recovers.
-const BACKOFF_JITTER_RATIO: f64 = 0.25;
+const BACKOFF_JITTER_RATIO: f64 = 0.20;
 /// Rows revalidated per pass when the egress policy version changed.
 const POLICY_REVALIDATION_BATCH_LIMIT: usize = 32;
 /// Cap on the response excerpt we persist. 1 KiB matches the spec's
@@ -913,6 +913,10 @@ fn semantic_backoff_unix_secs(semantic_attempts: i32, now: i64) -> i64 {
     ) as i64
 }
 
+fn lease_covers_request(expiry: Option<i64>, now: i64) -> bool {
+    expiry.is_some_and(|end| end > now.saturating_add(REQUEST_TIMEOUT.as_secs() as i64))
+}
+
 /// The peer's own pacing instruction, as an absolute unix second.
 ///
 /// `Retry-After` wins; the canonical `retry_after_ms` Problem extension is
@@ -920,15 +924,21 @@ fn semantic_backoff_unix_secs(semantic_attempts: i32, now: i64) -> i64 {
 fn peer_requested_retry_at(
     headers: &reqwest::header::HeaderMap,
     body: &str,
-    now: i64,
+    received: chrono::DateTime<chrono::Utc>,
 ) -> Option<i64> {
+    let now = received.timestamp();
+    let nanos = u64::from(received.timestamp_subsec_nanos());
     if let Some(value) = headers
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
     {
         let value = value.trim();
-        if let Ok(seconds) = value.parse::<i64>() {
-            return Some(now + seconds.max(0));
+        if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+            let seconds = value.parse::<i64>().unwrap_or(i64::MAX);
+            return Some(
+                now.saturating_add(seconds)
+                    .saturating_add(i64::from(nanos != 0)),
+            );
         }
         if let Ok(date) = chrono::DateTime::parse_from_rfc2822(value) {
             return Some(date.timestamp().max(now));
@@ -936,7 +946,8 @@ fn peer_requested_retry_at(
     }
     let problem: arkret_wire::problem_details::Problem = serde_json::from_str(body).ok()?;
     let retry_after_ms = problem.extensions.get("retry_after_ms")?.as_u64()?;
-    now.checked_add(i64::try_from(retry_after_ms / 1_000).ok()?)
+    let extra = (nanos + retry_after_ms % 1000 * 1_000_000).div_ceil(1_000_000_000);
+    Some(now.saturating_add((retry_after_ms / 1000 + extra) as i64))
 }
 
 /// Whether a received response asks the sender to re-evaluate and resubmit
@@ -1022,30 +1033,29 @@ impl FederationDispatcher {
         if self.state.is_draining() {
             return Ok(());
         }
-        let now = now_unix_secs();
-        // One random token per pass. A row re-claimed by anyone (including this
-        // worker on a later pass) gets a different token, which is exactly what
-        // invalidates an in-flight holder's late write.
-        let lease_token = Uuid::new_v4().to_string();
-        let rows = self
-            .state
-            .federation()
-            .claim_deliveries(ClaimFederationDeliveriesCommand {
-                now,
-                limit: POLL_BATCH_LIMIT,
-                lease_owner: self.worker_id.clone(),
-                lease_token: lease_token.clone(),
-                lease_duration_secs: LEASE_DURATION_SECS,
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-        let mut iter = rows.into_iter();
-        while let Some(row) = iter.next() {
+        // This dispatcher has one send slot. Claim only when it is available,
+        // so earlier slow deliveries cannot consume another row's lease.
+        for _ in 0..POLL_BATCH_LIMIT {
+            if self.state.is_draining() {
+                break;
+            }
+            let mut rows = self
+                .state
+                .federation()
+                .claim_deliveries(ClaimFederationDeliveriesCommand {
+                    now: now_unix_secs(),
+                    limit: 1,
+                    lease_owner: self.worker_id.clone(),
+                    lease_token: Uuid::new_v4().to_string(),
+                    lease_duration_secs: LEASE_DURATION_SECS,
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            let Some(row) = rows.pop() else {
+                break;
+            };
             if self.state.is_draining() {
                 self.release_unattempted_row(&row).await;
-                for remaining in iter {
-                    self.release_unattempted_row(&remaining).await;
-                }
                 break;
             }
             self.deliver_one(row).await;
@@ -1556,6 +1566,10 @@ impl FederationDispatcher {
         // the signature window is short-lived and the old one has expired.
         let headers = rfc9421_sign(&self.state, headers, "POST", &parsed_url);
 
+        if !lease_covers_request(row.lease_expires_at, now_unix_secs()) {
+            self.release_unattempted_row(&row).await;
+            return;
+        }
         let response = client
             .post(parsed_url)
             .headers(headers)
@@ -1564,7 +1578,8 @@ impl FederationDispatcher {
             .await;
 
         let attempts = row.attempts.saturating_add(1);
-        let now = now_unix_secs();
+        let received = chrono::Utc::now();
+        let now = received.timestamp();
         let command = match response {
             Ok(resp) => {
                 let status = resp.status().as_u16() as i32;
@@ -1660,7 +1675,7 @@ impl FederationDispatcher {
                         status,
                         &response_headers,
                         &body_text,
-                        now,
+                        received,
                         account_status_resubmission
                             .expect("account-status recovery error was handled above"),
                     )
@@ -2030,9 +2045,10 @@ impl FederationDispatcher {
         status: i32,
         headers: &reqwest::header::HeaderMap,
         body_text: &str,
-        now: i64,
+        received: chrono::DateTime<chrono::Utc>,
         account_status_resubmission: Option<SemanticResubmission>,
     ) -> RecordFederationAttemptCommand {
+        let now = received.timestamp();
         let response_excerpt = excerpt(body_text);
         let transport_succeeded = (200..300).contains(&status);
         // The typed outcome only classifies a *successful* transport. On a
@@ -2081,7 +2097,7 @@ impl FederationDispatcher {
                 Some(status),
                 application_failure.unwrap_or(error_code::RETRYABLE_HTTP_STATUS),
                 response_excerpt,
-                peer_requested_retry_at(headers, body_text, now),
+                peer_requested_retry_at(headers, body_text, received),
                 now,
             );
         }
@@ -2142,7 +2158,7 @@ impl FederationDispatcher {
                     now,
                 );
             }
-            let next_attempt_at = peer_requested_retry_at(headers, body_text, now)
+            let next_attempt_at = peer_requested_retry_at(headers, body_text, received)
                 .unwrap_or(0)
                 .max(semantic_backoff_unix_secs(semantic_attempts, now));
             crate::metrics::record_federation_retry_state("semantic_resubmission");
@@ -2209,7 +2225,7 @@ impl FederationDispatcher {
                 Some(status),
                 error_code::RETRYABLE_HTTP_STATUS,
                 response_excerpt,
-                peer_requested_retry_at(headers, body_text, now),
+                peer_requested_retry_at(headers, body_text, received),
                 now,
             );
         }
@@ -2500,12 +2516,19 @@ mod tests {
         // A present-day `now`, so the fixed HTTP-date below is genuinely in the
         // past and exercises the clamp rather than the ordering.
         let now = 1_800_000_000;
+        let received = chrono::DateTime::from_timestamp(now, 0).unwrap();
+        assert!(!lease_covers_request(None, now));
+        assert!(!lease_covers_request(Some(now + 30), now));
+        assert!(lease_covers_request(Some(now + 31), now));
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(
             reqwest::header::RETRY_AFTER,
             reqwest::header::HeaderValue::from_static("120"),
         );
-        assert_eq!(peer_requested_retry_at(&headers, "", now), Some(now + 120));
+        assert_eq!(
+            peer_requested_retry_at(&headers, "", received),
+            Some(now + 120)
+        );
 
         let mut dated = reqwest::header::HeaderMap::new();
         dated.insert(
@@ -2513,7 +2536,7 @@ mod tests {
             reqwest::header::HeaderValue::from_static("Sun, 06 Nov 1994 08:49:37 GMT"),
         );
         // Past dates clamp to `now` — a peer can delay us, never rush us.
-        assert_eq!(peer_requested_retry_at(&dated, "", now), Some(now));
+        assert_eq!(peer_requested_retry_at(&dated, "", received), Some(now));
 
         // Header absent: the canonical `retry_after_ms` Problem extension.
         let body = serde_json::to_string(
@@ -2522,20 +2545,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            peer_requested_retry_at(&reqwest::header::HeaderMap::new(), &body, now),
-            Some(now + 4)
+            peer_requested_retry_at(&reqwest::header::HeaderMap::new(), &body, received),
+            Some(now + 5)
         );
+        let late = received + chrono::Duration::milliseconds(999);
+        assert_eq!(
+            peer_requested_retry_at(&headers, &body, late),
+            Some(now + 121)
+        );
+        for (ms, secs) in [(999, 2), (1001, 2), (4500, 6)] {
+            let hint = body.replace("4500", &ms.to_string());
+            assert_eq!(
+                peer_requested_retry_at(&Default::default(), &hint, late),
+                Some(now + secs)
+            );
+        }
         for invalid in [
             r#"{"error":{"code":"rate_limited","retry_after_ms":4500}}"#,
             r#"{"retry_after_ms":4500}"#,
         ] {
             assert_eq!(
-                peer_requested_retry_at(&reqwest::header::HeaderMap::new(), invalid, now),
+                peer_requested_retry_at(&reqwest::header::HeaderMap::new(), invalid, received),
                 None
             );
         }
         assert_eq!(
-            peer_requested_retry_at(&reqwest::header::HeaderMap::new(), "not json", now),
+            peer_requested_retry_at(&reqwest::header::HeaderMap::new(), "not json", received),
             None
         );
     }

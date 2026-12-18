@@ -133,6 +133,30 @@ pub fn service_with_request_size_limit(state: AppState, max_request_size_bytes: 
     )
 }
 
+/// Resolve the authenticated AA observations and original Applet evidence for
+/// private review fixtures. No public review operation is registered.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub async fn test_review_current(
+    state: &AppState,
+    accounts: std::collections::BTreeSet<arkret_wire::AccountId>,
+    target: &coland_storage::management_review::ManagementReviewTarget,
+) -> coland_services::ServiceResult<coland_storage::ManagementReviewCurrent> {
+    let mut current = approval_admission::observe_management_accounts(state, accounts).await?;
+    current.applet_event = routing::extensions::applet_bridge::prepare_event_current(state, target).await?;
+    Ok(current)
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub async fn test_review_methods(
+    state: &AppState,
+    signatures: &[arkret_wire::ApprovalSignature],
+    at: chrono::DateTime<chrono::Utc>,
+) -> coland_services::ServiceResult<Vec<coland_storage::ApprovalHistoricalMethod>> {
+    approval_admission::prepare_approval_methods(state, signatures, at).await
+}
+
 /// Exercise the production current-device selector after a committed PCR unit.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]

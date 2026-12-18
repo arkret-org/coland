@@ -4266,6 +4266,104 @@ fn recovery_policy_event(
 }
 
 #[tokio::test]
+async fn founding_recovery_policy_publication_reuses_the_genesis_signed_policy() {
+    use coland_storage::{
+        RecoveryPolicyPublicationOutcome, RecoveryPolicyPublicationWrite, RecoveryPolicyStore,
+    };
+
+    let (pool, station) = contract_store().await;
+    let fixture = fixture(&station);
+    let account = fixture.account.clone();
+    let realm = fixture.events[0].require_realm_id().unwrap().clone();
+    let station_did = fixture.station_did.clone();
+    let signed_policy = serde_json::to_value(&fixture.initial_policy).unwrap();
+    let policy_id = fixture.initial_policy.policy_id.clone();
+    let event = device_history_fixture::sign_event(
+        fixture.raw_event(
+            EventKind::PolicySet,
+            serde_json::json!({"policy_id": &policy_id, "value": &signed_policy}),
+            &realm,
+        ),
+        fixture.device_verification_method.clone(),
+        fixture.founding_device_signing_seed,
+    );
+    let genesis = assemble(station, fixture);
+    let founding = &genesis.transactions[1];
+    let at = founding.commit.committed_at;
+    let store = PgAuthorityCommitStore { pool: pool.clone() };
+    store.admit_pcr_genesis_unit(&genesis, at).await.unwrap();
+    let commit = station_successor(&founding.commit, &event, &station_did, 1);
+    let tx = |commit: arkret_wire::StreamCommit| AuthorityCommitTransaction {
+        expected_authority: founding.expected_authority.clone(),
+        event: event.clone(),
+        commit,
+        producer_signer_fact: None,
+        content_backup_source: None,
+        mls_state: None,
+        welcomes: Vec::new(),
+        recipient_queue_capacity: 0,
+    };
+    let before = policy_footprint(&pool, &realm, &account).await;
+    assert!(
+        store
+            .admit_event_transaction(&tx(commit.clone()), at)
+            .await
+            .is_err(),
+        "generic Event admission must not publish the founding policy"
+    );
+    assert_eq!(policy_footprint(&pool, &realm, &account).await, before);
+    let policies = coland_storage_postgres::PgRecoveryPolicyStore { pool: pool.clone() };
+    let accepted = policies
+        .commit_publication(RecoveryPolicyPublicationWrite {
+            approval: None,
+            commit: tx(commit.clone()),
+            queued_at: at,
+        })
+        .await
+        .expect("publish the exact Genesis-bound policy");
+    let RecoveryPolicyPublicationOutcome::Committed(accepted) = accepted else {
+        panic!("first publication must commit");
+    };
+    assert_eq!(accepted.policy_id, policy_id.as_str());
+    assert_eq!(accepted.version, 1);
+    assert_eq!(accepted.raw_payload, signed_policy);
+    assert_eq!(accepted.acceptance_basis, commit.commit_id);
+    let after = policy_footprint(&pool, &realm, &account).await;
+    assert_eq!(
+        after,
+        PolicyFootprint {
+            events: before.events + 1,
+            commits: before.commits + 1,
+            policies: before.policies + 1,
+            policy_currents: before.policy_currents + 1,
+        }
+    );
+
+    let retry_commit = station_successor(&commit, &event, &station_did, 3);
+    let retry = policies
+        .commit_publication(RecoveryPolicyPublicationWrite {
+            approval: None,
+            commit: tx(retry_commit),
+            queued_at: at,
+        })
+        .await
+        .expect("exact Event retry must return the original publication");
+    let RecoveryPolicyPublicationOutcome::Duplicate(retry) = retry else {
+        panic!("original Event retry must be a duplicate");
+    };
+    assert_eq!(retry.raw_payload, signed_policy);
+    assert_eq!(retry.acceptance_basis, commit.commit_id);
+    assert_eq!(policy_footprint(&pool, &realm, &account).await, after);
+    let active = policies
+        .get_active_for_account(&account)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(active.raw_payload, signed_policy);
+    assert_eq!(active.acceptance_basis, commit.commit_id);
+}
+
+#[tokio::test]
 async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
     use coland_storage::{
         RecoveryPolicyPublicationOutcome, RecoveryPolicyPublicationWrite, RecoveryPolicyStore,

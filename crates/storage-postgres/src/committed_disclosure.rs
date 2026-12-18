@@ -484,7 +484,7 @@ pub(crate) async fn member_event_visible_in_connection(
             .map_err(PersistenceError::database)?;
         // Ordinary scans carry no accepted watch-audit read pairing. A public
         // new value does not publish a private CAS preimage in canonical bytes.
-        use arkret_models_collaboration::events_payloads::strand::StrandWatchLevel;
+        use arkret_wire::StrandWatchLevel;
         let public = |level, level_public| {
             matches!(
                 level,

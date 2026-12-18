@@ -219,8 +219,8 @@ fn gateway_route(base: &str, key: &SigningKey) -> PushGatewayRoute {
 
 #[derive(Clone)]
 struct GatewayExchange {
-    request: arkret_models_integration::PushRegistrationHandoffRequestBody,
-    response: Option<arkret_models_integration::PushRegistrationHandoffResponseBody>,
+    request: arkret_push::PushRegistrationHandoffRequestBody,
+    response: Option<arkret_push::PushRegistrationHandoffResponseBody>,
 }
 
 struct ReceiptGateway {
@@ -376,7 +376,7 @@ impl ReceiptGateway {
                     chrono::Utc::now().timestamp(),
                 )
                 .unwrap();
-                let request: arkret_models_integration::PushRegistrationHandoffRequestBody =
+                let request: arkret_push::PushRegistrationHandoffRequestBody =
                     serde_json::from_slice(body).unwrap();
                 request.validate().unwrap();
                 let rendered = std::str::from_utf8(body).unwrap();
@@ -441,11 +441,11 @@ impl ReceiptGateway {
 }
 
 fn gateway_receipt(
-    request: &arkret_models_integration::PushRegistrationHandoffRequestBody,
+    request: &arkret_push::PushRegistrationHandoffRequestBody,
     source: &DidCoreId,
     key: &SigningKey,
-) -> arkret_models_integration::PushRegistrationHandoffResponseBody {
-    use arkret_models_integration::{
+) -> arkret_push::PushRegistrationHandoffResponseBody {
+    use arkret_push::{
         PushRegistrationHandoffResponseBody, PushRegistrationInstallationReceipt,
     };
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
@@ -504,7 +504,7 @@ fn opaque_deactivation_recovery_future() -> std::pin::Pin<Box<dyn std::future::F
 }
 
 async fn opaque_deactivation_recovery_body() {
-    use arkret_models_integration::{PushRegisterDeviceResponseBody, PushRegistrationHandoffState};
+    use arkret_push::{PushRegisterDeviceResponseBody, PushRegistrationHandoffState};
     use coland_storage::PushRegistrationHandoffIntentStatus;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("https://{}/", listener.local_addr().unwrap());
@@ -541,7 +541,7 @@ async fn opaque_deactivation_recovery_body() {
     let account = fixture.history.account.clone();
     let device = fixture.history.founding_device_id.clone();
     let admin = dev_token(state.clone()).await;
-    let intent:arkret_models_integration::models_push::PushRegisterDeviceIntent=serde_json::from_value(serde_json::json!({"device_id":device,"request_id":"ak:request:01964137-0000-7000-8000-000000000001","push_gateway_url":base,"push_key":"provider-private-token","platform":"desktop","app_id":"inkson"})).unwrap();
+    let intent:arkret_push::models_push::PushRegisterDeviceIntent=serde_json::from_value(serde_json::json!({"device_id":device,"request_id":"ak:request:01964137-0000-7000-8000-000000000001","push_gateway_url":base,"push_key":"provider-private-token","platform":"desktop","app_id":"inkson"})).unwrap();
     let gateway_id =
         arkret_wire::DidCoreId::new("ak:did_core:web:push.deactivation.internal").unwrap();
     let realm_id = fixture.unit.transactions[0]

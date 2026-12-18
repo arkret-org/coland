@@ -4925,7 +4925,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
             let mut value = serde_json::to_value(
                 arkret_models_collaboration::events_payloads::strand::StrandWatchSetPayload::set(
                     facts.main_strand_id.clone(),
-                    arkret_models_collaboration::events_payloads::strand::StrandWatchLevel::All, None,
+                    arkret_wire::StrandWatchLevel::All, None,
                 )
             ).unwrap();
             if watcher != actor {
@@ -5199,7 +5199,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
         let watch =
             arkret_models_collaboration::events_payloads::strand::StrandWatchSetPayload::set(
                 facts.main_strand_id.clone(),
-                arkret_models_collaboration::events_payloads::strand::StrandWatchLevel::Muted,
+                arkret_wire::StrandWatchLevel::Muted,
                 None,
             );
         assert_eq!(

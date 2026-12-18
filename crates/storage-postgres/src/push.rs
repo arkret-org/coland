@@ -34,7 +34,7 @@ pub(crate) fn push_device_lock_key(account: &arkret_wire::AccountId, device_id: 
 pub(crate) async fn write_push_device_route_in_transaction(
     conn: &mut AsyncPgConnection,
     authorization: &coland_storage::DeviceRevocationGateSelector,
-    mut registration: arkret_models_integration::PushRegistrationRecord,
+    mut registration: arkret_push::PushRegistrationRecord,
     at: chrono::DateTime<chrono::Utc>,
     mode: PushDeviceRouteWriteMode,
     public_handoff: bool,
@@ -88,7 +88,7 @@ pub(crate) async fn write_push_device_route_in_transaction(
                 "cas_conflict: local registration cannot replace a public handoff route".to_owned(),
             ));
         }
-        let old: arkret_models_integration::PushRegistrationRecord =
+        let old: arkret_push::PushRegistrationRecord =
             serde_json::from_value(previous.payload.clone()).map_err(PersistenceError::database)?;
         // Aliases survive salt rotation only; route/provider replacement never
         // grants an old target access to a newly registered delivery token.
@@ -103,7 +103,7 @@ pub(crate) async fn write_push_device_route_in_transaction(
                 .collect();
             if old.push_target_id != registration.push_target_id {
                 registration.retained_push_targets.push(
-                    arkret_models_integration::RetainedPushTarget {
+                    arkret_push::RetainedPushTarget {
                         push_target_id: old.push_target_id,
                         retained_until: at + chrono::Duration::hours(24),
                     },
@@ -165,7 +165,7 @@ impl PushDeviceStore for PgPushDeviceStore {
         device: Value,
     ) -> PersistenceResult<()> {
         use diesel_async::AsyncConnection;
-        let registration: arkret_models_integration::PushRegistrationRecord =
+        let registration: arkret_push::PushRegistrationRecord =
             serde_json::from_value(device).map_err(|error| {
                 PersistenceError::Internal(format!(
                     "invalid authenticated push registration: {error}"
@@ -270,7 +270,7 @@ impl PushDeviceStore for PgPushDeviceStore {
                 .optional()?
                 {
                     let clear=crate::push_secrets::reveal(row.payload,source.public_handoff)?;
-                    let mut registration: arkret_models_integration::PushRegistrationRecord =
+                    let mut registration: arkret_push::PushRegistrationRecord =
                         serde_json::from_value(clear.clone())
                             .map_err(PersistenceError::database)?;
                     if source.public_handoff {
@@ -356,7 +356,7 @@ mod tests {
             .admit_founding_device(&crate::PgPersistenceStore::new(store.pool.clone()))
             .await
             .expect("accepted PCR genesis");
-        let mut record: arkret_models_integration::PushRegistrationRecord = serde_json::from_value(serde_json::json!({
+        let mut record: arkret_push::PushRegistrationRecord = serde_json::from_value(serde_json::json!({
             "registration_id":"push_registration:first", "account_id":{"principal_id":"ak:did_core:web:alice.example", "station_id":"ak:did_core:web:station.example"},
             "device_id":"ak:device:0196419b-0000-7000-8000-000000000001",
             "push_gateway":"https://push.example/", "push_key":"token", "platform":null,
@@ -385,7 +385,7 @@ mod tests {
             .unwrap();
         let rows = store.snapshot_all().await.unwrap();
         assert_eq!(rows.len(), 1);
-        let rotated: arkret_models_integration::PushRegistrationRecord =
+        let rotated: arkret_push::PushRegistrationRecord =
             serde_json::from_value(rows[0].clone()).unwrap();
         assert!(rotated.accepts_target(&first_target, chrono::Utc::now()));
         assert!(rotated.visible_notification_opt_in);
@@ -396,7 +396,7 @@ mod tests {
         let mut expired_alias = rotated.clone();
         expired_alias.retained_push_targets[0].retained_until =
             chrono::Utc::now() - chrono::Duration::seconds(1);
-        let live_alias = arkret_models_integration::RetainedPushTarget {
+        let live_alias = arkret_push::RetainedPushTarget {
             push_target_id: "ak:pseudonym:push:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
                 .parse()
                 .unwrap(),
@@ -413,7 +413,7 @@ mod tests {
                 .unwrap();
         }
         let visible = store.snapshot_all().await.unwrap();
-        let cleaned: arkret_models_integration::PushRegistrationRecord =
+        let cleaned: arkret_push::PushRegistrationRecord =
             serde_json::from_value(visible[0].clone()).unwrap();
         assert_eq!(cleaned.retained_push_targets.len(), 1);
         assert_eq!(
@@ -435,14 +435,14 @@ mod tests {
                 "expired aliases are removed durably"
             );
         }
-        record.push_key = arkret_models_integration::PushKey::new("new-token").unwrap();
+        record.push_key = arkret_push::PushKey::new("new-token").unwrap();
         record.visible_notification_opt_in = false;
         store
             .register(&authorization, serde_json::to_value(&record).unwrap())
             .await
             .unwrap();
         let rows = store.snapshot_all().await.unwrap();
-        let replaced: arkret_models_integration::PushRegistrationRecord =
+        let replaced: arkret_push::PushRegistrationRecord =
             serde_json::from_value(rows[0].clone()).unwrap();
         assert!(replaced.retained_push_targets.is_empty());
         assert!(!replaced.visible_notification_opt_in);

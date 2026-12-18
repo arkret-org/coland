@@ -20,7 +20,7 @@ use arkret_models_discovery::{
 };
 pub use arkret_models_identity::admin_grant::SessionGrantAdminIntrospectionStatus;
 pub use arkret_models_identity::identity::IdentityResolveRequestBody;
-pub use arkret_models_integration::AcknowledgementResponseBody;
+pub use arkret_push::AcknowledgementResponseBody;
 use arkret_wire::{
     MAX_AUTHORIZED_BY_REFS, MAX_EVENT_ENVELOPE_BYTES, MAX_EVENT_SUBMIT_BATCH, MAX_SEMANTIC_REFS,
     ProfileId,
@@ -149,10 +149,10 @@ pub struct AuthBridgeExamples {
 // produce a real Snapshot detached proof.
 
 pub use arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeParameters;
-pub use arkret_models_integration::integration::{
+pub use arkret_models_discovery::integration::{
     IntegrationDependencyDescriptor, IntegrationManifest, IntegrationSurfaceDescriptor,
 };
-pub use arkret_models_integration::{
+pub use arkret_push::{
     PushRegisterDeviceRequestBody, PushUnregisterDeviceRequestBody,
 };
 // The policy document surface is one definition shared with the operator

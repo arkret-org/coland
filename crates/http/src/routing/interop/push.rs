@@ -72,7 +72,7 @@ pub(super) async fn push_register(
     body: JsonBody<PushRegisterDeviceRequestBody>,
     depot: &mut Depot,
     req: &mut Request,
-) -> JsonResult<arkret_models_integration::models_push::PushRegisterDeviceResponseBody> {
+) -> JsonResult<arkret_push::models_push::PushRegisterDeviceResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let auth_result = authenticated_session(state, req);
     let body = body.into_inner();
@@ -318,7 +318,7 @@ pub(super) fn registration_fixture(value: serde_json::Value) -> PushRegisterDevi
     use arkret_wire::{
         AccountId, ActorId, DidCoreId, DidUrl, EventId, ProducerEventProof, RealmId, ScopeRef,
     };
-    let intent: arkret_models_integration::models_push::PushRegisterDeviceIntent =
+    let intent: arkret_push::models_push::PushRegisterDeviceIntent =
         serde_json::from_value(value).unwrap();
     let device = &intent.device_id;
     let account = AccountId::new(
@@ -473,7 +473,7 @@ mod tests {
         let body = registration();
         let route = push_route_id_for_registration(&gateway, &body).unwrap();
         let mut changed = body.clone();
-        changed.push_key = arkret_models_integration::PushKey::new("rotated-token").unwrap();
+        changed.push_key = arkret_push::PushKey::new("rotated-token").unwrap();
         changed.visible_notification_opt_in = Some(true);
         changed.push_gateway_url = "https://PUSH.example:443/_arkret/edge/push/notify".to_owned();
         assert_eq!(

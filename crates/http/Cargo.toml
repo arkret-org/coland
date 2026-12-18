@@ -20,6 +20,7 @@ openapi = [
     "arkret-models-discovery/openapi",
     "arkret-models-identity/openapi",
     "arkret-models-integration/openapi",
+    "arkret-push/openapi",
     "arkret-state/openapi",
     "arkret-wire/openapi",
     "arkret-deployment-contracts/openapi",
@@ -39,6 +40,7 @@ test-support = [
 ]
 
 [dependencies]
+arkret-push.workspace = true
 anyhow.workspace = true
 arc-swap.workspace = true
 arkret = { workspace = true, features = ["mls"] }

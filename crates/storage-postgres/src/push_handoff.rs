@@ -1,4 +1,4 @@
-use arkret_models_integration::{
+use arkret_push::{
     PushRegistrationHandoffRequestBody, PushRegistrationId, PushRegistrationInstallationReceipt,
     PushRegistrationRecord,
 };
@@ -629,7 +629,7 @@ async fn terminalize_public_push_registration(
             )
             .into());
         }
-        if stored.desired_state == arkret_models_integration::PushRegistrationHandoffState::Revoked
+        if stored.desired_state == arkret_push::PushRegistrationHandoffState::Revoked
         {
             return Ok(if require_expired { None } else { Some(stored) });
         }
@@ -851,7 +851,7 @@ pub(crate) async fn revoke_public_push_routes_for_device_in_connection(
                     "cas_conflict: public push route has no durable handoff".to_owned(),
                 )
             })?;
-        if stored.desired_state != arkret_models_integration::PushRegistrationHandoffState::Active
+        if stored.desired_state != arkret_push::PushRegistrationHandoffState::Active
             || stored.status != PushRegistrationHandoffIntentStatus::ReceiptVerified
         {
             return Err(PersistenceError::Conflict(
@@ -869,7 +869,7 @@ pub(crate) async fn revoke_public_push_routes_for_device_in_connection(
 
     let revoke_input_digest = device_revocation_input_digest(transition)?;
     for stored in handoffs.iter().filter(|record| {
-        record.desired_state == arkret_models_integration::PushRegistrationHandoffState::Active
+        record.desired_state == arkret_push::PushRegistrationHandoffState::Active
     }) {
         advance_active_intent_to_revoked(
             conn,
@@ -1141,7 +1141,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
             if candidate.desired_state
-                == arkret_models_integration::PushRegistrationHandoffState::Active
+                == arkret_push::PushRegistrationHandoffState::Active
             {
                 ensure_active_account_in_transaction(conn, &candidate.local_route.account_id).await?;
             }
@@ -1238,7 +1238,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 let current = load_local_route_intent(conn, &candidate.source_station_id, &candidate.local_route, true).await?;
                 if !current.is_some_and(|item| item.registration_id == predecessor
                     && item.status == PushRegistrationHandoffIntentStatus::ReceiptVerified
-                    && item.desired_state == arkret_models_integration::PushRegistrationHandoffState::Active)
+                    && item.desired_state == arkret_push::PushRegistrationHandoffState::Active)
                 {
                     return Err(PersistenceError::Conflict("push predecessor is no longer current".to_owned()).into());
                 }
@@ -1414,7 +1414,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 if stored.local_route.account_id!=account_id || stored.local_route.device_id!=device_id{
                     return Ok(Vec::new());
                 }
-                if stored.desired_state==arkret_models_integration::PushRegistrationHandoffState::Revoked{
+                if stored.desired_state==arkret_push::PushRegistrationHandoffState::Revoked{
                     if stored.client_input_digest!=revoke_input_digest {
                         return Err(PersistenceError::Conflict("different push revocation already accepted".into()).into());
                     }
@@ -1509,7 +1509,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                     || stored.local_route.account_id != account_id
                     || stored.local_route.device_id != device_id
                     || stored.desired_state
-                        != arkret_models_integration::PushRegistrationHandoffState::Active
+                        != arkret_push::PushRegistrationHandoffState::Active
                 {
                     return Err(PersistenceError::Conflict(
                         "cas_conflict: pending public push handoff changed during unregistration"
@@ -1580,7 +1580,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                     )?;
                 if stored.status != PushRegistrationHandoffIntentStatus::ReceiptVerified
                     || stored.desired_state
-                        != arkret_models_integration::PushRegistrationHandoffState::Active
+                        != arkret_push::PushRegistrationHandoffState::Active
                     || stored.device_authorization != route_authorization
                     || stored.local_route.account_id != account_id
                     || stored.local_route.device_id != device_id
@@ -1996,7 +1996,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
 mod tests {
     use std::sync::Arc;
 
-    use arkret_models_integration::PushRegistrationHandoffState;
+    use arkret_push::PushRegistrationHandoffState;
     use arkret_wire::{AccountId, Audience, DeviceId, DidUrl, PayloadProof};
     use coland_storage::{DeviceRevocationStore, PushDeviceStore};
     use serde_json::json;
@@ -2401,7 +2401,7 @@ mod tests {
         assert!(stored_push_route(&pool, &other_route).await.is_some());
         assert_eq!(
             retired.desired_state,
-            arkret_models_integration::PushRegistrationHandoffState::Revoked
+            arkret_push::PushRegistrationHandoffState::Revoked
         );
         assert!(
             !String::from_utf8(retired.canonical_request.clone())
@@ -4107,7 +4107,7 @@ mod tests {
             arkret_wire::OpaqueLocalId::new("registration_6666666666666666").unwrap();
         local_only.push_route_id = "local-only-route".to_owned();
         local_only.push_key =
-            arkret_models_integration::PushKey::new("local-provider-token").unwrap();
+            arkret_push::PushKey::new("local-provider-token").unwrap();
         local_only.push_target_id = arkret_identifiers::PushTargetId::new(
             "ak:pseudonym:push:7EMHE3J_lA1FENBqXW-mmf4Ku3gfVeCu5N73ThBrOEg",
         )
@@ -4255,7 +4255,7 @@ mod tests {
             arkret_wire::OpaqueLocalId::new("registration_8888888888888888").unwrap();
         local_only.push_route_id = "local-expiring-route".to_owned();
         local_only.push_key =
-            arkret_models_integration::PushKey::new("local-provider-token").unwrap();
+            arkret_push::PushKey::new("local-provider-token").unwrap();
         let mut local_only_locator = route.clone();
         local_only_locator.push_route_id = local_only.push_route_id.clone();
         PgPushDeviceStore { pool: pool.clone() }

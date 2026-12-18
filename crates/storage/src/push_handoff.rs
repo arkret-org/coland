@@ -1,4 +1,4 @@
-use arkret_models_integration::{
+use arkret_push::{
     PushRegistrationHandoffRequestBody, PushRegistrationHandoffState, PushRegistrationId,
     PushRegistrationInstallationReceipt, PushRegistrationRecord,
 };

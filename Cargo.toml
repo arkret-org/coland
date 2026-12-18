@@ -60,6 +60,7 @@ todo = "deny"
 unimplemented = "deny"
 
 [workspace.dependencies]
+arkret-push = { path = "../arkret-rust-sdk/crates/push", default-features = false }
 horme = { version = "0.4.0", features = ["postgres"] }
 anyhow = "1.0.104"
 arc-swap = "1.9.2"

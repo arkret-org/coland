@@ -22,6 +22,7 @@ conformance-harness = []
 test-support = ["coland-storage/test-support", "arkret-wire/test-support", "arkret-signatures/signer", "dep:arkret-bootstrap", "dep:arkret-test-kit", "dep:ed25519-dalek"]
 
 [dependencies]
+arkret-push.workspace = true
 arkret-test-kit = { workspace = true, optional = true }
 chacha20poly1305.workspace = true
 zeroize.workspace = true

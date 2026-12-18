@@ -1552,7 +1552,7 @@ impl PersistenceHandle {
     pub async fn frozen_push_registration(
         &self,
         source: &arkret_wire::DidCoreId,
-        id: &arkret_models_integration::PushRegistrationId,
+        id: &arkret_push::PushRegistrationId,
         digest: &arkret_wire::Hash,
     ) -> crate::ServiceResult<
         Option<(
@@ -1570,7 +1570,7 @@ impl PersistenceHandle {
     pub async fn push_registration_by_id(
         &self,
         source: &arkret_wire::DidCoreId,
-        id: &arkret_models_integration::PushRegistrationId,
+        id: &arkret_push::PushRegistrationId,
     ) -> crate::ServiceResult<Option<coland_storage::PushRegistrationHandoffIntentRecord>> {
         Ok(self
             .persistence

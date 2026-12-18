@@ -4,7 +4,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use arkret_http_client::{Client, HttpMessageSigner};
-use arkret_models_integration::{
+use arkret_push::{
     PushRegisterDeviceRequestBody, PushRegisterDeviceResponseBody,
     PushRegistrationHandoffRequestBody, PushRegistrationId, PushRegistrationInstallationReceipt,
     PushRegistrationRecord,
@@ -120,7 +120,7 @@ pub(super) async fn register(
         .await
         .map_err(service_storage_error)?
     {
-        if previous.desired_state != arkret_models_integration::PushRegistrationHandoffState::Active
+        if previous.desired_state != arkret_push::PushRegistrationHandoffState::Active
         {
             return Err(AppError::conflict("push registration is no longer active"));
         }
@@ -299,7 +299,7 @@ where
     let mut confirmed = 0;
     for intent in intents {
         let request = intent.request().map_err(persistence_error)?;
-        if request.state() != arkret_models_integration::PushRegistrationHandoffState::Revoked
+        if request.state() != arkret_push::PushRegistrationHandoffState::Revoked
             || intent.status != PushRegistrationHandoffIntentStatus::AwaitingReceipt
         {
             return Err(AppError::internal(
@@ -636,7 +636,7 @@ async fn confirm_revoked_intent(
         coland_storage::PushRegistrationHandoffReceiptWrite::Stored(record)
         | coland_storage::PushRegistrationHandoffReceiptWrite::ExactReplay(record)
             if record.desired_state
-                == arkret_models_integration::PushRegistrationHandoffState::Revoked
+                == arkret_push::PushRegistrationHandoffState::Revoked
                 && record.status == PushRegistrationHandoffIntentStatus::ReceiptVerified =>
         {
             Ok(())
@@ -1013,7 +1013,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use arkret_models_integration::PushRegistrationHandoffState;
+    use arkret_push::PushRegistrationHandoffState;
     use arkret_wire::{Audience, DeviceId, DidCoreId, DidUrl, Hash, PayloadProof};
     use serde_json::json;
 
@@ -1099,7 +1099,7 @@ mod tests {
         )
         .unwrap();
         if status == PushRegistrationHandoffIntentStatus::ReceiptVerified {
-            let mut receipt = arkret_models_integration::PushRegistrationInstallationReceipt {
+            let mut receipt = arkret_push::PushRegistrationInstallationReceipt {
                 registration_id: request.registration_id().clone(),
                 push_target_id: request.push_target_id().clone(),
                 device_id: request.device_id().clone(),

@@ -376,6 +376,13 @@ async fn call_media_service_fact(
                 "capability_denied: Realm has no active media service assignment".into(),
             )
         })?;
+    if !guard
+        .capture_host
+        .as_ref()
+        .is_some_and(|binding| binding.allows(event))
+    {
+        return Err(denied("current media hosting authority unavailable"));
+    }
     let assigned_service_id = row
         .value
         .get("service_id")

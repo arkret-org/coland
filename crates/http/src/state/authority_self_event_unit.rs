@@ -1055,6 +1055,7 @@ pub(crate) async fn submit_applet_event(
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
     if event.kind == arkret_wire::EventKind::KeyBackupActiveSeries {
         let producer = coland_storage::AppletEventProducerGuard {
+            capture_host: None,
             service_did_document,
         };
         let committed_at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
@@ -1135,6 +1136,7 @@ pub(crate) async fn submit_applet_event(
         state,
         &submission,
         AdmittedProducer::Applet(coland_storage::AppletEventProducerGuard {
+            capture_host: None,
             service_did_document,
         }),
         SelfEventUnitEffects::default(),
@@ -1222,6 +1224,7 @@ pub(crate) async fn submit_applet_ghost_creation(
         state,
         submission,
         AdmittedProducer::Applet(coland_storage::AppletEventProducerGuard {
+            capture_host: None,
             service_did_document,
         }),
         SelfEventUnitEffects::default(),

@@ -118,6 +118,7 @@ pub fn router_with_rate_limiter_and_request_size_config(
     rate_limiter_config: RateLimiterConfig,
     max_request_size_bytes: usize,
 ) -> Router {
+    crate::state::authority_forward::capture_host::start(&state);
     // NOTE: CORS is NOT a router hoop. Router hoops only run on a matched
     // route, so any response produced by the Catcher (404/405 on an unmatched
     // path or wrong method, size/rate-limit short-circuits, handler errors that

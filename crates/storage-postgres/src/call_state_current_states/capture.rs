@@ -61,6 +61,17 @@ async fn axis(
     stream: &StreamRef,
     selector: &CurrentSelector,
 ) -> PersistenceResult<Option<Axis>> {
+    read_axis(conn, stream, selector, true).await
+}
+
+// Protected downloads use a read-only, repeatable-read snapshot. Writers
+// still lock the exact selector until their transaction finishes.
+async fn read_axis(
+    conn: &mut AsyncPgConnection,
+    stream: &StreamRef,
+    selector: &CurrentSelector,
+    for_update: bool,
+) -> PersistenceResult<Option<Axis>> {
     let call = match selector {
         CurrentSelector::CallRecordingState { call_id, .. }
         | CurrentSelector::CallRecordingArtifact { call_id, .. }
@@ -68,10 +79,18 @@ async fn axis(
         | CurrentSelector::CallTranscriptArtifact { call_id, .. } => call_id,
         _ => return Err(invalid("Not a capture current selector")),
     };
-    sql_query("SELECT value,source_stream_ref,current_commit_id,current_stream_position FROM call_component_current_states WHERE source_stream_ref=$1 AND call_id=$2 AND selector=$3 FOR UPDATE")
-        .bind::<Jsonb,_>(json!(stream)).bind::<Text,_>(call.as_str())
-        .bind::<Jsonb,_>(serde_json::to_value(selector).map_err(PersistenceError::database)?)
-        .get_result::<Axis>(&mut *conn).await.optional().map_err(PersistenceError::database)
+    let mut query = "SELECT value,source_stream_ref,current_commit_id,current_stream_position FROM call_component_current_states WHERE source_stream_ref=$1 AND call_id=$2 AND selector=$3".to_owned();
+    if for_update {
+        query.push_str(" FOR UPDATE");
+    }
+    sql_query(query)
+        .bind::<Jsonb, _>(json!(stream))
+        .bind::<Text, _>(call.as_str())
+        .bind::<Jsonb, _>(serde_json::to_value(selector).map_err(PersistenceError::database)?)
+        .get_result::<Axis>(&mut *conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)
 }
 
 async fn write(
@@ -1353,7 +1372,7 @@ pub(crate) async fn capture_blob_access(
             return Ok(Some(false));
         }
         let key = selector(kind, true, &payload.call_id, segment);
-        let Some(ready) = axis(conn, &stream, &key).await? else {
+        let Some(ready) = read_axis(conn, &stream, &key, false).await? else {
             return Ok(Some(false));
         };
         if ready.current_commit_id != commit.commit_id.as_str()
@@ -1408,9 +1427,16 @@ pub(crate) async fn capture_blob_access(
                 return Ok(Some(false));
             }
         } else if let ScopeRef::Realm { realm_id } = scope {
-            if Box::pin(read_in_connection(conn, realm_id, &payload.call_id, actor))
-                .await?
-                .is_none()
+            if Box::pin(super::read_before_in_connection(
+                conn,
+                realm_id,
+                &payload.call_id,
+                actor,
+                None,
+                false,
+            ))
+            .await?
+            .is_none()
             {
                 return Ok(Some(false));
             }

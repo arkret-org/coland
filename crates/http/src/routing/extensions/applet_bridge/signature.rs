@@ -590,6 +590,7 @@ async fn verify_inbound_applet_service_signature(
     // Authenticate RFC 9421/body first, then prove all item sources before a
     // replay slot/effect. Native maintenance retains its own target/manager gate.
     let guard = coland_storage::AppletEventProducerGuard {
+        capture_host: None,
         service_did_document: authenticated_document.clone(),
     };
     if native_only {

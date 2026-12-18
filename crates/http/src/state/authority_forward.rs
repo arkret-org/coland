@@ -33,6 +33,7 @@ use coland_storage::{ConflictCode, ForwardAttemptStatus, ForwardedProducerDevice
 
 use super::AppState;
 
+pub(crate) mod capture_host;
 pub(super) mod own_membership;
 pub(super) mod owner_transfer;
 mod recovery;
@@ -219,7 +220,11 @@ pub(super) async fn resolve_forwarded_producer(
             "unrelated user authority for Service".into(),
         ));
     }
-    if let Some(service) = resolve_service_producer(state, event).await? {
+    if let Some(mut service) = resolve_service_producer(state, event).await? {
+        if let super::authority_self_event_unit::AdmittedProducer::Applet(ref mut guard) = service.0
+        {
+            guard.capture_host = capture_host::check(state, peer, event)?;
+        }
         return Ok(service);
     }
     Err(ServiceError::protocol(
@@ -274,6 +279,7 @@ pub(super) async fn resolve_service_producer(
         return Ok(Some((
             super::authority_self_event_unit::AdmittedProducer::Applet(
                 coland_storage::AppletEventProducerGuard {
+                    capture_host: None,
                     service_did_document: document,
                 },
             ),
@@ -295,6 +301,7 @@ async fn require_native_origin(
     event: &arkret_wire::Event,
 ) -> ServiceResult<()> {
     require_federated_scope(state, event).await?;
+    capture_host::check(state, peer, event)?;
     if is_native_device(event)
         && event
             .actor_id

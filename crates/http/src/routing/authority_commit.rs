@@ -939,6 +939,7 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
                         )
                     })?;
             let producer = coland_storage::AppletEventProducerGuard {
+                capture_host: None,
                 service_did_document: current.service_did_document,
             };
             let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
@@ -1177,6 +1178,7 @@ async fn submit_applet_control(
                         .await?;
                 (
                     Some(coland_storage::AppletEventProducerGuard {
+                        capture_host: None,
                         service_did_document: current.service_did_document,
                     }),
                     prepared,

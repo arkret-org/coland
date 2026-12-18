@@ -2987,7 +2987,12 @@ async fn commit_prepared_event_authority(
             )
             .await?;
         }
-        if let Some(fact) = prepared_service.as_ref() {
+        if let Some(fact @ arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::CallService(_)) = prepared_service.as_ref() {
+            crate::agent_producer_signer_keys::retain_prepared_producer_in_connection(
+                conn, event, commit, fact,
+            )
+            .await?;
+        } else if let Some(fact) = prepared_service.as_ref() {
             crate::agent_producer_signer_keys::retain_prepared_applet_in_connection(
                 conn, event, commit, fact,
             )
@@ -4083,6 +4088,32 @@ async fn commit_one_inner(
             .into());
         }
         crate::agent_producer_signer_keys::validate_producer_fact_binding(event, commit, fact)?;
+        None
+    } else if let Some(host) = request
+        .applet_producer_guard
+        .as_ref()
+        .and_then(|g| g.capture_host.as_ref())
+    {
+        // Hosted Call Service originals have a separate digest and no Human
+        // signer. Rebuild the full assignment fact under the locks below.
+        use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
+        let fact = request.authority_commit.producer_signer_fact.as_ref();
+        if !host.allows(event)
+            || request.self_producer_guard.is_some()
+            || request.forwarded_agent_producer.is_some()
+            || !matches!(fact, Some(HistoricalProducerSignerFact::CallService(source))
+                if source.actor == event.actor_id && source.key.media_assignment_ref.is_some())
+        {
+            return Err(PersistenceError::Conflict(
+                "capability_denied: invalid hosted capture producer".into(),
+            )
+            .into());
+        }
+        crate::agent_producer_signer_keys::validate_producer_fact_binding(
+            event,
+            &request.authority_commit.commit,
+            fact,
+        )?;
         None
     } else {
         Box::pin(

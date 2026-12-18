@@ -21,7 +21,7 @@ mod authority_compensation;
 pub(crate) mod authority_consent;
 mod authority_contact;
 mod authority_direct_conversation;
-mod authority_forward;
+pub(crate) mod authority_forward;
 mod authority_handoff;
 mod authority_key_backup_pointer;
 mod authority_managed_device;

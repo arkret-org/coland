@@ -330,6 +330,8 @@ pub struct AppConfig {
     pub livekit: LiveKitConfig,
     /// Offer the independent producer upload operation on an HTTPS Station.
     pub capture_blob_upload: bool,
+    pub capture_host_policy: Option<std::path::PathBuf>,
+    pub capture_host_inbox: Option<std::path::PathBuf>,
     /// Media token issuance configuration for this deployment.
     ///
     /// It is deliberately configuration and not Realm state: the signed
@@ -980,6 +982,8 @@ impl AppConfig {
             ice: IceServersConfig::default(),
             livekit: LiveKitConfig::default(),
             capture_blob_upload: false,
+            capture_host_policy: None,
+            capture_host_inbox: None,
             media: MediaIssuerConfig::test_default(),
             cors_allow_origin: None,
             tls_termination_proxy_ips: Vec::new(),
@@ -1553,6 +1557,8 @@ impl AppConfig {
             object_storage,
             ice,
             livekit,
+            capture_host_policy: values.get("COLAND_CAPTURE_HOST_POLICY").map(std::path::PathBuf::from),
+            capture_host_inbox: values.get("COLAND_CAPTURE_HOST_INBOX").map(std::path::PathBuf::from),
             capture_blob_upload: env_bool(values, "COLAND_CAPTURE_BLOB_UPLOAD")?.unwrap_or(false),
             media,
             cors_allow_origin,

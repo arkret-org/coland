@@ -72,6 +72,7 @@ pub struct AccountDataCasCommit {
 /// and verified inside its accepting domain transaction. This is not a verdict.
 #[derive(Clone, Debug)]
 pub struct AppletEventProducerGuard {
+    pub capture_host: Option<CaptureHostCheck>,
     pub service_did_document: arkret_identity::DidDocument,
 }
 
@@ -353,4 +354,60 @@ pub trait EventCommitUnitOfWork: Send + Sync {
         &self,
         request: EventBatchCommitRequest,
     ) -> PersistenceResult<EventCommitOutcome>;
+}
+
+// Deployment-local authorization, never accepted from the peer body. Each
+// Station owns its policy independently, outside the producer's writable area.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureHosting {
+    pub host: arkret_wire::DidCoreId,
+    pub governor: arkret_wire::DidCoreId,
+    pub producer: arkret_wire::DidCoreId,
+    pub realm: arkret_wire::RealmId,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CaptureHostCheck {
+    pub path: std::path::PathBuf,
+    pub host: arkret_wire::DidCoreId,
+    pub governor: arkret_wire::DidCoreId,
+}
+
+impl CaptureHosting {
+    pub fn read(path: &std::path::Path) -> Option<Self> {
+        use std::io::Read;
+        if !path.is_absolute() || !path.symlink_metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .ok()?
+            .take(8193)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() > 8192 {
+            return None;
+        }
+        serde_json::from_slice(&bytes).ok()
+    }
+}
+impl CaptureHostCheck {
+    pub fn allows(&self, event: &arkret_wire::Event) -> bool {
+        let Some(policy) = CaptureHosting::read(&self.path) else {
+            return false;
+        };
+        policy.host == self.host
+            && policy.governor == self.governor
+            && self.host != self.governor
+            && policy.producer != self.host
+            && policy.producer != self.governor
+            && event.actor_id == arkret_wire::ActorId::service(policy.producer)
+            && event.executed_by.is_none()
+            && event.applet_id.is_none()
+            && event.kind == arkret_wire::EventKind::CallState
+            && event.scope_ref == arkret_wire::ScopeRef::realm(policy.realm)
+            && chrono::Utc::now() < policy.expires_at
+    }
 }

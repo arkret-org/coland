@@ -1186,13 +1186,56 @@ async fn commit_state(
     if payload.roster_delta.as_ref().is_some_and(|delta| matches!(delta,CallRosterDelta::Join {participant} if participant.media.as_ref().is_some_and(|m|m.screen==Some(true)))) {
         actions.push(arkret_wire::CapabilityActionId::CALL_SCREEN_SHARE);
     }
-    cut.require_call_actions(conn, event, commit, prepared, &actions)
+    let reader = if event.applet_id.is_none()
+        && matches!(event.actor_id, arkret_wire::ActorId::Service { .. })
+    {
+        // This branch confers no join or general Call authority. Only the
+        // original assigned recorder may finish that exact pending result.
+        // transitions() rechecks the signed Service fact, upload, deadline,
+        // grant, retention and current policy in this same transaction.
+        cut.require_open_lifecycle(event)?;
+        let ready = payload
+            .recording_transition
+            .as_ref()
+            .filter(|transition| {
+                transition.to == CallRecordingState::Ready
+                    && transition.from == CallRecordingState::Stopped
+                    && transition.timeout_basis.is_none()
+            })
+            .ok_or_else(|| conflict("Service requires a recording Ready"))?;
+        if actions.as_slice() != [arkret_wire::CapabilityActionId::CALL_RECORD]
+            || payload.focus.is_some()
+            || event.executed_by.is_some()
+            || event.authorization_ref.is_some()
+        {
+            return Err(conflict("Mixed Service Call actions"));
+        }
+        let (start, opening) = Box::pin(capture::original_start(
+            conn,
+            &payload.call_id,
+            &ready.recording_id,
+            &commit.stream_ref,
+        ))
         .await?;
+        if !matches!(opening.capture_producer, CaptureProducer::MediaService { service_id }
+            if event.actor_id == arkret_wire::ActorId::service(service_id.clone()))
+            || opening.capture_kind != RecordingCaptureKind::Recording
+            || start.scope_ref != event.scope_ref
+            || start.authorization_ref.is_none()
+        {
+            return Err(conflict("Original recording assignment differs"));
+        }
+        start.actor_id
+    } else {
+        cut.require_call_actions(conn, event, commit, prepared, &actions)
+            .await?;
+        event.actor_id.clone()
+    };
     let current = read_before_in_connection(
         conn,
         &event_realm_id,
         &payload.call_id,
-        &event.actor_id,
+        &reader,
         Some(&event.event_id),
         true,
     )

@@ -428,8 +428,8 @@ impl DeviceHistoryFixture {
                 .verifying_key()
                 .to_bytes(),
         );
-        let create = arkret_bootstrap::build_self_principal_pcr_create(
-            arkret_bootstrap::SelfPrincipalPcrCreateInput {
+        let create = arkret_event_draft::bootstrap::build_self_principal_pcr_create(
+            arkret_event_draft::bootstrap::SelfPrincipalPcrCreateInput {
                 principal_id: account.principal_id.clone(),
                 governance_station_id: account.station_id.clone(),
                 principal_did: did.clone(),

@@ -2223,8 +2223,8 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned())
             .unwrap();
     let method_history_head = arkret_canonical::sha256_digest(agent_did.as_str().as_bytes());
-    let mut create_payload = arkret_bootstrap::build_agent_pcr_create_payload(
-        arkret_bootstrap::AgentPcrCreatePayloadInput {
+    let mut create_payload = arkret_event_draft::bootstrap::build_agent_pcr_create_payload(
+        arkret_event_draft::bootstrap::AgentPcrCreatePayloadInput {
             agent_id: agent_id.clone(),
             governance_station_id: station.clone(),
             initial_resolution: arkret_models_identity::ResolutionCommitment {

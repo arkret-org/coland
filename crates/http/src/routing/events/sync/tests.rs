@@ -582,9 +582,9 @@ fn cursor_token_with_handle(handle: &str, now: chrono::DateTime<chrono::Utc>) ->
     let expires_at =
         chrono::DateTime::from_timestamp_millis(issued_at.timestamp_millis() + 60 * 60 * 1000)
             .unwrap();
-    let cursor = arkret_hlc::Cursor {
+    let cursor = arkret_wire::cursor::Cursor {
         v: "1".to_owned(),
-        purpose: arkret_hlc::CursorPurpose::Stream,
+        purpose: arkret_wire::cursor::CursorPurpose::Stream,
         issued_at,
         expires_at,
         h: handle.to_owned(),
@@ -608,19 +608,19 @@ fn sync_cursor_decode_rejects_low_entropy_or_padded_handles() {
 
     // Positive control: a 22-char base64url handle decodes cleanly.
     assert!(
-        arkret_hlc::Cursor::decode_at(&cursor_token_with_handle(&"a".repeat(22), now), now_ms)
+        arkret_wire::cursor::Cursor::decode_at(&cursor_token_with_handle(&"a".repeat(22), now), now_ms)
             .is_ok(),
         "22-char base64url handle passes the SDK decode chain"
     );
     // 21 chars < 128-bit entropy floor -> reject.
     assert!(
-        arkret_hlc::Cursor::decode_at(&cursor_token_with_handle(&"a".repeat(21), now), now_ms)
+        arkret_wire::cursor::Cursor::decode_at(&cursor_token_with_handle(&"a".repeat(21), now), now_ms)
             .is_err(),
         "21-char handle is below the 128-bit entropy floor"
     );
     // `=` padding is outside the unpadded base64url handle alphabet -> reject.
     assert!(
-        arkret_hlc::Cursor::decode_at(
+        arkret_wire::cursor::Cursor::decode_at(
             &cursor_token_with_handle("aaaaaaaaaaaaaaaaaaaaa=", now),
             now_ms
         )
@@ -2144,7 +2144,7 @@ async fn revoked_cursor_returns_revoked_error() {
     state
         .sync()
         .record_cursor_revocation(&coland_services::sync::CursorRevocationState {
-            cursor_digest: sha256_hex(arkret_hlc::Cursor::decode(&token).unwrap().h.as_bytes()),
+            cursor_digest: sha256_hex(arkret_wire::cursor::Cursor::decode(&token).unwrap().h.as_bytes()),
             account_id: arkret_wire::AccountId::new(
                 arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
                 state.service_core_id(),
@@ -2194,7 +2194,7 @@ async fn cursor_issuance_and_revocation_security_boundaries() {
         7,
     )
     .await;
-    let decoded = arkret_hlc::Cursor::decode(&token).unwrap();
+    let decoded = arkret_wire::cursor::Cursor::decode(&token).unwrap();
     let original = state.sync().cursor(&decoded.h).await.unwrap().unwrap();
     assert_eq!(original.session_id.as_deref(), Some("session-one"));
     let mut changed = original.clone();
@@ -2311,7 +2311,7 @@ async fn barrier_cursor_requires_readable_exact_committed_history() {
     };
     let realm = CommittedRealm::bootstrap(&state, store.as_ref(), &genesis.history).await;
     let target = realm.head.event.event_id.to_string();
-    let barrier = arkret_hlc::Cursor::new_at(Utc::now(), 60_000)
+    let barrier = arkret_wire::cursor::Cursor::new_at(Utc::now(), 60_000)
         .unwrap()
         .with_barrier();
     let record = CursorState {
@@ -2344,7 +2344,7 @@ async fn barrier_cursor_requires_readable_exact_committed_history() {
             .await,
         Err(SyncCursorError::Integrity(_))
     ));
-    let missing = arkret_hlc::Cursor::new_at(Utc::now(), 60_000)
+    let missing = arkret_wire::cursor::Cursor::new_at(Utc::now(), 60_000)
         .unwrap()
         .with_barrier();
     let mut missing_record = record;
@@ -2402,7 +2402,7 @@ async fn barrier_revoked_during_projection_timeout_refuses_without_issuing() {
     };
     let realm = CommittedRealm::bootstrap(&state, store.as_ref(), &genesis.history).await;
     let target = realm.head.event.event_id.to_string();
-    let barrier = arkret_hlc::Cursor::new_at(Utc::now(), 60_000)
+    let barrier = arkret_wire::cursor::Cursor::new_at(Utc::now(), 60_000)
         .unwrap()
         .with_barrier();
     state
@@ -2517,7 +2517,7 @@ async fn expired_revocation_entry_is_pruned_and_does_not_block() {
     state
         .sync()
         .record_cursor_revocation(&coland_services::sync::CursorRevocationState {
-            cursor_digest: sha256_hex(arkret_hlc::Cursor::decode(&token).unwrap().h.as_bytes()),
+            cursor_digest: sha256_hex(arkret_wire::cursor::Cursor::decode(&token).unwrap().h.as_bytes()),
             account_id: arkret_wire::AccountId::new(
                 arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
                 state.service_core_id(),

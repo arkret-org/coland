@@ -3622,7 +3622,7 @@ async fn provision_owned_agent_binding_phase_at_head(
         version_id: format!("synthetic-did-{method_history_head}"),
         method_history_head,
     };
-    let input = arkret_bootstrap::AgentPcrCreatePayloadInput {
+    let input = arkret_event_draft::bootstrap::AgentPcrCreatePayloadInput {
         agent_id: agent_id.clone(),
         governance_station_id: station.clone(),
         initial_resolution: initial_resolution.clone(),
@@ -3653,8 +3653,8 @@ async fn provision_owned_agent_binding_phase_at_head(
             &scope,
         )
         .unwrap();
-        arkret_bootstrap::build_owned_agent_genesis(
-            arkret_bootstrap::AgentPcrCreateEventInput {
+        arkret_event_draft::bootstrap::build_owned_agent_genesis(
+            arkret_event_draft::bootstrap::AgentPcrCreateEventInput {
                 payload: input,
                 executed_by: ActorId::account(controller.clone()),
                 created_at: controller_head.committed_at,

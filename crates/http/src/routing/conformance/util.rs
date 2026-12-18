@@ -88,19 +88,19 @@ mod tests {
             .and_hms_opt(0, 0, 0)
             .expect("midnight is valid")
             .and_utc();
-        let cursor = arkret_hlc::Cursor {
+        let cursor = arkret_wire::cursor::Cursor {
             v: "1".to_owned(),
-            purpose: arkret_hlc::CursorPurpose::Stream,
+            purpose: arkret_wire::cursor::CursorPurpose::Stream,
             issued_at,
             expires_at: chrono::DateTime::from_timestamp_millis(
-                issued_at.timestamp_millis() + arkret_hlc::Cursor::STREAM_TTL_MAX_MS,
+                issued_at.timestamp_millis() + arkret_wire::cursor::Cursor::STREAM_TTL_MAX_MS,
             )
             .unwrap(),
             h: "abcdefghijklmnopqrstuv".to_owned(),
         };
         let encoded = cursor.encode().unwrap();
         assert!(encoded.starts_with("ak:cursor:"));
-        let decoded = arkret_hlc::Cursor::decode(&encoded).unwrap();
+        let decoded = arkret_wire::cursor::Cursor::decode(&encoded).unwrap();
         assert_eq!(decoded.v, cursor.v);
         assert_eq!(decoded.purpose, cursor.purpose);
         assert_eq!(decoded.issued_at, cursor.issued_at);

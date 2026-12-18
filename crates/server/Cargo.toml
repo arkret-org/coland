@@ -43,7 +43,6 @@ arkret-keystore.workspace = true
 arkret-models-collaboration.workspace = true
 arkret-models-identity.workspace = true
 arkret-signatures = { workspace = true, features = ["keypackages", "signer", "webvh"] }
-arkret-state.workspace = true
 arkret-wire.workspace = true
 async-trait = { workspace = true }
 base64 = { workspace = true }
@@ -99,7 +98,6 @@ diesel-async = { workspace = true, features = ["postgres", "deadpool"] }
 arkret-schema-conformance = { workspace = true }
 arkret-test-kit.workspace = true
 arkret = { workspace = true, features = ["mls"] }
-arkret-bootstrap.workspace = true
 arkret-crypto = { workspace = true, features = ["account-data"] }
 arkret-event-draft = { workspace = true, features = ["test-support"] }
 arkret-mls = { workspace = true, features = ["test-utils"] }

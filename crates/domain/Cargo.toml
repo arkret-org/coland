@@ -12,7 +12,6 @@ description = "Pure deterministic domain rules and projections for Coland."
 [dependencies]
 arkret-canonical = { workspace = true }
 arkret-event-draft = { workspace = true }
-arkret-hlc = { workspace = true }
 arkret-keystore = { workspace = true }
 arkret-identifiers = { workspace = true }
 arkret-models-collaboration = { workspace = true }

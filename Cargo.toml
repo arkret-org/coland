@@ -65,13 +65,11 @@ horme = { version = "0.4.0", features = ["postgres"] }
 anyhow = "1.0.104"
 arc-swap = "1.9.2"
 arkret = { version = "0.3.0", path = "../arkret-rust-sdk/crates/sdk", default-features = false }
-arkret-bootstrap = { version = "0.3.0", path = "../arkret-rust-sdk/crates/bootstrap", default-features = false }
 arkret-canonical = { version = "0.3.0", path = "../arkret-rust-sdk/crates/canonical", default-features = false }
 arkret-crypto = { version = "0.3.0", path = "../arkret-rust-sdk/crates/crypto", default-features = false }
 arkret-egress-policy = { version = "0.3.0", path = "../arkret-rust-sdk/crates/egress-policy", default-features = false }
 arkret-egress-reqwest = { version = "0.3.0", path = "../arkret-rust-sdk/crates/egress-reqwest", default-features = false }
 arkret-event-draft = { version = "0.3.0", path = "../arkret-rust-sdk/crates/event-draft", default-features = false }
-arkret-hlc = { version = "0.3.0", path = "../arkret-rust-sdk/crates/hlc", default-features = false }
 arkret-http-client = { version = "0.3.0", path = "../arkret-rust-sdk/crates/http-client", default-features = false, features = ["tls-rustls"] }
 arkret-identifiers = { version = "0.3.0", path = "../arkret-rust-sdk/crates/identifiers", default-features = false }
 arkret-identity = { version = "0.3.0", path = "../arkret-rust-sdk/crates/identity", default-features = false }
@@ -87,7 +85,6 @@ arkret-schema = { version = "0.3.0", path = "../arkret-rust-sdk/crates/schema", 
 arkret-schema-conformance = { version = "0.3.0", path = "../arkret-rust-sdk/crates/schema-conformance", default-features = false }
 arkret-server = { version = "0.3.0", path = "../arkret-rust-sdk/crates/server", default-features = false }
 arkret-signatures = { version = "0.3.0", path = "../arkret-rust-sdk/crates/signatures", default-features = false }
-arkret-state = { version = "0.3.0", path = "../arkret-rust-sdk/crates/state", default-features = false }
 arkret-test-kit = { version = "0.3.0", path = "../arkret-rust-sdk/crates/test-kit" }
 arkret-wire = { version = "0.3.0", path = "../arkret-rust-sdk/crates/wire", default-features = false }
 async-stream = "0.3.6"

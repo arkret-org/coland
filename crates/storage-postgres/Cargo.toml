@@ -19,7 +19,7 @@ conformance-harness = []
 # Leased test databases (`test_database`). Coland has one storage
 # implementation, so every test that needs storage takes a real database from
 # this module instead of a second in-memory adapter.
-test-support = ["coland-storage/test-support", "arkret-wire/test-support", "arkret-signatures/signer", "dep:arkret-bootstrap", "dep:arkret-test-kit", "dep:ed25519-dalek"]
+test-support = ["coland-storage/test-support", "arkret-wire/test-support", "arkret-signatures/signer", "dep:arkret-test-kit", "dep:ed25519-dalek"]
 
 [dependencies]
 arkret-push.workspace = true
@@ -29,7 +29,6 @@ zeroize.workspace = true
 pq-sys.workspace = true
 horme.workspace = true
 arkret = { workspace = true, features = ["server"] }
-arkret-bootstrap = { workspace = true, optional = true }
 ed25519-dalek = { workspace = true, optional = true }
 anyhow = { workspace = true }
 arkret-canonical.workspace = true
@@ -43,7 +42,6 @@ arkret-models-collaboration.workspace = true
 arkret-models-crypto.workspace = true
 arkret-models-identity.workspace = true
 arkret-models-integration.workspace = true
-arkret-state.workspace = true
 arkret-schema.workspace = true
 arkret-server.workspace = true
 arkret-signatures = { workspace = true, features = ["collaboration"] }
@@ -93,7 +91,7 @@ coland-http = { workspace = true, features = ["test-support"] }
 arkret-schema-conformance.workspace = true
 rand_chacha = "0.10.0"
 rand_core = "0.10.1"
-arkret-bootstrap.workspace = true
+arkret-event-draft = { workspace = true, features = ["extension"] }
 arkret-crypto = { workspace = true, features = ["hpke", "content-history", "backup", "identity-root"] }
 arkret-signatures = { workspace = true, features = ["signer"] }
 ed25519-dalek.workspace = true

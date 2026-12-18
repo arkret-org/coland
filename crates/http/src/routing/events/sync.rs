@@ -58,7 +58,7 @@ pub(crate) use crate::wire::AccountSubscribeParameters;
 /// (events_query.rs).
 pub(crate) const SUBSCRIBE_RECONNECT_AFTER_MS: u64 = 10_000;
 /// Group revocations cover all issuances until the stream TTL hard cap.
-pub(crate) const CURSOR_MAX_TTL_SECONDS: i64 = arkret_hlc::Cursor::STREAM_TTL_MAX_MS / 1000;
+pub(crate) const CURSOR_MAX_TTL_SECONDS: i64 = arkret_wire::cursor::Cursor::STREAM_TTL_MAX_MS / 1000;
 /// `account_data_tombstone_retention_ms` is 90 days. This dominates the
 /// one-hour cursor TTL, so Station-CAS change records cannot be collected
 /// before every valid cursor that could name them has expired.

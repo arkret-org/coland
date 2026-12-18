@@ -143,9 +143,9 @@ async fn continuation(
 ) -> PersistenceResult<(i64, SyncCursorRecord)> {
     use arkret::server::{CursorAuthority, CursorAuthorityError, CursorBindingRecord};
     let now = Utc::now().timestamp_millis();
-    let purpose = arkret::hlc::CursorPurpose::Stream;
+    let purpose = arkret_wire::cursor::CursorPurpose::Stream;
     let cursor =
-        arkret::hlc::Cursor::decode_for_purpose_at(token, now, &purpose).map_err(|error| {
+        arkret_wire::cursor::Cursor::decode_for_purpose_at(token, now, &purpose).map_err(|error| {
             cursor_error(
                 if error.error_code() == Some(arkret_wire::ErrorCode::CursorExpired) {
                     "cursor_expired"
@@ -575,7 +575,7 @@ pub(super) async fn read(
             .bind::<Text,_>(&token).bind::<Text,_>(subject(authority)?).bind::<Text,_>(authority.device_id.as_str()).bind::<Jsonb,_>(&binding)
             .bind::<Jsonb,_>(&scope).bind::<Array<BigInt>,_>(&cumulative).bind::<BigInt,_>(position).bind::<Timestamptz,_>(Utc::now()+chrono::Duration::hours(24))
             .execute(held.connection()).await.map_err(PersistenceError::database)?;
-        let cursor = arkret::hlc::Cursor::new_at(Utc::now(), 3_600_000)
+        let cursor = arkret_wire::cursor::Cursor::new_at(Utc::now(), 3_600_000)
             .map_err(PersistenceError::database)?;
         let record = SyncCursorRecord {
             handle: cursor.h.clone(),

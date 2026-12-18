@@ -415,7 +415,7 @@ async fn native_genesis_key(
             "native PCR exact founding coordinate is unavailable",
         ));
     }
-    arkret_bootstrap::build_pcr_genesis_unit(create.event.clone(), authorize.event.clone())
+    arkret_event_draft::bootstrap::build_pcr_genesis_unit(create.event.clone(), authorize.event.clone())
         .map_err(signature_refused)?;
     let descriptor = payload
         .object

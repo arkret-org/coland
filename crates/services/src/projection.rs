@@ -44,7 +44,7 @@ pub struct ServiceClock {
 impl ServiceClock {
 
     #[must_use]
-    pub fn now(&self) -> arkret_hlc::Result<String> {
+    pub fn now(&self) -> arkret_wire::hlc_generator::Result<String> {
         self.inner.now()
     }
 }
@@ -180,13 +180,13 @@ impl ProjectionService {
         true
     }
 
-    pub fn new(clock_node: &str, local_node_secret: &[u8]) -> arkret_hlc::Result<Self> {
+    pub fn new(clock_node: &str, local_node_secret: &[u8]) -> arkret_wire::hlc_generator::Result<Self> {
         Ok(Self::with_clock(ServerHlc::new(clock_node, local_node_secret)?))
     }
 
     pub fn new_durable(
         deployment: &str, local_node_secret: &[u8], store: Box<dyn arkret_keystore::KeyStore>,
-    ) -> arkret_hlc::Result<Self> {
+    ) -> arkret_wire::hlc_generator::Result<Self> {
         Ok(Self::with_clock(ServerHlc::new_durable(deployment, local_node_secret, store)?))
     }
 

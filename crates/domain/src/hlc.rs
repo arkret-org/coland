@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use arkret_hlc::{HlcError, HlcGenerator, HlcScope, Result};
+use arkret_wire::hlc_generator::{HlcError, HlcGenerator, HlcScope, Result};
 use arkret_identifiers::{
     Hlc,
     hlc::{HLC_MAX_LOGICAL, HLC_MAX_PHYSICAL_MS, parse_hlc},

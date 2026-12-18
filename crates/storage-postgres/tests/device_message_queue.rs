@@ -697,8 +697,8 @@ impl CommittedAgent {
         let genesis_salt =
             arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
         let method_history_head = arkret_canonical::sha256_digest(agent_did.as_str().as_bytes());
-        let mut create = arkret_bootstrap::build_agent_pcr_create_payload(
-            arkret_bootstrap::AgentPcrCreatePayloadInput {
+        let mut create = arkret_event_draft::bootstrap::build_agent_pcr_create_payload(
+            arkret_event_draft::bootstrap::AgentPcrCreatePayloadInput {
                 agent_id: agent_id.clone(),
                 governance_station_id: station.clone(),
                 initial_resolution: arkret_models_identity::ResolutionCommitment {

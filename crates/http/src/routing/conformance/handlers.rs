@@ -30,7 +30,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use arkret_hlc::{Cursor, CursorPurpose};
+use arkret_wire::cursor::{Cursor, CursorPurpose};
 use arkret_server::{CursorAuthority, CursorAuthorityError, CursorBindingContext};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -1232,7 +1232,7 @@ mod tests {
         // profile and carries no inline offset / query_digest fields.
         let decoded = Cursor::decode(&cursor_token).expect("SDK core cursor shape");
         assert_eq!(decoded.purpose, CursorPurpose::Stream);
-        assert!(decoded.h.len() >= arkret_hlc::CURSOR_HANDLE_MIN_LEN);
+        assert!(decoded.h.len() >= arkret_wire::cursor::CURSOR_HANDLE_MIN_LEN);
 
         assert_eq!(
             resolve_query_cursor(&state, &cursor_token, &first_digest)

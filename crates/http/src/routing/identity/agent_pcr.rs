@@ -1207,8 +1207,8 @@ mod tests {
     }
 
     fn pcr_genesis() -> Value {
-        let payload = arkret_bootstrap::build_agent_pcr_create_payload(
-            arkret_bootstrap::AgentPcrCreatePayloadInput {
+        let payload = arkret_event_draft::bootstrap::build_agent_pcr_create_payload(
+            arkret_event_draft::bootstrap::AgentPcrCreatePayloadInput {
                 agent_id: arkret_identifiers::DidCoreId::new(AGENT).unwrap(),
                 governance_station_id: arkret_identifiers::DidCoreId::new(
                     "ak:did_core:web:station.example",
@@ -1414,8 +1414,8 @@ mod tests {
         signing_bytes.extend_from_slice(&jcs);
         let sig = arkret_canonical::base64url_encode(birth_key.sign(&signing_bytes).to_bytes());
 
-        let mut payload = arkret_bootstrap::build_agent_pcr_create_payload(
-            arkret_bootstrap::AgentPcrCreatePayloadInput {
+        let mut payload = arkret_event_draft::bootstrap::build_agent_pcr_create_payload(
+            arkret_event_draft::bootstrap::AgentPcrCreatePayloadInput {
                 agent_id: agent_core.clone(),
                 governance_station_id: station_core.clone(),
                 initial_resolution: resolution.clone(),

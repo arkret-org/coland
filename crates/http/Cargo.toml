@@ -43,13 +43,11 @@ arkret-push.workspace = true
 anyhow.workspace = true
 arc-swap.workspace = true
 arkret = { workspace = true, features = ["mls"] }
-arkret-bootstrap.workspace = true
 arkret-canonical.workspace = true
 arkret-crypto = { workspace = true, features = ["account-data"] }
 arkret-egress-policy.workspace = true
 arkret-egress-reqwest.workspace = true
 arkret-event-draft = { workspace = true, features = ["extension"] }
-arkret-hlc.workspace = true
 arkret-http-client.workspace = true
 arkret-identifiers.workspace = true
 arkret-identity = { workspace = true, features = ["extension-agent", "extension-contact", "extension-realm-actor", "extension-applet", "extension-submission"] }
@@ -64,7 +62,6 @@ arkret-policy = { workspace = true, features = ["extension-agent", "extension-ap
 arkret-schema = { workspace = true }
 arkret-server.workspace = true
 arkret-signatures = { workspace = true, features = ["collaboration", "keypackages", "service-identity", "signer", "webvh"] }
-arkret-state.workspace = true
 arkret-wire.workspace = true
 async-stream.workspace = true
 async-trait.workspace = true

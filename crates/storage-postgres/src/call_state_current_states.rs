@@ -597,20 +597,10 @@ async fn call_is_first_leg_bootstrap_eligible(
     Ok(&origin_actor == caller_actor && &origin_endpoint == caller_endpoint)
 }
 
-/// Three-layer governance gate for media service decryption (`media-service-binding.md` §8.2):
-/// 1. `realm_policy_bundle.media_service_decryption_allowed == true`
-/// 2. `plaintext_visible_services[]` grants `media_plaintext` to `media_service_id` with
-///    `expires_at > committed_at`
-/// 3. Independent parent-domain and Call-dedicated MLS group `covered_key_access_revision ==
-///    current_key_access_revision`
-pub(crate) async fn check_media_service_decryption_gate_in_connection(
+async fn media_decryption_enabled(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
-    call_scope: &ScopeRef,
-    media_service_id: &arkret_wire::DidCoreId,
-    committed_at: chrono::DateTime<chrono::Utc>,
-    mls_context: MediaDecryptionMlsContext<'_>,
-) -> PersistenceResult<()> {
+) -> PersistenceResult<bool> {
     #[derive(QueryableByName)]
     struct BundleRow {
         #[diesel(sql_type = Jsonb)]
@@ -631,10 +621,36 @@ pub(crate) async fn check_media_service_decryption_gate_in_connection(
     })
     .transpose()
     .map_err(PersistenceError::database)?;
-    let decryption_allowed = bundle
-        .as_ref()
-        .and_then(|b| b.media_service_decryption_allowed)
-        == Some(true);
+    Ok(bundle.is_some_and(|b| b.media_service_decryption_allowed == Some(true)))
+}
+
+// A stopped segment needs current permission, not a fresh media lease or a
+// live MLS group. Keep the authorization rows locked through publication.
+async fn media_capture_permitted(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    service: &arkret_wire::DidCoreId,
+    at: chrono::DateTime<chrono::Utc>,
+) -> PersistenceResult<bool> {
+    Ok(media_decryption_enabled(conn, realm).await?
+        && media_plaintext_service_authorized_in_connection(conn, realm, Some(service), at).await?)
+}
+
+/// Three-layer governance gate for media service decryption (`media-service-binding.md` §8.2):
+/// 1. `realm_policy_bundle.media_service_decryption_allowed == true`
+/// 2. `plaintext_visible_services[]` grants `media_plaintext` to `media_service_id` with
+///    `expires_at > committed_at`
+/// 3. Independent parent-domain and Call-dedicated MLS group `covered_key_access_revision ==
+///    current_key_access_revision`
+pub(crate) async fn check_media_service_decryption_gate_in_connection(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    call_scope: &ScopeRef,
+    media_service_id: &arkret_wire::DidCoreId,
+    committed_at: chrono::DateTime<chrono::Utc>,
+    mls_context: MediaDecryptionMlsContext<'_>,
+) -> PersistenceResult<()> {
+    let decryption_allowed = media_decryption_enabled(conn, realm).await?;
     let require_decryption_allowed =
         matches!(mls_context, MediaDecryptionMlsContext::RecordingStart);
     if !decryption_allowed {

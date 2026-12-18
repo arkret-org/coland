@@ -15,7 +15,7 @@ use crate::{PgBlobStore, PgTransactionError, Uuid, pg_conn};
 fn duplicate() -> PersistenceError {
     PersistenceError::Conflict("duplicate_conflict: competing capture intent".into())
 }
-fn denied() -> PersistenceError {
+pub(super) fn denied() -> PersistenceError {
     PersistenceError::Conflict("media_permission_denied: capture permission lost".into())
 }
 fn quota() -> PersistenceError {
@@ -78,6 +78,12 @@ async fn admission(conn: &mut AsyncPgConnection, i: &CaptureIntent<'_>) -> Persi
     .generation;
     crate::project_head::require_current(conn, realm, i.governor).await?;
     let (start, opening) = original_start(conn, call, segment, &stream).await?;
+    let accepted = crate::committed_disclosure::accepted_full_event_in_connection(conn, start_id)
+        .await?
+        .ok_or_else(denied)?;
+    if accepted.event != start || accepted.commit.stream_ref != stream {
+        return Err(denied());
+    }
     if start.event_id != *start_id
         || start.scope_ref != *scope
         || opening.capture_kind != kind
@@ -122,6 +128,9 @@ async fn admission(conn: &mut AsyncPgConnection, i: &CaptureIntent<'_>) -> Persi
         .await?
         .ok_or_else(denied)?;
     if state.current_commit_id != i.stop.as_str()
+        || result.current_commit_id != accepted.commit.commit_id.as_str()
+        || result.current_stream_position != accepted.commit.stream_position as i64
+        || state.current_stream_position <= result.current_stream_position
         || result.value.get("status") != Some(&json!("pending"))
         || result.source_stream_ref != json!(stream)
     {
@@ -195,6 +204,12 @@ async fn lock_budget(
             .execute(&mut *conn)
             .await
             .map_err(PersistenceError::database)?;
+    }
+    let realm = scope
+        .require_realm_id()
+        .map_err(PersistenceError::wire_validation)?;
+    if !media_capture_permitted(conn, &realm, i.source, Utc::now()).await? {
+        return Err(denied());
     }
     let mismatch=sql_query("SELECT EXISTS(SELECT 1 FROM capture_blob_attempts WHERE source_service_id=$1 AND idempotency_key=$2 AND intent_hash<>$3) AS present")
         .bind::<Text,_>(i.source.as_str()).bind::<Text,_>(i.key).bind::<Text,_>(&digest)
@@ -271,7 +286,9 @@ async fn check_replay(
     let ok=sql_query("SELECT EXISTS(SELECT 1 FROM capture_blob_commits u JOIN blobs b ON b.id=u.blob_ref
         WHERE u.start_event_id=$1 AND u.source_service_id=$2 AND u.idempotency_key=$3 AND u.artifact=$4
         AND u.stopped_state_commit_id=$5 AND u.governor_did=$6 AND u.governance_generation=$7
-        AND NOT b.redacted AND b.capture_bytes IS NOT NULL AND clock_timestamp()<$8) AS present")
+        AND NOT b.redacted AND b.capture_bytes IS NOT NULL AND clock_timestamp()<$8
+        AND octet_length(b.capture_bytes)=u.size_bytes
+        AND u.blob_ref='ak:blob:sha256:' || encode(sha256(b.capture_bytes),'hex')) AS present")
         .bind::<Text,_>(coordinates(i).0.as_str()).bind::<Text,_>(i.source.as_str()).bind::<Text,_>(i.key)
         .bind::<Jsonb,_>(json!(i.artifact)).bind::<Text,_>(i.stop.as_str()).bind::<Text,_>(i.governor_did)
         .bind::<BigInt,_>(cut.generation).bind::<Timestamptz,_>(cut.deadline)
@@ -396,6 +413,24 @@ fn test_intent<'a>(
 }
 
 #[cfg(test)]
+async fn install_test_policy(conn: &mut AsyncPgConnection, i: &CaptureIntent<'_>) {
+    use arkret_models_collaboration::events_payloads::realm::RealmPolicyBundlePayload;
+    let realm = coordinates(i).1.require_realm_id().unwrap();
+    let mut bundle = RealmPolicyBundlePayload::new(1);
+    bundle.media_service_decryption_allowed = Some(true);
+    sql_query("INSERT INTO realm_policy_bundle_current_states(realm_id,current_commit_id,current_stream_position,value,updated_at)
+        VALUES($1,$2,1,$3,now()) ON CONFLICT DO NOTHING")
+        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(i.stop.as_str()).bind::<Jsonb,_>(json!(bundle))
+        .execute(&mut *conn).await.unwrap();
+    sql_query("INSERT INTO realm_bootstrap_current_states(realm_id,state_family,current_commit_id,current_stream_position,value,updated_at)
+        VALUES($1,'realm_plaintext_visible_services',$2,2,$3,now()) ON CONFLICT DO NOTHING")
+        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(i.stop.as_str())
+        .bind::<Jsonb,_>(json!({"services":[{"service_id":i.source,"service_kind":"media","purposes":["recording"],
+            "data_classes":[arkret_wire::PlaintextDataClassKind::MediaPlaintext],"visibility":"private_plaintext"}]}))
+        .execute(conn).await.unwrap();
+}
+
+#[cfg(test)]
 pub(super) async fn test_commit(
     conn: &mut AsyncPgConnection,
     artifact: &CaptureBlobArtifact,
@@ -412,6 +447,7 @@ pub(super) async fn test_commit(
         &governor,
         stop.commit_id.as_str(),
     );
+    install_test_policy(conn, &i).await;
     let cut = Cut {
         generation: ready.governance_generation as i64,
         deadline: Utc::now() + chrono::Duration::seconds(120),
@@ -476,6 +512,7 @@ async fn capture_budget_serializes_changed_keys_and_replays_exact_bytes() {
             .to_string()
             .contains("stale_authority:")
     );
+    install_test_policy(&mut conn, &i).await;
     let mut limited = test_intent(&a, &stop, &source, &g, "limited");
     limited.quota = bytes.len() as i64 - 1;
     assert!(
@@ -576,6 +613,16 @@ async fn capture_budget_serializes_changed_keys_and_replays_exact_bytes() {
     finish(&mut conn, winner, &cut, retry, &bytes)
         .await
         .unwrap();
+    let original = a.commitment().0.as_str();
+    sql_query("UPDATE blobs SET capture_bytes=set_byte(capture_bytes,0,255-get_byte(capture_bytes,0)) WHERE id=$1")
+        .bind::<Text,_>(original).execute(&mut *other).await.unwrap();
+    assert!(reserve(&mut conn, winner, &cut).await.is_err());
+    sql_query("UPDATE blobs SET capture_bytes=$2 WHERE id=$1")
+        .bind::<Text, _>(original)
+        .bind::<Binary, _>(&bytes)
+        .execute(&mut *other)
+        .await
+        .unwrap();
     let wrong_stop = arkret_wire::StreamCommitId::from_digest([9; 32]);
     let changed = test_intent(&a, &wrong_stop, &source, &g, winner.key);
     assert!(reserve(&mut conn, &changed, &cut).await.is_err());
@@ -594,4 +641,92 @@ async fn capture_budget_serializes_changed_keys_and_replays_exact_bytes() {
             .unwrap(),
         bytes
     );
+    sql_query("DELETE FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_plaintext_visible_services'")
+        .bind::<Text,_>(coordinates(winner).1.require_realm_id().unwrap().as_str()).execute(&mut *other).await.unwrap();
+    assert!(
+        reserve(&mut conn, winner, &cut)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("media_permission_denied")
+    );
+    assert!(
+        finish(&mut conn, winner, &cut, retry, &bytes)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("media_permission_denied")
+    );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn service_removed_between_reservation_and_finish_cannot_commit_or_retry() {
+    use coland_storage::BlobStore as _;
+    let db = crate::test_database::TestDatabase::lease().await;
+    let store = PgBlobStore {
+        pool: db.pool().clone(),
+    };
+    let mut conn = pg_conn(&store.pool).await.unwrap();
+    let mut other = pg_conn(&store.pool).await.unwrap();
+    let fixture =
+        arkret_schema_conformance::spec_json_artifact("fixtures/call-current-fixture.json")
+            .unwrap();
+    let f = &fixture["capture_transcripts"];
+    let a:CaptureBlobArtifact=serde_json::from_value(f["original_rows"][2]["event"]["payload"]["recording_transition"]["capture_metadata"]["artifact"].clone()).unwrap();
+    let stop =
+        serde_json::from_value(f["original_rows"][1]["commit"]["commit_id"].clone()).unwrap();
+    let bytes = arkret_canonical::base64url_decode(
+        f["recording_codec_kat"]["vectors"][0]["expected"]["ciphertext"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let source = arkret_wire::DidCoreId::new("ak:did_core:web:media.example").unwrap();
+    let g = arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap();
+    let i = test_intent(&a, &stop, &source, &g, "first");
+
+    install_test_policy(&mut conn, &i).await;
+    let cut = Cut {
+        generation: 1,
+        deadline: Utc::now() + chrono::Duration::seconds(120),
+    };
+    let attempt = conn
+        .transaction::<_, PgTransactionError, _>(async |c| Ok(reserve(c, &i, &cut).await?))
+        .await
+        .map_err(PgTransactionError::into_persistence)
+        .unwrap();
+    let CaptureAttempt::Reserved(token) = attempt else {
+        panic!()
+    };
+    let realm = coordinates(&i).1.require_realm_id().unwrap();
+    let n = sql_query("UPDATE realm_bootstrap_current_states SET value=$2 WHERE realm_id=$1 AND state_family='realm_plaintext_visible_services'")
+        .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(json!({"services":[]})).execute(&mut *other).await.unwrap();
+    assert_eq!(n, 1);
+    let err = conn
+        .transaction::<_, PgTransactionError, _>(async |c| {
+            Ok(finish(c, &i, &cut, attempt, &bytes).await?)
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+        .unwrap_err();
+    assert!(err.to_string().contains("media_permission_denied"));
+    store.cancel_capture(token).await.unwrap();
+    assert!(
+        reserve(&mut conn, &i, &cut)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("media_permission_denied")
+    );
+    assert!(
+        store
+            .capture_bytes(a.commitment().0.as_str())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let remaining=sql_query("SELECT ((SELECT count(*) FROM capture_blob_commits)+COALESCE(SUM(reserved_bytes),0))::bigint AS used FROM capture_blob_attempts")
+        .get_result::<Count>(&mut *conn).await.unwrap();
+    assert_eq!(remaining.used, 0);
 }

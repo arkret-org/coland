@@ -1063,6 +1063,17 @@ async fn require_capture_upload(
         .as_str()
         .split_once('#')
         .ok_or_else(|| invalid("Capture governor method has no key fragment"))?;
+    let producer = match artifact {
+        CaptureBlobArtifact::Recording(a) => &a.produced_by,
+        CaptureBlobArtifact::Transcript(a) => &a.produced_by,
+    };
+    let CaptureProducer::MediaService { service_id } = producer else {
+        return Err(upload::denied());
+    };
+    let realm = commit.stream_ref.realm_id().ok_or_else(upload::denied)?;
+    if !media_capture_permitted(conn, realm, service_id, commit.committed_at).await? {
+        return Err(upload::denied());
+    }
     let upload = sql_query(
         "SELECT u.blob_ref FROM capture_blob_commits u
          JOIN stream_commits c ON c.commit_id = u.stopped_state_commit_id
@@ -1073,7 +1084,9 @@ async fn require_capture_upload(
            AND u.governor_did = $5 AND u.governance_generation = $6::numeric
            AND u.committed_at >= c.committed_at
            AND u.committed_at < c.committed_at + interval '120 seconds'
-           AND u.committed_at <= $7 FOR SHARE OF u",
+           AND u.source_service_id = $8 AND octet_length(b.capture_bytes)=u.size_bytes
+           AND u.blob_ref='ak:blob:sha256:' || encode(sha256(b.capture_bytes),'hex')
+           AND u.committed_at <= $7 FOR SHARE OF u,b",
     )
     .bind::<Text, _>(start.as_str())
     .bind::<Jsonb, _>(json!(artifact))
@@ -1082,6 +1095,7 @@ async fn require_capture_upload(
     .bind::<Text, _>(governor)
     .bind::<Text, _>(commit.governance_generation.to_string())
     .bind::<Timestamptz, _>(commit.committed_at)
+    .bind::<Text, _>(service_id.as_str())
     .get_result::<Upload>(&mut *conn)
     .await
     .optional()

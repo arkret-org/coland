@@ -587,5 +587,31 @@ async fn private_capture_commit_binds_original_stop_and_entire_artifact() {
             .await
             .is_err()
         );
+        if index == 5 {
+            let mut other = pool.get().await.unwrap();
+            let n = sql_query(
+                "UPDATE realm_policy_bundle_current_states SET value=$2 WHERE realm_id=$1",
+            )
+            .bind::<Text, _>(start.require_realm_id().unwrap().as_str())
+            .bind::<Jsonb, _>(json!(
+                arkret_models_collaboration::events_payloads::realm::RealmPolicyBundlePayload::new(
+                    2
+                )
+            ))
+            .execute(&mut *other)
+            .await
+            .unwrap();
+            assert_eq!(n, 1);
+            let error = require_capture_upload(
+                &mut conn,
+                &commit,
+                &start.event_id,
+                &stop.event_id,
+                &artifact,
+            )
+            .await
+            .unwrap_err();
+            assert!(error.to_string().contains("media_permission_denied"));
+        }
     }
 }

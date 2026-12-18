@@ -116,17 +116,20 @@ pub(crate) async fn producer_revoked(
         return Ok(true);
     }
     if let CaptureProducer::MediaService { service_id } = &opening.capture_producer {
-        if media_in_connection(conn, &realm)
-            .await?
-            .is_none_or(|media| {
-                &media.service_id != service_id
-                    || match opening.capture_kind {
-                        RecordingCaptureKind::Recording => media.recording_supported != Some(true),
-                        RecordingCaptureKind::Transcript => {
-                            media.transcription_supported != Some(true)
+        if !media_capture_permitted(conn, &realm, service_id, at).await?
+            || media_in_connection(conn, &realm)
+                .await?
+                .is_none_or(|media| {
+                    &media.service_id != service_id
+                        || match opening.capture_kind {
+                            RecordingCaptureKind::Recording => {
+                                media.recording_supported != Some(true)
+                            }
+                            RecordingCaptureKind::Transcript => {
+                                media.transcription_supported != Some(true)
+                            }
                         }
-                    }
-            })
+                })
         {
             return Ok(true);
         }

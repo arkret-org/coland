@@ -1016,7 +1016,7 @@ fn applet_service_id_document(package: &AppletPackage) -> arkret_identity::W3cDi
 async fn ingest_applet_service_id_document(state: &AppState, package: &AppletPackage) {
     let now = arkret_canonical::Timestamp::now();
     let source = fixture_applet_service_history(package);
-    let document = source.normalized_did_document.clone();
+    let document = source.normalized_did_document.to_w3c().unwrap();
     let record = coland_storage::WebvhDocumentRecord {
         did: document.id.to_string(),
         did_document: serde_json::to_value(document).unwrap(),

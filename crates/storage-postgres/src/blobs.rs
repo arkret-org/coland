@@ -282,6 +282,20 @@ impl BlobStore for PgBlobStore {
         .map_err(crate::PgTransactionError::into_persistence)
     }
 
+    async fn recording_lease(
+        &self,
+        start: &arkret_wire::EventId,
+        cut: &arkret_wire::StreamCommitId,
+        governor: &arkret_wire::DidCoreId,
+        service: &arkret_wire::DidCoreId,
+        focus: &str,
+        issue: &(dyn Fn(String, chrono::DateTime<chrono::Utc>) -> Vec<u8> + Send + Sync),
+    ) -> PersistenceResult<Vec<u8>> {
+        crate::call_state_current_states::capture::upload::recording_lease(
+            self, start, cut, governor, service, focus, issue,
+        )
+        .await
+    }
     async fn reserve_capture(
         &self,
         i: &coland_storage::CaptureIntent<'_>,

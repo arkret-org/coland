@@ -332,6 +332,7 @@ pub struct AppConfig {
     pub capture_blob_upload: bool,
     pub capture_host_policy: Option<std::path::PathBuf>,
     pub capture_host_inbox: Option<std::path::PathBuf>,
+    pub capture_lease_inbox: Option<std::path::PathBuf>,
     /// Media token issuance configuration for this deployment.
     ///
     /// It is deliberately configuration and not Realm state: the signed
@@ -984,6 +985,7 @@ impl AppConfig {
             capture_blob_upload: false,
             capture_host_policy: None,
             capture_host_inbox: None,
+            capture_lease_inbox: None,
             media: MediaIssuerConfig::test_default(),
             cors_allow_origin: None,
             tls_termination_proxy_ips: Vec::new(),
@@ -1560,6 +1562,7 @@ impl AppConfig {
             capture_host_policy: values
                 .get("COLAND_CAPTURE_HOST_POLICY")
                 .map(std::path::PathBuf::from),
+            capture_lease_inbox: values.get("COLAND_CAPTURE_LEASE_INBOX").map(std::path::PathBuf::from),
             capture_host_inbox: values
                 .get("COLAND_CAPTURE_HOST_INBOX")
                 .map(std::path::PathBuf::from),

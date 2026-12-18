@@ -1002,10 +1002,17 @@ fn spawn_federation_peer_discovery(state: AppState) -> tokio::task::JoinHandle<(
                             continue;
                         }
                     };
-                let client = match arkret_http_client::ClientBuilder::new(base_url)
-                    .http_client(http)
-                    .build()
-                {
+                // Mirror the pinned client only for the configured local TLS peer.
+                let local = state.config().development_mode
+                    && base_url.scheme() == "https"
+                    && base_url.host_str() == Some("127.0.0.1");
+                let builder = arkret_http_client::ClientBuilder::new(base_url).http_client(http);
+                let builder = if local {
+                    builder.allow_insecure_localhost()
+                } else {
+                    builder
+                };
+                let client = match builder.build() {
                     Ok(client) => client,
                     Err(error) => {
                         tracing::warn!(%endpoint, %error, "invalid federation peer endpoint");

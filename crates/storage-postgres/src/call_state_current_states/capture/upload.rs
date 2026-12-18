@@ -730,3 +730,72 @@ async fn service_removed_between_reservation_and_finish_cannot_commit_or_retry()
         .get_result::<Count>(&mut *conn).await.unwrap();
     assert_eq!(remaining.used, 0);
 }
+
+/// A short, subscribe-only lease is independent of the artifact encryption key.
+/// No network I/O runs inside the authorization transaction.
+pub(crate) async fn recording_lease(
+    store: &PgBlobStore,
+    start_id: &EventId,
+    cut: &arkret_wire::StreamCommitId,
+    governor: &arkret_wire::DidCoreId,
+    service: &arkret_wire::DidCoreId,
+    focus: &str,
+    issue: &(dyn Fn(String, DateTime<Utc>) -> Vec<u8> + Send + Sync),
+) -> PersistenceResult<Vec<u8>> {
+    let mut conn = pg_conn(&store.pool).await?;
+    conn.transaction::<_,PgTransactionError,_>(async |conn| {
+        let accepted=crate::committed_disclosure::accepted_full_event_in_connection(conn,start_id).await?.ok_or_else(denied)?;
+        let start=&accepted.event;
+        let realm=start.scope_ref.require_realm_id().map_err(PersistenceError::wire_validation)?;
+        crate::realm_authorization_cut::lock_realm_authorization_cut(conn,realm).await?;
+        let authority=sql_query("SELECT generation FROM realm_authorities WHERE realm_id=$1 AND service_id=$2 FOR SHARE")
+            .bind::<Text,_>(realm.as_str()).bind::<Text,_>(governor.as_str())
+            .get_result::<Authority>(conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(denied)?;
+        crate::project_head::require_current(conn,realm,governor).await?;
+        if start.kind!=EventKind::CallRecordingStart || &start.event_id!=start_id
+            || &accepted.commit.commit_id!=cut || authority.generation as u64!=accepted.commit.governance_generation {
+            return Err(denied().into());
+        }
+        let opening:CallRecordingStartPayload=serde_json::from_value(json!(start.payload)).map_err(PersistenceError::database)?;
+        let call=&opening.call_id;
+        if opening.capture_kind!=RecordingCaptureKind::Recording || opening.mode!=RecordingMode::AudioOnly
+            || !matches!(&opening.capture_producer,CaptureProducer::MediaService{service_id} if service_id==service) {
+            return Err(denied().into());
+        }
+        let current=Box::pin(super::super::read_in_connection(conn,realm,call,&start.actor_id)).await?.ok_or_else(denied)?;
+        if current.lifecycle!=CallLifecycleState::Active || current.generation!=accepted.commit.governance_generation {
+            return Err(denied().into());
+        }
+        let origin=CaptureOrigin::MediaService{focus_id:focus.to_owned(),media_service_id:service.clone()};
+        require_capture_origin(conn,Some(&current),&opening,&origin).await?;
+        let media=media_in_connection(conn,realm).await?.ok_or_else(denied)?;
+        if !media.foci.iter().any(|f| f.focus_id.as_str()==focus &&
+            f.focus_kind==arkret_models_collaboration::objects::media::MediaBackendKind::Livekit) {
+            return Err(denied().into());
+        }
+        let scope=ScopeRef::Call{parent_scope:Box::new(start.scope_ref.clone()),call_id:call.clone()};
+        Box::pin(super::super::check_media_service_decryption_gate_in_connection(
+            conn,realm,&scope,service,Utc::now(),super::super::MediaDecryptionMlsContext::RecordingStart)).await?;
+        key_source::require_current(conn,start,&accepted.commit,&opening).await?;
+        let axis=axis(conn,&accepted.commit.stream_ref,&selector(opening.capture_kind,false,call,&opening.recording_id)).await?.ok_or_else(denied)?;
+        if axis.current_commit_id!=cut.as_str() || axis.value!=json!("recording") {
+            return Err(denied().into());
+        }
+        let cited=GrantId::new(start.authorization_ref.as_ref().ok_or_else(denied)?.as_str().to_owned()).map_err(|_|denied())?;
+        let grant=Box::pin(source_authority::require_source(conn,start,&cited,Utc::now())).await?;
+        let policy=&opening.capture_metadata.retention;
+        retention(policy,policy,Utc::now())?;
+        let mut until=accepted.commit.committed_at+chrono::Duration::seconds(30);
+        if let Some(bound)=policy.retention_expires_at{until=until.min(bound);}
+        for constraint in &grant.constraints {
+            if constraint.recurrence.is_some(){return Err(denied().into());}
+            if let Some(bound)=constraint.expires_at{until=until.min(bound);}
+            if let Some(ms)=constraint.max_duration_ms{
+                until=until.min(accepted.commit.committed_at+chrono::Duration::milliseconds(ms.min(30_000) as i64));
+            }
+        }
+        if Utc::now()>=until {return Err(denied().into());}
+        let room=coland_storage::livekit_room_name(realm.as_str(),call.as_str(),focus);
+        Ok(issue(room,until))
+    }).await.map_err(PgTransactionError::into_persistence)
+}

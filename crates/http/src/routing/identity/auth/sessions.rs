@@ -957,6 +957,9 @@ fn method_path_requires_fresh_introspection(method: &salvo::http::Method, path: 
         return true;
     }
     [
+        // A private Blob can contain a service recording. Recheck the holder
+        // before returning bytes or metadata, even after an authorized read.
+        "/_arkret/self/blobs/",
         "/_coland/admin/",
         "/_arkret/admin/",
         "/account",
@@ -1304,6 +1307,16 @@ mod tests {
                 .map(|(_, _, scope)| scope.to_owned())
                 .collect::<Vec<_>>();
             assert!(require_agent_operation_scope(method, path, Some(&scopes)).is_err());
+        }
+    }
+
+    #[test]
+    fn private_blob_access_rechecks_the_presenting_session() {
+        for method in [Method::GET, Method::HEAD] {
+            assert!(method_path_requires_fresh_introspection(
+                &method,
+                "/_arkret/self/blobs/ak:blob:sha256:example"
+            ));
         }
     }
 

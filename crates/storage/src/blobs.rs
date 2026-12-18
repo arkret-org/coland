@@ -23,6 +23,16 @@ pub enum CaptureAttempt {
 /// Trait for blob storage operations.
 #[async_trait]
 pub trait BlobStore: Send + Sync {
+    /// Mint only while the original Start, grant, assignment and MLS cut are locked.
+    async fn recording_lease(
+        &self,
+        start: &arkret_wire::EventId,
+        cut: &StreamCommitId,
+        governor: &DidCoreId,
+        service: &DidCoreId,
+        focus: &str,
+        issue: &(dyn Fn(String, chrono::DateTime<chrono::Utc>) -> Vec<u8> + Send + Sync),
+    ) -> PersistenceResult<Vec<u8>>;
     async fn reserve_capture(
         &self,
         intent: &CaptureIntent<'_>,

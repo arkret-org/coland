@@ -3,6 +3,7 @@ use salvo::prelude::*;
 mod blob;
 mod blob_resumable;
 pub(super) mod capture_upload;
+pub(crate) mod recording_lease;
 mod mimi;
 mod push;
 mod push_handoff;

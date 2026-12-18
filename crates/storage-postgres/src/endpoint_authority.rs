@@ -1232,14 +1232,7 @@ const RETAIN_REMOTE: &str = "
     WHERE endpoint_remote_bundles.original=EXCLUDED.original
     AND endpoint_remote_bundles.authorization_ref=EXCLUDED.authorization_ref";
 
-pub(crate) async fn retain_remote(
-    conn: &mut AsyncPgConnection,
-    entry: &EndpointAuthBundleEntry,
-    account: &AccountId,
-    device: &DeviceId,
-    authorization: &EventId,
-    at: DateTime<Utc>,
-) -> Result<(), crate::PgTransactionError> {
+fn remote_subject(entry: &EndpointAuthBundleEntry) -> PersistenceResult<EndpointSubject> {
     let anchor = &entry
         .bundle
         .generation_entries
@@ -1255,6 +1248,83 @@ pub(crate) async fn retain_remote(
             algorithms: anchor.anchor_algorithms.clone(),
         },
     };
+    Ok(subject)
+}
+
+/// Archive the exact dictionary with the verified relay history. Roster reads
+/// must still be able to prove the Add after the claim ledger expires.
+pub(crate) async fn retain_claim_bundles(
+    conn: &mut AsyncPgConnection,
+    outcome: &arkret_models_crypto::KeyPackagesClaimResponseBody,
+) -> Result<(), crate::PgTransactionError> {
+    let required: std::collections::BTreeSet<_> = outcome
+        .claims
+        .iter()
+        .filter_map(|record| record.claim_attestation.endpoint_auth_bundle_id.as_ref())
+        .collect();
+    if required.iter().copied().ne(outcome
+        .endpoint_auth_bundles
+        .iter()
+        .map(|entry| &entry.endpoint_auth_bundle_id))
+    {
+        return Err(invalid("claim endpoint dictionary differs").into());
+    }
+    for record in &outcome.claims {
+        let proof = &record.claim_attestation;
+        let bytes = arkret_canonical::base64url_decode(&record.keypackage).map_err(invalid)?;
+        let leaf =
+            arkret_mls::endpoint_auth_bundle_id_from_key_package_bytes(&bytes).map_err(invalid)?;
+        if leaf != proof.endpoint_auth_bundle_id {
+            return Err(invalid("claim and KeyPackage endpoint differ").into());
+        }
+        let Some(actor) = record.actor_id.as_account_id() else {
+            if leaf.is_some() {
+                return Err(invalid("unexpected Realm endpoint bundle").into());
+            }
+            continue;
+        };
+        let entry = outcome
+            .endpoint_auth_bundles
+            .iter()
+            .find(|e| Some(&e.endpoint_auth_bundle_id) == leaf.as_ref())
+            .ok_or_else(|| invalid("missing claim endpoint bundle"))?;
+        entry.validate_content_address().map_err(invalid)?;
+        let account = &entry.bundle.account_id;
+        let subject = remote_subject(entry)?;
+        match &subject {
+            EndpointSubject::HumanDevice { device_id, .. }
+                if actor == account && record.device_id.as_ref() == Some(device_id) => {}
+            EndpointSubject::OwnedAgentRuntime {
+                agent_id,
+                verification_method,
+                ..
+            } if &actor.principal_id == agent_id
+                && actor.station_id == account.station_id
+                && record.agent_verification_method.as_ref() == Some(verification_method) => {}
+            _ => return Err(invalid("claim endpoint subject differs").into()),
+        }
+        retain_remote_subject(
+            conn,
+            entry,
+            account,
+            subject,
+            &proof.authorization_event_ref,
+            outcome.claim_receipt.claimed_at,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn retain_remote(
+    conn: &mut AsyncPgConnection,
+    entry: &EndpointAuthBundleEntry,
+    account: &AccountId,
+    device: &DeviceId,
+    authorization: &EventId,
+    at: DateTime<Utc>,
+) -> Result<(), crate::PgTransactionError> {
+    let subject = remote_subject(entry)?;
     if subject_device(&subject) != Some(device) {
         return Err(invalid("remote device differs").into());
     }

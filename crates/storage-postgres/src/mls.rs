@@ -244,24 +244,29 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         arkret::verify_keypackage_claim_outcome(outcome, history)
             .map_err(PersistenceError::database)?;
         let mut conn = pg_conn(&self.pool).await?;
-        let receipt = &outcome.claim_receipt;
-        let original = sql_query(
-            "UPDATE ordinary_keypackage_claim_sources
+        conn.transaction::<_, PgTransactionError, _>(async |conn| {
+            let receipt = &outcome.claim_receipt;
+            let original = sql_query(
+                "UPDATE ordinary_keypackage_claim_sources
             SET claim_issuer_resolution=COALESCE(claim_issuer_resolution,$4)
             WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3
             RETURNING claim_issuer_resolution AS payload",
-        )
-        .bind::<Text, _>(receipt.source_id.as_str())
-        .bind::<Text, _>(outcome.claim_request_id.as_str())
-        .bind::<Text, _>(receipt.request_digest.as_str())
-        .bind::<Jsonb, _>(serde_json::to_value(history).map_err(PersistenceError::database)?)
-        .get_result::<crate::JsonPayloadRow>(&mut conn)
+            )
+            .bind::<Text, _>(receipt.source_id.as_str())
+            .bind::<Text, _>(outcome.claim_request_id.as_str())
+            .bind::<Text, _>(receipt.request_digest.as_str())
+            .bind::<Jsonb, _>(serde_json::to_value(history).map_err(PersistenceError::database)?)
+            .get_result::<crate::JsonPayloadRow>(&mut *conn)
+            .await
+            .map_err(PersistenceError::database)?;
+            let frozen =
+                serde_json::from_value(original.payload).map_err(PersistenceError::database)?;
+            arkret::verify_keypackage_claim_outcome(outcome, &frozen)
+                .map_err(PersistenceError::database)?;
+            crate::endpoint_authority::retain_claim_bundles(conn, outcome).await
+        })
         .await
-        .map_err(PersistenceError::database)?;
-        let frozen =
-            serde_json::from_value(original.payload).map_err(PersistenceError::database)?;
-        arkret::verify_keypackage_claim_outcome(outcome, &frozen)
-            .map_err(PersistenceError::database)
+        .map_err(PgTransactionError::into_persistence)
     }
 
     async fn advance_mls_admission_clocks(

@@ -884,6 +884,31 @@ CREATE INDEX blobs_sha256_idx ON public.blobs USING btree (sha256);
 
 CREATE INDEX blobs_space_created_idx ON public.blobs USING btree (realm_id, created_at);
 
+-- Private committed associations only. Physical deduplication grants no rights.
+CREATE TABLE public.capture_blob_commits (
+    artifact jsonb NOT NULL,
+    stopped_state_commit_id text NOT NULL,
+    start_event_id text PRIMARY KEY,
+    source_service_id text NOT NULL,
+    governor_did text NOT NULL,
+    governance_generation numeric(20,0) NOT NULL,
+    idempotency_key text NOT NULL CHECK (length(idempotency_key) > 0),
+    blob_ref text NOT NULL,
+    size_bytes bigint NOT NULL CHECK (size_bytes >= 16),
+    charged_bytes bigint NOT NULL CHECK (charged_bytes = size_bytes),
+    committed_at timestamptz NOT NULL,
+    UNIQUE (source_service_id, idempotency_key),
+    CHECK (COALESCE(
+        artifact->>'blob_ref' = blob_ref AND
+        (artifact->>'size_bytes')::bigint = size_bytes AND
+        artifact#>>'{produced_by,kind}' = 'media_service' AND
+        artifact#>>'{produced_by,service_id}' = source_service_id AND
+        CASE artifact->>'schema'
+            WHEN 'ak.schema.call_recording_artifact.v1' THEN artifact->>'recording_start_event_id'
+            WHEN 'ak.schema.call_transcript_artifact.v1' THEN artifact->>'transcript_start_event_id'
+        END = start_event_id, false))
+);
+
 -- Bearer bytes never leave the request path. Retain only a digest and the
 -- Station's private authorization record through the clock tolerance window.
 CREATE TABLE blob_presign_grants (

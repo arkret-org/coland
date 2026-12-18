@@ -2,6 +2,7 @@
 use arkret_models_collaboration::events_payloads::call::{
     CallTranscriptArtifact, CaptureOrigin, CaptureProducer,
 };
+use arkret_models_collaboration::objects::capture_blob::CaptureBlobArtifact;
 use arkret_wire::{BlobRef, CurrentSelector, EventId, GrantId, PolicyId};
 use serde_json::{Value, json};
 
@@ -610,6 +611,15 @@ async fn transition_recording(
         })
         .await?;
         require_ready_producer(conn, event, commit, &opening, &artifact.produced_by).await?;
+        if event.applet_id.is_none()
+            && let CaptureProducer::MediaService { service_id } = &artifact.produced_by
+        {
+            let frozen = CaptureBlobArtifact::Recording(Box::new(artifact.clone()));
+            frozen
+                .validate_service(service_id)
+                .map_err(|_| invalid("Invalid service capture artifact"))?;
+            require_capture_upload(conn, commit, &start.event_id, &stop_id, &frozen).await?;
+        }
         Box::pin(require_deposit(conn, &start, &opening, commit)).await?;
     } else {
         if old.value.get("status") == Some(&json!("ready")) {
@@ -710,6 +720,15 @@ async fn transition_transcript(
         })
         .await?;
         require_ready_producer(conn, event, commit, &opening, &artifact.produced_by).await?;
+        if event.applet_id.is_none()
+            && let CaptureProducer::MediaService { service_id } = &artifact.produced_by
+        {
+            let frozen = CaptureBlobArtifact::Transcript(Box::new(artifact.clone()));
+            frozen
+                .validate_service(service_id)
+                .map_err(|_| invalid("Invalid service capture artifact"))?;
+            require_capture_upload(conn, commit, &start.event_id, &stop_id, &frozen).await?;
+        }
         Box::pin(require_deposit(conn, &start, &opening, commit)).await?;
         "ready"
     } else {
@@ -1020,6 +1039,53 @@ async fn validate_artifact_storage(
         ));
     }
     // This checks public ciphertext metadata, never the E2EE plaintext or AEAD tag.
+    Ok(())
+}
+
+// Only an authorized private commit can link a stored object to this Ready.
+// Match the native Stop via its original event, never via a caller's receipt.
+async fn require_capture_upload(
+    conn: &mut AsyncPgConnection,
+    commit: &StreamCommit,
+    start: &EventId,
+    stop: &EventId,
+    artifact: &CaptureBlobArtifact,
+) -> PersistenceResult<()> {
+    #[derive(QueryableByName)]
+    struct Upload {
+        #[diesel(sql_type = Text)]
+        blob_ref: String,
+    }
+    let (governor, _) = commit
+        .signature
+        .verification_method
+        .as_str()
+        .split_once('#')
+        .ok_or_else(|| invalid("Capture governor method has no key fragment"))?;
+    let upload = sql_query(
+        "SELECT u.blob_ref FROM capture_blob_commits u
+         JOIN stream_commits c ON c.commit_id = u.stopped_state_commit_id
+         WHERE u.start_event_id = $1 AND u.artifact = $2
+           AND c.stream_ref = $3 AND c.commit_json->>'event_id' = $4
+           AND u.governor_did = $5 AND u.governance_generation = $6::numeric
+           AND u.committed_at >= c.committed_at
+           AND u.committed_at < c.committed_at + interval '120 seconds'
+           AND u.committed_at <= $7 FOR SHARE OF u",
+    )
+    .bind::<Text, _>(start.as_str())
+    .bind::<Jsonb, _>(json!(artifact))
+    .bind::<Jsonb, _>(json!(commit.stream_ref))
+    .bind::<Text, _>(stop.as_str())
+    .bind::<Text, _>(governor)
+    .bind::<Text, _>(commit.governance_generation.to_string())
+    .bind::<Timestamptz, _>(commit.committed_at)
+    .get_result::<Upload>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?;
+    if !upload.is_some_and(|row| row.blob_ref == artifact.commitment().0.as_str()) {
+        return Err(conflict("Missing authorized capture upload for this Ready"));
+    }
     Ok(())
 }
 

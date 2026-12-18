@@ -104,8 +104,8 @@ async fn native_stop_and_result_cas_are_separate_and_failed_does_not_reopen_capt
     let mut conn = pool.get().await.unwrap();
     let fixture = fixture();
     seed_sources(&mut conn, &fixture).await;
-    seed_checkpoint(&mut conn, &fixture, 0).await;
-    let (event, commit) = row(&fixture, 2);
+    seed_checkpoint(&mut conn, &fixture, 6).await;
+    let (event, commit) = row(&fixture, 8);
     let payload: CallStatePayload = serde_json::from_value(json!(event.payload)).unwrap();
     let transition = payload.recording_transition.as_ref().unwrap();
     assert!(
@@ -121,7 +121,7 @@ async fn native_stop_and_result_cas_are_separate_and_failed_does_not_reopen_capt
         .await
         .is_err()
     );
-    seed_checkpoint(&mut conn, &fixture, 1).await;
+    seed_checkpoint(&mut conn, &fixture, 7).await;
     let (_, _, stop, _) = result_basis(
         &mut conn,
         &event,
@@ -133,17 +133,22 @@ async fn native_stop_and_result_cas_are_separate_and_failed_does_not_reopen_capt
     )
     .await
     .unwrap();
-    assert_eq!(stop, row(&fixture, 1).0.event_id);
-    transition_recording(
-        &mut conn,
-        &event,
-        &commit,
-        &payload,
-        transition,
-        Some(&current(&payload, &commit)),
-    )
-    .await
-    .unwrap();
+    assert_eq!(stop, row(&fixture, 7).0.event_id);
+    // The signed failure checkpoint is a materialization input. Its Event
+    // alone is not an authenticated live submission.
+    assert!(
+        transition_recording(
+            &mut conn,
+            &event,
+            &commit,
+            &payload,
+            transition,
+            Some(&current(&payload, &commit))
+        )
+        .await
+        .is_err()
+    );
+    seed_checkpoint(&mut conn, &fixture, 8).await;
     let state = axis(
         &mut conn,
         &commit.stream_ref,
@@ -160,7 +165,7 @@ async fn native_stop_and_result_cas_are_separate_and_failed_does_not_reopen_capt
     assert_eq!(state.value, json!("stopped"));
     assert_eq!(
         state.current_commit_id,
-        row(&fixture, 1).1.commit_id.as_str()
+        row(&fixture, 7).1.commit_id.as_str()
     );
     assert!(
         result_basis(
@@ -175,20 +180,6 @@ async fn native_stop_and_result_cas_are_separate_and_failed_does_not_reopen_capt
         .await
         .is_err()
     );
-    let (ready, ready_commit) = row(&fixture, 3);
-    let ready_payload: CallStatePayload = serde_json::from_value(json!(ready.payload)).unwrap();
-    let ready_transition = ready_payload.recording_transition.as_ref().unwrap();
-    result_basis(
-        &mut conn,
-        &ready,
-        &ready_commit,
-        &ready_payload.call_id,
-        &ready_transition.recording_id,
-        false,
-        ready_transition.expected_commit_id.as_ref().unwrap(),
-    )
-    .await
-    .unwrap();
 }
 
 #[tokio::test]
@@ -215,8 +206,8 @@ async fn a_stop_from_another_kind_cannot_authorize_a_recording_result() {
     .await
     .unwrap()
     .unwrap();
-    state.current_commit_id = row(&fixture, 5).1.commit_id.to_string();
-    state.current_stream_position = row(&fixture, 5).1.stream_position as i64;
+    state.current_commit_id = row(&fixture, 4).1.commit_id.to_string();
+    state.current_stream_position = row(&fixture, 4).1.stream_position as i64;
     assert!(
         stop_source(
             &mut conn,
@@ -323,7 +314,7 @@ fn retention_and_legal_hold_cannot_disappear_during_result_publication() {
 }
 
 #[tokio::test]
-async fn concurrent_result_writers_serialize_on_the_real_axis_and_only_one_cas_succeeds() {
+async fn concurrent_result_writer_observes_committed_checkpoint_after_axis_lock() {
     let database = crate::test_database::TestDatabase::lease().await;
     let pool = database.pool();
     let fixture = fixture();
@@ -376,7 +367,8 @@ async fn concurrent_result_writers_serialize_on_the_real_axis_and_only_one_cas_s
             .is_err(),
         "competing writer must wait for the held native row lock"
     );
-    transition_recording(
+    // A Ready without authorized media and upload sources cannot win.
+    let denied = transition_recording(
         &mut first,
         &event,
         &commit,
@@ -385,7 +377,14 @@ async fn concurrent_result_writers_serialize_on_the_real_axis_and_only_one_cas_s
         Some(&current(&payload, &commit)),
     )
     .await
-    .unwrap();
+    .unwrap_err();
+    assert!(
+        denied.to_string().contains("Capture service unavailable"),
+        "{denied}"
+    );
+    // Project the already committed fixture under the held result lock.
+    // The competing live writer must observe the terminal revision.
+    seed_checkpoint(&mut first, &fixture, 2).await;
     first.batch_execute("COMMIT").await.unwrap();
     let loser = tokio::time::timeout(std::time::Duration::from_secs(5), waiter)
         .await
@@ -404,7 +403,7 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
     seed_sources(&mut conn, &fixture).await;
     let (start, _) = row(&fixture, 0);
     let opening: CallRecordingStartPayload = serde_json::from_value(json!(start.payload)).unwrap();
-    let (ready, commit) = row(&fixture, 3);
+    let (ready, commit) = row(&fixture, 2);
     let payload: CallStatePayload = serde_json::from_value(json!(ready.payload)).unwrap();
     let artifact = payload
         .recording_transition
@@ -448,6 +447,15 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
     crate::blobs::put_blob_if_absent_in_connection(&mut conn, artifact.blob_ref.as_str(), &record)
         .await
         .unwrap();
+    let (stop, _) = row(&fixture, 1);
+    let frozen = CaptureBlobArtifact::Recording(Box::new(artifact.clone()));
+    assert!(
+        require_capture_upload(&mut conn, &commit, &start.event_id, &stop.event_id, &frozen)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Missing authorized capture upload")
+    );
     let cut = current(&payload, &commit);
     validate_recording_artifact(
         &mut conn,
@@ -500,4 +508,72 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
             .is_err(),
         "public ciphertext metadata is not a real Service producer fact"
     );
+}
+
+#[tokio::test]
+async fn private_capture_commit_binds_original_stop_and_entire_artifact() {
+    let database = crate::test_database::TestDatabase::lease().await;
+    let pool = database.pool();
+    let mut conn = pool.get().await.unwrap();
+    let fixture = fixture();
+    seed_sources(&mut conn, &fixture).await;
+    for (index, transition) in [(2, "recording_transition"), (5, "transcript_transition")] {
+        let (start, _) = row(&fixture, index - 2);
+        let (stop, stopped) = row(&fixture, index - 1);
+        let (_, commit) = row(&fixture, index);
+        let value = fixture["original_rows"][index]["event"]["payload"][transition]["capture_metadata"]["artifact"].clone();
+        let artifact: CaptureBlobArtifact = serde_json::from_value(value.clone()).unwrap();
+        let (blob, size) = artifact.commitment();
+        let service = value["produced_by"]["service_id"].as_str().unwrap();
+        let governor = commit
+            .signature
+            .verification_method
+            .as_str()
+            .split_once('#')
+            .unwrap()
+            .0;
+        sql_query("INSERT INTO capture_blob_commits(artifact,stopped_state_commit_id,start_event_id,source_service_id,governor_did,governance_generation,idempotency_key,blob_ref,size_bytes,charged_bytes,committed_at)
+            VALUES ($1,$2,$3,$4,$5,$6,$3,$7,$8,$8,$9)")
+            .bind::<Jsonb,_>(&value).bind::<Text,_>(stopped.commit_id.as_str()).bind::<Text,_>(start.event_id.as_str())
+            .bind::<Text,_>(service).bind::<Text,_>(governor).bind::<BigInt,_>(commit.governance_generation as i64)
+            .bind::<Text,_>(blob.as_str()).bind::<BigInt,_>(size as i64).bind::<Timestamptz,_>(stopped.committed_at)
+            .execute(&mut *conn).await.unwrap();
+        require_capture_upload(
+            &mut conn,
+            &commit,
+            &start.event_id,
+            &stop.event_id,
+            &artifact,
+        )
+        .await
+        .unwrap();
+        assert!(
+            require_capture_upload(
+                &mut conn,
+                &commit,
+                &start.event_id,
+                &start.event_id,
+                &artifact
+            )
+            .await
+            .is_err()
+        );
+        let mut changed = value;
+        changed["created_at"] = json!(
+            (stopped.committed_at + chrono::Duration::milliseconds(1))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        );
+        let altered = serde_json::from_value(changed).unwrap();
+        assert!(
+            require_capture_upload(
+                &mut conn,
+                &commit,
+                &start.event_id,
+                &stop.event_id,
+                &altered
+            )
+            .await
+            .is_err()
+        );
+    }
 }

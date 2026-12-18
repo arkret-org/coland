@@ -864,6 +864,7 @@ CREATE TABLE public.blobs (
     size_bytes bigint NOT NULL,
     storage_backend text NOT NULL,
     storage_key text NOT NULL,
+    capture_bytes bytea CHECK (capture_bytes IS NULL OR (octet_length(capture_bytes) = size_bytes AND size_bytes BETWEEN 16 AND 10485760)),
     mls_public_bytes bytea CHECK (octet_length(mls_public_bytes) BETWEEN 1 AND 4194304),
     payload jsonb DEFAULT '{"encryption":null}'::jsonb NOT NULL,
     legal_hold boolean DEFAULT false NOT NULL,
@@ -883,6 +884,22 @@ CREATE TABLE public.blobs (
 CREATE INDEX blobs_sha256_idx ON public.blobs USING btree (sha256);
 
 CREATE INDEX blobs_space_created_idx ON public.blobs USING btree (realm_id, created_at);
+
+-- A failed key retains its intent but no longer holds a byte reservation.
+CREATE TABLE public.capture_blob_attempts (
+    source_service_id text NOT NULL,
+    idempotency_key text NOT NULL,
+    start_event_id text NOT NULL,
+    scope_ref jsonb NOT NULL,
+    intent_hash text NOT NULL,
+    attempt_id uuid,
+    expires_at timestamptz NOT NULL,
+    reserved_bytes bigint NOT NULL CHECK (reserved_bytes BETWEEN 0 AND 10485760),
+    PRIMARY KEY (source_service_id, idempotency_key),
+    CHECK ((attempt_id IS NULL) = (reserved_bytes = 0))
+);
+CREATE UNIQUE INDEX capture_one_writer ON capture_blob_attempts(start_event_id)
+    WHERE attempt_id IS NOT NULL;
 
 -- Private committed associations only. Physical deduplication grants no rights.
 CREATE TABLE public.capture_blob_commits (

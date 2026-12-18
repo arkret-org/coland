@@ -1,7 +1,40 @@
+use arkret_models_collaboration::objects::capture_blob::CaptureBlobArtifact;
+use arkret_wire::{DidCoreId, StreamCommitId};
+
 use super::{BlobRecord, PersistenceResult, async_trait};
+
+/// Local inputs selected by the authenticated edge, never a public JSON DTO.
+pub struct CaptureIntent<'a> {
+    pub artifact: &'a CaptureBlobArtifact,
+    pub stop: &'a StreamCommitId,
+    pub source: &'a DidCoreId,
+    pub governor: &'a DidCoreId,
+    pub governor_did: &'a str,
+    pub key: &'a str,
+    pub quota: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureAttempt {
+    Reserved(uuid::Uuid),
+    Replay,
+}
+
 /// Trait for blob storage operations.
 #[async_trait]
 pub trait BlobStore: Send + Sync {
+    async fn reserve_capture(
+        &self,
+        intent: &CaptureIntent<'_>,
+    ) -> PersistenceResult<CaptureAttempt>;
+    async fn finish_capture(
+        &self,
+        intent: &CaptureIntent<'_>,
+        attempt: CaptureAttempt,
+        content: &[u8],
+    ) -> PersistenceResult<()>;
+    async fn cancel_capture(&self, attempt: uuid::Uuid) -> PersistenceResult<()>;
+    async fn capture_bytes(&self, reference: &str) -> PersistenceResult<Option<Vec<u8>>>;
     async fn mls_public_bytes(&self, blob_ref: &str) -> PersistenceResult<Option<Vec<u8>>>;
     async fn get(&self, blob_ref: &str) -> PersistenceResult<Option<BlobRecord>>;
     async fn put(&self, blob_ref: &str, record: &BlobRecord) -> PersistenceResult<()>;

@@ -159,6 +159,9 @@ pub fn router_with_rate_limiter_and_request_size_config(
     let error_exposure = coland_http::error::ErrorExposure {
         development_mode: state.config().development_mode,
     };
+    let capture_upload = state.config().capture_blob_upload
+        && state.jobs().storage_mode() == "postgres"
+        && state.config().public_base_url.starts_with("https://");
     let router = Router::new()
         .hoop(crate::metrics::MetricsMiddleware)
         // scalability-constraints.md 2.1.8 orders the Content-Encoding rejection (step 3)
@@ -181,7 +184,7 @@ pub fn router_with_rate_limiter_and_request_size_config(
         .hoop(coland_http::canonical_body::CanonicalJsonBodyLimitMiddleware)
         .hoop(affix_state::inject(error_exposure))
         .hoop(rate_limit_middleware);
-    let router = mount_application_routes(router, conformance_harness_enabled);
+    let router = mount_application_routes(router, conformance_harness_enabled, capture_upload);
     let registered_routes =
         collect_registered_routes(&router).expect("production routing tree walks");
     let router = router.hoop(affix_state::inject(KnownRoutes::from_registered(
@@ -214,10 +217,14 @@ pub fn router_with_rate_limiter_and_request_size_config(
 /// derived from production router declarations instead of a committed copy of
 /// the generated document.
 pub(crate) fn application_surface_router(conformance_harness_enabled: bool) -> Router {
-    mount_application_routes(Router::new(), conformance_harness_enabled)
+    mount_application_routes(Router::new(), conformance_harness_enabled, true)
 }
 
-fn mount_application_routes(router: Router, conformance_harness_enabled: bool) -> Router {
+fn mount_application_routes(
+    router: Router,
+    conformance_harness_enabled: bool,
+    capture_upload: bool,
+) -> Router {
     router
         .push(system::health_router())
         .push(interop::well_known_router())
@@ -245,7 +252,10 @@ fn mount_application_routes(router: Router, conformance_harness_enabled: bool) -
                 .push(admin::router())
                 .push(coland_local_router()),
         )
-        .push(arkret_protocol_router(conformance_harness_enabled))
+        .push(arkret_protocol_router(
+            conformance_harness_enabled,
+            capture_upload,
+        ))
 }
 
 /// Whether the development conformance harness is both compiled in and
@@ -293,7 +303,7 @@ fn push_conformance_harness(router: Router, _enabled: bool) -> Router {
 /// Each module's `router()` declares its own trust segment in the paths it
 /// pushes (e.g. `events::router()` returns `self/events/...`), so the parent
 /// here only supplies the shared `_arkret` root.
-fn arkret_protocol_router(conformance_harness_enabled: bool) -> Router {
+fn arkret_protocol_router(conformance_harness_enabled: bool, capture_upload: bool) -> Router {
     let mut router = Router::with_path("_arkret")
         .hoop(OperationBindingMiddleware)
         .hoop(wait_for_sync_token)
@@ -368,6 +378,11 @@ fn arkret_protocol_router(conformance_harness_enabled: bool) -> Router {
         // self/moderation/*, open/mimi/* — `interop::router()` declares its
         // own trust segments.
         .push(interop::router());
+    if capture_upload {
+        router = router.push(
+            Router::with_path("edge/capture-blobs/upload").post(interop::capture_upload::upload),
+        );
+    }
     // Applet install/package and applet-service interop operations.
     router = router.push(extensions::protocol_router());
 
@@ -556,7 +571,7 @@ mod tests {
     /// Live `/_arkret` routes as `(METHOD, path pattern)`, from a walk of the
     /// production router (not from the OpenAPI annotations).
     fn mounted_protocol_routes() -> Vec<(String, String)> {
-        crate::route_dispatch::product_registered_routes()
+        collect_registered_routes(&mount_application_routes(Router::new(), true, false))
             .expect("production router walks")
             .into_iter()
             .filter(|(path, _)| path.starts_with("/_arkret/"))
@@ -632,6 +647,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn capture_upload_mount_follows_the_deployment_gate() {
+        let op = arkret_wire::ServiceOperationId::EdgeCaptureBlobCommandUploadV1;
+        assert!(!is_mounted(&mounted_protocol_routes(), op));
+        let enabled =
+            collect_registered_routes(&mount_application_routes(Router::new(), false, true))
+                .unwrap();
+        assert!(enabled.iter().any(|(path, methods)| {
+            methods
+                .iter()
+                .any(|m| op.matches_http_request(&m.to_ascii_uppercase(), path))
+        }));
+    }
     #[test]
     fn peer_stream_scan_and_delivery_status_are_advertised() {
         let state = AppState::new(crate::config::AppConfig::test_default(), Db { pool: None });

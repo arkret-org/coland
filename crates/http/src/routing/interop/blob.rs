@@ -729,7 +729,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             } else {
                 false
             };
-            let private = protected.is_some() || is_sidecar;
+            let private = protected.is_some() || is_sidecar || blob.storage_backend == "capture";
             if private
                 && (session.is_none()
                     || native.is_some()
@@ -2078,7 +2078,7 @@ fn parse_range(req: &Request, total_len: usize) -> Option<Result<(usize, usize),
 pub(crate) const MAX_BLOB_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
 const MAX_BLOB_UPLOAD_FORM_BYTES: usize = MAX_BLOB_UPLOAD_BYTES + 64 * 1024;
 const MAX_BLOB_ACCOUNT_BYTES: usize = 50 * 1024 * 1024;
-const MAX_BLOB_REALM_BYTES: usize = 100 * 1024 * 1024;
+pub(super) const MAX_BLOB_REALM_BYTES: usize = 100 * 1024 * 1024;
 
 fn sanitize_media_type(raw: &str) -> Option<String> {
     let media_type = raw.split(';').next()?.trim().to_ascii_lowercase();

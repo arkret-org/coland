@@ -84,7 +84,11 @@ pub(super) async fn commit_upload(
             #[diesel(sql_type = diesel::sql_types::BigInt)]
             realm_bytes: i64,
         }
-        let usage = sql_query("SELECT COALESCE(SUM(GREATEST(size_bytes,0)) FILTER (WHERE uploaded_by=$1),0)::bigint AS actor_bytes, COALESCE(SUM(GREATEST(size_bytes,0)) FILTER (WHERE realm_id=$2),0)::bigint AS realm_bytes FROM blobs")
+        let usage = sql_query("SELECT COALESCE(SUM(GREATEST(size_bytes,0)) FILTER (WHERE uploaded_by=$1),0)::bigint AS actor_bytes, (
+            COALESCE(SUM(GREATEST(size_bytes,0)) FILTER (WHERE realm_id=$2 AND storage_backend<>'capture'),0)
+            + COALESCE((SELECT SUM(charged_bytes) FROM capture_blob_commits WHERE artifact#>>'{scope_ref,realm_id}'=$2),0)
+            + COALESCE((SELECT SUM(reserved_bytes) FROM capture_blob_attempts WHERE scope_ref->>'realm_id'=$2 AND expires_at>clock_timestamp()),0)
+            )::bigint AS realm_bytes FROM blobs")
             .bind::<Text,_>(&record.uploaded_by)
             .bind::<Text,_>(record.realm_id().expect("held Realm upload"))
             .get_result::<Usage>(guard.held.connection()).await.map_err(PersistenceError::database)?;

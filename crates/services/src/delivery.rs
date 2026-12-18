@@ -99,6 +99,9 @@ pub use coland_storage::{
 
 #[async_trait]
 pub trait BlobPort: Send + Sync {
+    async fn capture_bytes(&self, _reference: &str) -> ServiceResult<Option<Vec<u8>>> {
+        Ok(None)
+    }
     async fn mls_public_bytes(&self, blob_ref: &str) -> ServiceResult<Option<Vec<u8>>>;
     async fn blob(&self, blob_ref: &str) -> ServiceResult<Option<BlobState>>;
     async fn store_blob(&self, blob_ref: &str, blob: BlobState) -> ServiceResult<()>;
@@ -265,6 +268,23 @@ impl DeliveryService {
     }
 
     pub async fn get_object(&self, key: &str) -> Result<Vec<u8>, String> {
+        if let Some(reference) = key.strip_prefix("capture/") {
+            let bytes = self
+                .blobs
+                .capture_bytes(reference)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or("capture object unavailable")?;
+            if reference
+                != format!(
+                    "ak:blob:sha256:{}",
+                    arkret_canonical::canonical::sha256_hex(&bytes)
+                )
+            {
+                return Err("capture object corrupt".into());
+            }
+            return Ok(bytes);
+        }
         if let Some(reference) = key.strip_prefix(coland_storage::MLS_PUBLIC_STORAGE_PREFIX) {
             return self
                 .blobs
@@ -281,7 +301,8 @@ impl DeliveryService {
         key: &str,
         range: std::ops::Range<u64>,
     ) -> Result<BoxStream<'static, Result<Bytes, String>>, String> {
-        if key.starts_with(coland_storage::MLS_PUBLIC_STORAGE_PREFIX) {
+        if key.starts_with("capture/") || key.starts_with(coland_storage::MLS_PUBLIC_STORAGE_PREFIX)
+        {
             let bytes = Bytes::from(self.get_object(key).await?);
             let start = usize::try_from(range.start).map_err(|e| e.to_string())?;
             let end = usize::try_from(range.end).map_err(|e| e.to_string())?;

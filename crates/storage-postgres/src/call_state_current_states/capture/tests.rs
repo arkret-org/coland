@@ -134,6 +134,24 @@ async fn native_stop_and_result_cas_are_separate_and_failed_does_not_reopen_capt
     .await
     .unwrap();
     assert_eq!(stop, row(&fixture, 7).0.event_id);
+    let mut late = commit.clone();
+    late.committed_at = row(&fixture, 7).1.committed_at + chrono::Duration::seconds(120);
+    assert!(
+        result_basis(
+            &mut conn,
+            &event,
+            &late,
+            &payload.call_id,
+            &transition.recording_id,
+            false,
+            transition.expected_commit_id.as_ref().unwrap(),
+        )
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("finalization window closed")
+    );
     // The signed failure checkpoint is a materialization input. Its Event
     // alone is not an authenticated live submission.
     assert!(
@@ -523,21 +541,15 @@ async fn private_capture_commit_binds_original_stop_and_entire_artifact() {
         let (_, commit) = row(&fixture, index);
         let value = fixture["original_rows"][index]["event"]["payload"][transition]["capture_metadata"]["artifact"].clone();
         let artifact: CaptureBlobArtifact = serde_json::from_value(value.clone()).unwrap();
-        let (blob, size) = artifact.commitment();
-        let service = value["produced_by"]["service_id"].as_str().unwrap();
-        let governor = commit
-            .signature
-            .verification_method
-            .as_str()
-            .split_once('#')
-            .unwrap()
-            .0;
-        sql_query("INSERT INTO capture_blob_commits(artifact,stopped_state_commit_id,start_event_id,source_service_id,governor_did,governance_generation,idempotency_key,blob_ref,size_bytes,charged_bytes,committed_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$3,$7,$8,$8,$9)")
-            .bind::<Jsonb,_>(&value).bind::<Text,_>(stopped.commit_id.as_str()).bind::<Text,_>(start.event_id.as_str())
-            .bind::<Text,_>(service).bind::<Text,_>(governor).bind::<BigInt,_>(commit.governance_generation as i64)
-            .bind::<Text,_>(blob.as_str()).bind::<BigInt,_>(size as i64).bind::<Timestamptz,_>(stopped.committed_at)
-            .execute(&mut *conn).await.unwrap();
+        let encoded = if index == 2 {
+            &fixture["recording_codec_kat"]["vectors"][0]
+        } else {
+            &fixture["transcript_codec_kat"]
+        };
+        let bytes =
+            arkret_canonical::base64url_decode(encoded["expected"]["ciphertext"].as_str().unwrap())
+                .unwrap();
+        upload::test_commit(&mut conn, &artifact, &stopped, &commit, &bytes).await;
         require_capture_upload(
             &mut conn,
             &commit,

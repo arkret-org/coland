@@ -16,7 +16,7 @@ fn fixture(constraints: Value) -> (Event, StreamCommit, ActorRealmAuthorization)
     )
     .unwrap();
     let realm = serde_json::from_value(
-        kat["receipt"]["recovery_unit"]["events"][0]["event"]["realm_id"].clone(),
+        kat["receipt"]["recovery_unit"]["events"][0]["event"]["scope_ref"]["realm_id"].clone(),
     )
     .unwrap();
     let at: DateTime<Utc> = "2026-11-14T12:00:00.000Z".parse().unwrap();
@@ -66,7 +66,7 @@ fn fixture(constraints: Value) -> (Event, StreamCommit, ActorRealmAuthorization)
     .unwrap();
     validate_original(&start, &start, &commit, at).unwrap();
     let root = json!({"kind":"realm_root","realm_id":start.require_realm_id().unwrap(),"authority_event_id":event_id(0x90),"authority_generation":"0"});
-    let grant:CapabilityGrant = serde_json::from_value(json!({"id":cited,"schema":"ak.schema.capability.v1","realm_id":start.require_realm_id().unwrap(),"issuer_id":actor,"subject":actor,"actions":["ak.call.record"],"resources":[{"kind":"realm","realm_id":start.require_realm_id().unwrap()}],"constraints":constraints,"issuer_authority_refs":[root],"authority_depth":1,"authority_root_ref":root,"issued_at":arkret_canonical::format_timestamp_canonical(at-chrono::Duration::days(1)),"status":"active"})).unwrap();
+    let grant:CapabilityGrant = serde_json::from_value(json!({"id":cited,"schema":"ak.schema.capability.v1","realm_id":start.require_realm_id().unwrap(),"issuer_actor_id":actor,"subject":actor,"actions":["ak.call.record"],"resources":[{"kind":"realm","realm_id":start.require_realm_id().unwrap()}],"constraints":constraints,"issuer_authority_refs":[root],"authority_depth":1,"authority_root_ref":root,"issued_at":arkret_canonical::format_timestamp_canonical(at-chrono::Duration::days(1)),"status":"active"})).unwrap();
     let grant_id = grant.id.clone();
     let sources = coland_storage::GrantAuthorityCut::new(
         start.require_realm_id().unwrap().clone(),
@@ -101,7 +101,7 @@ fn fixture(constraints: Value) -> (Event, StreamCommit, ActorRealmAuthorization)
 }
 
 fn approval_constraint() -> Value {
-    json!({"constraint_kind":"claim_based","constraint_subkind":"approval","effect":"allow","approval_required":true,"approval_threshold":1,"approval_principal_ids":["ak:did_core:web:reviewer.example"],"timeout":"PT60S"})
+    json!({"constraint_kind":"claim_based","constraint_subkind":"approval","effect":"allow","approval_required":true,"approval_threshold":1,"approval_principal_ids":["ak:did_core:web:reviewer.example"],"timeout_ms":60000})
 }
 
 async fn store_approval(
@@ -273,7 +273,7 @@ async fn original_quota_consumption_survives_window_change_without_new_charge() 
     let pool = db.pool();
     let mut conn = pool.get().await.unwrap();
     let (start, commit, auth) = fixture(
-        json!([{"constraint_kind":"quota","constraint_subkind":"rate","effect":"allow","max_operation_count":1,"period":"PT1H","constraint_scope":"per_realm"}]),
+        json!([{"constraint_kind":"quota","constraint_subkind":"rate","effect":"allow","max_operation_count":1,"period_ms":3600000,"constraint_scope":"per_realm"}]),
     );
     let target = arkret_wire::WireResourceSelector::realm(start.require_realm_id().unwrap());
     let facts = coland_storage::OperationFacts::default();

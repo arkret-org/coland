@@ -34,6 +34,10 @@ pub struct PersistenceHandle {
 }
 
 impl PersistenceHandle {
+    pub fn capture_uploads(&self) -> &dyn coland_storage::BlobStore {
+        self.persistence.blobs()
+    }
+
     pub async fn locator_issue_or_replay(
         &self,
         issue: coland_storage::InviteLocatorIssue<'_>,

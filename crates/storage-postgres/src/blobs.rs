@@ -92,6 +92,42 @@ pub(crate) async fn put_blob_if_absent_in_connection(
 }
 #[async_trait]
 impl BlobStore for PgBlobStore {
+    async fn reserve_capture(
+        &self,
+        i: &coland_storage::CaptureIntent<'_>,
+    ) -> PersistenceResult<coland_storage::CaptureAttempt> {
+        crate::call_state_current_states::capture::upload::begin(self, i).await
+    }
+    async fn finish_capture(
+        &self,
+        i: &coland_storage::CaptureIntent<'_>,
+        attempt: coland_storage::CaptureAttempt,
+        content: &[u8],
+    ) -> PersistenceResult<()> {
+        crate::call_state_current_states::capture::upload::commit(self, i, attempt, content).await
+    }
+    async fn cancel_capture(&self, attempt: uuid::Uuid) -> PersistenceResult<()> {
+        let mut conn = pg_conn(&self.pool).await?;
+        sql_query(
+            "UPDATE capture_blob_attempts SET attempt_id=NULL,reserved_bytes=0 WHERE attempt_id=$1",
+        )
+        .bind::<diesel::sql_types::Uuid, _>(attempt)
+        .execute(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        Ok(())
+    }
+    async fn capture_bytes(&self, reference: &str) -> PersistenceResult<Option<Vec<u8>>> {
+        #[derive(QueryableByName)]
+        struct Data {
+            #[diesel(sql_type=diesel::sql_types::Binary)]
+            capture_bytes: Vec<u8>,
+        }
+        let mut conn = pg_conn(&self.pool).await?;
+        Ok(sql_query("SELECT capture_bytes FROM blobs WHERE id=$1 AND capture_bytes IS NOT NULL AND NOT redacted")
+            .bind::<Text,_>(reference).get_result::<Data>(&mut *conn).await.optional().map_err(PersistenceError::database)?.map(|r|r.capture_bytes))
+    }
+
     async fn mls_public_bytes(&self, blob_ref: &str) -> PersistenceResult<Option<Vec<u8>>> {
         #[derive(QueryableByName)]
         struct MaterialRow {
@@ -152,7 +188,7 @@ impl BlobStore for PgBlobStore {
                  redacted = blobs.redacted OR EXCLUDED.redacted, \
                  visibility = EXCLUDED.visibility, \
                  created_at = EXCLUDED.created_at \
-                 WHERE blobs.payload = EXCLUDED.payload AND blobs.storage_backend <> 'recovery_inventory'
+                 WHERE blobs.payload = EXCLUDED.payload AND blobs.storage_backend NOT IN ('recovery_inventory','capture')
                  AND ((blobs.sha256, blobs.size_bytes, blobs.media_type, blobs.redacted)
                         IS NOT DISTINCT FROM (EXCLUDED.sha256, EXCLUDED.size_bytes, EXCLUDED.media_type, EXCLUDED.redacted)
                      OR NOT EXISTS (SELECT 1 FROM actor_profile_current_states p WHERE p.value->>'avatar_blob_ref'=blobs.id))",

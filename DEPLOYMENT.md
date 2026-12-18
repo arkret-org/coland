@@ -238,6 +238,7 @@ and rollout-only switches that should be managed deliberately.
 | `COLAND_TURN_URLS` | `turn:turn.coland.local:3478?transport=udp` | Comma-separated TURN URLs advertised in signed ICE configs. |
 | `COLAND_TURN_SECRET_ROTATION_WINDOW_SECS` | `86400` | Rotation window for the TURN shared secret used in credential derivation. |
 | `COLAND_TURN_SHARED_SECRET` | unset | Optional shared secret folded into derived TURN credentials (`*_FILE` form supported); when unset, credential material is unchanged. |
+| `COLAND_CAPTURE_BLOB_UPLOAD` | false | Advertise and accept independent capture uploads only on HTTPS with PostgreSQL. Requires the capture schema and live Service DID resolution. Keep disabled until producer authorization, revocation, Ready forwarding and playback have been verified. The flag grants no recording authority. |
 | `COLAND_LIVEKIT_API_KEY` | unset | LiveKit API Key. In the LiveKit binding (`bindings/livekit.md` §2) this is the focus `issuer_kid`; the `livekit` focus token issuer fails closed unless the realm focus `issuer_kid` matches this value. |
 | `COLAND_LIVEKIT_API_SECRET` | unset | LiveKit API Secret (`*_FILE` form supported). HMAC-SHA256 signing key for the LiveKit JWT; never exposed in any cell, `/health`, or describe payload. Required together with `COLAND_LIVEKIT_API_KEY` to mint LiveKit backend tokens. |
 | `COLAND_RESUMABLE_UPLOAD_DIR` | `./coland-resumable-uploads` | Directory for resumable-upload staging files. |

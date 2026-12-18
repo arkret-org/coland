@@ -636,6 +636,9 @@ pub fn describe(
             arkret_wire::OperationBundleDescriptor::STATION_SNAPSHOT_EXACT_READ_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_TUS_UPLOAD_V1.to_owned(),
             ];
+            if config.capture_blob_upload && storage == "postgres" && public_base_url.starts_with("https://") {
+                bundles.push(arkret_wire::OperationBundleDescriptor::STATION_CAPTURE_BLOB_V1.to_owned());
+            }
             if websocket_binding.is_some() {
                 bundles.push(arkret_wire::OperationBundleDescriptor::STATION_WEBSOCKET_V1.to_owned());
             }
@@ -991,6 +994,33 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn capture_upload_requires_explicit_https_postgres_advertisement() {
+        for (enabled, storage, url, expected) in [
+            (false, "postgres", "https://station.example/", false),
+            (true, "memory", "https://station.example/", false),
+            (true, "postgres", "http://station.example/", false),
+            (true, "postgres", "https://station.example/", true),
+        ] {
+            let description = describe(
+                &fixture_service_resolution(),
+                storage,
+                &crate::config::AppConfig {
+                    capture_blob_upload: enabled,
+                    public_base_url: url.into(),
+                    ..crate::config::AppConfig::test_default()
+                },
+            );
+            assert_eq!(
+                description.supports_operation_binding(
+                    arkret_wire::ServiceOperationId::EdgeCaptureBlobCommandUploadV1,
+                    arkret_wire::BindingKind::HttpJson
+                ),
+                expected
+            );
         }
     }
 

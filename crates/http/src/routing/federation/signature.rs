@@ -237,7 +237,10 @@ async fn verify_inbound_peer_http_signature_inner(
 /// the endpoint registered for the Destination-Service-ID. Because the inbound
 /// path already enforces `destination_id == this service`, the
 /// authoritative endpoint is this service's own published `public_base_url`.
-fn validate_destination_authority(state: &AppState, authority: &str) -> Result<(), AppError> {
+pub(in crate::routing) fn validate_destination_authority(
+    state: &AppState,
+    authority: &str,
+) -> Result<(), AppError> {
     // The registered endpoint authority for this (destination) service.
     if let Some(expected_authority) = public_base_url_authority(state)
         && !authority.eq_ignore_ascii_case(&expected_authority)
@@ -256,7 +259,7 @@ fn required_header(req: &Request, name: &str) -> Result<String, AppError> {
     })
 }
 
-pub(super) fn validate_signature_input(
+pub(in crate::routing) fn validate_signature_input(
     signature_input: &SignatureInput,
     expected_service_id: &str,
     label: &str,

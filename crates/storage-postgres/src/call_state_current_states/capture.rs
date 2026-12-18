@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use super::*;
 
 mod closure;
+pub(crate) mod upload;
 pub(crate) use closure::{commit_closure, producer_revoked};
 mod key_source;
 mod source_authority;
@@ -1065,6 +1066,8 @@ async fn require_capture_upload(
     let upload = sql_query(
         "SELECT u.blob_ref FROM capture_blob_commits u
          JOIN stream_commits c ON c.commit_id = u.stopped_state_commit_id
+         JOIN blobs b ON b.id = u.blob_ref AND NOT b.redacted
+            AND b.capture_bytes IS NOT NULL AND b.size_bytes = u.size_bytes
          WHERE u.start_event_id = $1 AND u.artifact = $2
            AND c.stream_ref = $3 AND c.commit_json->>'event_id' = $4
            AND u.governor_did = $5 AND u.governance_generation = $6::numeric
@@ -1271,7 +1274,10 @@ pub(crate) async fn capture_blob_access(
         .bind::<Jsonb,_>(json!(stream)).bind::<Text,_>(reference.as_str())
         .load::<Source>(&mut *conn).await.map_err(PersistenceError::database)?;
     if rows.is_empty() {
-        return Ok(None);
+        let private = sql_query("SELECT EXISTS(SELECT 1 FROM blobs WHERE id=$1 AND storage_backend='capture') AS present")
+            .bind::<Text,_>(reference.as_str()).get_result::<crate::query_rows::ExistsRow>(conn)
+            .await.map_err(PersistenceError::database)?.present;
+        return Ok(private.then_some(false));
     }
     for row in rows {
         let (event, commit) = decode_source(row, &stream)?;

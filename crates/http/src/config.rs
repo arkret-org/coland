@@ -328,6 +328,8 @@ pub struct AppConfig {
     /// (one pair per LiveKit cluster, keyed by focus `issuer_kid`) is a
     /// follow-up.
     pub livekit: LiveKitConfig,
+    /// Offer the independent producer upload operation on an HTTPS Station.
+    pub capture_blob_upload: bool,
     /// Media token issuance configuration for this deployment.
     ///
     /// It is deliberately configuration and not Realm state: the signed
@@ -977,6 +979,7 @@ impl AppConfig {
             ),
             ice: IceServersConfig::default(),
             livekit: LiveKitConfig::default(),
+            capture_blob_upload: false,
             media: MediaIssuerConfig::test_default(),
             cors_allow_origin: None,
             tls_termination_proxy_ips: Vec::new(),
@@ -1550,6 +1553,7 @@ impl AppConfig {
             object_storage,
             ice,
             livekit,
+            capture_blob_upload: env_bool(values, "COLAND_CAPTURE_BLOB_UPLOAD")?.unwrap_or(false),
             media,
             cors_allow_origin,
             tls_termination_proxy_ips,

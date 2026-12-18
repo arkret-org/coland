@@ -120,10 +120,7 @@ impl Fixture {
                 key_commitment: None,
                 extra: Default::default(),
             },
-            domain_separation: crypto::KeyBackupDomainSeparation {
-                subdomain: "arkret_secret_storage_v1".into(),
-                aead_aad_extensions: Default::default(),
-            },
+            domain_separation: crypto::KeyBackupDomainSeparation::default(),
             contents: vec![crypto::SecretStorageContentIndex {
                 key_ref: None,
                 root_context: None,

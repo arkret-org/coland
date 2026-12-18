@@ -74,7 +74,7 @@ pub fn private_packet(fixture: &OriginFixture) -> KeyBackup {
         Some(fixture.controller.history.founding_device_id.clone()),
         BackupKind::SecretStorage,
         "kb_private_index",
-        "secret_storage",
+        "key_backup",
         &kek,
         items,
         &author(fixture),

@@ -278,6 +278,9 @@ async fn call_empty_deadline_scenario() {
     let account = &fixture.pcr.history.account;
     let actor = ActorId::account(account.clone());
     let device = &fixture.pcr.history.founding_device_id;
+    let endpoint = arkret_wire::EndpointId::Device {
+        device_id: device.clone(),
+    };
     let created = Box::pin(isolated_request(
         &fixture,
         &pool,
@@ -297,7 +300,7 @@ async fn call_empty_deadline_scenario() {
         EventKind::CallState,
         serde_json::json!({
             "call_id":call,
-            "roster_delta":{"operation":"join","participant":{"actor_id":actor,"device_id":device}},
+            "roster_delta":{"operation":"join","participant":{"actor_id":actor,"endpoint":endpoint}},
             "state_transition":{"from":"connecting","to":"active"}
         }),
     ))
@@ -323,10 +326,19 @@ async fn call_empty_deadline_scenario() {
         &joined.authority_commit,
         EventKind::CallState,
         serde_json::json!({"call_id":call,"roster_delta":{"operation":"leave","actor_id":actor,
-            "device_id":device,"expected_commit_id":created.authority_commit.commit.commit_id}}),
+            "endpoint":endpoint,"expected_commit_id":created.authority_commit.commit.commit_id}}),
     ))
     .await;
-    assert!(Box::pin(isolated_commit(&pool, stale)).await.is_err());
+    let error = Box::pin(isolated_commit(&pool, stale)).await.unwrap_err();
+    assert_eq!(
+        error.conflict_code(),
+        Some(coland_storage::ConflictCode::FailedPrecondition),
+    );
+    assert!(
+        matches!(&error, coland_storage::PersistenceError::Conflict(detail)
+            if detail == "failed_precondition: roster revision changed"),
+        "expected the roster CAS rejection, got {error:?}",
+    );
     assert!(
         store
             .due_call_deadlines(issuer, later)
@@ -342,7 +354,7 @@ async fn call_empty_deadline_scenario() {
         &joined.authority_commit,
         EventKind::CallState,
         serde_json::json!({"call_id":call,"roster_delta":{"operation":"leave","actor_id":actor,
-            "device_id":device,"expected_commit_id":joined.authority_commit.commit.commit_id}}),
+            "endpoint":endpoint,"expected_commit_id":joined.authority_commit.commit.commit_id}}),
     ))
     .await;
     Box::pin(isolated_commit(&pool, left.clone()))
@@ -479,6 +491,9 @@ async fn call_deadline_terminals_scenario() {
     let active_id = CallId::from_event_id(&head.event.event_id);
     let actor = ActorId::account(account.clone());
     let device = &fixture.pcr.history.founding_device_id;
+    let endpoint = arkret_wire::EndpointId::Device {
+        device_id: device.clone(),
+    };
     let activated = append_deadline_fixture_event(
         &fixture,
         &pool,
@@ -487,7 +502,7 @@ async fn call_deadline_terminals_scenario() {
         json!({
             "call_id":active_id,
             "state_transition":{"from":"connecting","to":"active"},
-            "roster_delta":{"operation":"join","participant":{"actor_id":actor,"device_id":device}}
+            "roster_delta":{"operation":"join","participant":{"actor_id":actor,"endpoint":endpoint}}
         }),
     )
     .await;
@@ -498,7 +513,7 @@ async fn call_deadline_terminals_scenario() {
         EventKind::CallState,
         json!({
             "call_id":active_id,
-            "roster_delta":{"operation":"leave","actor_id":actor,"device_id":device,
+            "roster_delta":{"operation":"leave","actor_id":actor,"endpoint":endpoint,
                 "expected_commit_id":activated.commit.commit_id}
         }),
     )
@@ -753,12 +768,15 @@ async fn call_current_handoff_scenario() {
         .unwrap();
     let call_id = arkret_wire::CallId::from_event_id(&call.authority_commit.event.event_id);
     let device = &fixture.pcr.history.founding_device_id;
+    let endpoint = arkret_wire::EndpointId::Device {
+        device_id: device.clone(),
+    };
     let media_key = ed25519_dalek::SigningKey::from_bytes(&[31; 32]);
     let multikey =
         arkret_canonical::ed25519_pubkey_to_did_key_multibase(media_key.verifying_key().as_bytes());
     let issuer_did: arkret_wire::Did = format!("did:key:{multikey}").parse().unwrap();
     let issuer = arkret_wire::project_did_to_core_id(&issuer_did).unwrap();
-    let issuer_kid = format!("{issuer_did}#{multikey}");
+    let issuer_kid = arkret_wire::DidUrl::new(format!("{issuer_did}#{multikey}")).unwrap();
     let service = Box::pin(isolated_request(
         &fixture,
         &pool,
@@ -779,14 +797,12 @@ async fn call_current_handoff_scenario() {
     let fields = arkret_signatures::media::ParticipantBindingContext {
         actor_id: &watcher,
         call_id: &call_id,
-        endpoint: &arkret_wire::EndpointId::Device {
-            device_id: (device).clone(),
-        },
+        endpoint: &endpoint,
         expires_at,
         focus_id: "handoff-media",
         participant_id: &participant,
         scope_ref: &arkret_wire::ScopeRef::realm((&realm).clone()),
-        issuer_kid: &issuer_kid,
+        issuer_kid: issuer_kid.as_str(),
         media: arkret_models_collaboration::call_invitation::CallInvitationMedia {
             audio: true,
             video: false,
@@ -799,15 +815,43 @@ async fn call_current_handoff_scenario() {
             .sign(&arkret_signatures::media::participant_binding_signing_input(&fields).unwrap())
             .to_bytes(),
     );
-    let mut joined = Box::pin(isolated_request(&fixture, &pool, &service.authority_commit,
-        EventKind::CallState, serde_json::json!({"call_id":call_id,
-            "focus":{"call_topology_kind":"sfu","session_focus":"handoff-media"},
-            "roster_delta":{"operation":"join","participant":{
-                "actor_id":watcher,"device_id":device,"focus_id":"handoff-media",
-                "participant_id":participant,"media":{"audio":true,"video":false,"screen":false},
-                "participant_binding":{"expires_at":arkret_canonical::format_timestamp_canonical(expires_at),
-                    "issuer_kid":issuer_kid,"signature":signature}
-            }}}))).await;
+    let signed_media = fields.media;
+    use arkret_models_collaboration::events_payloads::call::{
+        CallParticipant, CallParticipantMedia, CallRosterDelta, ParticipantBinding,
+    };
+    let roster_delta = CallRosterDelta::Join {
+        participant: CallParticipant {
+            answer_invitation: None,
+            actor_id: watcher.clone(),
+            endpoint: endpoint.clone(),
+            joined_at: None,
+            foci_preferred: None,
+            participant_id: Some(participant),
+            participant_binding: Some(ParticipantBinding {
+                expires_at,
+                issuer_kid,
+                signature,
+            }),
+            media: Some(CallParticipantMedia {
+                audio: Some(signed_media.audio),
+                video: Some(signed_media.video),
+                screen: Some(signed_media.screen),
+            }),
+            focus_id: Some("handoff-media".into()),
+        },
+    };
+    let mut joined = Box::pin(isolated_request(
+        &fixture,
+        &pool,
+        &service.authority_commit,
+        EventKind::CallState,
+        serde_json::json!({
+            "call_id": call_id,
+            "focus": {"call_topology_kind": "sfu", "session_focus": "handoff-media"},
+            "roster_delta": roster_delta,
+        }),
+    ))
+    .await;
     joined.verified_media_participant = arkret_signatures::media::VerifiedCallParticipant::verify(
         &joined.authority_commit.event,
         &issuer,
@@ -822,7 +866,7 @@ async fn call_current_handoff_scenario() {
     let kick_at = joined.authority_commit.commit.committed_at + jiff::SignedDuration::from_secs(1);
     let kicked = Box::pin(isolated_request(&fixture, &pool, &joined.authority_commit, EventKind::CallState,
         serde_json::json!({"call_id":call_id,"moderation_delta":{"operation":"remove_participant","removal":{
-            "actor_id":watcher,"device_id":device,"action":"kick",
+            "actor_id":watcher,"endpoint":endpoint,"action":"kick",
             "removed_by":watcher.signing_principal_id(),"removed_at":arkret_canonical::format_timestamp_canonical(kick_at)
         }}}))).await;
     Box::pin(isolated_commit(&pool, kicked.clone()))
@@ -953,33 +997,50 @@ async fn call_current_handoff_scenario() {
         old_authority_signature: ordinary_realm::signature(&account.station_id, at),
         new_authority_acceptance_signature: ordinary_realm::signature(&next, at),
     };
-    let unsigned = arkret_canonical::unsigned_value(
-        &handoff,
-        &[
-            "old_authority_signature",
-            "new_authority_acceptance_signature",
-        ],
-    )
-    .unwrap();
-    handoff.old_authority_signature = arkret_signatures::detached_object::sign_detached_object(
-        &unsigned,
-        DetachedSignatureContext::RealmAuthorityHandoffOld,
-        arkret_wire::DidUrl::new("did:web:handoff-old.example#authority").unwrap(),
-        at,
-        &key,
-    )
-    .unwrap();
-    handoff.new_authority_acceptance_signature =
-        arkret_signatures::detached_object::sign_detached_object(
-            &unsigned,
-            DetachedSignatureContext::RealmAuthorityHandoffNewAcceptance,
-            arkret_wire::DidUrl::new("did:web:handoff-new.example#authority").unwrap(),
-            at,
-            &successor_key,
+    let seal_handoff = |original: &mut arkret_wire::RealmAuthorityHandoff| {
+        let core = arkret_canonical::unsigned_value(
+            &*original,
+            &[
+                "handoff_id",
+                "old_authority_signature",
+                "new_authority_acceptance_signature",
+            ],
         )
         .unwrap();
+        original.handoff_id = arkret_wire::RealmAuthorityHandoffId::from_digest(
+            arkret_canonical::sha256_bytes(&arkret_canonical::canonical_json_bytes(&core).unwrap()),
+        );
+        let unsigned = arkret_canonical::unsigned_value(
+            &*original,
+            &[
+                "old_authority_signature",
+                "new_authority_acceptance_signature",
+            ],
+        )
+        .unwrap();
+        original.old_authority_signature =
+            arkret_signatures::detached_object::sign_detached_object(
+                &unsigned,
+                DetachedSignatureContext::RealmAuthorityHandoffOld,
+                arkret_wire::DidUrl::new("did:web:handoff-old.example#authority").unwrap(),
+                at,
+                &key,
+            )
+            .unwrap();
+        original.new_authority_acceptance_signature =
+            arkret_signatures::detached_object::sign_detached_object(
+                &unsigned,
+                DetachedSignatureContext::RealmAuthorityHandoffNewAcceptance,
+                arkret_wire::DidUrl::new("did:web:handoff-new.example#authority").unwrap(),
+                at,
+                &successor_key,
+            )
+            .unwrap();
+    };
+    seal_handoff(&mut handoff);
     let mut missing = handoff.clone();
     missing.private_state_digest = format!("sha256:{}", "0".repeat(64));
+    seal_handoff(&mut missing);
     assert!(
         store
             .install_handoff_with_private_state(&missing, &heads, &snapshot, &management)
@@ -991,6 +1052,7 @@ async fn call_current_handoff_scenario() {
     let partial_snapshot = sign_old(&partial).unwrap();
     let mut partial_handoff = handoff.clone();
     partial_handoff.snapshot_ref = partial_snapshot.snapshot_id.clone();
+    seal_handoff(&mut partial_handoff);
     assert!(
         store
             .install_handoff_with_private_state(
@@ -1200,7 +1262,7 @@ async fn call_current_handoff_scenario() {
         &next_tail,
         EventKind::CallState,
         serde_json::json!({"call_id":call_id,"roster_delta":{"operation":"leave","actor_id":watcher,
-            "device_id":device,"expected_commit_id":joined.authority_commit.commit.commit_id}}),
+            "endpoint":endpoint,"expected_commit_id":joined.authority_commit.commit.commit_id}}),
     ))
     .await;
     fresh.authority_commit.commit.governance_generation = 1;

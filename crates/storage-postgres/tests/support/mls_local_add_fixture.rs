@@ -133,6 +133,7 @@ pub async fn add_for_identity(
         delivery,
         claim: None,
         applet_device_scope_guard: None,
+        claim_bundle: None,
         claim_source: None,
     };
     let resolution = historical_claim_issuer_resolution();

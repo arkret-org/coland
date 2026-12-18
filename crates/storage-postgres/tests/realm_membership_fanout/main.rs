@@ -5253,6 +5253,7 @@ fn replicated_welcome(
         },
         claim: Some(claim),
         applet_device_scope_guard: None,
+        claim_bundle: None,
         claim_source: None,
     }
 }

@@ -564,13 +564,46 @@ pub(crate) async fn admit_forwarded_mls(
         ));
     }
     require_content_backup_source_presence(&[event], request.content_backup_sources.as_deref())?;
+    // The transport dictionary covers both the producer and forwarded Adds.
+    // Keep the producer verifier's exact single-subject contract.
+    let producer_id = request
+        .producer_device_evidence
+        .as_ref()
+        .and_then(|e| {
+            e.device_projection_attestation
+                .attestation
+                .endpoint_auth_bundle_id
+                .as_ref()
+        })
+        .or_else(|| {
+            request
+                .producer_agent_evidence
+                .as_ref()
+                .map(|e| &e.endpoint_auth_bundle_id)
+        });
+    let claim_ids = request
+        .mls_add_claim_sources
+        .iter()
+        .flatten()
+        .filter_map(|source| source.claim_attestation.endpoint_auth_bundle_id.as_ref());
+    arkret_wire::validate_endpoint_auth_dictionary(
+        &request.endpoint_auth_bundles,
+        producer_id.into_iter().chain(claim_ids),
+    )
+    .map_err(wire_refusal)?;
+    let producer_entries: Vec<_> = request
+        .endpoint_auth_bundles
+        .iter()
+        .filter(|entry| Some(&entry.endpoint_auth_bundle_id) == producer_id)
+        .cloned()
+        .collect();
     let (producer, key) = resolve_forwarded_producer(
         state,
         peer,
         event,
         request.producer_device_evidence.as_ref(),
         &request.service_resolutions,
-        &request.endpoint_auth_bundles,
+        &producer_entries,
         request.producer_agent_evidence.as_ref(),
         &arkret_models_collaboration::authority_commit::authority_forward_body_digest(&request)
             .map_err(wire_refusal)?,
@@ -590,6 +623,7 @@ pub(crate) async fn admit_forwarded_mls(
         Some((
             &peer.source_service_id,
             request.mls_add_claim_sources.as_deref().unwrap_or_default(),
+            &request.endpoint_auth_bundles,
         )),
     )
     .await
@@ -695,6 +729,32 @@ pub(crate) fn fresh_device_request<'a>(
     crate::boxed_future(move || fresh_device_request_inner(state, destination, request))
 }
 
+async fn include_add_bundles(
+    state: &AppState,
+    request: &mut PeerAuthorityForwardMlsRequestBody,
+) -> ServiceResult<()> {
+    for id in request
+        .mls_add_claim_sources
+        .iter()
+        .flatten()
+        .filter_map(|source| source.claim_attestation.endpoint_auth_bundle_id.as_ref())
+    {
+        if !request
+            .endpoint_auth_bundles
+            .iter()
+            .any(|e| &e.endpoint_auth_bundle_id == id)
+        {
+            request
+                .endpoint_auth_bundles
+                .push(state.persistence().endpoint_auth_bundle_by_id(id).await?);
+        }
+    }
+    request
+        .endpoint_auth_bundles
+        .sort_by(|a, b| a.endpoint_auth_bundle_id.cmp(&b.endpoint_auth_bundle_id));
+    Ok(())
+}
+
 async fn fresh_device_request_inner(
     state: &AppState,
     destination: &DidCoreId,
@@ -744,6 +804,9 @@ async fn fresh_device_request_inner(
                 ));
             }
             bundles.push(entry);
+        }
+        if let PeerAuthoritySubmitRequestBody::AuthorityForwardMls(v) = request {
+            include_add_bundles(state, v).await?;
         }
         return Ok(());
     };
@@ -800,6 +863,7 @@ async fn fresh_device_request_inner(
         }
         PeerAuthoritySubmitRequestBody::AuthorityForwardMls(v) => {
             v.endpoint_auth_bundles = vec![entry];
+            include_add_bundles(state, v).await?;
             arkret_models_collaboration::authority_commit::authority_forward_body_digest(v)
         }
         _ => unreachable!("checked forward branch"),

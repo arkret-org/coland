@@ -2163,6 +2163,7 @@ fn remote_welcome(
         delivery: welcome(commit, &recipient, &claim_id()),
         claim: None,
         applet_device_scope_guard: None,
+        claim_bundle: None,
         claim_source: None,
     }
 }
@@ -2701,6 +2702,7 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
                     delivery: welcome(previous, selector, &claim_id()),
                     claim: None,
                     applet_device_scope_guard: None,
+                    claim_bundle: None,
                     claim_source: None,
                 })
                 .collect();

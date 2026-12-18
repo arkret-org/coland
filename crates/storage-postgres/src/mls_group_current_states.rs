@@ -906,11 +906,11 @@ async fn freeze_add_claims(
                 .map_err(binding_mismatch)?;
         let mut sources = welcomes
             .iter()
-            .filter_map(|w| w.claim_source.as_ref())
-            .filter(|s| {
+            .filter_map(|w| Some((w.claim_source.as_ref()?, w.claim_bundle.as_ref())))
+            .filter(|(s, _)| {
                 s.claim_attestation.leaf_signature_key_base64url == leaf.leaf_signature_key
             });
-        let source = sources
+        let (source, bundle) = sources
             .next()
             .ok_or_else(|| failed_precondition("Add has no claim for its RFC leaf"))?;
         let claim = &source.claim_attestation;
@@ -930,6 +930,16 @@ async fn freeze_add_claims(
             return Err(failed_precondition(
                 "Add claim differs from the accepted proposal or admission cut",
             ));
+        }
+        if bundle.is_some() {
+            crate::endpoint_authority::retain_claim_endpoint(
+                conn,
+                claim,
+                &leaf.key_package_bytes,
+                bundle,
+            )
+            .await
+            .map_err(crate::PgTransactionError::into_persistence)?;
         }
         let record = arkret_models_collaboration::mls_roster_authority::MlsRosterRecord::Add {
             committed_at: commit.committed_at,

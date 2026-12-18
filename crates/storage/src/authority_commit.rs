@@ -1295,6 +1295,8 @@ pub struct MlsInstalledBase {
 /// §2.2).
 #[derive(Clone, Debug, PartialEq)]
 pub struct VerifiedMlsWelcome {
+    /// Original for a forwarded remote Add, verified and archived at acceptance.
+    pub claim_bundle: Option<arkret_wire::EndpointAuthBundleEntry>,
     pub delivery: MlsWelcomeDelivery,
     pub claim_source: Option<arkret_models_collaboration::authority_commit::MlsAddClaimSource>,
     pub claim: Option<MlsWelcomeClaimLedgerKey>,

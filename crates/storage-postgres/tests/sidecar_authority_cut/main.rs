@@ -2409,6 +2409,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             }),
             applet_device_scope_guard: None,
 
+            claim_bundle: None,
             claim_source: Some(sidecar_readiness::claim_source(
                 claim_outcome,
                 &delivery,
@@ -12812,6 +12813,7 @@ async fn owned_consumer_queue_later_welcome(
         }),
         applet_device_scope_guard: None,
 
+        claim_bundle: None,
         claim_source: Some(sidecar_readiness::claim_source(
             claim_outcome,
             &delivery,

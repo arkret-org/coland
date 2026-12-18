@@ -6616,6 +6616,7 @@ async fn direct_group_add(
                 claim_request_id: proof.claim_request_id.to_string(),
                 request_digest: proof.request_digest.to_string(),
             }),
+            claim_bundle: None,
             claim_source: Some(claim_source),
             applet_device_scope_guard: None,
         }];

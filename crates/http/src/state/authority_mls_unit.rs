@@ -108,6 +108,12 @@ pub(super) fn admit_mls_event<'a>(
     ))
 }
 
+type ForwardedAdds<'a> = (
+    &'a arkret_wire::DidCoreId,
+    &'a [MlsAddClaimSource],
+    &'a [arkret_wire::EndpointAuthBundleEntry],
+);
+
 #[inline(never)]
 pub(super) fn admit_native_mls_event<'a>(
     state: &'a AppState,
@@ -118,7 +124,7 @@ pub(super) fn admit_native_mls_event<'a>(
     producer_key: &'a arkret_signatures::PublicKeyMaterial,
     forwarded_recovery: Option<arkret_models_collaboration::content_history::ContentRecoverySource>,
     native_request: Option<super::authority_managed_device::mls::MlsRequest>,
-    forwarded_sources: Option<(&'a arkret_wire::DidCoreId, &'a [MlsAddClaimSource])>,
+    forwarded_sources: Option<ForwardedAdds<'a>>,
 ) -> impl std::future::Future<Output = ServiceResult<AuthoritySubmitResponseBody>> + Send + 'a {
     crate::boxed_future(move || {
         admit_mls_event_inner(
@@ -242,7 +248,7 @@ async fn admit_mls_event_inner(
     producer_key: &arkret_signatures::PublicKeyMaterial,
     native_request: Option<super::authority_managed_device::mls::MlsRequest>,
     forwarded_recovery: Option<arkret_models_collaboration::content_history::ContentRecoverySource>,
-    forwarded_sources: Option<(&arkret_wire::DidCoreId, &[MlsAddClaimSource])>,
+    forwarded_sources: Option<ForwardedAdds<'_>>,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
     if let Some(context) = native_request.as_ref()
         && let Some(original) = context.replay(state).await?
@@ -1056,7 +1062,7 @@ async fn verify_welcomes(
     welcomes: &[MlsWelcomeDelivery],
     added_leaves: &[MlsVerifiedAddProposalLeaf],
     producer_key: &arkret_signatures::PublicKeyMaterial,
-    forward: Option<(&arkret_wire::DidCoreId, &[MlsAddClaimSource])>,
+    forward: Option<ForwardedAdds<'_>>,
 ) -> ServiceResult<Vec<VerifiedMlsWelcome>> {
     if welcomes.len() != added_leaves.len() {
         return Err(failed_precondition(
@@ -1073,7 +1079,7 @@ async fn verify_welcomes(
         .map(|leaf| (leaf.leaf_signature_key.as_str().to_owned(), leaf))
         .collect::<BTreeMap<_, _>>();
     let local = state.service_core_id();
-    let mut received = forward.into_iter().flat_map(|(_, sources)| sources);
+    let mut received = forward.into_iter().flat_map(|(_, sources, _)| sources);
     let mut verified = Vec::with_capacity(welcomes.len());
     for welcome in welcomes {
         verify_welcome_proof(welcome, producer_method, producer_key)?;
@@ -1125,7 +1131,7 @@ async fn verify_welcomes(
             || proof.endpoint != welcome.recipient_endpoint
             || proof.requester_actor_id != event.actor_id
             || proof.intended_scope != event.scope_ref
-            || forward.is_some_and(|(origin, _)| &proof.source_station_id != origin)
+            || forward.is_some_and(|(origin, ..)| &proof.source_station_id != origin)
         {
             return Err(failed_precondition(
                 "Add claim source differs from the ordered Welcome",
@@ -1164,7 +1170,18 @@ async fn verify_welcomes(
         } else {
             (None, None)
         };
+        let claim_bundle = match (forward, proof.endpoint_auth_bundle_id.as_ref()) {
+            (Some((_, _, entries)), Some(id)) if owner != local => Some(
+                entries
+                    .iter()
+                    .find(|e| &e.endpoint_auth_bundle_id == id)
+                    .ok_or_else(|| failed_precondition("missing forwarded claim endpoint"))?
+                    .clone(),
+            ),
+            _ => None,
+        };
         verified.push(VerifiedMlsWelcome {
+            claim_bundle,
             delivery: welcome.clone(),
             claim_source: Some(source),
             claim,

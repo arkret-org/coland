@@ -1177,6 +1177,7 @@ async fn mls_lifecycle_body() {
             request_digest: ledger.request_digest.clone(),
         }),
         applet_device_scope_guard: None,
+        claim_bundle: None,
         claim_source: Some(source),
     }];
     commit_request.authority_commit.recipient_queue_capacity = 16;

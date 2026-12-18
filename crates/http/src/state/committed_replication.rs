@@ -184,6 +184,7 @@ async fn verified_replicated_welcomes(
                     delivery: welcome.clone(),
                     claim: Some(claim),
                     applet_device_scope_guard: guard,
+                    claim_bundle: None,
                     claim_source: Some(source),
                 });
             }

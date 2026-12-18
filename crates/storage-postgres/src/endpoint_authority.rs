@@ -1257,63 +1257,77 @@ pub(crate) async fn retain_claim_bundles(
     conn: &mut AsyncPgConnection,
     outcome: &arkret_models_crypto::KeyPackagesClaimResponseBody,
 ) -> Result<(), crate::PgTransactionError> {
-    let required: std::collections::BTreeSet<_> = outcome
-        .claims
-        .iter()
-        .filter_map(|record| record.claim_attestation.endpoint_auth_bundle_id.as_ref())
-        .collect();
-    if required.iter().copied().ne(outcome
-        .endpoint_auth_bundles
-        .iter()
-        .map(|entry| &entry.endpoint_auth_bundle_id))
-    {
-        return Err(invalid("claim endpoint dictionary differs").into());
-    }
+    arkret_wire::validate_endpoint_auth_dictionary(
+        &outcome.endpoint_auth_bundles,
+        outcome
+            .claims
+            .iter()
+            .filter_map(|r| r.claim_attestation.endpoint_auth_bundle_id.as_ref()),
+    )
+    .map_err(invalid)?;
     for record in &outcome.claims {
         let proof = &record.claim_attestation;
         let bytes = arkret_canonical::base64url_decode(&record.keypackage).map_err(invalid)?;
-        let leaf =
-            arkret_mls::endpoint_auth_bundle_id_from_key_package_bytes(&bytes).map_err(invalid)?;
-        if leaf != proof.endpoint_auth_bundle_id {
-            return Err(invalid("claim and KeyPackage endpoint differ").into());
-        }
-        let Some(actor) = record.actor_id.as_account_id() else {
-            if leaf.is_some() {
-                return Err(invalid("unexpected Realm endpoint bundle").into());
-            }
-            continue;
-        };
         let entry = outcome
             .endpoint_auth_bundles
             .iter()
-            .find(|e| Some(&e.endpoint_auth_bundle_id) == leaf.as_ref())
-            .ok_or_else(|| invalid("missing claim endpoint bundle"))?;
-        entry.validate_content_address().map_err(invalid)?;
-        let account = &entry.bundle.account_id;
-        let subject = remote_subject(entry)?;
-        match &subject {
-            EndpointSubject::HumanDevice { device_id, .. }
-                if actor == account && record.device_id.as_ref() == Some(device_id) => {}
+            .find(|e| Some(&e.endpoint_auth_bundle_id) == proof.endpoint_auth_bundle_id.as_ref());
+        retain_claim_endpoint(conn, proof, &bytes, entry).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn retain_claim_endpoint(
+    conn: &mut AsyncPgConnection,
+    proof: &arkret_wire::KeyPackageClaimAttestation,
+    bytes: &[u8],
+    entry: Option<&EndpointAuthBundleEntry>,
+) -> Result<(), crate::PgTransactionError> {
+    let leaf =
+        arkret_mls::endpoint_auth_bundle_id_from_key_package_bytes(bytes).map_err(invalid)?;
+    if leaf != proof.endpoint_auth_bundle_id
+        || leaf.as_ref() != entry.map(|e| &e.endpoint_auth_bundle_id)
+    {
+        return Err(invalid("claim and KeyPackage endpoint differ").into());
+    }
+    let Some(actor) = proof.actor_id.as_account_id() else {
+        if leaf.is_some() {
+            return Err(invalid("unexpected Realm endpoint bundle").into());
+        }
+        return Ok(());
+    };
+    let entry = entry.ok_or_else(|| invalid("missing claim endpoint bundle"))?;
+    entry.validate_content_address().map_err(invalid)?;
+    let account = &entry.bundle.account_id;
+    let subject = remote_subject(entry)?;
+    match (&subject, &proof.endpoint) {
+        (
+            EndpointSubject::HumanDevice { device_id, .. },
+            arkret_wire::EndpointId::Device { device_id: target },
+        ) if actor == account && target == device_id => {}
+        (
             EndpointSubject::OwnedAgentRuntime {
                 agent_id,
                 verification_method,
                 ..
-            } if &actor.principal_id == agent_id
-                && actor.station_id == account.station_id
-                && record.agent_verification_method.as_ref() == Some(verification_method) => {}
-            _ => return Err(invalid("claim endpoint subject differs").into()),
-        }
-        retain_remote_subject(
-            conn,
-            entry,
-            account,
-            subject,
-            &proof.authorization_event_ref,
-            outcome.claim_receipt.claimed_at,
-        )
-        .await?;
+            },
+            arkret_wire::EndpointId::AgentRuntime {
+                verification_method: target,
+            },
+        ) if &actor.principal_id == agent_id
+            && actor.station_id == account.station_id
+            && target == verification_method => {}
+        _ => return Err(invalid("claim endpoint subject differs").into()),
     }
-    Ok(())
+    retain_remote_subject(
+        conn,
+        entry,
+        account,
+        subject,
+        &proof.authorization_event_ref,
+        proof.claimed_at,
+    )
+    .await
 }
 
 pub(crate) async fn retain_remote(

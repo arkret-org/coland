@@ -1,5 +1,7 @@
 //! Local operator-owned handoff for an independent recorder. The only
 //! network request is the existing signed authority_forward operation.
+mod inbox;
+
 use std::path::Path;
 
 use arkret_wire::{ActorId, EventKind};
@@ -76,34 +78,30 @@ pub(crate) fn start(state: &AppState) {
     }
     let state = state.clone();
     tokio::spawn(async move {
-        let input = dir.join("ready.json");
-        let output = dir.join("result.json");
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            if output.exists()
-                || !input
-                    .symlink_metadata()
-                    .is_ok_and(|m| m.is_file() && m.len() <= 1048576)
-            {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&input) else {
+            let Some(delivery) = inbox::Delivery::claim(&dir) else {
                 continue;
             };
-            let result = match crate::boxed_future(|| forward(&state, &policy, &bytes)).await {
-                Ok(value) => value,
-                Err(error) => {
-                    tracing::warn!(%error,"capture forward refused");
-                    CaptureForwardResult::Refused {
-                        local_refusal: true,
+            let result =
+                match crate::boxed_future(|| forward(&state, &policy, &delivery.bytes)).await {
+                    Ok(value) => value,
+                    Err(error) => {
+                        tracing::warn!(%error,"capture forward refused");
+                        CaptureForwardResult::Refused {
+                            local_refusal: true,
+                        }
                     }
+                };
+            let bytes = match serde_json::to_vec(&result) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    tracing::warn!(%error, "capture result serialization failed");
+                    continue;
                 }
             };
-            let pending = dir.join("result.tmp");
-            if let Ok(bytes) = serde_json::to_vec(&result)
-                && std::fs::write(&pending, bytes).is_ok()
-            {
-                let _ = std::fs::rename(pending, &output);
+            if let Err(error) = delivery.publish(&bytes) {
+                tracing::warn!(%error, "capture result publication failed");
             }
         }
     });

@@ -21,7 +21,6 @@ openapi = [
     "arkret-models-identity/openapi",
     "arkret-models-integration/openapi",
     "arkret-push/openapi",
-    "arkret-state/openapi",
     "arkret-wire/openapi",
     "arkret-deployment-contracts/openapi",
     "coland-contracts/openapi",

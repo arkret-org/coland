@@ -342,7 +342,7 @@ version = "0.3.0"
 dependencies = [
  "arkret-canonical",
  "arkret-identifiers",
- "arkret-models-collaboration",
+ "arkret-models-kernel",
  "arkret-wire",
  "chrono",
  "salvo-oapi",
@@ -767,7 +767,6 @@ version = "0.3.0"
 dependencies = [
  "arkret-identifiers",
  "arkret-wire",
- "salvo-oapi",
  "thiserror",
 ]
 

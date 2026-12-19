@@ -249,8 +249,8 @@ All settings can be supplied via environment variables (preferred) or a
 | `COLAND_ACCOUNT_AUTHORITY_TRUST_DOMAIN` | unset | Explicit source trust domain of the configured Account Authority; required to register the unsigned §2.2.3 internal channel and never derived from its URL |
 | `COLAND_INTERNAL_AUTHORITY_SHARED_SECRET` | unset | Shared Bearer for the fixed private routes between this Station and its configured Account Authority. Coland derives the session-grant introspection, logout and controller-gate URLs from the Authority origin. |
 | `DATABASE_URL` | unset | Required for runtime startup; enables PostgreSQL and runs migrations. In-memory persistence is test-only, and a durable `COLAND_KEYSTORE_BACKEND` is mandatory |
-| `COLAND_OBJECT_STORAGE_BACKEND` | `filesystem` | Blob object backend: `filesystem`/`local` or `s3-compatible` |
-| `COLAND_OBJECT_STORAGE_LOCAL_ROOT` | system temp + `/coland-objects` | Local filesystem root when using `filesystem`/`local` |
+| `COLAND_OBJECT_STORAGE_BACKEND` | `filesystem` | Blob object backend: `filesystem` or `s3` |
+| `COLAND_OBJECT_STORAGE_LOCAL_ROOT` | system temp + `/coland-objects` | Local filesystem root when using `filesystem` |
 | `COLAND_OBJECT_STORAGE_PREFIX` | unset | Optional object key prefix shared by local and S3-compatible backends |
 | `COLAND_OBJECT_STORAGE_S3_BUCKET` | required for S3 | S3-compatible bucket name |
 | `COLAND_OBJECT_STORAGE_S3_ENDPOINT` | region endpoint | Optional custom endpoint for MinIO/R2/etc. |

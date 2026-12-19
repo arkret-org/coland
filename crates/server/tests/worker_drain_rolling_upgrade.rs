@@ -216,7 +216,7 @@ fn spawn_coland_binary(cfg: &BinaryConfig<'_>) -> ChildGuard {
         .env("COLAND_KEYSTORE_PATH", cfg.keystore_path)
         .env("COLAND_KEYSTORE_MASTER_KEY", master_key)
         .env("COLAND_SERVICE_IDENTITY_BUNDLE_DIR", &bundle_dir)
-        .env("COLAND_OBJECT_STORAGE_BACKEND", "local")
+        .env("COLAND_OBJECT_STORAGE_BACKEND", "filesystem")
         .env("COLAND_OBJECT_STORAGE_LOCAL_ROOT", &object_root)
         .env("COLAND_RESUMABLE_UPLOAD_DIR", &upload_dir)
         .env(

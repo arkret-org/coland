@@ -460,12 +460,8 @@ pub(crate) async fn event_visible_to_session(
             ) {
                 return false;
             }
-            // Agent PCR Events are authored as the Agent Actor, while the
-            // delegated human controller owns the device key that signs the
-            // accepted Seal. The controller must be able to resolve the exact
-            // Event closure named by that Seal in order to verify and pin the
-            // Agent PCR checkpoint; Agent PCRs intentionally have no ordinary
-            // membership row.
+            // Agent PCRs have no ordinary membership row. Verify the controller
+            // account binding before disclosing the Agent's PCR events.
             if let Some(controller_account) = session_actor.as_account_id()
                 && crate::routing::identity::agent_pcr::agent_record_for_controller_account_pcr(
                     state,
@@ -480,8 +476,7 @@ pub(crate) async fn event_visible_to_session(
                 return true;
             }
             // The genesis and reanchor anchors remain visible to current
-            // members. Other history follows the signed scope and join cut;
-            // no legacy Seal closure may widen it.
+            // members. Other history follows the signed scope and join cut.
 
             if is_governance_replay_input(record) {
                 crate::routing::realm_has_member(state, &realm_id, &session_actor.to_string()).await

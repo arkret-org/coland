@@ -29,7 +29,7 @@ openapi = [
 # harness is test-only observation / injection. `development_mode` already
 # decides whether it is mounted; this feature decides whether it is compiled at
 # all, so a default `coland-server` build carries neither the handlers nor the
-# seeded notary signer they build fixtures with. `cotest` turns it on when it
+# seeded Station signer they build fixtures with. `cotest` turns it on when it
 # builds the SUT binary.
 conformance-harness = ["coland-services/test-support"]
 test-support = [

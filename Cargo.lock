@@ -481,7 +481,6 @@ dependencies = [
  "arkret-canonical",
  "arkret-crypto",
  "arkret-event-draft",
- "arkret-http-client",
  "arkret-identifiers",
  "arkret-identity",
  "arkret-models-collaboration",
@@ -1687,6 +1686,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "tokio",
+ "tokio-postgres",
  "uuid",
 ]
 

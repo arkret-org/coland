@@ -30,7 +30,10 @@ async fn applet_protocol_describe_smoke() {
             .take_json()
             .await
             .unwrap();
-    assert_eq!(ping.protocol_version, arkret_wire::PROTOCOL_VERSION);
+    assert_eq!(
+        ping.protocol_version.as_str(),
+        arkret_wire::PROTOCOL_VERSION
+    );
 
     let describe: arkret_models_discovery::ServiceDescribe =
         TestClient::get("http://server/_arkret/edge/applets/describe")

@@ -115,7 +115,7 @@ COLAND_EMBEDDED_WEBVH_REGISTRATION_BEARER=<shared-secret-configured-in-coauth>
 COLAND_ACCOUNT_AUTHORITY_URL=https://coauth.example
 COLAND_ACCOUNT_AUTHORITY_TRUST_DOMAIN=ak:trust_domain:coauth.example
 COLAND_INTERNAL_AUTHORITY_SHARED_SECRET=<shared-secret-configured-in-coauth>
-COLAND_OBJECT_STORAGE_BACKEND=s3-compatible
+COLAND_OBJECT_STORAGE_BACKEND=s3
 COLAND_OBJECT_STORAGE_S3_BUCKET=coland
 COLAND_OBJECT_STORAGE_S3_REGION=us-east-1
 COLAND_OBJECT_STORAGE_S3_ENDPOINT=https://s3.example.com
@@ -205,7 +205,7 @@ and rollout-only switches that should be managed deliberately.
 | `COLAND_CONFORMANCE_PRIVATE_EFFECTS_PAUSE_FILE` | unset | Development-only Consent private-effects scheduler pause. An existing file pauses publication without changing admission or durable state. Remove it to resume; production mode ignores it. |
 | `COLAND_DB_POOL_ACQUIRE_TIMEOUT_SECS` | deadpool default | Positive database-pool acquisition timeout; unset means no explicit wait timeout. |
 | `COLAND_DB_POOL_MAX_SIZE` | CPU count × 4 | Positive database-pool size override. |
-| `COLAND_DID_RESOLVER_ALLOW_METHODS` | `web,key,uuid` | Comma-separated DID methods accepted by outbound DID resolution. |
+| `COLAND_DID_RESOLVER_ALLOW_METHODS` | `webvh,key,uuid` | Comma-separated DID methods accepted by outbound DID resolution. |
 | `COLAND_DEACTIVATION_PROPAGATION_WINDOW_MS` | `86400000` | Positive acknowledgement window for exact account-deactivation propagation; expiry with pending destinations sets the durable admin projection to incomplete while retries continue. |
 | `COLAND_EGRESS_ALLOW_PRIVATE_NETWORKS` | development mode | Authoritative override for private/link-local outbound destinations. Keep `false` in production unless the network path has been explicitly reviewed. |
 | `COLAND_EGRESS_ALLOWED_HOSTS` | empty | Optional comma-separated exact/wildcard outbound host allowlist. |
@@ -213,12 +213,11 @@ and rollout-only switches that should be managed deliberately.
 | `COLAND_EXTERNAL_WEBVH_PROVIDER_TRUST_DOMAIN` | derived trust domain | Expected trust domain for the external webvh provider probe. |
 | `COLAND_FEDERATION_DENYLIST` | empty | Comma-separated federation host/service denylist. |
 | `COLAND_FEDERATION_FANOUT_TOPOLOGY` | `mesh` | Federation fanout topology (`mesh` or `hub`). |
-| `COLAND_FEDERATION_PEER_DENYLIST` | empty | Additional comma-separated peer denylist. |
 | `COLAND_HEALTHCHECK_URL` | derived from `COLAND_BIND` | URL used by the built-in healthcheck command. |
-| `COLAND_ICE_STUN_URLS` | `stun:stun.l.google.com:19302` | Comma-separated STUN URLs advertised in signed ICE configs. |
-| `COLAND_ICE_TTL_SECONDS` | `300` | Lifetime of an issued ICE config / TURN credential before refresh; non-positive falls back to default. |
+| `COLAND_ICE_STUN_URLS` | `unset` | Comma-separated STUN URLs advertised in ICE configs. |
+| `COLAND_ICE_TTL_SECONDS` | `300` | Lifetime of an issued ICE config / TURN credential before refresh (60–86400 seconds). |
 | `COLAND_ICE_RELAY_ONLY` | `false` | Require connected devices to use this Station’s TURN relays for both peer and SFU connections. |
-| `COLAND_ICE_REFRESH_LEAD_SECONDS` | `75` | Lead time before TTL at which clients should refresh the ICE config. |
+| `COLAND_ICE_REFRESH_LEAD_SECONDS` | TTL / 4, capped at 1800 | Lead time (10–1800 seconds, strictly below TTL) before TTL at which clients should refresh the ICE config. |
 | `COLAND_INTERNAL_AUTHORITY_SHARED_SECRET_FILE` | unset | Path to a non-empty UTF-8 file containing the per-edge internal authority secret; surrounding whitespace is trimmed. It replaces the direct secret value, not the channel's URL or trust-domain bindings. Setting both forms, even to the same secret, fails startup. |
 | `COLAND_KEY_BACKUP_DAILY_DOWNLOAD_LIMIT` | spec default | Per-principal daily key-backup download limit. |
 | `COLAND_STATION_SIGNING_KEY` | unset | Base64 (standard or url-safe-no-pad) 32-byte Station signing seed. Required outside development mode unless a durable `COLAND_KEYSTORE_BACKEND` is configured; an ephemeral signing key breaks the authority signature chain across restarts. |
@@ -235,7 +234,7 @@ and rollout-only switches that should be managed deliberately.
 | `COLAND_READINESS_DRAIN_DELAY_SECS` | `0` | Delay in seconds (`0..=300`) after a shutdown signal before stopping listener accept, keeping `/readyz` probeable at `503 shutting_down` during orchestrator endpoint removal. |
 | `COLAND_WORKER_DRAIN_SECS` | `15` | Global bounded deadline in seconds (`1..=300`) for background workers to exit after serving stops before remaining tasks are aborted and awaited. |
 | `COLAND_TO_DEVICE_QUEUE_CAPACITY` | `10000` | Per-device in-memory to-device queue capacity. Overflow advances the lost watermark. |
-| `COLAND_TURN_URLS` | `turn:turn.coland.local:3478?transport=udp` | Comma-separated TURN URLs advertised in signed ICE configs. |
+| `COLAND_TURN_URLS` | `unset` | Comma-separated TURN URLs advertised in ICE configs. |
 | `COLAND_TURN_SECRET_ROTATION_WINDOW_SECS` | `86400` | Rotation window for the TURN shared secret used in credential derivation. |
 | `COLAND_TURN_SHARED_SECRET` | unset | Optional shared secret folded into derived TURN credentials (`*_FILE` form supported); when unset, credential material is unchanged. |
 | `COLAND_CAPTURE_BLOB_UPLOAD` | false | Advertise and accept independent capture uploads only on HTTPS with PostgreSQL. Requires the capture schema and live Service DID resolution. Keep disabled until producer authorization, revocation, Ready forwarding and playback have been verified. The flag grants no recording authority. |
@@ -803,10 +802,7 @@ canonical shape — capture the row and escalate; do not delete.
 Media connectivity is configured in two independent layers:
 
 - **Home Station ICE/STUN/TURN** — set via the
-  `COLAND_ICE_*` / `COLAND_TURN_*` env vars above. These feed the signed
-  `POST /_arkret/self/rtc/ice-config` response. Defaults reproduce the
-  historical hardcoded `stun.l.google.com` / `turn.coland.local` values so
-  existing deployments behave identically until overridden. Configure each Station with its own TURN pool and a matching HMAC-SHA256 REST credential secret. Each device requests and refreshes ICE credentials at its own Station.
+  `COLAND_ICE_*` / `COLAND_TURN_*` env vars above. The authenticated POST /_arkret/self/rtc/ice-configurations/resolve endpoint only advertises explicitly configured servers. Configure each Station with its own TURN pool and a matching HMAC-SHA256 REST credential secret. Each device requests and refreshes ICE credentials at its own Station.
 - **Per-realm SFU foci (LiveKit / Mediasoup conferencing)** — declared in the
   realm `ak.component.realm.media_service.v1` cell as the `foci[]` array shown
   above, consumed by the AKP-0010 token exchange at

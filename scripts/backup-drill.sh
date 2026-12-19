@@ -6,7 +6,7 @@
 #   1. `pg_dump` of the coland database (custom `Fc` format).
 #   2. SDK service-identity bundle containing public recovery evidence and
 #      opaque KeyRefs (never secret material).
-#   3. Snapshot of the keystore-persisted notary signing seed. Implemented via
+#   3. Snapshot of the keystore-persisted Station signing seed. Implemented via
 #      `coland-keystore-snapshot --export-only` so we can use the same
 #      KeyStore trait the running
 #      server uses (no out-of-band keychain probing).

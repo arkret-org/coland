@@ -39,7 +39,7 @@ pub fn build_object_storage(
             std::fs::create_dir_all(root)?;
             let store = LocalFileSystem::new_with_prefix(root)?.with_fsync(true);
             Ok(Arc::new(ObjectStoreStorage {
-                backend_name: "local",
+                backend_name: "filesystem",
                 prefix: prefix.clone(),
                 store: Arc::new(store),
             }))
@@ -221,7 +221,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(storage.backend_name(), "local");
+        assert_eq!(storage.backend_name(), "filesystem");
         assert_eq!(
             key,
             "tenant-a/sha256/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

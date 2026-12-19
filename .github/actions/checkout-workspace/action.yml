@@ -19,7 +19,7 @@ runs:
       run: |
         node <<'JS'
         const fs = require('node:fs');
-        const names = ['sdk', 'floria', 'spec', 'garth', 'bridges', 'savfox'];
+        const names = ['sdk', 'floria', 'spec', 'garth', 'bridges'];
         let revisions;
         if (process.env.FROZEN === 'true') {
           revisions = JSON.parse(fs.readFileSync(process.env.SOURCE_FILE, 'utf8'));

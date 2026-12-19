@@ -611,9 +611,8 @@ pub fn split_host_policy_entries(raw: Option<&str>) -> Vec<String> {
 }
 
 /// Same split, without the trailing-dot trim, for federation denylist entries.
-pub fn split_federation_denylist_entries(raws: &[Option<&str>]) -> Vec<String> {
-    raws.iter()
-        .filter_map(|raw| *raw)
+pub fn split_federation_denylist_entries(raw: Option<&str>) -> Vec<String> {
+    raw.into_iter()
         .flat_map(|raw| {
             raw.split([',', ';', '\n'])
                 .map(|entry| entry.trim().to_ascii_lowercase())

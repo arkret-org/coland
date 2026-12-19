@@ -963,11 +963,11 @@ impl AppState {
         self.station_signing_key.load_full()
     }
 
-    /// Public Ed25519 verifying key for the current notary signing key.
+    /// Public Ed25519 verifying key for the current Station signing key.
     ///
     /// Used by the `ak.call.state` participant_binding verifier: in the
     /// arkret_native self-signed deployment the binding `signature` is minted with
-    /// the notary signing key (`routing::interop::webrtc`), so the receiver
+    /// the Station signing key (`routing::interop::webrtc`), so the receiver
     /// verifies against this key after anchoring `issuer_kid` to the current
     /// media_service epoch.
     pub fn station_verifying_key(&self) -> ed25519_dalek::VerifyingKey {

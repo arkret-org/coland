@@ -154,7 +154,7 @@ pub(super) fn mimi_provider_directory_value(
     let service_id = arkret_wire::DidCoreId::new(state.service_id().clone())
         .map_err(|error| AppError::internal(format!("service core id invalid: {error}")))?;
     let verification_method = arkret_wire::DidUrl::new(format!("{}#station-signing", service_did))
-        .map_err(|error| AppError::internal(format!("service notary key id invalid: {error}")))?;
+        .map_err(|error| AppError::internal(format!("service signing key id invalid: {error}")))?;
     let placeholder =
         arkret_wire::PayloadProof {
             verification_method: verification_method.clone(),

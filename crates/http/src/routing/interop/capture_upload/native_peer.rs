@@ -103,7 +103,7 @@ async fn capture_upload_cadra_native_peer() {
         .args([
             "--ignored",
             "--exact",
-            "delivery::tests::independent_coland_peer",
+            "delivery::interop_peer::independent_coland_peer",
             "--nocapture",
         ])
         .stdin(Stdio::piped())

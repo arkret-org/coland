@@ -148,7 +148,7 @@ fn document_for_verification_sync(
 /// Produce the DID document a JWS should be verified against.
 ///
 /// Two deployment-local sources short-circuit any resolution: this service's
-/// own notary key and an already-accepted federation peer key. Everything else
+/// own Station signing key and an already-accepted federation peer key. Everything else
 /// goes through [`resolve_did_document_async`], which prefers the durable local
 /// DID store and only then the resolver chain.
 async fn document_for_verification(
@@ -1265,7 +1265,7 @@ mod did_binding_tests {
             .unwrap();
         let resolved = resolve_ed25519_pubkey_async(&state, method.as_str())
             .await
-            .expect("the local service notary must not depend on the external DID allowlist");
+            .expect("the local service signing must not depend on the external DID allowlist");
         assert_eq!(resolved, state.station_verifying_key());
     }
 

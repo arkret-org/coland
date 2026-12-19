@@ -173,7 +173,7 @@ async fn protocol_ping_endpoint(depot: &mut Depot) -> JsonResult<AppletPingRespo
             |error| AppError::internal(format!("configured applet_id is invalid: {error}")),
         )?,
         service_id,
-        protocol_version: "1.0".to_owned(),
+        protocol_version: arkret_wire::ServiceProtocolVersion::V1,
     })
 }
 

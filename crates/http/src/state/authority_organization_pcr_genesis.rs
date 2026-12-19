@@ -119,7 +119,7 @@ pub(super) async fn governor_signer(
         })
         .ok_or_else(|| {
             unavailable(
-                "governor has no current published assertion method for its held notary key",
+                "governor has no current published assertion method for its held Station signing key",
             )
         })
         .map(|method| (method, signing_key))

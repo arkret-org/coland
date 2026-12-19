@@ -4,7 +4,7 @@
 //!
 //! Exactly one mode is required:
 //!
-//! 1. `--export-only` — used by `scripts/backup-drill.sh`. Loads the KeyStore-persisted notary seed
+//! 1. `--export-only` — used by `scripts/backup-drill.sh`. Loads the KeyStore-persisted Station signing seed
 //!    referenced by an SDK `DidCoreIdentityBundle` and writes a single-key JSON snapshot to
 //!    `--output`.
 //!

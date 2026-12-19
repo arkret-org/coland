@@ -178,13 +178,6 @@ async fn health_and_describe_work_body() {
             .any(|surface| surface == "authz_policy")
     );
     assert!(
-        describe["limits"]["profile_status"]["implemented_surfaces"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|surface| surface != "circle_management")
-    );
-    assert!(
         !describe["limits"]["profile_status"]["full_profiles_not_claimed"]
             .as_array()
             .unwrap()
@@ -563,7 +556,7 @@ async fn healthz_exposes_hardening_status_body() {
     );
 
     // Production posture: flip dev mode off, configure an admin
-    // allowlist + TLS + a CORS origin + an notary key. The score
+    // allowlist + TLS + a CORS origin + a Station signing key. The score
     // should rise materially.
     let prod_config = AppConfig {
         development_mode: false,

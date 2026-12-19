@@ -2538,7 +2538,7 @@ fn build_peer_claim_terminal_receipt(
         terminal_at,
         signature: KeyOperationSignature {
             kid: arkret_wire::NonEmptyString::new(verification_method)
-                .expect("service notary method is non-empty"),
+                .expect("service signing method is non-empty"),
             signature_algorithm: None,
             signature: arkret_wire::Base64UrlString::new("AA")
                 .expect("placeholder signature is base64url"),
@@ -4182,7 +4182,7 @@ fn build_keypackage_consume_receipt(
         consumed_at,
         signature: KeyOperationSignature {
             kid: arkret_wire::NonEmptyString::new(verification_method)
-                .expect("service notary method is non-empty"),
+                .expect("service signing method is non-empty"),
             signature_algorithm: None,
             signature: arkret_wire::Base64UrlString::new("AA")
                 .expect("placeholder signature is base64url"),

@@ -38,16 +38,6 @@ pub const DEFAULT_TO_DEVICE_QUEUE_CAPACITY: usize = 10_000;
 pub const DEFAULT_APPLET_TRANSACTION_INFLIGHT_CAPACITY: usize = 64;
 pub const PQ_HYBRID_TLS_DEPLOYMENT_PROBE_ENV: &str = "ARKRET_PQ_TLS_DEPLOYMENT_PROBE";
 
-/// STUN URL shipped as the [`IceServersConfig::default`] value. A production
-/// deployment still advertising this Google public STUN server leaks client
-/// candidate-gathering to a third party; surfaced as a hardening warning.
-pub const PLACEHOLDER_STUN_URL: &str = "stun:stun.l.google.com:19302";
-
-/// TURN URL shipped as the [`IceServersConfig::default`] value. It points at a
-/// non-existent host, so a production deployment still advertising it has no
-/// working relay; surfaced as a hardening warning.
-pub const PLACEHOLDER_TURN_HOST: &str = "turn.coland.local";
-
 /// Command-line-only startup choices supplied by the executable layer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StartupOverrides {
@@ -315,9 +305,7 @@ pub struct AppConfig {
     pub database_url: Option<String>,
     pub object_storage: ObjectStorageConfig,
     /// ICE/STUN/TURN servers and credential lifetimes advertised by the
-    /// RTC ice-config endpoint. Externalized via `COLAND_ICE_*` /
-    /// `COLAND_TURN_*` env vars; defaults preserve the historical
-    /// hardcoded values.
+    /// RTC ice-config endpoint. No external servers are assumed.
     pub ice: IceServersConfig,
     /// LiveKit API Key/Secret for `bindings/livekit.md` §2 backend tokens.
     /// When set, the `livekit` media focus issues a standard LiveKit JWT
@@ -641,7 +629,7 @@ pub struct AppConfig {
 /// process environment itself.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OtelConfig {
-    /// Env: `COLAND_OTEL_EXPORTER` — `otlp` / `1` / `true` enables export.
+    /// Env: `COLAND_OTEL_EXPORTER` — `otlp` enables export.
     pub exporter_enabled: bool,
     /// Env: `COLAND_OTEL_ENDPOINT`.
     pub endpoint: String,
@@ -721,7 +709,7 @@ impl ObjectStorageConfig {
 
     pub fn backend_name(&self) -> &'static str {
         match self {
-            Self::Local { .. } => "local",
+            Self::Local { .. } => "filesystem",
             Self::S3Compatible { .. } => "s3",
         }
     }
@@ -790,8 +778,8 @@ impl Default for IceServersConfig {
     fn default() -> Self {
         Self {
             relay_only: false,
-            stun_urls: vec!["stun:stun.l.google.com:19302".to_owned()],
-            turn_urls: vec!["turn:turn.coland.local:3478?transport=udp".to_owned()],
+            stun_urls: Vec::new(),
+            turn_urls: Vec::new(),
             ttl_seconds: 300,
             refresh_lead_seconds: 75,
             turn_secret_rotation_window_seconds: 86_400,
@@ -870,28 +858,37 @@ impl MediaIssuerConfig {
 /// Load the media issuer configuration. `issuer_kid` defaults to
 /// `<service DID>#station-signing` at request time when unset, so a single-key
 /// deployment needs no extra environment variable.
-fn load_media_issuer_config(values: &BTreeMap<String, String>) -> MediaIssuerConfig {
-    MediaIssuerConfig {
+fn load_media_issuer_config(
+    values: &BTreeMap<String, String>,
+) -> anyhow::Result<MediaIssuerConfig> {
+    let token_ttl_seconds = env_u64(values, "COLAND_MEDIA_TOKEN_TTL_SECONDS")?
+        .unwrap_or(arkret_wire::MEDIA_TOKEN_TTL_SHOULD_SECS);
+    anyhow::ensure!(
+        token_ttl_seconds > 0,
+        "COLAND_MEDIA_TOKEN_TTL_SECONDS must be positive"
+    );
+    Ok(MediaIssuerConfig {
         issuer_kid: env_non_empty(values, "COLAND_MEDIA_ISSUER_KID").unwrap_or_default(),
-        token_ttl_seconds: env_non_empty(values, "COLAND_MEDIA_TOKEN_TTL_SECONDS")
-            .and_then(|value| value.parse::<u64>().ok())
-            .filter(|ttl| *ttl > 0)
-            .unwrap_or(arkret_wire::MEDIA_TOKEN_TTL_SHOULD_SECS),
-    }
+        token_ttl_seconds,
+    })
 }
 
 /// Load LiveKit API credentials. The secret accepts the `_FILE` indirection
 /// so operators can mount it via Kubernetes / Docker / systemd secrets.
-fn load_livekit_config(values: &BTreeMap<String, String>) -> LiveKitConfig {
-    let api_key = env_non_empty(values, "COLAND_LIVEKIT_API_KEY");
-    let api_secret = env_non_empty(values, "COLAND_LIVEKIT_API_SECRET");
-    LiveKitConfig {
-        api_key,
-        api_secret,
-        admission_token: env_non_empty(values, "COLAND_LIVEKIT_ADMISSION_TOKEN")
-            .filter(|token| token.len() >= 32 && token.bytes().all(|byte| byte.is_ascii_graphic())),
-        execution_connect_url: env_non_empty(values, "COLAND_LIVEKIT_EXECUTION_CONNECT_URL"),
+fn load_livekit_config(values: &BTreeMap<String, String>) -> anyhow::Result<LiveKitConfig> {
+    let admission_token = values.get("COLAND_LIVEKIT_ADMISSION_TOKEN").cloned();
+    if let Some(token) = &admission_token {
+        anyhow::ensure!(
+            token.len() >= 32 && token.bytes().all(|b| b.is_ascii_graphic()),
+            "COLAND_LIVEKIT_ADMISSION_TOKEN requires at least 32 visible ASCII characters"
+        );
     }
+    Ok(LiveKitConfig {
+        api_key: env_non_empty(values, "COLAND_LIVEKIT_API_KEY"),
+        api_secret: env_non_empty(values, "COLAND_LIVEKIT_API_SECRET"),
+        admission_token,
+        execution_connect_url: env_non_empty(values, "COLAND_LIVEKIT_EXECUTION_CONNECT_URL"),
+    })
 }
 
 /// Federation fanout topology. Selected at config-load
@@ -1116,8 +1113,8 @@ impl AppConfig {
             .filter(|value| !value.trim().is_empty());
         let object_storage = load_object_storage_config(values)?;
         let ice = load_ice_servers_config(values)?;
-        let livekit = load_livekit_config(values);
-        let media = load_media_issuer_config(values);
+        let livekit = load_livekit_config(values)?;
+        let media = load_media_issuer_config(values)?;
         let account_authority_url = env_non_empty(values, "COLAND_ACCOUNT_AUTHORITY_URL")
             .map(|value| {
                 arkret_models_identity::service_identity::CanonicalServiceUrl::canonicalize(value)
@@ -1515,10 +1512,9 @@ impl AppConfig {
             denylist: crate::security::split_host_policy_entries(
                 env_non_empty(values, "COLAND_EGRESS_DENYLIST").as_deref(),
             ),
-            federation_denylist: crate::security::split_federation_denylist_entries(&[
+            federation_denylist: crate::security::split_federation_denylist_entries(
                 env_non_empty(values, "COLAND_FEDERATION_DENYLIST").as_deref(),
-                env_non_empty(values, "COLAND_FEDERATION_PEER_DENYLIST").as_deref(),
-            ]),
+            ),
             federation_trust_domain_allowlist: crate::security::split_host_policy_entries(
                 env_non_empty(values, "COLAND_FEDERATION_TRUST_DOMAIN_ALLOWLIST").as_deref(),
             ),
@@ -1708,13 +1704,7 @@ impl AppConfig {
     }
 
     pub fn pq_hybrid_tls_probe_verified_from_value(value: Option<&str>) -> bool {
-        let Some(value) = value else {
-            return false;
-        };
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "verified" | "x25519mlkem768" | "tls13+x25519mlkem768"
-        )
+        value == Some("verified")
     }
 
     pub fn pq_hybrid_tls_probe_verified(&self) -> bool {
@@ -1814,26 +1804,6 @@ impl AppConfig {
             }
         }
 
-        // T4 — advisory (non-scored) ICE/TURN posture. A production
-        // deployment still advertising the built-in placeholders has no
-        // working relay (placeholder TURN host does not resolve) or leaks
-        // candidate gathering to a third party (Google public STUN). These
-        // do not lower the checklist score — they are operational hints —
-        // but they surface on `/health` so operators notice unset RTC infra.
-        if !development_mode {
-            if self.ice.stun_urls.iter().any(|u| u == PLACEHOLDER_STUN_URL) {
-                warnings.push("ice_stun_placeholder".to_owned());
-            }
-            if self
-                .ice
-                .turn_urls
-                .iter()
-                .any(|u| u.contains(PLACEHOLDER_TURN_HOST))
-            {
-                warnings.push("ice_turn_placeholder".to_owned());
-            }
-        }
-
         crate::wire::HardeningStatus {
             development_mode,
             tls_enabled,
@@ -1875,18 +1845,18 @@ fn internal_authority_operation_url(
 fn load_object_storage_config(
     values: &BTreeMap<String, String>,
 ) -> anyhow::Result<ObjectStorageConfig> {
-    let backend = env_non_empty(values, "COLAND_OBJECT_STORAGE_BACKEND")
-        .unwrap_or_else(|| "local".to_owned())
-        .to_ascii_lowercase();
+    let backend = values
+        .get("COLAND_OBJECT_STORAGE_BACKEND")
+        .map_or("filesystem", String::as_str);
     let prefix = normalized_storage_prefix(env_non_empty(values, "COLAND_OBJECT_STORAGE_PREFIX"));
-    match backend.as_str() {
-        "local" | "fs" | "filesystem" => {
+    match backend {
+        "filesystem" => {
             let root = env_non_empty(values, "COLAND_OBJECT_STORAGE_LOCAL_ROOT")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| std::env::temp_dir().join("coland-objects"));
             Ok(ObjectStorageConfig::Local { root, prefix })
         }
-        "s3" | "s3-compatible" | "s3_compatible" => {
+        "s3" => {
             let bucket = required_env(values, "COLAND_OBJECT_STORAGE_S3_BUCKET")?;
             let region = env_non_empty(values, "COLAND_OBJECT_STORAGE_S3_REGION")
                 .unwrap_or_else(|| "us-east-1".to_owned());
@@ -1914,75 +1884,62 @@ fn load_object_storage_config(
                     .unwrap_or(false),
             })
         }
-        other => anyhow::bail!(
-            "COLAND_OBJECT_STORAGE_BACKEND must be local or s3-compatible, got {other}"
-        ),
-    }
-}
-
-/// Load ICE/STUN/TURN configuration from `COLAND_ICE_*` / `COLAND_TURN_*`
-/// env vars. Each field falls back to the corresponding
-/// [`IceServersConfig::default`] value when its env var is absent or empty,
-/// preserving the historical hardcoded behavior.
-fn load_ice_servers_config(values: &BTreeMap<String, String>) -> anyhow::Result<IceServersConfig> {
-    let mut ice = IceServersConfig::resolve(
-        env_non_empty(values, "COLAND_ICE_STUN_URLS").as_deref(),
-        env_non_empty(values, "COLAND_TURN_URLS").as_deref(),
-        env_non_empty(values, "COLAND_ICE_TTL_SECONDS").as_deref(),
-        env_non_empty(values, "COLAND_ICE_REFRESH_LEAD_SECONDS").as_deref(),
-        env_non_empty(values, "COLAND_TURN_SECRET_ROTATION_WINDOW_SECS").as_deref(),
-        env_non_empty(values, "COLAND_TURN_SHARED_SECRET"),
-    );
-    ice.relay_only = env_bool(values, "COLAND_ICE_RELAY_ONLY")?.unwrap_or(false);
-    ice.turn_pseudonym_secret = env_non_empty(values, "COLAND_TURN_PSEUDONYM_SECRET");
-    Ok(ice)
-}
-
-impl IceServersConfig {
-    /// Apply the configured values over [`Self::default`].
-    ///
-    /// Takes the values themselves rather than reading them, so the fallback
-    /// rules are testable without any ambient state.
-    fn resolve(
-        stun_urls: Option<&str>,
-        turn_urls: Option<&str>,
-        ttl_seconds: Option<&str>,
-        refresh_lead_seconds: Option<&str>,
-        turn_secret_rotation_window_seconds: Option<&str>,
-        turn_shared_secret: Option<String>,
-    ) -> Self {
-        let defaults = Self::default();
-        let url_list = |raw: Option<&str>, fallback: Vec<String>| -> Vec<String> {
-            match raw {
-                Some(raw) => {
-                    let parsed = raw
-                        .split(',')
-                        .map(|part| part.trim().to_owned())
-                        .filter(|part| !part.is_empty())
-                        .collect::<Vec<_>>();
-                    if parsed.is_empty() { fallback } else { parsed }
-                }
-                None => fallback,
-            }
-        };
-        Self {
-            relay_only: defaults.relay_only,
-            stun_urls: url_list(stun_urls, defaults.stun_urls),
-            turn_urls: url_list(turn_urls, defaults.turn_urls),
-            ttl_seconds: ttl_seconds
-                .and_then(|value| value.parse::<u32>().ok())
-                .filter(|value| *value > 0)
-                .unwrap_or(defaults.ttl_seconds),
-            refresh_lead_seconds: refresh_lead_seconds
-                .and_then(|value| value.parse::<u32>().ok())
-                .unwrap_or(defaults.refresh_lead_seconds),
-            turn_secret_rotation_window_seconds: turn_secret_rotation_window_seconds
-                .and_then(|value| value.parse::<u64>().ok())
-                .unwrap_or(defaults.turn_secret_rotation_window_seconds),
-            turn_shared_secret,
-            turn_pseudonym_secret: None,
+        other => {
+            anyhow::bail!("COLAND_OBJECT_STORAGE_BACKEND must be filesystem or s3, got {other}")
         }
     }
+}
+
+fn load_ice_servers_config(values: &BTreeMap<String, String>) -> anyhow::Result<IceServersConfig> {
+    let urls = |name: &str, schemes: &[&str]| -> anyhow::Result<Vec<String>> {
+        let Some(raw) = values.get(name) else {
+            return Ok(Vec::new());
+        };
+        raw.split(',')
+            .map(|part| {
+                let url = part.trim();
+                anyhow::ensure!(
+                    url.split_once(':')
+                        .is_some_and(|(scheme, host)| schemes.contains(&scheme)
+                            && !host.is_empty()
+                            && !host.contains(char::is_whitespace)),
+                    "invalid {name} URL"
+                );
+                Ok(url.to_owned())
+            })
+            .collect()
+    };
+    let defaults = IceServersConfig::default();
+    let ttl = env_u64(values, "COLAND_ICE_TTL_SECONDS")?.unwrap_or(u64::from(defaults.ttl_seconds));
+    anyhow::ensure!(
+        (60..=86400).contains(&ttl),
+        "COLAND_ICE_TTL_SECONDS must be 60..=86400"
+    );
+    let lead = env_u64(values, "COLAND_ICE_REFRESH_LEAD_SECONDS")?.unwrap_or((ttl / 4).min(1800));
+    anyhow::ensure!(
+        (10..=1800).contains(&lead) && lead < ttl,
+        "COLAND_ICE_REFRESH_LEAD_SECONDS must be 10..=1800 and less than TTL"
+    );
+    let relay_only = env_bool(values, "COLAND_ICE_RELAY_ONLY")?.unwrap_or(false);
+    let turn_urls = urls("COLAND_TURN_URLS", &["turn", "turns"])?;
+    anyhow::ensure!(
+        !relay_only || !turn_urls.is_empty(),
+        "COLAND_ICE_RELAY_ONLY requires COLAND_TURN_URLS"
+    );
+    Ok(IceServersConfig {
+        relay_only,
+        stun_urls: urls("COLAND_ICE_STUN_URLS", &["stun", "stuns"])?,
+        turn_urls,
+        ttl_seconds: u32::try_from(ttl)?,
+        refresh_lead_seconds: u32::try_from(lead)?,
+        turn_secret_rotation_window_seconds: env_u64(
+            values,
+            "COLAND_TURN_SECRET_ROTATION_WINDOW_SECS",
+        )?
+        .unwrap_or(defaults.turn_secret_rotation_window_seconds),
+        turn_shared_secret: env_non_empty(values, "COLAND_TURN_SHARED_SECRET"),
+        turn_pseudonym_secret: env_non_empty(values, "COLAND_TURN_PSEUDONYM_SECRET"),
+    })
 }
 
 fn normalized_storage_prefix(prefix: Option<String>) -> String {
@@ -2275,15 +2232,20 @@ fn load_otel_config(values: &BTreeMap<String, String>) -> anyhow::Result<OtelCon
         (0.0..=1.0).contains(&sample_ratio),
         "COLAND_OTEL_SAMPLE_RATIO must be between 0.0 and 1.0"
     );
+    let timeout_seconds =
+        env_u64(values, "COLAND_OTEL_TIMEOUT_SECS")?.unwrap_or(defaults.timeout_seconds);
+    anyhow::ensure!(
+        timeout_seconds > 0,
+        "COLAND_OTEL_TIMEOUT_SECS must be positive"
+    );
     Ok(OtelConfig {
-        exporter_enabled: env_non_empty(values, "COLAND_OTEL_EXPORTER").is_some_and(|value| {
-            matches!(value.to_ascii_lowercase().as_str(), "otlp" | "1" | "true")
-        }),
+        exporter_enabled: match values.get("COLAND_OTEL_EXPORTER").map(String::as_str) {
+            None => false,
+            Some("otlp") => true,
+            Some(_) => anyhow::bail!("COLAND_OTEL_EXPORTER must be otlp"),
+        },
         endpoint: env_non_empty(values, "COLAND_OTEL_ENDPOINT").unwrap_or(defaults.endpoint),
-        timeout_seconds: env_non_empty(values, "COLAND_OTEL_TIMEOUT_SECS")
-            .and_then(|value| value.parse::<u64>().ok())
-            .unwrap_or(defaults.timeout_seconds)
-            .max(1),
+        timeout_seconds,
         sample_ratio,
         service_name: env_non_empty(values, "COLAND_OTEL_SERVICE_NAME"),
     })
@@ -2697,32 +2659,23 @@ mod tests {
     }
 
     #[test]
-    fn ice_servers_defaults_match_historical_hardcoded_values() {
-        // These defaults must keep the pre-externalization wire behavior so
-        // deployments that do not set `COLAND_ICE_*` / `COLAND_TURN_*` see no
-        // change in their issued ICE configs.
-        let ice = IceServersConfig::default();
-        assert_eq!(ice.stun_urls, vec!["stun:stun.l.google.com:19302"]);
-        assert_eq!(
-            ice.turn_urls,
-            vec!["turn:turn.coland.local:3478?transport=udp"]
-        );
-        assert_eq!(ice.ttl_seconds, 300);
-        assert_eq!(ice.refresh_lead_seconds, 75);
-        assert_eq!(ice.turn_secret_rotation_window_seconds, 86_400);
-        assert!(ice.turn_shared_secret.is_none());
-    }
-
-    #[test]
     fn load_ice_servers_config_parses_overrides() {
-        let ice = IceServersConfig::resolve(
-            Some("stun:stun.example:3478 , stun:stun2.example:3478"),
-            Some("turn:turn.example:3478?transport=udp"),
-            Some("120"),
-            Some("30"),
-            Some("3600"),
-            None,
-        );
+        let ice = load_ice_servers_config(&BTreeMap::from([
+            (
+                "COLAND_ICE_STUN_URLS".into(),
+                "stun:stun.example:3478 , stun:stun2.example:3478".into(),
+            ),
+            (
+                "COLAND_TURN_URLS".into(),
+                "turn:turn.example:3478?transport=udp".into(),
+            ),
+            ("COLAND_ICE_TTL_SECONDS".into(), "120".into()),
+            (
+                "COLAND_TURN_SECRET_ROTATION_WINDOW_SECS".into(),
+                "3600".into(),
+            ),
+        ]))
+        .unwrap();
         assert_eq!(
             ice.stun_urls,
             vec!["stun:stun.example:3478", "stun:stun2.example:3478"]
@@ -2734,21 +2687,9 @@ mod tests {
     }
 
     #[test]
-    fn a_non_positive_ice_ttl_falls_back_to_the_default() {
-        let ice = IceServersConfig::resolve(None, None, Some("0"), None, None, None);
-        assert_eq!(ice.ttl_seconds, 300);
-    }
-
-    #[test]
     fn pq_hybrid_tls_probe_parser_accepts_only_artifact_success_values() {
         assert!(AppConfig::pq_hybrid_tls_probe_verified_from_value(Some(
             "verified"
-        )));
-        assert!(AppConfig::pq_hybrid_tls_probe_verified_from_value(Some(
-            "X25519MLKEM768"
-        )));
-        assert!(AppConfig::pq_hybrid_tls_probe_verified_from_value(Some(
-            "tls13+x25519mlkem768"
         )));
         assert!(!AppConfig::pq_hybrid_tls_probe_verified_from_value(Some(
             "classical-x25519"

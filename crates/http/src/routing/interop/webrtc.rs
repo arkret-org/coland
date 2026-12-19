@@ -58,7 +58,7 @@ use crate::wire::{
 /// independent durable cells directly.
 pub(super) fn protocol_router() -> Router {
     Router::new()
-        // Spec-canonical signed ICE config (`/_arkret/self/rtc/ice-configurations/resolve`).
+        // Home Station ICE config (`/_arkret/self/rtc/ice-configurations/resolve`).
         .push(Router::with_path("rtc/ice-configurations/resolve").post(arkret_ice_config))
         // AKP-0010 — media token exchange (`/_arkret/self/rtc/media-tokens/issue`).
         .push(Router::with_path("rtc/media-tokens/issue").post(arkret_rtc_token))
@@ -262,6 +262,9 @@ pub fn spawn_livekit_control_worker(state: AppState) -> tokio::task::JoinHandle<
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticks.tick().await;
+            if state.is_draining() {
+                return;
+            }
             let Ok(intents) = state
                 .authority_commits()
                 .claim_livekit_stops(&governor)
@@ -270,6 +273,9 @@ pub fn spawn_livekit_control_worker(state: AppState) -> tokio::task::JoinHandle<
                 continue;
             };
             for intent in intents {
+                if state.is_draining() {
+                    return;
+                }
                 if intent.connect_url != *connect {
                     continue;
                 }
@@ -466,52 +472,54 @@ async fn issue_ice_config(
     home_media_device_key(state, &body.actor_id, media_device(&body.endpoint)?).await?;
     let issued_at = now();
     let ttl_seconds: u32 = state.config().ice.ttl_seconds;
-    // `webrtc-signaling.md` §4.2 — `refresh_lead_seconds` MUST be strictly less
-    // than `ttl_seconds`; a server MUST NOT issue `lead >= ttl` or the client
-    // would judge the credential stale at issuance and storm refresh. The env
-    // value is operator-configurable, so clamp it at the signing point: cap to
-    // `ttl_seconds - 1` and keep the schema floor (>= 10) when `ttl` is large
-    // enough to admit it.
-    let refresh_lead_seconds: u32 =
-        clamp_refresh_lead_seconds(state.config().ice.refresh_lead_seconds, ttl_seconds);
-    let credential_expires_at = issued_at
-        .checked_add(SignedDuration::from_secs(i64::from(ttl_seconds)))
-        .ok_or_else(|| AppError::internal("ICE credential expiry overflow"))?;
-    // `webrtc-signaling.md` §4.1 — the TURN pseudonym binds the fixed v1
-    // `ice_bucket(issued_at)`. The bucket is derived from the signed issuance
-    // time and is never repeated on wire.
-    let ice_bucket = ice_bucket(issued_at);
-    let turn_required = body.turn_required || state.config().ice.relay_only;
-    // `webrtc-signaling.md` §4.1 — REST-style (draft-uberti) TURN credential.
-    // Each issuance has fresh private random input, including concurrent
-    // refreshes within the same signed time bucket.
-    let pseudonym = pairwise_turn_username(
-        state,
-        &body.scope_ref,
-        call_id,
-        &body.actor_id,
-        &body.endpoint,
-        ice_bucket,
-    )?;
-    let turn_username = format!("{}:{}", credential_expires_at.as_second(), pseudonym);
-    // credential = base64( HMAC-SHA256(turn_shared_secret, username) ) — the
-    // HMAC is taken over the full REST-style username (SHA256, never SHA1).
-    let turn_credential = turn_rest_credential(state, &turn_username)?;
-    let turn_server = MediaIceServer {
-        urls: state.config().ice.turn_urls.clone(),
-        username: Some(turn_username.clone()),
-        credential: Some(turn_credential),
-        credential_type: Some(MediaIceCredentialType::Password),
-    };
-    let mut ice_servers = vec![MediaIceServer {
-        urls: state.config().ice.stun_urls.clone(),
-        username: None,
-        credential: None,
-        credential_type: None,
-    }];
-    ice_servers.push(turn_server.clone());
-    if turn_required {
-        ice_servers = vec![turn_server.clone()];
+    let ice = &state.config().ice;
+    let refresh_lead_seconds = ice.refresh_lead_seconds;
+    let turn_required = body.turn_required || ice.relay_only;
+    let mut ice_servers = Vec::new();
+    if !turn_required && !ice.stun_urls.is_empty() {
+        ice_servers.push(MediaIceServer {
+            urls: ice.stun_urls.clone(),
+            username: None,
+            credential: None,
+            credential_type: None,
+        });
+    }
+    if !ice.turn_urls.is_empty() {
+        let credential_expires_at = issued_at
+            .checked_add(SignedDuration::from_secs(i64::from(ttl_seconds)))
+            .ok_or_else(|| AppError::internal("ICE credential expiry overflow"))?;
+        // `webrtc-signaling.md` §4.1 — the TURN pseudonym binds the fixed v1
+        // `ice_bucket(issued_at)`. The bucket is derived from the signed issuance
+        // time and is never repeated on wire.
+        let ice_bucket = ice_bucket(issued_at);
+        // `webrtc-signaling.md` §4.1 — REST-style (draft-uberti) TURN credential.
+        // Each issuance has fresh private random input, including concurrent
+        // refreshes within the same signed time bucket.
+        let pseudonym = pairwise_turn_username(
+            state,
+            &body.scope_ref,
+            call_id,
+            &body.actor_id,
+            &body.endpoint,
+            ice_bucket,
+        )?;
+        let turn_username = format!("{}:{}", credential_expires_at.as_second(), pseudonym);
+        // credential = base64( HMAC-SHA256(turn_shared_secret, username) ) — the
+        // HMAC is taken over the full REST-style username (SHA256, never SHA1).
+        let turn_credential = turn_rest_credential(state, &turn_username)?;
+        let turn_server = MediaIceServer {
+            urls: state.config().ice.turn_urls.clone(),
+            username: Some(turn_username),
+            credential: Some(turn_credential),
+            credential_type: Some(MediaIceCredentialType::Password),
+        };
+        ice_servers.push(turn_server);
+    }
+    if ice_servers.is_empty() {
+        return Err(crate::app_error!(
+            TemporarilyUnavailable,
+            "no ICE servers configured for the requested transport"
+        ));
     }
     let response = MediaIceConfigurationResponseBody {
         scope_ref: body.scope_ref,
@@ -541,27 +549,6 @@ fn set_ice_config_cache_headers(res: &mut Response) {
 
 /// `webrtc-signaling.md` §4.1 — v1 fixes the TURN pseudonym bucket at 300s.
 const ICE_PSEUDONYM_BUCKET_SECONDS: u32 = 300;
-
-/// Schema-aligned floor for `refresh_lead_seconds`
-/// (`media-ice-configuration-response-body.schema.json`: `minimum: 10`).
-const ICE_REFRESH_LEAD_FLOOR_SECONDS: u32 = 10;
-
-/// `webrtc-signaling.md` §4.2 — server-side guarantee that
-/// `refresh_lead_seconds < ttl_seconds`. The operator-configured lead is
-/// clamped at issuance so the response always satisfies the MUST: the lead is
-/// capped to `ttl_seconds - 1`. When `ttl_seconds` is large enough that the
-/// schema floor (10s) still leaves `floor < ttl`, the result is also held at or
-/// above that floor; for very small `ttl` the cap to `ttl - 1` wins so the
-/// strict-inequality invariant holds even below the floor.
-fn clamp_refresh_lead_seconds(configured: u32, ttl_seconds: u32) -> u32 {
-    let ceiling = ttl_seconds.saturating_sub(1);
-    let clamped = configured.min(ceiling);
-    if ttl_seconds > ICE_REFRESH_LEAD_FLOOR_SECONDS {
-        clamped.max(ICE_REFRESH_LEAD_FLOOR_SECONDS)
-    } else {
-        clamped
-    }
-}
 
 /// Fixed v1 `ice_bucket(t) = floor(unix_seconds(t) / 300) * 300`.
 fn ice_bucket(timestamp: Timestamp) -> Timestamp {
@@ -737,7 +724,7 @@ struct IssuedMediaToken {
 }
 
 /// Per-provider signing material handed to a [`MediaTokenIssuer`]. The
-/// ed25519 notary key signs the `arkret_native` / `mediasoup` envelopes;
+/// ed25519 Station signing key signs the `arkret_native` / `mediasoup` envelopes;
 /// LiveKit needs the deployment's API Key/Secret to emit a real LiveKit
 /// JWT (`bindings/livekit.md` §2).
 struct MediaTokenSigningContext<'a> {

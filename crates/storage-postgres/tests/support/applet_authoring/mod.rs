@@ -8380,10 +8380,16 @@ mod realm_native_fixture {
             "protocol":"fixture", "network_id":"bridge-native", "location_id":"portal-1"
         });
         assert!(
-            boxed_step(|| devices.find_portal_strand(&actor, &factory.fixture.realm, &location,))
-                .await
-                .unwrap()
-                .is_none()
+            boxed_step(|| devices.find_portal_strand(
+                &actor,
+                &factory.fixture.realm,
+                &location,
+                None,
+                arkret_bridge_runtime::managed_device::PortalAccess::Write,
+            ))
+            .await
+            .unwrap()
+            .is_none()
         );
         let (edge, author, manager, devices, device, reader, unknown_packet) = if recipient_mode
             == NATIVE_BACKUP_CUSTODY_MODE
@@ -8404,7 +8410,9 @@ mod realm_native_fixture {
                 boxed_step(|| devices.find_portal_strand(
                     &actor,
                     &factory.fixture.realm,
-                    &location
+                    &location,
+                    None,
+                    arkret_bridge_runtime::managed_device::PortalAccess::Write,
                 ))
                 .await
                 .unwrap()
@@ -8524,7 +8532,9 @@ mod realm_native_fixture {
                 boxed_step(|| devices.find_portal_strand(
                     &actor,
                     &factory.fixture.realm,
-                    &location
+                    &location,
+                    None,
+                    arkret_bridge_runtime::managed_device::PortalAccess::Write,
                 ))
                 .await
                 .unwrap()
@@ -8617,9 +8627,15 @@ mod realm_native_fixture {
             .is_err()
         );
         assert_eq!(
-            boxed_step(|| devices.find_portal_strand(&actor, &factory.fixture.realm, &location,))
-                .await
-                .unwrap(),
+            boxed_step(|| devices.find_portal_strand(
+                &actor,
+                &factory.fixture.realm,
+                &location,
+                Some(strand_id.as_str()),
+                arkret_bridge_runtime::managed_device::PortalAccess::Write,
+            ))
+            .await
+            .unwrap(),
             Some(strand_id.clone())
         );
         let portal_original = device

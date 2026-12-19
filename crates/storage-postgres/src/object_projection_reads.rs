@@ -296,10 +296,10 @@ pub(crate) async fn lists_for_actor_in_connection(
             parent_space_id: space.parent_space_id,
             rank: space.rank,
             state,
-            state_changed_at: space.state_changed_at,
+            state_changed_at: space.state_changed_at.map(Some),
             created_by: Some(space.created_by),
-            created_at: Some(space.created_at),
-            updated_at: space.updated_at,
+            created_at: Some(Some(space.created_at)),
+            updated_at: space.updated_at.map(Some),
         });
     }
     let default: Option<ValueRow> = diesel::sql_query(
@@ -460,9 +460,9 @@ pub(crate) async fn lists_for_actor_in_connection(
             strand_id: id,
             realm_id: strand.realm_id,
             state,
-            state_changed_at: strand.state_changed_at,
+            state_changed_at: strand.state_changed_at.map(Some),
             stage: strand.stage,
-            stage_changed_at: strand.stage_changed_at,
+            stage_changed_at: strand.stage_changed_at.map(Some),
             title: strand
                 .metadata
                 .as_ref()
@@ -481,9 +481,9 @@ pub(crate) async fn lists_for_actor_in_connection(
             assigned_actor_ids: actors,
             assigned_to_relations: assigned,
             created_by: Some(strand.created_by),
-            created_at: Some(strand.created_at),
+            created_at: Some(Some(strand.created_at)),
             updated_by: strand.updated_by,
-            updated_at: strand.updated_at,
+            updated_at: strand.updated_at.map(Some),
         });
     }
     let cut =
@@ -957,7 +957,7 @@ mod tests {
                 state: SpaceState::Active,
                 state_changed_at: None,
                 created_by: Some(actor.clone()),
-                created_at: Some(space.created_at),
+                created_at: Some(Some(space.created_at)),
                 updated_at: None,
             }],
         };

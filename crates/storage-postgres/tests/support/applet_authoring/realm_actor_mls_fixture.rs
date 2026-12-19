@@ -1431,7 +1431,7 @@ impl arkret_bridge_runtime::managed_device::NativeContentSink for TextOnlySink {
         let message = content.message().unwrap();
         assert!(!message.blob_refs.is_empty());
         for reference in &message.blob_refs {
-            assert!(content.attachment_bytes(reference).is_none());
+            assert!(content.attachment_data(reference).is_none());
         }
         Err(arkret_bridge_runtime::BridgeError::App(
             "leave the text-only delivery pending for the media consumer".into(),
@@ -1467,8 +1467,10 @@ impl arkret_bridge_runtime::managed_device::NativeContentSink for ContentSink {
             .unwrap();
         assert_eq!(
             content
-                .attachment_bytes(descriptor.blob_ref().as_str())
-                .unwrap(),
+                .attachment_data(descriptor.blob_ref().as_str())
+                .unwrap()
+                .into_bytes()
+                .await?,
             attachment_plaintext()
         );
         if self

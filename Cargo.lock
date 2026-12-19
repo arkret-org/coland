@@ -223,6 +223,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "arkret",
+ "arkret-bridge-scheduling",
  "arkret-canonical",
  "arkret-egress-reqwest",
  "arkret-event-draft",
@@ -266,6 +267,15 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+]
+
+[[package]]
+name = "arkret-bridge-scheduling"
+version = "0.3.0"
+dependencies = [
+ "arkret-retry",
+ "parking_lot 0.12.5",
+ "tokio",
 ]
 
 [[package]]

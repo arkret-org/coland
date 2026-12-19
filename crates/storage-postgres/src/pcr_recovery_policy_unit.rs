@@ -343,6 +343,17 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
     .await
     .optional()?;
     if let Some(known) = known {
+        if payload
+            .recovery_policy_cert
+            .as_ref()
+            .is_some_and(|cert| cert.republication_device_approval.is_some())
+            && write.approval.is_none()
+        {
+            return Err(rejected(
+                ConflictCode::DuplicateConflict,
+                "recovery policy republication replay omits its original approval",
+            ));
+        }
         let envelope = serde_json::to_value(event).map_err(PersistenceError::database)?;
         let Some(stored) = known.commit_json.filter(|_| known.envelope == envelope) else {
             return Err(rejected(
@@ -445,6 +456,14 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
         current.as_ref(),
         authorization.payload.authorization_binding_kind,
     )?;
+    // This decision depends on the locked accepted PCR history, not on
+    // the revision supplied by the caller.
+    if current.is_some() != payload.recovery_policy_cert.is_some() {
+        return Err(rejected(
+            ConflictCode::FailedPrecondition,
+            "first recovery policy must omit the certificate and a successor must carry it",
+        ));
+    }
     check_quorum_members_active(
         conn,
         account,
@@ -660,10 +679,10 @@ fn check_version_ratchet(
             }
         }
         Some(current) => {
-            if policy.policy_revision <= u64::from(current.version) {
+            if u64::from(current.version).checked_add(1) != Some(policy.policy_revision) {
                 return Err(rejected(
                     ConflictCode::RecoveryPolicyVersionNotMonotonic,
-                    "recovery policy version does not advance the accepted policy",
+                    "recovery policy version does not immediately succeed the accepted policy",
                 ));
             }
             if policy.supersedes_id.as_ref().map(|id| id.as_str())

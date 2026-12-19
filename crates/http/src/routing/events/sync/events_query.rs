@@ -654,10 +654,21 @@ pub(super) async fn realm_state_snapshot_by_ref(
         .param::<String>("snapshot_id")
         .and_then(|value| arkret_wire::RealmSnapshotId::new(value).ok())
         .ok_or_else(|| coland_http::error::AppError::param_invalid("invalid snapshot_id"))?;
-    if req.uri().query().is_some() {
-        return Err(coland_http::error::AppError::param_invalid(
-            "unexpected snapshot query",
-        ));
+    // By-reference reads always return the original signed snapshot. Accept
+    // the registered optional signature request, while excluding undeclared
+    // and repeated query members.
+    if let Some(query) = req.uri().query() {
+        let mut members = url::form_urlencoded::parse(query.as_bytes());
+        if !matches!(
+            members.next(),
+            Some((name, value)) if name == "include_authority_signatures"
+                && matches!(value.as_ref(), "true" | "false")
+        ) || members.next().is_some()
+        {
+            return Err(coland_http::error::AppError::param_invalid(
+                "unexpected snapshot query",
+            ));
+        }
     }
     if let Ok(device) = depot
         .get_typed::<crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice>(

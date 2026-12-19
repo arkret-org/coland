@@ -109,10 +109,14 @@ async fn require_known_context(
     .bind::<Jsonb, _>(json!(actor))
     .get_result::<crate::query_rows::ExistsRow>(&mut *conn)
     .await.map_err(PersistenceError::database)?.present;
+    let stream = StreamRef::Realm {
+        realm_id: realm.clone(),
+    };
+    let scope = json!(stream);
     if held
         && source_value(conn, realm, context)
             .await?
-            .is_some_and(|v| v.get("scope_circle_id").is_none_or(Value::is_null))
+            .is_some_and(|v| v.get("effective_scope").is_none_or(|value| value == &scope))
     {
         return Ok(());
     }
@@ -122,16 +126,16 @@ async fn require_known_context(
         SidecarContextRef::Strand { strand_id } => ("strand", strand_id.as_str()),
         SidecarContextRef::Relation { relation_id } => ("relation", relation_id.as_str()),
     };
-    let stream = StreamRef::Realm {
-        realm_id: realm.clone(),
-    };
     let known = sql_query(
         "SELECT EXISTS (
             SELECT 1 FROM realm_state_snapshot_issuances issued
             JOIN realm_state_snapshots s ON s.snapshot_id=issued.snapshot_id
             CROSS JOIN LATERAL jsonb_array_elements(s.snapshot_json->'current_state_entries') entry
-            WHERE s.realm_id=$1 AND issued.account_id=$2 AND entry->'source_stream_ref'=$3
-              AND entry->'selector'->>'kind'=$4 AND entry->'value'->>'scope_circle_id' IS NULL
+            CROSS JOIN LATERAL jsonb_array_elements(s.snapshot_json->'visible_stream_heads') head
+            WHERE s.realm_id=$1 AND issued.account_id=$2 AND head->'stream_ref'=$3
+              AND (entry->'revision'->>'stream_position')::bigint <= (head->>'stream_position')::bigint
+              AND entry->'selector'->>'kind'=$4 AND jsonb_typeof(entry->'value')='object'
+              AND (entry->'value'->'effective_scope' IS NULL OR entry->'value'->'effective_scope'=$3)
               AND CASE WHEN $4='strand' THEN entry->'selector'->>'strand_id'
                        ELSE entry->'value'->>'id' END=$5
         ) AS present",
@@ -140,7 +144,7 @@ async fn require_known_context(
     .bind::<Text, _>(
         arkret_canonical::canonical_json_string(controller).map_err(PersistenceError::database)?,
     )
-    .bind::<Jsonb, _>(json!(stream))
+    .bind::<Jsonb, _>(scope)
     .bind::<Text, _>(kind)
     .bind::<Text, _>(id)
     .get_result::<crate::query_rows::ExistsRow>(&mut *conn)

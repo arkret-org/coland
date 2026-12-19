@@ -1981,9 +1981,39 @@ async fn policy_revocation_write(fixture: &mut Fixture) -> RecoveryPolicyPublica
         fixture.pcr.history.founding_device_signing_seed,
         &recovery_policy_signature_transcript_bytes(&revoke).unwrap(),
     );
+    let founding: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
+        serde_json::from_value(
+            serde_json::to_value(&fixture.pcr.history.events[1].payload).unwrap(),
+        )
+        .unwrap();
+    let generation = founding.account_generation_cert.unwrap();
+    let previous = generation.initial_recovery_policy;
+    let mut policy = previous.clone();
+    policy.policy_revision = revoke.policy_revision;
+    policy.policy_digest = hash(&revoke);
+    policy.methods.clear();
+    policy.custody_mode = EndpointCustodyMode::SelfCustodial;
+    let mut certificate = RecoveryPolicyCert {
+        account_id: revoke.account_id.clone(),
+        device_generation: generation.device_generation,
+        previous_policy_digest: hash(&previous),
+        policy,
+        authority_proof: EndpointAuthorityProof {
+            method: EndpointAuthorityMethod::DidRoot,
+            signer_kids: generation.authority_proof.signer_kids.clone(),
+            device_witnesses: vec![],
+            recovery_service_audience: None,
+            signatures: vec![],
+        },
+        republication_device_approval: None,
+    };
+    certificate.authority_proof.signatures = vec![signature(
+        [70; 32],
+        &arkret_signatures::endpoint_auth::recovery_policy_certificate_input(&certificate).unwrap(),
+    )];
     let event = fixture.pcr.history.event(
         EventKind::PolicySet,
-        json!({"policy_id":revoke.policy_id,"value":revoke}),
+        json!({"policy_id":revoke.policy_id,"value":revoke,"recovery_policy_cert":certificate}),
     );
     fixture.pcr.history.append(vec![event.clone()]);
     let commit = fixture.pcr.history.commits.last().unwrap().clone();

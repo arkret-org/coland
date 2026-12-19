@@ -441,11 +441,12 @@ pub(crate) async fn commit_space_update_in_connection(
         ));
     }
     if let Some(expected) = &payload.expected_state_digest {
-        let actual = arkret_canonical::sha256_digest(
-            arkret_canonical::canonical_json_bytes(&row.value)
-                .map_err(PersistenceError::database)?,
-        );
-        if expected.as_str() != actual {
+        let actual = arkret_wire::CurrentSelector::Space {
+            space_id: payload.space_id.clone(),
+        }
+        .state_digest(&current.realm_id, &row.value)
+        .map_err(PersistenceError::database)?;
+        if expected != &actual {
             return Err(reject("Space expected_state_digest differs from current"));
         }
     }

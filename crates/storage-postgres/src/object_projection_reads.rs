@@ -827,9 +827,12 @@ fn list_dependencies(
             Selector::Relation {
                 primary_conflict_domain,
             } => {
-                let relation =
-                    Relation::from_current_value(value, realm_id, primary_conflict_domain)
-                        .map_err(PersistenceError::database)?;
+                let relation = Relation::from_materialized_current_value(
+                    value,
+                    realm_id,
+                    primary_conflict_domain,
+                )
+                .map_err(PersistenceError::database)?;
                 if let Some(id) = &relation.id
                     && relation_ids.contains(id)
                 {

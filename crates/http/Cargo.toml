@@ -95,7 +95,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-tungstenite.workspace = true
 tracing.workspace = true
-url = "2.5"
+url.workspace = true
 uuid = { workspace = true, features = ["v4", "v7", "serde"] }
 zeroize = { workspace = true, features = ["derive"] }
 chacha20poly1305.workspace = true
@@ -105,20 +105,15 @@ chacha20poly1305.workspace = true
 arkret = { workspace = true, features = ["mls", "server", "extension-realm-actor"] }
 arkret-wire = { workspace = true, features = ["test-support"] }
 tempfile = "3"
-arkret-bridge-runtime = { version = "0.3.0", path = "../../../bridges/crates/runtime", default-features = false, features = ["edge", "managed-authoring", "web"] }
-garth = { version = "0.3.0", path = "../../../garth", default-features = false }
 rand_chacha = "0.10.0"
-tracing-subscriber = { workspace = true, features = ["env-filter"] }
 diesel.workspace = true
 diesel-async.workspace = true
 arkret-mls = { workspace = true, features = ["test-utils"] }
 arkret-schema-conformance = { workspace = true }
 arkret-test-kit = { workspace = true }
 arkret-event-draft = { workspace = true, features = ["test-support"] }
-rand = "0.10"
 rustls.workspace = true
 salvo = { workspace = true, features = ["test"] }
-coland-domain.workspace = true
 coland-services = { workspace = true, features = ["test-support"] }
 coland-storage-postgres = { workspace = true, features = ["test-support"] }
 coland-test-support.workspace = true

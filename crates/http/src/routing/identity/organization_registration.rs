@@ -36,7 +36,7 @@ impl CurrentReceiptSigner {
         let verification_method = arkret_wire::DidUrl::new(format!("{issuer_did}#station-signing"))
             .map_err(|error| {
                 AppError::internal(format!(
-                    "service notary verification method is invalid: {error}"
+                    "service assertion verification method is invalid: {error}"
                 ))
             })?;
         let signer = Ed25519DetachedJwsSigner::new(

@@ -429,7 +429,7 @@ pub struct AppConfig {
     /// — the env var holds the raw seed, base64-standard-padded; bad shape
     /// fails fast at startup with a clear error.
     pub station_signing_key_seed: Option<[u8; 32]>,
-    /// Durable key custody shared by service identity, notary, and admin
+    /// Durable key custody shared by service identity, Station signing, and admin
     /// KeyStore namespaces. Signing and WebVH
     /// control secrets are addressed exclusively by the opaque KeyRefs in
     /// the verified `LocalDidCoreIdentity`; AppState neither derives a key id
@@ -677,17 +677,16 @@ pub enum LogFormat {
 }
 
 impl LogFormat {
-    fn from_values(values: &BTreeMap<String, String>, development_mode: bool) -> Self {
-        match lookup(values, "COLAND_LOG_FORMAT").ok().as_deref() {
-            Some("json") | Some("JSON") => LogFormat::Json,
-            Some("plain") | Some("PLAIN") | Some("text") | Some("TEXT") => LogFormat::Plain,
-            _ => {
-                if development_mode {
-                    LogFormat::Plain
-                } else {
-                    LogFormat::Json
-                }
-            }
+    fn from_values(
+        values: &BTreeMap<String, String>,
+        development_mode: bool,
+    ) -> anyhow::Result<Self> {
+        match values.get("COLAND_LOG_FORMAT").map(String::as_str) {
+            Some("json" | "JSON") => Ok(Self::Json),
+            Some("plain" | "PLAIN" | "text" | "TEXT") => Ok(Self::Plain),
+            Some(_) => anyhow::bail!("COLAND_LOG_FORMAT must be json or plain"),
+            None if development_mode => Ok(Self::Plain),
+            None => Ok(Self::Json),
         }
     }
 }
@@ -910,10 +909,11 @@ pub enum FederationFanoutTopology {
 }
 
 impl FederationFanoutTopology {
-    pub fn from_env_value(value: &str) -> Self {
+    fn from_env_value(value: &str) -> anyhow::Result<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "hub" => Self::Hub,
-            _ => Self::Mesh,
+            "hub" => Ok(Self::Hub),
+            "mesh" => Ok(Self::Mesh),
+            _ => anyhow::bail!("COLAND_FEDERATION_FANOUT_TOPOLOGY must be mesh or hub"),
         }
     }
 
@@ -1263,18 +1263,19 @@ impl AppConfig {
         let station_signing_key_seed = load_station_signing_key_seed(values)?;
         let key_store = KeyStoreConfig::from_values(values)?;
         validate_persistence_key_store(database_url.as_deref(), &key_store)?;
-        // T2 — without a persistent notary seed (env or KeyStore) the worker
+        // T2 — without a persistent Station signing seed (env or KeyStore) the worker
         // mints a fresh ephemeral ed25519 identity on every restart, which
         // breaks the authority signature chain. Match the `agent_audit_binding`
-        // fail-fast posture; the notary key is at least as critical.
+        // fail-fast posture; the Station signing key is at least as critical.
         if !development_mode && station_signing_key_seed.is_none() && !key_store.is_durable() {
             anyhow::bail!(
-                "COLAND_STATION_SIGNING_KEY (or a durable COLAND_KEYSTORE_BACKEND) is required when COLAND_DEVELOPMENT_MODE is false; an ephemeral notary key breaks the authority signature chain across restarts"
+                "COLAND_STATION_SIGNING_KEY (or a durable COLAND_KEYSTORE_BACKEND) is required when COLAND_DEVELOPMENT_MODE is false; an ephemeral Station signing key breaks the authority signature chain across restarts"
             );
         }
         let federation_fanout_topology = lookup(values, "COLAND_FEDERATION_FANOUT_TOPOLOGY")
             .ok()
             .map(|value| FederationFanoutTopology::from_env_value(&value))
+            .transpose()?
             .unwrap_or(FederationFanoutTopology::Mesh);
         let federation_peers = lookup(values, "COLAND_FEDERATION_PEERS")
             .ok()
@@ -1546,7 +1547,7 @@ impl AppConfig {
             env_non_empty(values, crate::failpoints::FAILPOINTS_ENV).as_deref(),
             development_mode,
         )?;
-        let log_format = LogFormat::from_values(values, development_mode);
+        let log_format = LogFormat::from_values(values, development_mode)?;
 
         Ok(Self {
             bind,
@@ -1562,7 +1563,9 @@ impl AppConfig {
             capture_host_policy: values
                 .get("COLAND_CAPTURE_HOST_POLICY")
                 .map(std::path::PathBuf::from),
-            capture_lease_inbox: values.get("COLAND_CAPTURE_LEASE_INBOX").map(std::path::PathBuf::from),
+            capture_lease_inbox: values
+                .get("COLAND_CAPTURE_LEASE_INBOX")
+                .map(std::path::PathBuf::from),
             capture_host_inbox: values
                 .get("COLAND_CAPTURE_HOST_INBOX")
                 .map(std::path::PathBuf::from),
@@ -1768,7 +1771,7 @@ impl AppConfig {
         // deployment posture; see `crate::ratelimit::RateLimiterConfig::from_env`).
         let rate_limit_enabled = true;
         // Provider credential rotation: coland's only signing identity
-        // is the notary key; rotation is manual today. The KeyStore
+        // is the Station signing key; rotation is manual today. The KeyStore
         // path is the closest thing to "scheduled" we ship.
         let provider_credential_rotation = if self.key_store.is_durable() {
             "scheduled".to_owned()
@@ -2367,6 +2370,32 @@ fn lookup(values: &BTreeMap<String, String>, name: &str) -> Result<String, std::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_invalid_log_and_fanout_values_are_not_defaulted() {
+        for (name, invalid) in [
+            ("COLAND_LOG_FORMAT", "jsonl"),
+            ("COLAND_FEDERATION_FANOUT_TOPOLOGY", "hub-spoke"),
+        ] {
+            let mut values = registered_internal_channel_values();
+            values.insert(name.to_owned(), invalid.to_owned());
+            let error = AppConfig::from_values(&values, StartupOverrides::default())
+                .expect_err("an invalid explicit setting must fail startup");
+            assert!(error.to_string().contains(name), "{error:#}");
+        }
+        assert!(matches!(
+            LogFormat::from_values(&BTreeMap::new(), false).unwrap(),
+            LogFormat::Json
+        ));
+        for (value, expected) in [("MESH", "mesh"), ("hub", "hub")] {
+            assert_eq!(
+                FederationFanoutTopology::from_env_value(value)
+                    .unwrap()
+                    .as_str(),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn global_public_blob_permission_is_closed_and_uses_exact_typed_references() {

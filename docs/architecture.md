@@ -41,9 +41,9 @@ A successful `POST /_arkret/self/events` follows this path:
 4. Ports in `coland-storage` preserve the event/projection/idempotency/outbox
    transaction boundary. PostgreSQL provides the production persistence
    adapter; the test-support crate provides a fault-injection wrapper.
-5. Runtime loops dispatch durable federation outbox entries. The dedicated
-   outbox worker is composed in
-   [coland-federation-outbox](../crates/server/src/bin/coland-federation-outbox.rs).
+5. The [federation dispatcher](../crates/http/src/routing/federation/outbox.rs)
+   delivers durable outbox entries. The separate [operator CLI](../crates/server/src/bin/coland-federation-outbox.rs)
+   inspects or requeues entries without starting the serving runtime.
 
 The signed event log and durable projection tables are the truth. In-process
 projection and directory views are rebuilt during startup; correctness must not

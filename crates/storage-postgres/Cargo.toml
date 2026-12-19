@@ -58,7 +58,6 @@ metrics.workspace = true
 rand.workspace = true
 rustls.workspace = true
 rustls-native-certs = "=0.8.4"
-rustls-pki-types = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2.workspace = true
@@ -81,7 +80,6 @@ reqwest = { workspace = true, features = ["json", "rustls"] }
 tracing-subscriber.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
-rustls.workspace = true
 tokio-tungstenite.workspace = true
 arkret-test-kit.workspace = true
 salvo = { workspace = true, features = ["test"] }
@@ -90,7 +88,6 @@ coland-http = { workspace = true, features = ["test-support"] }
 arkret-schema-conformance.workspace = true
 rand_chacha = "0.10.0"
 rand_core = "0.10.1"
-arkret-event-draft = { workspace = true, features = ["extension"] }
 arkret-crypto = { workspace = true, features = ["hpke", "content-history", "backup", "identity-root"] }
 arkret-signatures = { workspace = true, features = ["signer"] }
 ed25519-dalek.workspace = true

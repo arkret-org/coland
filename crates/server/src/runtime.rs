@@ -57,26 +57,6 @@ const EVENT_NOTIFICATION_CHANNEL: &str = "coland_event_notifications";
 
 pub type WorkerTask = (&'static str, tokio::task::JoinHandle<()>);
 
-#[allow(dead_code)]
-pub fn build_app_state(
-    config: AppConfig,
-    db: Db,
-    persistence: PersistenceHandle,
-    service_identity: arkret_identity::service_identity::DidCoreIdentityState,
-    service_resolution_commitment: arkret_models_identity::ResolutionCommitment,
-    resolved_signing_seed: [u8; 32],
-) -> anyhow::Result<AppState> {
-    build_app_state_with_workers(
-        config,
-        db,
-        persistence,
-        service_identity,
-        service_resolution_commitment,
-        resolved_signing_seed,
-    )
-    .map(|(state, _)| state)
-}
-
 pub fn build_app_state_with_workers(
     config: AppConfig,
     db: Db,
@@ -96,7 +76,8 @@ pub fn build_app_state_with_workers(
     )
 }
 
-pub(crate) fn build_operator_app_state(
+/// Build a workerless state for a one-shot command or operator fixture.
+pub fn build_operator_app_state(
     config: AppConfig,
     db: Db,
     persistence: PersistenceHandle,

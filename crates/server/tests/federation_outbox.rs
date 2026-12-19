@@ -971,8 +971,8 @@ async fn a_stale_lease_holder_cannot_overwrite_the_new_holders_state() {
 async fn operator_requeue_mints_a_new_intent_and_records_the_audit() {
     let (peer_url, request_rx) =
         spawn_mock_peer_with_status("404 Not Found", br#"{"error":"unknown_peer"}"#);
-    let state = coland_test_support::app_state(outbox_test_config());
-    install_verified_routes(&state, &[standard_peer_route(&peer_url)]);
+    let database = coland_storage_postgres::TestDatabase::lease().await;
+    let state = pg_restart(&database, &[standard_peer_route(&peer_url)]).await;
     // The private operations rail carries its own envelope, so requeue
     // revalidation only requires the stored body to still be parseable JSON.
     // The peer-Event rail additionally re-runs `validate_federation_transport`,
@@ -1001,6 +1001,14 @@ async fn operator_requeue_mints_a_new_intent_and_records_the_audit() {
         .await
         .expect("dead-letter snapshot");
     let dead_letter_id = dead_letters[0].id.clone();
+    let listed = outbox_operator::list_dead_letters(&state, 10)
+        .await
+        .expect("operator list");
+    assert!(listed.iter().any(|entry| entry.id == dead_letter_id));
+    let inspected = outbox_operator::inspect(&state, &dead_letter_id)
+        .await
+        .expect("operator inspect");
+    assert_eq!(inspected.summary.id, row.id);
 
     let outcome = outbox_operator::requeue_dead_letter(
         &state,
@@ -1115,7 +1123,7 @@ async fn pg_restart(
         method_history_head: format!("sha256:{}", "0".repeat(64)),
         version_id: "fixture-v1".to_owned(),
     };
-    let state = coland::runtime::build_app_state(
+    let state = coland::runtime::build_operator_app_state(
         config,
         db,
         persistence,
@@ -1129,6 +1137,29 @@ async fn pg_restart(
         install_verified_routes(&state, routes);
     }
     state
+}
+
+#[tokio::test]
+async fn operator_bootstrap_requires_existing_local_service_identity() {
+    let database = coland_storage_postgres::TestDatabase::lease().await;
+    let mut config = outbox_test_config();
+    // Even when the Station is configured for first provisioning, the one-shot
+    // operator path must not create a service identity or start the server.
+    config.first_provisioning = true;
+    for _ in 0..2 {
+        let db =
+            coland_storage_postgres::Db::for_existing_database(database.url(), Default::default())
+                .expect("open the existing test database without migrating it");
+        let Err(error) = coland::bootstrap::load_operator_state(&config, db).await else {
+            panic!("operator state must reject an unprovisioned database");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("operator command requires an existing accepted local Service identity"),
+            "{error:#}",
+        );
+    }
 }
 
 /// A `(peer, idempotency_key)` pair unique to one test run, so concurrent runs

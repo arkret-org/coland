@@ -34,36 +34,20 @@ async fn main() -> anyhow::Result<()> {
     };
     let values = coland::process_config::load(&raw_args)?;
     let config = AppConfig::from_values(&values, StartupOverrides::default())?;
-    let db = Db::connect(
-        config.database_url.as_deref(),
+    let database_url = config
+        .database_url
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("coland-federation-outbox: DATABASE_URL is required"))?;
+    let db = Db::for_existing_database(
+        database_url,
         coland_storage_postgres::PoolTuning {
             max_size: config.db_pool_max_size,
             acquire_timeout_seconds: config.db_pool_acquire_timeout_seconds,
             delivery_max_concurrent: config.db_delivery_max_concurrent,
             delivery_acquire_timeout_ms: config.db_delivery_acquire_timeout_ms,
         },
-    )
-    .await?;
-    if db.pool.is_none() {
-        eprintln!(
-            "coland-federation-outbox: DATABASE_URL is required; runtime persistence is \
-             PostgreSQL-only"
-        );
-        std::process::exit(2);
-    }
-    let bootstrap = coland::bootstrap::resolve_and_build_persistence(&config, &db).await?;
-    let resolution_commitment = bootstrap
-        .resolution_commitment
-        .clone()
-        .ok_or_else(|| anyhow::anyhow!("serving service identity has no resolution commitment"))?;
-    let state = coland::runtime::build_app_state(
-        config,
-        db,
-        bootstrap.persistence,
-        bootstrap.state,
-        resolution_commitment,
-        bootstrap.signing_seed,
     )?;
+    let state = coland::bootstrap::load_operator_state(&config, db).await?;
 
     let limit = arg_value(&args, "--limit")
         .and_then(|value| value.parse::<usize>().ok())

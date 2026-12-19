@@ -7,6 +7,17 @@
 
 pub mod join_delegation;
 mod operator;
+
+/// Load the accepted local identity for a one-shot command without starting
+/// the serving runtime.
+pub async fn load_operator_state(
+    config: &AppConfig,
+    db: Db,
+) -> anyhow::Result<coland_http::state::AppState> {
+    operator::load_existing_state(config, db)
+        .await
+        .map(|(state, _)| state)
+}
 pub mod organization_hosting;
 pub mod public_base;
 
@@ -2281,7 +2292,7 @@ fn sign_registration_receipt(
     let provider_id = project_did_to_core_id(provider_did)?;
     let verification_method = arkret_wire::DidUrl::new(format!("{provider_did}#station-signing"))
         .map_err(|error| {
-        anyhow::anyhow!("provider notary verification method is invalid: {error}")
+        anyhow::anyhow!("provider assertion verification method is invalid: {error}")
     })?;
     let mut receipt = ServiceRegistrationReceipt {
         registration_receipt_id: arkret_wire::ServiceRegistrationReceiptId::new(format!(

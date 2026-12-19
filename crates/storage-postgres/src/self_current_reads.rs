@@ -522,12 +522,12 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 revision,
                 value,
             } = row;
-            let source_stream_ref = request.stream_ref.clone();
-            let (key, value) = match (selector, key) {
+            let (realm_id, key, value) = match (selector, key) {
                 (Selected::Sidecar {}, CurrentSelector::Sidecar { realm_id })
                     if request.stream_ref.realm_id() == Some(&realm_id) =>
                 {
                     (
+                        realm_id,
                         Selected::Sidecar {},
                         SidecarExactValue::Sidecar(
                             serde_json::from_value(value).map_err(PersistenceError::database)?,
@@ -544,6 +544,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                     && request.stream_ref.realm_id() == Some(&realm_id) =>
                 {
                     (
+                        realm_id,
                         Selected::SidecarContext {
                             source_context_ref: context,
                         },
@@ -562,6 +563,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                     && request.stream_ref.realm_id() == Some(&realm_id) =>
                 {
                     (
+                        realm_id,
                         Selected::SidecarExchangeControls {
                             strand_id: expected_strand_id,
                         },
@@ -572,8 +574,8 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 }
                 _ => continue,
             };
-            let _ = source_stream_ref;
             selected = Some(ExactCurrentState::Sidecar(SidecarExactCurrentState {
+                realm_id,
                 selector: key,
                 revision,
                 value,

@@ -398,6 +398,13 @@ impl Db {
         Ok(Self { pool })
     }
 
+    /// Open the configured pool without applying startup migrations.
+    pub fn for_existing_database(url: &str, tuning: PoolTuning) -> anyhow::Result<Self> {
+        Ok(Self {
+            pool: Some(build_pool(url, tuning)?),
+        })
+    }
+
     pub fn mode(&self) -> &'static str {
         if self.pool.is_some() {
             "postgres"

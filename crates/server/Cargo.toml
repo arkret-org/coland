@@ -31,7 +31,6 @@ otel = [
 ]
 
 [dependencies]
-arkret-push.workspace = true
 zeroize = { workspace = true }
 getrandom.workspace = true
 anyhow = { workspace = true }
@@ -82,22 +81,18 @@ tracing-subscriber = { workspace = true, features = ["env-filter", "json"] }
 # `url::Url` to feed the shared SDK `webvh::prepare_service_inception` primitive
 # when self-bootstrapping the deployment's own service DID (identity-did §3.7).
 # Already present in the lock tree via arkret-sdk.
-url = "2.5"
+url.workspace = true
 uuid = { workspace = true, features = ["v4", "v7", "serde"] }
 
 [dev-dependencies]
+arkret-push.workspace = true
 arkret-models-kernel = { workspace = true }
 tempfile = "3"
-chacha20poly1305.workspace = true
-garth = { version = "0.3.0", path = "../../../garth", default-features = false }
-arkret-bridge-runtime = { version = "0.3.0", path = "../../../bridges/crates/runtime", default-features = false, features = ["full", "postgres"] }
 rand.workspace = true
 coland-storage-postgres = { workspace = true, features = ["test-support"] }
 coland-contracts.workspace = true
 diesel = { workspace = true, features = ["postgres", "serde_json"] }
 diesel-async = { workspace = true, features = ["postgres", "deadpool"] }
-arkret-schema-conformance = { workspace = true }
-arkret-test-kit.workspace = true
 arkret = { workspace = true, features = ["mls"] }
 arkret-crypto = { workspace = true, features = ["account-data"] }
 arkret-event-draft = { workspace = true, features = ["test-support"] }
@@ -105,11 +100,7 @@ arkret-mls = { workspace = true, features = ["test-utils"] }
 arkret-models-crypto.workspace = true
 arkret-models-discovery.workspace = true
 arkret-models-applet.workspace = true
-arkret-policy.workspace = true
-arkret-schema = { workspace = true }
-bs58 = { workspace = true }
 hex = { workspace = true }
-hmac = { workspace = true }
 parking_lot = { workspace = true }
 proptest = { workspace = true }
 salvo = { workspace = true, features = ["test"] }

@@ -892,7 +892,12 @@ pub(crate) async fn visible_strand_in_connection(
     if strand.realm_id != *realm_id || strand.id.as_ref() != Some(strand_id) {
         return Err(corrupt("Strand current identity disagrees with its row").into());
     }
-    if strand.state.ok_or_else(|| corrupt("Strand state absent"))? == ObjectState::Redacted {
+    if strand
+        .state
+        .as_ref()
+        .ok_or_else(|| corrupt("Strand state absent"))?
+        == &ObjectState::Redacted
+    {
         return Ok(None);
     }
     Ok(Some(strand))

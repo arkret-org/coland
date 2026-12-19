@@ -253,8 +253,7 @@ pub trait AccountStatusReplicaStore: Send + Sync {
     /// aggregate. A late final ack clears an already-incomplete projection.
     async fn acknowledge_propagation_destination(
         &self,
-        account_status_record_id: &arkret_wire::AccountStatusRecordId,
-        destination_id: &arkret_wire::DidCoreId,
+        receipt: &AccountStatusReceipt,
         acknowledged_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Option<AccountStatusPropagationProjectionTransition>>;
 

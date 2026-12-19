@@ -207,6 +207,8 @@ pub(crate) async fn admit(
             if payload.state == RealmActorStatusSetPayloadState::Active {
                 crate::realm_actor_content_backup::require_manager_resume_ready(conn, actor)
                     .await?;
+            } else {
+                crate::realm_actor_recovery::inventory_status_fence(conn, actor, &accepted).await?;
             }
             writes.push((owner_selector, json!(payload.state)));
         }

@@ -7,9 +7,9 @@
 //!   Event builds its outbox rows *before* the commit and hands them to the storage unit-of-work
 //!   instead.
 //! - [`FederationDispatcher`] / [`spawn`] — background tokio task. Every [`POLL_INTERVAL`] it
-//!   claims up to [`POLL_BATCH_LIMIT`] due rows one at a time, POSTs each one to its
-//!   peer with the spec-required headers, and applies the resulting terminal-or-retry transition
-//!   under the same lease token.
+//!   claims up to [`POLL_BATCH_LIMIT`] due rows one at a time, POSTs each one to its peer with the
+//!   spec-required headers, and applies the resulting terminal-or-retry transition under the same
+//!   lease token.
 //!
 //! ## Delivery guarantees
 //!
@@ -1816,16 +1816,50 @@ impl FederationDispatcher {
             return Ok(());
         }
         let record = request.record();
+        let receipt = outcome
+            .receipt
+            .as_ref()
+            .ok_or("terminal account-status outcome lacks a receipt")?;
+        if receipt.receiver_id != row.delivery.peer_id {
+            return Err("account-status receipt names another destination".into());
+        }
+        let resolution = crate::routing::identity::agents::evidence::fetch_service_resolution(
+            &self.state,
+            &row.delivery.peer_id,
+            None,
+        )
+        .await
+        .map_err(|e| format!("account-status receiver history unavailable: {e:?}"))?;
+        if resolution.service_kind != arkret_wire::ServiceKind::Station.as_str() {
+            return Err("account-status receipt issuer is not a Station".into());
+        }
+        let document = arkret_identity::authenticated_service_document_at(
+            &resolution,
+            &row.delivery.peer_id,
+            receipt.accepted_at,
+        )
+        .map_err(|e| e.to_string())?;
+        let method = &receipt.proof.verification_method;
+        arkret_identity::validate_verification_method_relationship(
+            &document,
+            method,
+            &document.id,
+            arkret_identity::DidVerificationRelationship::AssertionMethod,
+        )
+        .map_err(|e| e.to_string())?;
+        let key = arkret_identity::resolve_verification_method_key_from_document(
+            &document,
+            method.as_str(),
+        )
+        .map_err(|e| e.to_string())?;
+        arkret_signatures::account_status::verify_account_status_receipt(receipt, &key.public_key)
+            .map_err(|e| e.to_string())?;
         let acknowledged_at = arkret_canonical::Timestamp::from_parts(acknowledged_at, 0)
             .ok_or_else(|| "account-status ack timestamp is out of range".to_owned())?;
         if let Some(transition) = self
             .state
             .persistence()
-            .acknowledge_account_status_propagation_destination(
-                &record.account_status_record_id,
-                &row.delivery.peer_id,
-                acknowledged_at,
-            )
+            .acknowledge_account_status_propagation_destination(receipt, acknowledged_at)
             .await
             .map_err(|error| error.to_string())?
         {

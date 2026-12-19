@@ -21,6 +21,14 @@ diesel::table! {
 }
 
 diesel::table! {
+    account_status_delivery_receipts (record_id, destination_id) {
+        record_id -> Text,
+        destination_id -> Text,
+        receipt -> Jsonb,
+    }
+}
+
+diesel::table! {
     account_status_affected_services (account_id, service_id, source) {
         account_id -> Jsonb,
         service_id -> Text,

@@ -196,6 +196,56 @@ pub(super) async fn accepted_endpoints(
 
 /// Leaf indices are computed only from the locked group's exact current
 /// endpoint map. A retained historical index is never an instruction.
+/// Resolve an exclusion to a *current* occupied leaf. The old gateway's
+/// authorization or a reused leaf index alone never fences a successor.
+/// Pending Device commands isolate credentials, but only an accepted
+/// revocation (or an independent generation/status fence) enqueues removal.
+pub(crate) async fn managed_exclusions(
+    conn: &mut AsyncPgConnection,
+    key: &str,
+    head: &arkret_wire::EventId,
+) -> PersistenceResult<std::collections::BTreeSet<u32>> {
+    let rows = sql_query("WITH occupied AS (
+        SELECT b.*,g.realm_id,g.mls_group_id,g.value->'effective_scope' AS scope
+        FROM mls_endpoint_current_bindings b JOIN mls_group_current_states g USING(scope_key)
+        WHERE b.scope_key=$1 AND b.current_event_ref=$2 AND b.actor_id->>'kind'='realm'
+          AND b.epoch=(g.value->>'epoch')::bigint
+    )
+    SELECT to_jsonb(b.leaf_index) AS payload FROM occupied b
+    WHERE EXISTS (
+        SELECT 1 FROM realm_actor_mls_cleanup c
+        WHERE c.realm_id=b.realm_id AND c.mls_group_id=b.mls_group_id AND c.actor_id=b.actor_id
+          AND c.queue_state='pending' AND c.leaf_index=b.leaf_index
+          AND c.device_id=b.binding#>>'{endpoint,device_id}'
+          AND c.authorization_ref->>'event_id'=b.binding->>'authorization_event_id'
+    ) OR EXISTS (
+        SELECT 1 FROM member_state_current_states m
+        JOIN stream_commits sc ON sc.realm_id=m.realm_id AND sc.commit_id=m.current_commit_id
+        JOIN canonical_events e ON e.pk=sc.event_pk AND e.state='committed'
+        JOIN applet_grant_registration_sources s ON s.realm_id=m.realm_id
+            AND s.grant_id=e.envelope->>'authorization_ref' AND s.applet_id=e.envelope->>'applet_id'
+        JOIN realm_actor_current_states manager ON manager.realm_id=m.realm_id AND manager.actor_id=b.actor_id
+            AND manager.selector->>'kind'='realm_actor_manager' AND manager.value->>'service_id'=s.service_id
+        WHERE m.realm_id=b.realm_id AND m.membership='join' AND e.envelope->'scope_ref'=b.scope
+          AND e.envelope->'actor_id'=b.actor_id AND s.install_id IS NOT NULL
+          AND e.kind IN ('ak.member.state','ak.invite.accept')
+          AND EXISTS (
+              SELECT 1 FROM applet_installations i
+              WHERE i.applet_id=s.applet_id AND i.service_id=s.service_id
+                AND i.record->'effective_scope'=b.scope
+                AND (i.record->>'install_id'<>s.install_id OR i.record->>'revoked_at' IS NOT NULL
+                     OR i.record->>'status'='revoked')
+          )
+    )")
+        .bind::<Text,_>(key)
+        .bind::<Text,_>(head.as_str())
+        .get_results::<JsonPayloadRow>(&mut *conn)
+        .await.map_err(PersistenceError::database)?;
+    rows.into_iter()
+        .map(|row| serde_json::from_value(row.payload).map_err(PersistenceError::database))
+        .collect()
+}
+
 pub(crate) async fn pending_leaves(
     conn: &mut AsyncPgConnection,
     key: &str,
@@ -230,6 +280,7 @@ pub(crate) async fn pending_leaves(
             wanted.insert(index);
         }
     }
+    wanted.extend(managed_exclusions(conn, key, head).await?);
     Ok(wanted)
 }
 

@@ -122,15 +122,17 @@ async fn submit_inner(
             None => Ok(original),
         };
     }
-    if !matches!(
-        event.kind,
-        EventKind::MemberState
-            | EventKind::MessageCreate
-            | EventKind::MessageRedact
-            | EventKind::StrandCreate
-            | EventKind::MlsGenesis
-            | EventKind::MlsCommit
-    ) {
+    if event.ghost_gateway().is_none()
+        && !matches!(
+            event.kind,
+            EventKind::MemberState
+                | EventKind::MessageCreate
+                | EventKind::MessageRedact
+                | EventKind::StrandCreate
+                | EventKind::MlsGenesis
+                | EventKind::MlsCommit
+        )
+    {
         return Err(ServiceError::UnsupportedEventKind(
             "native Event kind has no accepting domain unit".into(),
         ));

@@ -102,7 +102,8 @@ async fn admit_reaction_in_connection(
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    if event.executed_by.is_some() || event.applet_id.is_some() {
+    if event.ghost_gateway().is_none() && (event.executed_by.is_some() || event.applet_id.is_some())
+    {
         return Err(conflict(
             ConflictCode::FailedPrecondition,
             "a delegated reaction producer needs its own admission cut",
@@ -139,7 +140,7 @@ async fn admit_reaction_in_connection(
         conn,
         &event_realm_id,
         &event.scope_ref,
-        &event.actor_id,
+        event.ghost_gateway().unwrap_or(&event.actor_id),
     )
     .await?;
     require_visible_target(conn, event, commit, &target.current_commit_id).await?;
@@ -212,7 +213,7 @@ async fn require_visible_target(
             crate::account_stream_scan::caller_realm_floor_in_connection(
                 conn,
                 &event_realm_id,
-                &event.actor_id,
+                event.ghost_gateway().unwrap_or(&event.actor_id),
             )
             .await?
         }
@@ -228,7 +229,7 @@ async fn require_visible_target(
         || !crate::committed_disclosure::full_event_for_member_in_connection(
             conn,
             &full,
-            &event.actor_id,
+            event.ghost_gateway().unwrap_or(&event.actor_id),
             commit.committed_at,
         )
         .await?

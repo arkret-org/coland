@@ -21,7 +21,7 @@ use horme::{OptionalExtension as _, RunQueryDsl};
 /// into another DTO. This object cannot by itself confer an action permission.
 pub(crate) struct FiniteAppletSource {
     pub scope: ScopeRef,
-    registration_epoch: arkret_wire::Hash,
+    pub registration_epoch: arkret_wire::Hash,
     pub install_id: String,
 }
 fn refused(detail: impl std::fmt::Display) -> PersistenceError {
@@ -51,7 +51,7 @@ fn terminal_body(body: &CapabilityGrantCreateBody) -> bool {
             .iter()
             .all(|c| c.max_authority_depth == Some(0) && c.authority_regrant_allowed == Some(false))
 }
-fn original_body_matches(
+pub(crate) fn original_body_matches(
     current: &CapabilityGrant,
     mut original: CapabilityGrantCreateBody,
     realm: &arkret_wire::RealmId,
@@ -75,7 +75,7 @@ fn original_body_matches(
     }
     Ok(())
 }
-async fn original_grant(
+pub(crate) async fn original_grant(
     conn: &mut AsyncPgConnection,
     id: &GrantId,
     realm: &arkret_wire::RealmId,

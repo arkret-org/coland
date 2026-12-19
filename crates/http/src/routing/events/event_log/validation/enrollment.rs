@@ -170,7 +170,7 @@ mod realm_device_enrollment_isolation_tests {
         let native = arkret_wire::ActorId::realm(arkret_wire::RealmActorId::new(
             realm.clone(),
             principal.clone(),
-        ));
+        ).unwrap());
         let key = SigningKey::from_bytes(&[0x37; 32]);
         let public =
             arkret_canonical::ed25519_pubkey_to_did_key_multibase(key.verifying_key().as_bytes());

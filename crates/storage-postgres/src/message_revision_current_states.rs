@@ -885,7 +885,7 @@ async fn commit_message_revise_current_state_in_connection_inner(
         conn,
         &event_realm_id,
         &event.scope_ref,
-        &event.actor_id,
+        event.ghost_gateway().unwrap_or(&event.actor_id),
     )
     .await?;
     cut.require_authored_target_in_connection(

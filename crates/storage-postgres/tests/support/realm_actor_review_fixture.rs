@@ -1294,7 +1294,7 @@ async fn realm_review_profile_case(pool: PgPool) {
     let wrong_subject = ActorId::realm(arkret_wire::RealmActorId::new(
         foreign_realm.clone(),
         candidate.actor_id.signing_principal_id().unwrap().clone(),
-    ));
+    ).unwrap());
     assert_eq!(
         wrong_subject.signing_principal_id().unwrap(),
         candidate.actor_id.signing_principal_id().unwrap(),
@@ -1619,7 +1619,7 @@ async fn realm_review_message_grants(
     );
     control.authority_regrant_allowed = Some(false);
     control.max_authority_depth = Some(1);
-    control.allowed_managed_actor_roles = vec![ManagedActorRole::Bot, ManagedActorRole::Ghost];
+    control.allowed_managed_actor_roles = vec![ManagedActorRole::Bot];
     let quota: GrantConstraint=serde_json::from_value(json!({"constraint_kind":"quota","constraint_subkind":"rate","effect":"allow","max_operation_count":1,"period":"P1D","constraint_scope":"per_realm"})).unwrap();
     let parent = CapabilityGrantCreateBody {
         schema: arkret_wire::SchemaId::CAPABILITY_V1.into(),

@@ -207,7 +207,7 @@ fn unavailable(error: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Conflict(format!("temporarily_unavailable: {error}"))
 }
 
-/// Resolve the channel against the immutable identity and, for a redaction,
+/// Resolve the channel against the immutable identity and, for a mutation or reaction,
 /// the accepted original. A Portal or a caller-supplied Strand cannot replace it.
 pub(crate) async fn channel(
     conn: &mut AsyncPgConnection,
@@ -216,17 +216,34 @@ pub(crate) async fn channel(
     let denied =
         || PersistenceError::Conflict("capability_denied: Ghost channel evidence differs".into());
     let ghost = event.actor_id.as_realm_ghost_id().ok_or_else(denied)?;
-    let external = event.external_ref.as_ref().ok_or_else(denied)?;
-    if event.ghost_gateway().is_none()
-        || external.keys().any(|k| {
-            !matches!(
-                k.as_str(),
-                "protocol" | "instance_id" | "location_id" | "event_id"
-            )
-        })
+    let binding = signed_channel(conn, event).await?;
+    let row = sql_query("SELECT value FROM realm_ghost_current_states WHERE realm_id=$1 AND ghost_id=$2
+        AND protocol=$3 AND instance_id=$4 AND external_user_id=value#>>'{external_ref,external_user_id}' FOR SHARE")
+        .bind::<Text,_>(ghost.realm_id.as_str()).bind::<Text,_>(ghost.ghost_id.as_str())
+        .bind::<Text,_>(binding.protocol.as_str()).bind::<Text,_>(binding.instance_id.as_str())
+        .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(denied)?;
+    let current: RealmGhostStatusValue = serde_json::from_value(row.value).map_err(unavailable)?;
+    if &current.realm_ghost_id != ghost
+        || current.status != RealmGhostStatus::Active
+        || current.external_ref.protocol != binding.protocol.as_str()
+        || current.external_ref.instance_id != binding.instance_id.as_str()
     {
         return Err(denied());
     }
+    Ok(binding)
+}
+
+/// Public provenance is shared by initial admission and held-stream replay.
+/// The receiving Station never reads the governor's private Ghost directory.
+pub(crate) async fn signed_channel(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+) -> PersistenceResult<arkret_models_kernel::governance::grant_constraint::GhostChannelBinding> {
+    let denied =
+        || PersistenceError::Conflict("capability_denied: Ghost channel evidence differs".into());
+    let ghost = event.actor_id.as_realm_ghost_id().ok_or_else(denied)?;
+    event.ghost_gateway().ok_or_else(denied)?;
+    let external = event.external_ref.as_ref().ok_or_else(denied)?;
     let field = |key: &str| {
         external
             .get(key)
@@ -234,19 +251,6 @@ pub(crate) async fn channel(
             .map(str::to_owned)
             .ok_or_else(denied)
     };
-    let row = sql_query("SELECT value FROM realm_ghost_current_states WHERE realm_id=$1 AND ghost_id=$2
-        AND protocol=$3 AND instance_id=$4 AND external_user_id=value#>>'{external_ref,external_user_id}' FOR SHARE")
-        .bind::<Text,_>(ghost.realm_id.as_str()).bind::<Text,_>(ghost.ghost_id.as_str())
-        .bind::<Text,_>(field("protocol")?).bind::<Text,_>(field("instance_id")?)
-        .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(denied)?;
-    let current: RealmGhostStatusValue = serde_json::from_value(row.value).map_err(unavailable)?;
-    if &current.realm_ghost_id != ghost
-        || current.status != RealmGhostStatus::Active
-        || current.external_ref.protocol != field("protocol")?
-        || current.external_ref.instance_id != field("instance_id")?
-    {
-        return Err(denied());
-    }
     let strand_id = match event.kind {
         EventKind::MessageCreate => event
             .payload
@@ -254,10 +258,17 @@ pub(crate) async fn channel(
             .and_then(Value::as_str)
             .and_then(|s| s.parse().ok())
             .ok_or_else(denied)?,
-        EventKind::MessageRedact => {
+        EventKind::MessageRedact
+        | EventKind::MessageRevise
+        | EventKind::ReactionAdd
+        | EventKind::ReactionRemove => {
+            let reaction = matches!(
+                event.kind,
+                EventKind::ReactionAdd | EventKind::ReactionRemove
+            );
             let message = event
                 .payload
-                .get("message_id")
+                .get(if reaction { "target_ref" } else { "message_id" })
                 .and_then(Value::as_str)
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(denied)?;
@@ -268,7 +279,7 @@ pub(crate) async fn channel(
             )
             .await?;
             let origin = target.external_ref.as_ref().ok_or_else(denied)?;
-            if target.author != event.actor_id
+            if (!reaction && target.author != event.actor_id)
                 || target.scope_ref != event.scope_ref
                 || ["protocol", "instance_id", "location_id"]
                     .iter()
@@ -281,8 +292,8 @@ pub(crate) async fn channel(
         _ => return Err(denied()),
     };
     let binding = arkret_models_kernel::governance::grant_constraint::GhostChannelBinding {
-        protocol: current.external_ref.protocol,
-        instance_id: current.external_ref.instance_id,
+        protocol: field("protocol")?,
+        instance_id: field("instance_id")?,
         location_id: field("location_id")?,
         strand_id,
     };

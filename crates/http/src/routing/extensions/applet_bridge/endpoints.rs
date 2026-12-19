@@ -1690,7 +1690,7 @@ mod revoke_saga_tests {
         arkret_wire::ActorId::realm(arkret_wire::RealmActorId::new(
             arkret_wire::RealmId::new(REALM_ID).unwrap(),
             arkret_wire::DidCoreId::new(principal).unwrap(),
-        ))
+        ).unwrap())
     }
 
     fn current_join_event(

@@ -1215,19 +1215,14 @@ impl PersistenceHandle {
 
     pub async fn acknowledge_account_status_propagation_destination(
         &self,
-        account_status_record_id: &arkret_wire::AccountStatusRecordId,
-        destination_id: &arkret_wire::DidCoreId,
+        receipt: &arkret_models_kernel::account_status::AccountStatusReceipt,
         acknowledged_at: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<Option<coland_storage::AccountStatusPropagationProjectionTransition>>
     {
         Ok(self
             .persistence
             .account_status_replicas()
-            .acknowledge_propagation_destination(
-                account_status_record_id,
-                destination_id,
-                acknowledged_at,
-            )
+            .acknowledge_propagation_destination(receipt, acknowledged_at)
             .await?)
     }
 

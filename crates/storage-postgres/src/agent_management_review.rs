@@ -1843,7 +1843,7 @@ mod tests {
             actor_id: ActorId::realm(arkret_wire::RealmActorId::new(
                 event.require_realm_id().expect("Realm fixture"),
                 principal,
-            )),
+            ).unwrap()),
             verification_method: arkret_wire::DidUrl::new(
                 "did:webvh:z6mkfixture:review.example#control",
             )

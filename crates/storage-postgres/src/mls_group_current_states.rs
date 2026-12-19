@@ -824,13 +824,13 @@ async fn install_authorized_mls_group(
             &key,
         )
         .await?;
-        crate::realm_actor_recovery::complete_mls_cleanup(conn, transaction, installation)
-            .await
-            .map_err(crate::PgTransactionError::into_persistence)?;
     }
     store_public_blobs(conn, event, &installation.public_blobs, commit).await?;
     crate::content_endpoint_bindings::install_in_connection(conn, transaction).await?;
     if event.kind == EventKind::MlsCommit {
+        crate::realm_actor_recovery::complete_mls_cleanup(conn, transaction, installation)
+            .await
+            .map_err(crate::PgTransactionError::into_persistence)?;
         crate::security_transactions::rekey_exclusions::record_isolation(conn, &key).await?;
     }
     crate::direct_conversation_admission::record_group_state_in_connection(

@@ -446,6 +446,21 @@ CREATE TABLE public.account_status_replica_records (
     PRIMARY KEY (account_authority_id, account_id, status_sequence)
 );
 
+-- Receiver evidence is independent of the scheduling row, including gap repair.
+CREATE TABLE public.account_status_delivery_receipts (
+    record_id text NOT NULL REFERENCES public.account_status_replica_records(record_id),
+    destination_id text NOT NULL,
+    receipt jsonb NOT NULL,
+    PRIMARY KEY (record_id, destination_id),
+    CHECK (jsonb_typeof(receipt) = 'object'
+        AND receipt ?& ARRAY['account_status_record_id', 'receiver_id', 'receipt_id']
+        AND receipt->>'account_status_record_id' = record_id
+        AND receipt->>'receiver_id' = destination_id)
+);
+
+CREATE UNIQUE INDEX account_status_delivery_receipt_identity_idx
+    ON public.account_status_delivery_receipts (destination_id, (receipt->>'receipt_id'));
+
 CREATE INDEX account_status_replica_records_range_idx
     ON public.account_status_replica_records (account_authority_id, account_id, status_sequence);
 

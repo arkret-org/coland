@@ -585,6 +585,16 @@ impl AppletStore for PgAppletStore {
             .map_err(PersistenceError::database)?;
         let fenced_at = Value::String(arkret_canonical::format_timestamp_canonical(fenced_at));
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            // Serialize an installation fence with ordinary application sends
+            // and MLS repair. A remote-only installation has no local Realm cut.
+            let scope: arkret_wire::ScopeRef = serde_json::from_value(expected["effective_scope"].clone())
+                .map_err(PersistenceError::database)?;
+            if let Some(realm) = scope.realm_id() {
+                sql_query("SELECT to_jsonb(a.realm_id) AS record FROM realm_authorities a WHERE realm_id=$1 FOR UPDATE")
+                    .bind::<Text, _>(realm.as_str())
+                    .get_result::<AppletRegistrationRow>(&mut *conn)
+                    .await.optional()?;
+            }
             // The durable identity winner is also the per-Applet revoke
             // linearization point. Without this row lock, concurrent revokes
             // of the last two active scopes can each observe the other scope

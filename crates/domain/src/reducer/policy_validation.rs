@@ -744,7 +744,7 @@ mod policy_bundle_component_tests {
                 "ak:did_core:webvh:QmYepDTUYgxGZKUhGA3vq68E2zgymy8AwkbADakLwXT8tV",
             )
             .unwrap(),
-        ));
+        ).unwrap());
         let gate = json!({ "allowed_actor_ids": [&ghost, &managed] });
         let allows = |actor: &arkret_wire::ActorId| {
             principal_admission_gate_allows(

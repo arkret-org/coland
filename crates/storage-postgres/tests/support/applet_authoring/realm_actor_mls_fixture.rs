@@ -203,7 +203,7 @@ async fn business_authority(
     );
     control.authority_regrant_allowed = Some(false);
     control.max_authority_depth = Some(1);
-    control.allowed_managed_actor_roles = vec![ManagedActorRole::Bot, ManagedActorRole::Ghost];
+    control.allowed_managed_actor_roles = vec![ManagedActorRole::Bot];
     let parent = CapabilityGrantCreateBody {
         schema: arkret_wire::SchemaId::CAPABILITY_V1.into(),
         realm_id: Some(fixture.realm.clone()),

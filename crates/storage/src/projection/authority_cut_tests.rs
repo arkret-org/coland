@@ -125,7 +125,7 @@ fn realm_actor_audit_target_binds_the_complete_identity_without_extra_realm_fiel
     let target_actor = ActorId::realm(arkret_wire::RealmActorId::new(
         realm(),
         "ak:did_core:webvh:z6mkghost:ghost.example".parse().unwrap(),
-    ));
+    ).unwrap());
     let target = WireResourceSelector::realm_actor(target_actor.clone()).unwrap();
     assert!(target.realm_id.is_none());
     let actions = [CapabilityActionId::REALM_ACTOR_AUDIT];
@@ -146,7 +146,7 @@ fn realm_actor_audit_target_binds_the_complete_identity_without_extra_realm_fiel
     let other_actor = ActorId::realm(arkret_wire::RealmActorId::new(
         realm(),
         "ak:did_core:webvh:z6mkother:other.example".parse().unwrap(),
-    ));
+    ).unwrap());
     let other = WireResourceSelector::realm_actor(other_actor).unwrap();
     assert!(
         evaluate(&authorization, &actions, &other, &facts)
@@ -872,7 +872,7 @@ fn realm_actor_target_uses_its_embedded_realm_and_actual_named_audit_grant() {
     let managed = ActorId::realm(arkret_wire::RealmActorId::new(
         realm(),
         "ak:did_core:webvh:z6mkfixtureaudit".parse().unwrap(),
-    ));
+    ).unwrap());
     let target = WireResourceSelector::realm_actor(managed.clone()).unwrap();
     assert_eq!(
         serde_json::to_value(&target).unwrap(),
@@ -923,7 +923,7 @@ fn realm_actor_target_rejects_foreign_realm_and_noncanonical_or_all_selectors() 
         ActorId::realm(arkret_wire::RealmActorId::new(
             owner,
             "ak:did_core:webvh:z6mkfixtureaudit".parse().unwrap(),
-        ))
+        ).unwrap())
     };
     let target = WireResourceSelector::realm_actor(managed(realm())).unwrap();
     let mut audit = grant(

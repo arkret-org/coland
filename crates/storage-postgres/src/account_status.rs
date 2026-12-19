@@ -30,6 +30,12 @@ struct RecordRow {
 }
 
 #[derive(QueryableByName)]
+struct ReceiptMatch {
+    #[diesel(sql_type = BigInt)]
+    matching: i64,
+}
+
+#[derive(QueryableByName)]
 struct AffectedServiceRow {
     #[diesel(sql_type = Text)]
     service_id: String,
@@ -647,13 +653,46 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
 
     async fn acknowledge_propagation_destination(
         &self,
-        account_status_record_id: &arkret_wire::AccountStatusRecordId,
-        destination_id: &arkret_wire::DidCoreId,
+        receipt: &AccountStatusReceipt,
         acknowledged_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<Option<AccountStatusPropagationProjectionTransition>> {
         let mut conn = pg_conn(&self.pool).await?;
-        let record_id = account_status_record_id.to_string();
+        let record_id = receipt.account_status_record_id.to_string();
+        let destination_id = &receipt.receiver_id;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            let local = sql_query(
+                "SELECT record, receipt FROM account_status_replica_records WHERE record_id = $1",
+            )
+            .bind::<Text, _>(&record_id)
+            .get_result::<RecordRow>(&mut *conn)
+            .await
+            .map_err(PersistenceError::database)?;
+            receipt.validate_for_record(&decode_record(&local)?)
+                .map_err(PersistenceError::wire_validation)?;
+            let value = serde_json::to_value(receipt).map_err(PersistenceError::database)?;
+            let inserted = sql_query(
+                "INSERT INTO account_status_delivery_receipts (record_id, destination_id, receipt) \
+                 VALUES ($1, $2, $3) ON CONFLICT (record_id, destination_id) DO NOTHING",
+            )
+            .bind::<Text, _>(&record_id)
+            .bind::<Text, _>(destination_id.as_str())
+            .bind::<Jsonb, _>(&value)
+            .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+            if inserted == 0 {
+                let same = sql_query(
+                    "SELECT COUNT(*) AS matching FROM account_status_delivery_receipts \
+                     WHERE record_id = $1 AND destination_id = $2 AND receipt = $3",
+                )
+                .bind::<Text, _>(&record_id)
+                .bind::<Text, _>(destination_id.as_str())
+                .bind::<Jsonb, _>(&value)
+                .get_result::<ReceiptMatch>(&mut *conn).await.map_err(PersistenceError::database)?;
+                if same.matching != 1 {
+                    return Err(PersistenceError::Conflict("account-status receiver receipt changed".into()).into());
+                }
+            }
+            // Gap repairs can acknowledge an older record without a target row.
+            // Keep their evidence even when there is no projection to advance.
             let previous = sql_query(
                 "SELECT p.account_authority_id, p.account_id, p.account_status_record_id, p.status_sequence, \
                  p.state, (SELECT COUNT(*) FROM account_status_propagation_targets t WHERE \
@@ -832,7 +871,35 @@ mod tests {
         format!("postgres-account-status-{nanos}")
     }
 
-    fn propagation_record(namespace: &str) -> AccountStatusRecord {
+    fn signed_receipt(
+        record: &AccountStatusRecord,
+        destination: &arkret_wire::DidCoreId,
+    ) -> AccountStatusReceipt {
+        let receiver_did = destination.as_str().replace("ak:did_core:", "did:");
+        arkret_signatures::account_status::sign_account_status_receipt(
+            arkret_models_kernel::account_status::UnsignedAccountStatusReceipt {
+                receipt_id: format!("ak:receipt:{}", uuid::Uuid::now_v7())
+                    .parse()
+                    .unwrap(),
+                account_status_record_id: record.account_status_record_id.clone(),
+                record_digest: record.payload_digest().unwrap(),
+                account_authority_id: record.account_authority_id.clone(),
+                account_id: record.account_id.clone(),
+                status_sequence: record.status_sequence,
+                receiver_id: destination.clone(),
+                accepted_at: record.issued_at,
+                verification_method: DidUrl::new(format!("{receiver_did}#station-signing"))
+                    .unwrap(),
+            },
+            &ed25519_dalek::SigningKey::from_bytes(&[17; 32]),
+        )
+        .unwrap()
+    }
+
+    async fn propagation_record(
+        store: &PgAccountStatusReplicaStore,
+        namespace: &str,
+    ) -> AccountStatusRecord {
         let base = "2026-09-20T00:00:00.000Z"
             .parse::<arkret_canonical::Timestamp>()
             .unwrap();
@@ -874,7 +941,12 @@ mod tests {
             issued_at: base,
             expires_at: None,
         });
-        attach(UnsignedAccountStatusRecord {
+        let local = arkret_wire::DidCoreId::new("ak:did_core:web:local.example").unwrap();
+        store
+            .append(&genesis, &signed_receipt(&genesis, &local))
+            .await
+            .unwrap();
+        let record = attach(UnsignedAccountStatusRecord {
             schema: SchemaId::ACCOUNT_STATUS_RECORD_V1.to_owned(),
             account_authority_id: authority,
             account_id,
@@ -887,7 +959,12 @@ mod tests {
             reason: None,
             issued_at: base + jiff::SignedDuration::from_secs(1),
             expires_at: None,
-        })
+        });
+        store
+            .append(&record, &signed_receipt(&record, &local))
+            .await
+            .unwrap();
+        record
     }
 
     #[tokio::test]
@@ -1123,7 +1200,7 @@ mod tests {
     async fn postgres_propagation_window_marks_incomplete_then_clears_after_late_acks() {
         let pool = test_pool().await;
         let store = PgAccountStatusReplicaStore { pool: pool.clone() };
-        let record = propagation_record(&unique_namespace());
+        let record = propagation_record(&store, &unique_namespace()).await;
         let destination_a =
             arkret_wire::DidCoreId::new("ak:did_core:web:propagation-a.example").unwrap();
         let destination_b =
@@ -1172,10 +1249,10 @@ mod tests {
             AccountStatusPropagationProjectionState::Incomplete
         );
 
+        let receipt_a = signed_receipt(&record, &destination_a);
         let first_ack = store
             .acknowledge_propagation_destination(
-                &record.account_status_record_id,
-                &destination_a,
+                &receipt_a,
                 deadline + jiff::SignedDuration::from_secs(1),
             )
             .await
@@ -1183,11 +1260,20 @@ mod tests {
             .expect("target exists");
         assert_eq!(first_ack.projection.pending_destination_count, 1);
         assert!(!first_ack.became_complete);
+        let replay = store
+            .acknowledge_propagation_destination(
+                &receipt_a,
+                deadline + jiff::SignedDuration::from_secs(2),
+            )
+            .await
+            .expect("replay retained receipt")
+            .expect("target exists");
+        assert_eq!(replay.projection.pending_destination_count, 1);
+        assert!(!replay.became_complete);
 
         let final_ack = store
             .acknowledge_propagation_destination(
-                &record.account_status_record_id,
-                &destination_b,
+                &signed_receipt(&record, &destination_b),
                 deadline + jiff::SignedDuration::from_secs(2),
             )
             .await
@@ -1215,7 +1301,7 @@ mod tests {
         );
         assert!(!durable.became_complete);
 
-        let direct_record = propagation_record(&unique_namespace());
+        let direct_record = propagation_record(&store, &unique_namespace()).await;
         let direct_deadline = now + jiff::SignedDuration::from_mins(10);
         store
             .begin_propagation(
@@ -1228,8 +1314,7 @@ mod tests {
             .expect("freeze direct-late-ack target");
         let direct_late_ack = store
             .acknowledge_propagation_destination(
-                &direct_record.account_status_record_id,
-                &destination_a,
+                &signed_receipt(&direct_record, &destination_a),
                 direct_deadline + jiff::SignedDuration::from_secs(1),
             )
             .await

@@ -17,15 +17,12 @@ use serde_json::{Value, json};
 use crate::capability_grant_current_states::{CapabilityGrantCurrentStateReadRow, decode_row};
 use crate::managed_forward_admission::Source;
 
+mod gateway;
+pub(crate) use gateway::require_unique_gateway;
+
 fn denied(detail: &str) -> PersistenceError {
     PersistenceError::Conflict(format!("capability_denied: {detail}"))
 }
-#[derive(QueryableByName)]
-struct JsonRow {
-    #[diesel(sql_type=Jsonb)]
-    value: Value,
-}
-
 #[derive(QueryableByName)]
 struct InstallationRow {
     #[diesel(sql_type=Jsonb)]
@@ -43,6 +40,12 @@ pub(crate) fn action(event: &Event) -> PersistenceResult<CapabilityActionId> {
         return match event.kind {
             EventKind::MessageCreate => Ok(CapabilityActionId::MessageCreate),
             EventKind::MessageRedact => Ok(CapabilityActionId::MessageRedact),
+            EventKind::MessageRevise => Ok(CapabilityActionId::MessageRevise),
+            EventKind::ReactionAdd => Ok(CapabilityActionId::ReactionAdd),
+            EventKind::ReactionRemove if event.payload.contains_key("reaction_actor_id") => {
+                Ok(CapabilityActionId::ReactionRemoveOthers)
+            }
+            EventKind::ReactionRemove => Ok(CapabilityActionId::ReactionRemove),
             _ => Err(denied("unsupported Ghost operation")),
         };
     }
@@ -101,13 +104,6 @@ pub(crate) async fn installation(
     at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<(arkret_models_applet::AppletRegistrationPayload, Value)> {
     let authority = &guard.authority;
-    let actual_action = action(event)?;
-    let encrypted=sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.state='committed' AND e.kind='ak.mls.genesis' AND c.realm_id=$1 AND e.envelope->'scope_ref'=$2)) AS value")
-        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(json!(event.scope_ref)).get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let mls_join = event.kind == EventKind::MemberState
-        && actual_action == CapabilityActionId::AppletJoin
-        && encrypted.value.as_bool() != Some(false);
-
     if event.actual_signer() != &authority.actor_id
         || event.applet_id.as_ref() != Some(&authority.applet_id)
         || event.scope_ref != guard.effective_scope
@@ -125,12 +121,32 @@ pub(crate) async fn installation(
         true,
     )
     .await?;
-    let encrypted_gateway =
-        event.ghost_gateway().is_some() && encrypted.value.as_bool() != Some(false);
-    if encrypted_gateway
-        || mls_join
-        || matches!(event.kind, EventKind::MlsGenesis | EventKind::MlsCommit)
-    {
+    let gateway = event.ghost_gateway().is_some();
+    // A retained MLS current is sufficient even below the genesis disclosure
+    // floor. Conversely, missing group state cannot turn a known group public.
+    let encrypted = if gateway || event.kind == EventKind::MemberState {
+        #[derive(QueryableByName)]
+        struct Encryption {
+            #[diesel(sql_type = diesel::sql_types::Bool)]
+            enabled: bool,
+        }
+        sql_query(
+            "SELECT (EXISTS(SELECT 1 FROM mls_group_current_states WHERE scope_key=$1)
+                OR EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk
+                  WHERE e.state='committed' AND e.kind='ak.mls.genesis'
+                    AND c.realm_id=$2 AND e.envelope->'scope_ref'=$3)) AS enabled",
+        )
+        .bind::<Text, _>(crate::mls_group_current_states::scope_key(&event.scope_ref)?)
+        .bind::<Text, _>(authority.realm_id.as_str())
+        .bind::<Jsonb, _>(json!(event.scope_ref))
+        .get_result::<Encryption>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?
+        .enabled
+    } else {
+        false
+    };
+    if encrypted || matches!(event.kind, EventKind::MlsGenesis | EventKind::MlsCommit) {
         crate::boxed_future(|| {
             crate::applet_e2ee::require_current_consent(
                 conn,
@@ -142,13 +158,14 @@ pub(crate) async fn installation(
         })
         .await?;
     }
-    if encrypted_gateway {
+    if gateway && encrypted {
+        gateway::require_unique_device(conn, authority, &event.scope_ref, at).await?;
         // Redactions carry no ciphertext, so they also need an explicit
         // winning-roster check for the real gateway Device.
         let current = crate::content_dependencies::current_group_in_connection(conn, event)
             .await
             .map_err(crate::PgTransactionError::into_persistence)?;
-        crate::content_endpoint_bindings::current_endpoint_in_connection(
+        let endpoint = crate::content_endpoint_bindings::current_endpoint_in_connection(
             conn,
             event,
             &current.group,
@@ -159,24 +176,7 @@ pub(crate) async fn installation(
             authority.authorization_ref.event_id.clone(),
         )
         .await?;
-        let leaf = sql_query(
-            "SELECT to_jsonb(count(*) = 1) AS value FROM mls_endpoint_current_bindings
-            WHERE scope_key=$1 AND epoch=$2 AND current_event_ref=$3 AND actor_id=$4",
-        )
-        .bind::<Text, _>(crate::mls_group_current_states::scope_key(
-            &event.scope_ref,
-        )?)
-        .bind::<diesel::sql_types::BigInt, _>(
-            i64::try_from(current.group.epoch).map_err(PersistenceError::database)?,
-        )
-        .bind::<Text, _>(current.group.current_mls_commit_event_ref.as_str())
-        .bind::<Jsonb, _>(json!(authority.actor_id))
-        .get_result::<JsonRow>(&mut *conn)
-        .await
-        .map_err(PersistenceError::database)?;
-        if leaf.value != true {
-            return Err(denied("Gateway must have exactly one active MLS leaf"));
-        }
+        gateway::require_unique_leaf(&current, &endpoint, &event.scope_ref)?;
     }
     Ok(installed)
 }
@@ -456,6 +456,7 @@ pub(crate) async fn select_management(
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
     let operation = match event.kind {
+        _ if event.ghost_gateway().is_some() => AppletPolicyOperation::Execute,
         EventKind::MemberState => AppletPolicyOperation::Join,
         EventKind::MessageCreate
         | EventKind::MessageRedact
@@ -482,7 +483,7 @@ pub(crate) async fn select_management(
             applet_id: &registration.applet_id,
             service_id: &registration.service_id,
             effective_scope: &event.scope_ref,
-            managed_actor_id: Some(&event.actor_id),
+            managed_actor_id: Some(event.ghost_gateway().unwrap_or(&event.actor_id)),
             operation,
             content_action: if operation == AppletPolicyOperation::Execute {
                 Some(business_action(event)?)
@@ -506,14 +507,11 @@ pub(crate) async fn select_management(
 }
 
 pub(crate) fn business_action(event: &Event) -> PersistenceResult<CapabilityActionId> {
-    action(event)?;
-    match event.kind {
-        EventKind::MessageCreate => Ok(CapabilityActionId::MessageCreate),
-        EventKind::MessageRedact => Ok(CapabilityActionId::MessageRedact),
-        EventKind::StrandCreate => Ok(CapabilityActionId::StrandCreate),
-        EventKind::MlsGenesis => Ok(CapabilityActionId::MlsGenesis),
-        EventKind::MlsCommit => Ok(CapabilityActionId::MlsCommit),
-        _ => Err(denied("native business action has no domain consumer")),
+    match action(event)? {
+        CapabilityActionId::AppletJoin | CapabilityActionId::AppletPublish => Err(denied(
+            "subject-only Applet operation is not a business action",
+        )),
+        action => Ok(action),
     }
 }
 
@@ -530,7 +528,7 @@ struct BusinessBasis {
     sources: Vec<arkret_models_kernel::governance::grant_constraint::CapabilityGrant>,
 }
 
-fn gateway_authority<'a>(
+pub(crate) fn gateway_authority<'a>(
     grant: &'a arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
     actor: &ActorId,
     registration: &arkret_models_applet::AppletRegistrationPayload,
@@ -689,6 +687,16 @@ async fn business_basis_source(
     let root=sql_query("SELECT realm_id,controller_actor_id,controller_epoch,authority_generation,authority_event_ref FROM realm_authority_root_current_states WHERE realm_id=$1")
         .bind::<Text,_>(event_realm_id.as_str()).get_result::<crate::capability_grant_current_states::RealmAuthorityRootReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let root = crate::capability_grant_current_states::decode_authority_root(root)?;
+    if event.ghost_gateway().is_some() {
+        let install_id = installation["install_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| denied("Gateway installation instance absent"))?;
+        crate::boxed_future(|| {
+            require_unique_gateway(conn, event, &registration, install_id, &grants, &root, at)
+        })
+        .await?;
+    }
     // A selected positive child cannot erase an unproved independent Account
     // lineage from the global refusal set. Only known closed sources may drop.
     arkret_policy::grant_authority::current_subject_grants(

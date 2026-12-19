@@ -827,6 +827,8 @@ pub(crate) struct RealmAuthorizationCut {
     ghost_channel: Option<arkret_models_kernel::governance::grant_constraint::GhostChannelBinding>,
 }
 
+mod ghost_replica;
+
 impl RealmAuthorizationCut {
     /// Read-only consumers may use a complete verified member-Station cut.
     /// Event admission continues to use the local authority's native rows.
@@ -835,10 +837,18 @@ impl RealmAuthorizationCut {
         realm_id: &RealmId,
         actor: &ActorId,
     ) -> PersistenceResult<Self> {
-        let mut cut = Self::read(conn, realm_id, actor).await?;
+        let cut = Self::read(conn, realm_id, actor).await?;
         if cut.root.is_some() {
             return Ok(cut);
         }
+        cut.with_replica_evidence(conn).await
+    }
+
+    async fn with_replica_evidence(self, conn: &mut AsyncPgConnection) -> PersistenceResult<Self> {
+        let mut cut = self;
+        let realm_id = &cut.realm_id;
+        cut.root = None;
+        cut.policy_bundle = None;
         let rows = crate::replica_authorization::authorization_evidence(conn, realm_id)
             .await?
             .ok_or_else(|| {

@@ -9,7 +9,7 @@ use diesel::sql_query;
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
 use diesel_async::AsyncPgConnection;
 use horme::{OptionalExtension as _, RunQueryDsl};
-pub(crate) use source::finite_source_for_event;
+pub(crate) use source::{finite_source_for_event, original_body_matches, original_grant};
 
 // Both operands have already been decoded as the closed SDK registration
 // payload. Its controller proof authenticates a snapshot but is not a security

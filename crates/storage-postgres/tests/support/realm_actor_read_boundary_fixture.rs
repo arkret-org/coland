@@ -223,8 +223,8 @@ async fn realm_native_read_boundaries(
     let mut wrong_recipient = query.clone();
     wrong_recipient.recipient_actor_id = Some(ActorId::realm(arkret_wire::RealmActorId::new(
         fixture.realm.clone(),
-        authority.source_service_id.clone(),
-    )));
+        "ak:did_core:webvh:zOtherRecipient".parse().unwrap(),
+    ).unwrap()));
     assert_ne!(
         wrong_recipient.recipient_actor_id.as_ref(),
         Some(&reader.actor_id)

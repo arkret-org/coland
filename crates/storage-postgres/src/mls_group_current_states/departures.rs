@@ -290,7 +290,13 @@ pub(super) async fn require_eligible_leaves(
     let key = scope_key(&group.effective_scope)?;
     let excluded =
         excluded_members(conn, &key, realm_id, group.covered_key_access_revision).await?;
-    if excluded.is_empty() {
+    let managed = crate::security_transactions::rekey_exclusions::managed_exclusions(
+        conn,
+        &key,
+        &group.current_mls_commit_event_ref,
+    )
+    .await?;
+    if excluded.is_empty() && managed.is_empty() {
         return Ok(());
     }
     let id = group
@@ -303,7 +309,9 @@ pub(super) async fn require_eligible_leaves(
         .leaves()
         .map_err(PersistenceError::database)?
         .iter()
-        .any(|leaf| excluded.contains(&leaf.actor_id.to_string()))
+        .any(|leaf| {
+            excluded.contains(&leaf.actor_id.to_string()) || managed.contains(&leaf.leaf_index)
+        })
     {
         return Err(coland_storage::MlsSendGateRefusal::EpochUpdateRequired.into_conflict());
     }

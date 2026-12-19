@@ -279,7 +279,12 @@ pub(crate) async fn finish(
         return Err(invalid("terminal predates proposal").into());
     }
     if *state == RealmActorDeviceRevocationState::Accepted {
-        sql_query("INSERT INTO realm_actor_mls_cleanup(realm_id,actor_id,fenced_generation,device_id,mls_group_id,leaf_index,signature_key,authorization_ref,begin_ref,group_state_ref,completion_ref,queue_state) SELECT realm_id,actor_id,fenced_generation,device_id,mls_group_id,leaf_index,signature_key,authorization_ref,begin_ref,group_state_ref,completion_ref,CASE WHEN completion_ref IS NULL THEN 'pending' ELSE 'completed' END FROM realm_actor_device_revoke_cleanup WHERE proposal_commit_id=$1 ON CONFLICT DO NOTHING")
+        sql_query("INSERT INTO realm_actor_mls_cleanup(realm_id,actor_id,fenced_generation,device_id,mls_group_id,leaf_index,signature_key,authorization_ref,begin_ref,group_state_ref,completion_ref,queue_state) SELECT realm_id,actor_id,fenced_generation,device_id,mls_group_id,leaf_index,signature_key,authorization_ref,begin_ref,group_state_ref,completion_ref,CASE WHEN completion_ref IS NULL THEN 'pending' ELSE 'completed' END FROM realm_actor_device_revoke_cleanup WHERE proposal_commit_id=$1
+            ON CONFLICT (actor_id,fenced_generation,device_id,mls_group_id,leaf_index)
+            DO UPDATE SET signature_key=EXCLUDED.signature_key,authorization_ref=EXCLUDED.authorization_ref,
+                begin_ref=EXCLUDED.begin_ref,group_state_ref=EXCLUDED.group_state_ref,
+                queue_state='pending',completion_ref=NULL
+            WHERE realm_actor_mls_cleanup.queue_state='completed' AND EXCLUDED.queue_state='pending'")
             .bind::<Text,_>(proposal_ref.commit_id.as_str()).execute(&mut *conn).await?;
     }
     sql_query("UPDATE realm_actor_device_revoke_results SET command_result=$1,result_json=$2 WHERE proposal_commit_id=$3 AND command_result='pending'")

@@ -112,6 +112,10 @@ async fn commit_inner(
             {
                 return Err(invalid("governance gate, CAS or terminal state differs"));
             }
+            if payload.state != RealmActorStatusSetPayloadState::Active {
+                crate::realm_actor_recovery::inventory_status_fence(conn, &actor, &accepted)
+                    .await?;
+            }
             cancel = payload.state == RealmActorStatusSetPayloadState::Retired;
             write_current(
                 conn,

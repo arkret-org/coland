@@ -142,7 +142,8 @@ pub async fn verify_committed_event_receipt_with_source(
             ));
         }
     }
-    if received != ReceivedProducer::OtherSigner
+    if event.actual_signer().as_realm_actor_id().is_some()
+        || received != ReceivedProducer::OtherSigner
         || (event.applet_id.is_some()
             && matches!(event.actual_signer(), arkret_wire::ActorId::Service { .. }))
     {

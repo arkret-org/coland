@@ -4220,14 +4220,16 @@ async fn commit_one_inner(
         )?;
         prepared_service = Some(fact);
     } else if let Some(source) = managed_device_source(&request) {
-        if matches!(
-            event.kind,
-            arkret_wire::EventKind::MessageCreate
-                | arkret_wire::EventKind::MessageRedact
-                | arkret_wire::EventKind::StrandCreate
-                | arkret_wire::EventKind::MlsGenesis
-                | arkret_wire::EventKind::MlsCommit
-        ) {
+        if event.ghost_gateway().is_some()
+            || matches!(
+                event.kind,
+                arkret_wire::EventKind::MessageCreate
+                    | arkret_wire::EventKind::MessageRedact
+                    | arkret_wire::EventKind::StrandCreate
+                    | arkret_wire::EventKind::MlsGenesis
+                    | arkret_wire::EventKind::MlsCommit
+            )
+        {
             service_approvals = crate::boxed_future(|| {
                 crate::applet_device_admission::require_business_source(
                     conn,

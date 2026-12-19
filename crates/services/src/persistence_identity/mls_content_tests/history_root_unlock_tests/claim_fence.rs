@@ -56,7 +56,7 @@ impl PreparedClaim {
         request.requester_actor_id = Some(ActorId::realm(RealmActorId::new(
             request.intended_scope.require_realm_id().unwrap().clone(),
             account.principal_id,
-        )));
+        ).unwrap()));
         let PeerKeyPackageRequesterAuthorization::Device {
             verification_method,
             requester_device_id,

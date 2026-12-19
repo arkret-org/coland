@@ -390,6 +390,25 @@ pub(crate) async fn terminal(
     Ok(())
 }
 
+/// A status fence applies to the actual managed Actor, never to a Ghost
+/// represented by that Actor. A later resume cannot cancel a pending removal.
+pub(crate) async fn inventory_status_fence(
+    conn: &mut AsyncPgConnection,
+    actor: &ActorId,
+    begin: &CommittedEventRef,
+) -> Result<(), PgTransactionError> {
+    let (value, _) = current_source(
+        conn,
+        actor,
+        json!({
+            "kind":"realm_actor_device_generation","actor_id":actor
+        }),
+    )
+    .await?;
+    let generation: DeviceGenerationState = decode(value)?;
+    inventory(conn, actor, generation.current_device_generation_ref, begin).await
+}
+
 /// Snapshot actual occupied leaves and their accepted Device originals before
 /// fencing. Replaced intents preserve all earlier incomplete cleanup rows.
 pub(crate) async fn inventory(
@@ -426,8 +445,6 @@ pub(crate) async fn inventory_selected(
         .realm_id;
     let groups = sql_query("SELECT g.mls_group_id,g.value,g.public_state,c.commit_json FROM mls_group_current_states g JOIN stream_commits c ON c.commit_id=g.current_commit_id AND c.realm_id=g.realm_id WHERE g.realm_id=$1 FOR SHARE OF g")
         .bind::<Text,_>(realm.as_str()).load::<Group>(&mut *conn).await?;
-    let devices = sql_query("SELECT jsonb_build_object('selector',selector,'value',value) AS value FROM realm_actor_current_states WHERE realm_id=$1 AND actor_id=$2 AND selector->>'kind'='realm_actor_device_authorization'")
-        .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(json!(actor)).load::<Row>(&mut *conn).await?;
     for group in groups {
         let current: arkret_wire::MlsGroupValue = decode(group.value)?;
         let group_commit: StreamCommit = decode(group.commit_json)?;
@@ -439,45 +456,52 @@ pub(crate) async fn inventory_selected(
         .and_then(|tracker| tracker.leaves())
         .map_err(invalid)?;
         for leaf in leaves.into_iter().filter(|leaf| leaf.actor_id == *actor) {
-            let mut matched = None;
-            for device in &devices {
-                let value: RealmActorDeviceAuthorizationValue =
-                    decode(device.value["value"].clone())?;
-                let multibase = value
-                    .device_public_key_did
-                    .strip_prefix("did:key:")
-                    .ok_or_else(|| invalid("Device key fingerprint absent"))?;
-                let key = arkret_canonical::decode_ed25519_multibase(multibase).map_err(invalid)?;
-                if arkret_canonical::base64url_encode(key) == leaf.signature_key.as_str() {
-                    if matched.is_some() {
-                        return Err(invalid("MLS leaf has ambiguous Device ownership"));
-                    }
-                    let (_, authorization_source) =
-                        current_source(conn, actor, device.value["selector"].clone()).await?;
-                    let (authorization_event, _) =
-                        crate::realm_actor_control_source::original(conn, &authorization_source)
-                            .await?;
-                    if RealmActorDeviceAuthorizationValue::from_event(&authorization_event)
-                        .map_err(invalid)?
-                        != value
-                    {
-                        return Err(invalid(
-                            "cleanup Device differs from its accepted authorization original",
-                        ));
-                    }
-                    matched = Some((
-                        device.value["selector"]["device_id"]
-                            .as_str()
-                            .ok_or_else(|| invalid("Device identity absent"))?
-                            .to_owned(),
-                        value.authorized_generation_ref,
-                        authorization_source,
-                    ));
-                }
+            // The RFC leaf signature key and the Device's Event key are
+            // independent. Resolve ownership through the actual winning Add.
+            let row = sql_query(
+                "SELECT binding AS value FROM mls_endpoint_current_bindings
+                WHERE scope_key=$1 AND current_event_ref=$2 AND epoch=$3 AND actor_id=$4
+                AND leaf_index=$5 AND leaf_signature_key=$6 AND binding IS NOT NULL FOR SHARE",
+            )
+            .bind::<Text, _>(crate::mls_group_current_states::scope_key(
+                &current.effective_scope,
+            )?)
+            .bind::<Text, _>(group_commit.event_ref.as_str())
+            .bind::<BigInt, _>(i64::try_from(current.epoch).map_err(invalid)?)
+            .bind::<Jsonb, _>(json!(actor))
+            .bind::<BigInt, _>(i64::from(leaf.leaf_index))
+            .bind::<Text, _>(leaf.signature_key.as_str())
+            .get_result::<Row>(&mut *conn)
+            .await
+            .optional()?
+            .ok_or_else(|| invalid("occupied Realm leaf lacks its exact endpoint binding"))?;
+            let endpoint: arkret_models_crypto::ContentEndpoint = decode(row.value)?;
+            endpoint.validate().map_err(invalid)?;
+            let arkret_wire::EndpointId::Device { device_id } = &endpoint.endpoint else {
+                return Err(invalid("Realm leaf needs a Device endpoint"));
+            };
+            if &endpoint.actor_id != actor
+                || endpoint.signature_key_base64url != leaf.signature_key.as_str()
+            {
+                return Err(invalid("cleanup endpoint differs from winning leaf"));
             }
-            let (device, generation, authorization_source) = matched.ok_or_else(|| {
-                invalid("occupied Realm leaf lacks its accepted Device authorization")
-            })?;
+            let original =
+                crate::applet_authority_material::accepted(conn, &endpoint.authorization_event_ref)
+                    .await?;
+            let authorization_source = reference(&original.commit);
+            let (authorization_event, _) =
+                crate::realm_actor_control_source::original(conn, &authorization_source).await?;
+            if authorization_event.actor_id != *actor
+                || authorization_event.payload.get("device_id") != Some(&json!(device_id))
+            {
+                return Err(invalid(
+                    "cleanup Device differs from its accepted authorization original",
+                ));
+            }
+            let value = RealmActorDeviceAuthorizationValue::from_event(&authorization_event)
+                .map_err(invalid)?;
+            let device = device_id.to_string();
+            let generation = value.authorized_generation_ref;
             if revoke_device.is_some_and(|target| target.as_str() != device) {
                 continue;
             }
@@ -493,7 +517,12 @@ pub(crate) async fn inventory_selected(
                     .bind::<Jsonb,_>(json!(begin)).bind::<Jsonb,_>(json!(reference(&group_commit))).execute(&mut *conn).await?;
                 continue;
             }
-            sql_query("INSERT INTO realm_actor_mls_cleanup(realm_id,actor_id,fenced_generation,device_id,mls_group_id,leaf_index,signature_key,authorization_ref,begin_ref,group_state_ref,queue_state) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending') ON CONFLICT DO NOTHING")
+            sql_query("INSERT INTO realm_actor_mls_cleanup(realm_id,actor_id,fenced_generation,device_id,mls_group_id,leaf_index,signature_key,authorization_ref,begin_ref,group_state_ref,queue_state) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending')
+                ON CONFLICT (actor_id,fenced_generation,device_id,mls_group_id,leaf_index)
+                DO UPDATE SET signature_key=EXCLUDED.signature_key,authorization_ref=EXCLUDED.authorization_ref,
+                    begin_ref=EXCLUDED.begin_ref,group_state_ref=EXCLUDED.group_state_ref,
+                    queue_state='pending',completion_ref=NULL
+                WHERE realm_actor_mls_cleanup.queue_state='completed'")
                 .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<BigInt,_>(i64::try_from(generation).map_err(invalid)?)
                 .bind::<Text,_>(device).bind::<Text,_>(&group.mls_group_id).bind::<BigInt,_>(i64::from(leaf.leaf_index))
                 .bind::<Text,_>(leaf.signature_key.as_str()).bind::<Jsonb,_>(json!(authorization_source)).bind::<Jsonb,_>(json!(begin)).bind::<Jsonb,_>(json!(reference(&group_commit))).execute(&mut *conn).await?;
@@ -569,37 +598,55 @@ pub(crate) async fn complete_mls_cleanup(
                 let begin: CommittedEventRef = decode(row.value["begin_ref"].clone())?;
                 let (source, _) = crate::realm_actor_control_source::original(conn, &begin).await?;
                 let device_revoke = source.kind == EventKind::DeviceRevoke;
-                let devices = sql_query("SELECT jsonb_build_object('selector',selector,'value',value) AS value FROM realm_actor_current_states WHERE realm_id=$1 AND actor_id=$2 AND selector->>'kind'='realm_actor_device_authorization'")
-                    .bind::<Text,_>(transaction.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(json!(actor)).load::<Row>(&mut *conn).await?;
-                for device in devices {
-                    let authorization: RealmActorDeviceAuthorizationValue =
-                        decode(device.value["value"].clone())?;
-                    let multibase = authorization
-                        .device_public_key_did
-                        .strip_prefix("did:key:")
-                        .ok_or_else(|| invalid("Device fingerprint absent"))?;
-                    if authorization.authorized_generation_ref < generation
-                        || (authorization.authorized_generation_ref == generation && !device_revoke)
-                        || arkret_canonical::base64url_encode(
-                            arkret_canonical::decode_ed25519_multibase(multibase)
-                                .map_err(invalid)?,
-                        ) != after.signature_key.as_str()
-                    {
-                        continue;
-                    }
-                    let id: arkret_wire::DeviceId =
-                        decode(device.value["selector"]["device_id"].clone())?;
-                    if crate::realm_actor_device_authority::current_in_connection(
-                        conn,
-                        &actor,
-                        &id,
-                        transaction.commit.committed_at,
-                    )
-                    .await?
-                    .is_some()
-                    {
-                        completed = true;
-                    }
+                // A replacement must have its own accepted endpoint at this
+                // exact winning Commit. Changing just the RFC key is not enough.
+                let endpoint_row = sql_query(
+                    "SELECT binding AS value FROM mls_endpoint_current_bindings
+                    WHERE scope_key=$1 AND current_event_ref=$2 AND leaf_index=$3
+                    AND actor_id=$4 AND leaf_signature_key=$5 AND binding IS NOT NULL",
+                )
+                .bind::<Text, _>(crate::mls_group_current_states::scope_key(
+                    &installation.effective_scope,
+                )?)
+                .bind::<Text, _>(transaction.event.event_id.as_str())
+                .bind::<BigInt, _>(i64::try_from(index).map_err(invalid)?)
+                .bind::<Jsonb, _>(json!(actor))
+                .bind::<Text, _>(after.signature_key.as_str())
+                .get_result::<Row>(&mut *conn)
+                .await
+                .optional()?;
+                let Some(row_after) = endpoint_row else {
+                    continue;
+                };
+                let endpoint: arkret_models_crypto::ContentEndpoint = decode(row_after.value)?;
+                endpoint.validate().map_err(invalid)?;
+                let arkret_wire::EndpointId::Device { device_id } = &endpoint.endpoint else {
+                    continue;
+                };
+                if endpoint.actor_id != actor
+                    || endpoint.signature_key_base64url != after.signature_key.as_str()
+                {
+                    return Err(invalid("replacement differs from the accepted leaf"));
+                }
+                let old_device = row.value["device_id"]
+                    .as_str()
+                    .ok_or_else(|| invalid("cleanup Device absent"))?;
+                if device_revoke && device_id.as_str() == old_device {
+                    continue;
+                }
+                if let Some(current) = crate::realm_actor_device_authority::current_in_connection(
+                    conn,
+                    &actor,
+                    device_id,
+                    transaction.commit.committed_at,
+                )
+                .await?
+                {
+                    completed = current.authorization_ref.event_id
+                        == endpoint.authorization_event_ref
+                        && (current.current_device_generation_ref > generation
+                            || (device_revoke
+                                && current.current_device_generation_ref == generation));
                 }
             }
         }

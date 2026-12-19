@@ -1474,6 +1474,11 @@ async fn upgrade_held_full_in_connection(
         replica.commit.committed_at,
     )
     .await?;
+    if replica.event.actor_id.as_realm_ghost_id().is_some() {
+        crate::boxed_future(|| crate::realm_authorization_cut::RealmAuthorizationCut::verify_ghost_replica(
+            conn, &replica.event, commit,
+        )).await?;
+    }
     super::queue_event_in_connection(conn, &replica.event, replica.received_at).await?;
     let token = super::ids::parse_event_id(replica.event.event_id.as_str())
         .ok_or_else(|| invalid("Full upgrade Event token is invalid"))?;
@@ -1678,6 +1683,11 @@ async fn store_held_successor(
             ConflictCode::ForkQuarantine,
             "held successor differs from the exact installed snapshot endpoint",
         ));
+    }
+    if event.actor_id.as_realm_ghost_id().is_some() {
+        crate::boxed_future(|| crate::realm_authorization_cut::RealmAuthorizationCut::verify_ghost_replica(
+            conn, event, commit,
+        )).await?;
     }
     if commit.stream_position <= anchored.stream_position {
         // The installed snapshot already carries this Commit's effect.

@@ -1157,6 +1157,13 @@ pub(crate) fn validate_producer_fact_binding(
     commit: &arkret_wire::StreamCommit,
     fact: Option<&arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
 ) -> PersistenceResult<()> {
+    if event.actor_id.as_realm_ghost_id().is_some()
+        && !matches!(fact, Some(arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmDevice(_)))
+    {
+        return Err(PersistenceError::Conflict(
+            "Ghost original requires its Commit-bound gateway Device fact".into(),
+        ));
+    }
     match (commit.producer_signer_fact_digest.as_ref(), fact) {
         (Some(_), Some(fact)) => {
             let suite = event

@@ -1846,6 +1846,17 @@ impl AuthorityCommitApplication {
         )?;
         let head = head_with_time.map(|(head, _)| head);
         let producer_signer_fact = match candidate {
+            Some(HistoricalProducerSignerFact::AgentRuntime(fact)) => {
+                let mut fact = fact.clone();
+                fact.accepted_at = committed_at;
+                let fact = HistoricalProducerSignerFact::AgentRuntime(fact);
+                if let Some(source) = &mls_state.recovery_source {
+                    source
+                        .validate_original_binding(event, committed_at, &fact)
+                        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+                }
+                Some(fact)
+            }
             Some(fact) => Some(fact.clone()),
             None if let Some(source) = &mls_state.recovery_source
                 && let arkret_wire::EndpointId::AgentRuntime {
@@ -4574,6 +4585,7 @@ pub trait AuthorityProtocolPort: Send + Sync {
         &self,
         _peer: &AuthenticatedPeerContext,
         _request: MembershipCompensationFederationSubmission,
+        _bundles: &[arkret_wire::EndpointAuthBundleEntry],
     ) -> ServiceResult<MembershipCompensationAcceptanceOutcome> {
         Err(crate::ServiceError::internal(
             "peer membership compensation is not connected to atomic materialization",
@@ -4653,7 +4665,7 @@ pub trait AuthorityProtocolPort: Send + Sync {
 
                     PeerRegisteredAtomicUnit::MembershipCompensation(unit) => {
                         RegisteredAtomicUnitAdmissionOutcome::MembershipCompensation(
-                            self.submit_peer_membership_compensation(peer, unit).await?,
+                            self.submit_peer_membership_compensation(peer, unit, &value.endpoint_auth_bundles).await?,
                         )
                     }
                 };

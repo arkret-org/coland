@@ -172,10 +172,14 @@ pub(super) async fn confirm(
     at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     let Some((cleanup, reference, _digest)) = publish(conn, inv).await? else {
-        return Err(invalid("unsettled inventory"));
+        return Err(PersistenceError::Conflict(
+            "failed_precondition: recovery inventory still has unsettled scopes".into(),
+        ));
     };
     if cleanup_reference != Some(&reference) {
-        return Err(invalid("signed checkpoint identifies a different cleanup"));
+        return Err(PersistenceError::Conflict(
+            "failed_precondition: signed checkpoint identifies a different cleanup".into(),
+        ));
     }
     for item in &cleanup.scope_cleanups {
         match item {

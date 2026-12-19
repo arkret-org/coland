@@ -1,4 +1,4 @@
-//! Private Agent preparation for the device named by the original custody policy.
+//! Narrow preparation access for the current Human Device controlling an Agent.
 use arkret_models_crypto::ContentEndpoint;
 use arkret_wire::{CommittedEventRef, EventId, RealmId};
 use coland_storage::{
@@ -9,7 +9,7 @@ use diesel::sql_types::Text;
 use horme::{OptionalExtension as _, RunQueryDsl as _};
 
 use super::super::content_recovery_preparation::{EpisodeRead, read_bound};
-use super::{endpoint, receipt, unavailable};
+use super::{current, unavailable};
 use crate::account_content_delivery::DeliveryGuard;
 
 pub(in super::super) async fn custodian(
@@ -20,10 +20,11 @@ pub(in super::super) async fn custodian(
 ) -> PersistenceResult<EpisodeRead> {
     let owner = &reader.account_id;
     let conn = held.connection();
-    // Route only a known pairing of this controller. Its receipt only selects
-    // the candidate. Original ownership, custody and the holder are checked below.
-    let row=sql_query("SELECT jsonb_build_array(e.replacement,e.pcr_cut) AS payload FROM content_recovery_episodes e JOIN agent_pairing_receipts r ON r.authorize_event_ref=e.agent_pairing_ref WHERE e.authorization_event_ref=$1 AND r.controller_principal_id=$2 AND r.activation_state='active' AND NOT EXISTS (SELECT 1 FROM content_recovery_episodes n WHERE n.actor_id=e.actor_id AND (n.pcr_cut->>'stream_position')::bigint>(e.pcr_cut->>'stream_position')::bigint) FOR SHARE OF r")
+    // The declaration is a routing candidate. Actual accepted ownership and
+    // the controller's current device are rechecked before disclosure.
+    let row=sql_query("SELECT jsonb_build_array(e.replacement,e.pcr_cut) AS payload FROM content_recovery_episodes e JOIN agent_pcr_genesis_declaration_current_states d ON d.principal_control_realm_id=e.pcr_cut->'stream_ref'->>'realm_id' JOIN principal_resolutions p ON p.pcr_realm_id=d.realm_id WHERE e.authorization_event_ref=$1 AND e.transaction_id IS NULL AND p.principal_id=$2 AND p.station_id=$3 AND p.pcr_realm_id=$4")
         .bind::<Text,_>(authorization.as_str()).bind::<Text,_>(owner.principal_id.as_str())
+        .bind::<Text,_>(owner.station_id.as_str()).bind::<Text,_>(owner_pcr.as_str())
         .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(row) = row else {
         held.finish().await?;
@@ -39,15 +40,13 @@ pub(in super::super) async fn custodian(
         .stream_ref
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    let Some(custody) = crate::pcr_history_read::custody::resolve(conn, owner, realm).await? else {
-        return Err(unavailable("missing original Agent provision"));
-    };
-    if &custody.agent != agent || &custody.owner_pcr != owner_pcr {
+    if reader.account_status_observation.is_none() {
         held.finish().await?;
-        return Ok(EpisodeRead::NotApplicable);
+        return Ok(EpisodeRead::CurrentStatusRequired);
     }
-    // Recheck the latest pairing after the provenance reader holds the
-    // Agent writer lock; another replacement may have completed since routing.
+    let expires = crate::pcr_history_read::qualify(conn, reader, owner_pcr, &owner.station_id).await?;
+    crate::pcr_history_read::agent_control::qualify(conn, owner, owner_pcr, realm, agent).await?;
+    // Recheck the latest episode under the controller and Agent writer locks.
     let next=sql_query("SELECT to_jsonb(authorization_event_ref) AS payload FROM content_recovery_episodes WHERE actor_id=$1 ORDER BY (pcr_cut->>'stream_position')::bigint DESC LIMIT 1 FOR SHARE")
         .bind::<diesel::sql_types::Jsonb,_>(serde_json::json!(replacement.actor_id))
         .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -55,23 +54,10 @@ pub(in super::super) async fn custodian(
         held.finish().await?;
         return Ok(EpisodeRead::NotApplicable);
     }
-    let (original, commit) =
-        super::super::content_recovery_source::original(conn, authorization, realm).await?;
-    if endpoint(&original)?.0 != replacement
-        || receipt(conn, &original).await?.as_deref() != Some("active")
-        || cut.event_id != original.event_id
-        || cut.commit_id != commit.commit_id
-        || cut.stream_position != commit.stream_position
-        || cut.stream_ref != commit.stream_ref
-    {
-        return Err(unavailable("custody original or pairing cut differs"));
-    }
-    if reader.account_status_observation.is_none() {
+    let Some(key_expiry) = current(conn, authorization, &cut, &replacement).await? else {
         held.finish().await?;
-        return Ok(EpisodeRead::CurrentStatusRequired);
-    }
-    let expires = crate::pcr_history_read::qualify(conn, reader, owner_pcr, &owner.station_id)
-        .await?
-        .min(custody.expires);
+        return Ok(EpisodeRead::NotApplicable);
+    };
+    let expires = key_expiry.map_or(expires, |deadline| expires.min(deadline));
     read_bound(held, expires, authorization, &replacement, &cut, false).await
 }

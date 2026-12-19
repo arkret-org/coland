@@ -10,7 +10,7 @@ use coland_storage::{
 };
 
 use super::super::{content_recovery_preparation as episodes, recovery_inventory};
-use super::{endpoint, receipt, unavailable};
+use super::{accepted_authorization, endpoint, unavailable};
 use crate::account_content_delivery::DeliveryGuard;
 
 pub(in super::super) struct Scope {
@@ -113,7 +113,26 @@ async fn qualify_runtime(
                 .iter()
                 .any(|op| op == operation))
     {
-        tracing::debug!("Agent recovery read outside the current session scope");
+        tracing::debug!(
+            operation,
+            authorization_matches = &runtime.authorization_ref.event_id == authorization,
+            session_authorization_matches = details.agent_key_authorization_ref == *authorization,
+            session_current = expiry > now,
+            controller_matches = owner.principal_id == details.controller_principal_id,
+            operation_allowed = actions.iter().any(|op| op == operation),
+            realm_allowed = [&details.realm_ids, &details.resources.realm_ids]
+                .iter()
+                .all(|ids| ids.is_empty() || ids.contains(&runtime.pcr_realm_id)),
+            strand_unrestricted =
+                details.strand_ids.is_empty() && details.resources.strand_ids.is_empty(),
+            endpoint_allowed = details.constraints.allowed_endpoints.is_empty()
+                || details
+                    .constraints
+                    .allowed_endpoints
+                    .iter()
+                    .any(|op| op == operation),
+            "Agent recovery read outside the current session scope"
+        );
         return Ok(None);
     }
     let mut held = DeliveryGuard::begin(pool).await?;
@@ -150,12 +169,11 @@ async fn qualify_runtime(
             .is_none_or(|a| a.station_id != owner.station_id)
     {
         return Err(unavailable(
-            "credential differs from accepted pairing authorization",
+            "credential differs from accepted native authorization",
         ));
     }
-    if receipt(conn, &event).await?.as_deref() != Some("active")
-        || !super::live(conn, &event).await?
-    {
+    accepted_authorization(conn, &event).await?;
+    if !super::live(conn, &event).await? {
         tracing::debug!("Agent recovery authorization is no longer active");
         held.finish().await?;
         return Ok(None);

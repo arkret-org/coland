@@ -247,6 +247,13 @@ impl AuthorityCommitApplication {
         Ok(result)
     }
 
+    pub async fn mls_roster_retained_allocation(
+        &self,
+        claim: &arkret_wire::KeyPackageClaimAttestation,
+    ) -> ServiceResult<Option<coland_storage::MlsRosterAllocationOrigin>> {
+        Ok(self.store().mls_roster_retained_allocation(claim).await?)
+    }
+
     /// Recompute this Station's selected original positions from the complete
     /// verified roster; a remote projection is never used as its own proof.
     pub async fn verify_roster_projection(
@@ -254,17 +261,22 @@ impl AuthorityCommitApplication {
         request: &MlsRosterAuthorityReadRequestBody,
         full:&[arkret_models_kernel::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody],
         selected:&[arkret_models_kernel::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody],
+        independently_replayed: Option<coland_storage::MlsRosterProjection>,
     ) -> ServiceResult<bool> {
         let records: Vec<_> = full
             .iter()
             .flat_map(|p| p.roster.records.iter().cloned())
             .collect();
-        let Some(projection) = self
-            .store()
-            .mls_roster_projection(request, &records)
-            .await?
-        else {
-            return Ok(false);
+        let projection = match independently_replayed {
+            Some(projection) => projection,
+            None => match self
+                .store()
+                .mls_roster_projection(request, &records)
+                .await?
+            {
+                Some(projection) => projection,
+                None => return Ok(false),
+            },
         };
         let Some(manifest) = full.first().map(|p| &p.roster.manifest) else {
             return Ok(false);

@@ -700,6 +700,43 @@ async fn prepare_self_event_unit(
     );
     let candidate = match &producer {
         AdmittedProducer::Forwarded(retained) => Some(retained.producer_signer_fact.clone().into()),
+        AdmittedProducer::ForwardedAgent(producer)
+            if mls
+                .as_ref()
+                .is_some_and(|mls| mls.state.recovery_source.is_some()) =>
+        {
+            use arkret_models_kernel::authority_commit::{
+                AgentRuntimeHistoricalSignerFact, AgentRuntimeHistoricalSignerFactKind,
+                HistoricalProducerSignerFact,
+            };
+            let evidence = producer.evidence();
+            let original = evidence
+                .agent_authority_state_evidence
+                .state
+                .as_ref()
+                .ok_or_else(|| {
+                    ServiceError::SchemaViolation("missing verified Agent authority state".into())
+                })?;
+            let entry = producer.endpoint_authority().ok_or_else(|| {
+                ServiceError::SchemaViolation("missing verified Agent certificate".into())
+            })?;
+            let key = producer
+                .key()
+                .ed25519_bytes()
+                .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+            Some(HistoricalProducerSignerFact::AgentRuntime(
+                AgentRuntimeHistoricalSignerFact {
+                    kind: AgentRuntimeHistoricalSignerFactKind::AgentRuntime,
+                    event_ref: event.event_id.clone(),
+                    actor_id: arkret_wire::ActorId::account(producer.account().clone()),
+                    verification_method: original.authorization.verification_method.clone(),
+                    public_key_base64url: arkret_canonical::base64url_encode(key),
+                    authorization_event_ref: original.key_authorization_event.event_id.clone(),
+                    accepted_at: arkret_canonical::normalize_timestamp_canonical(committed_at),
+                    endpoint_auth_bundle_id: entry.endpoint_auth_bundle_id.clone(),
+                },
+            ))
+        }
         AdmittedProducer::Applet(guard) => Some(
             state
                 .authority_commits()
@@ -1198,7 +1235,8 @@ pub(crate) async fn submit_applet_ghost_creation(
             (arkret_wire::project_did_to_core_id(&vote.input.approver_did)
                 .ok()
                 .as_ref()
-                == caller.signing_principal_id() && caller.signing_principal_id().is_some())
+                == caller.signing_principal_id()
+                && caller.signing_principal_id().is_some())
             .then_some(request_id)
         })
         .ok_or_else(denied)?;

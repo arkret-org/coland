@@ -2394,6 +2394,8 @@ pub(super) fn relayed_refusal(status: u16, body: &[u8]) -> ServiceError {
         return temporarily_unavailable(format!("governance Station answered HTTP {status}"));
     };
     if status >= 500 {
+        #[cfg(feature = "conformance-harness")]
+        tracing::warn!(status, peer_code = %code, peer_detail = %problem.detail, "governing forward returned a registered failure");
         return temporarily_unavailable(format!("governance Station answered HTTP {status}"));
     }
     if code == ErrorCode::NotFound {

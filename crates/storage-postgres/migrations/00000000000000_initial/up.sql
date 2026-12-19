@@ -3550,14 +3550,14 @@ CREATE TABLE content_recovery_episodes (
  actor_id JSONB NOT NULL CHECK(jsonb_typeof(actor_id)='object'),
  state TEXT NOT NULL CHECK(state IN ('pending','prepared')),
  replacement JSONB NOT NULL CHECK(jsonb_typeof(replacement)='object'),
- agent_pairing_ref TEXT GENERATED ALWAYS AS
-   (CASE WHEN replacement->'endpoint'->>'kind'='agent_runtime' THEN authorization_event_ref END) STORED,
  pcr_cut JSONB NOT NULL CHECK(jsonb_typeof(pcr_cut)='object'),
+ agent_authorization_commit_id TEXT GENERATED ALWAYS AS
+   (CASE WHEN replacement->'endpoint'->>'kind'='agent_runtime' THEN pcr_cut->>'commit_id' END) STORED,
  inventory_blob_ref TEXT,
  security_completed_at TIMESTAMPTZ,
  created_at TIMESTAMPTZ NOT NULL,
  CHECK((transaction_id IS NOT NULL AND replacement->'endpoint'->>'kind'='device'
-        OR transaction_id IS NULL AND agent_pairing_ref IS NOT NULL) IS TRUE),
+        OR transaction_id IS NULL AND agent_authorization_commit_id IS NOT NULL) IS TRUE),
  CHECK((state='pending' AND inventory_blob_ref IS NULL)
     OR (state='prepared' AND inventory_blob_ref IS NOT NULL))
 );
@@ -3572,12 +3572,7 @@ CREATE TABLE content_recovery_inventory_blobs (
 );
 -- The owner may restage after a crash until its signed commit fixes the address.
 -- Staging does not register a readable Blob.
-CREATE TABLE agent_recovery_staged_manifests (
-    authorization_event_ref TEXT PRIMARY KEY REFERENCES content_recovery_inventory_blobs(authorization_event_ref) ON DELETE CASCADE,
-    blob_ref TEXT NOT NULL,
-    sealed_bytes BYTEA NOT NULL CHECK (octet_length(sealed_bytes) > 0),
-    custodian_commit_id TEXT UNIQUE REFERENCES stream_commits(commit_id) DEFERRABLE INITIALLY DEFERRED
-);
+
 CREATE TABLE content_recovery_cleanup_blobs (
     blob_ref TEXT PRIMARY KEY REFERENCES blobs(id),
     authorization_event_ref TEXT NOT NULL UNIQUE REFERENCES content_recovery_inventory_blobs(authorization_event_ref),
@@ -6231,8 +6226,8 @@ CREATE TABLE agent_pairing_receipts (
     ),
     UNIQUE(agent_id, raw_key_digest)
 );
-ALTER TABLE content_recovery_episodes ADD CONSTRAINT recovery_episode_native_pairing
-    FOREIGN KEY(agent_pairing_ref) REFERENCES agent_pairing_receipts(authorize_event_ref);
+ALTER TABLE content_recovery_episodes ADD CONSTRAINT recovery_episode_native_authorization
+    FOREIGN KEY(agent_authorization_commit_id) REFERENCES stream_commits(commit_id);
 CREATE FUNCTION preserve_agent_pairing_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE pending JSONB; old_pending JSONB;
 BEGIN

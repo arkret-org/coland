@@ -4,6 +4,7 @@ use arkret_models_applet::exact_current_state::{
     MemberJoinAttribution as Attribution, MemberJoinMethod as Method, MemberJoinOriginSelector,
     MemberJoinOriginValue,
 };
+use arkret_models_kernel::governance::membership_invite::MembershipPayload;
 use arkret_wire::{
     ActorId, CommitStreamHead, CurrentRevision, Event, EventKind, RealmId, StreamCommit,
 };
@@ -109,13 +110,19 @@ pub(crate) async fn record(
             }),
         ),
         EventKind::MemberState if !self_write && !knock => {
-            let target: ActorId =
-                serde_json::from_str(member).map_err(PersistenceError::database)?;
-            let Some(agent) = target.as_account_id() else {
-                return Err(missing());
-            };
-            if !crate::realm_authorization_cut::is_owned_agent_in_connection(conn, realm, agent)
-                .await?
+            // Admission has already verified the exact controller and Agent
+            // binding at this Commit, including a verified home-Station forward.
+            // A remote governor has no native Agent PCR before the first join.
+            let payload: MembershipPayload = serde_json::from_value(
+                serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
+            )
+            .map_err(PersistenceError::database)?;
+            let binding = payload
+                .agent_controller_binding
+                .as_ref()
+                .ok_or_else(missing)?;
+            if payload.member_id.to_string() != member
+                || event.actor_id.as_account_id() != Some(&binding.controller_account_id)
             {
                 return Err(missing());
             }

@@ -1,4 +1,4 @@
-//! An Agent recovery cut belongs to its original paired key authorization.
+//! An Agent recovery cut belongs to its original accepted key replacement.
 use std::collections::BTreeMap;
 
 use arkret_event_draft::EventPayloadExt as _;
@@ -7,7 +7,7 @@ use arkret_wire::{CommittedEventRef, EndpointId, Event, EventId, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::{Jsonb, Text};
-use horme::{OptionalExtension as _, RunQueryDsl as _};
+use horme::RunQueryDsl as _;
 use serde_json::json;
 
 use crate::{AsyncPgConnection, JsonPayloadRow};
@@ -53,72 +53,67 @@ pub(super) fn endpoint(event: &Event) -> PersistenceResult<(ContentEndpoint, Str
     Ok((replacement, key.public_key_digest.to_string()))
 }
 
-pub(super) async fn receipt(
+/// The accepted original and its native controller admission witness prove
+/// activation without requiring an independent pairing receipt. Expiry of a
+/// historical authorization does not invalidate its accepted original.
+pub(super) async fn accepted_authorization(
     conn: &mut AsyncPgConnection,
     event: &Event,
-) -> PersistenceResult<Option<String>> {
-    let (_, digest) = endpoint(event)?;
-    let payload = event.as_agent_key_authorize().map_err(unavailable)?;
-    let row = sql_query("SELECT to_jsonb(r.activation_state) AS payload FROM agent_pairing_receipts r JOIN agent_principals a ON a.id=r.agent_id WHERE r.authorize_event_ref=$1 AND r.agent_id=$2 AND r.controller_principal_id=$3 AND r.raw_key_digest=$4 AND a.principal_control_realm_id=$5 FOR SHARE OF r")
-        .bind::<Text,_>(event.event_id.as_str()).bind::<Text,_>(payload.agent_id.as_str())
-        .bind::<Text,_>(payload.accountable_principal_id.as_str()).bind::<Text,_>(digest)
-        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).get_result::<JsonPayloadRow>(conn).await.optional().map_err(PersistenceError::database)?;
-    row.map(|r| serde_json::from_value(r.payload).map_err(unavailable))
-        .transpose()
+) -> PersistenceResult<()> {
+    let (replacement, _) = endpoint(event)?;
+    let realm = event.require_realm_id().map_err(unavailable)?;
+    let controller = event.executed_by.as_ref().and_then(arkret_wire::ActorId::as_account_id)
+        .ok_or_else(|| unavailable("missing native controller"))?;
+    let (original, commit) = super::content_recovery_source::original(conn, &event.event_id, &realm).await?;
+    if original != *event || commit.governance_generation != 0 {
+        return Err(unavailable("native authorization original differs"));
+    }
+    let (owner_pcr, provision, reference) = crate::agent_provisioning::declared_agent_provision_snapshot_in_connection(conn, &realm)
+        .await.map_err(crate::PgTransactionError::into_persistence)?
+        .ok_or_else(|| unavailable("native authorization has no accepted provision"))?;
+    if replacement.actor_id.as_account_id().is_none_or(|agent| provision.agent_id != agent.principal_id)
+        || provision.controller_principal_id != controller.principal_id {
+        return Err(unavailable("native authorization provision differs"));
+    }
+    crate::agent_interaction_current_states::require_owned_controller_source(
+        conn, &original, &commit, controller, &owner_pcr, "agent_pcr_controller", Some(&reference),
+    ).await?;
+    Ok(())
 }
 
-/// The key projection already holds the Agent PCR lock and checked every
-/// superseded authorization dot. Pairing retained the new runtime's PoP
-/// before requesting this Event and marks it active only after acceptance.
-pub(crate) async fn retain_pairing(
+/// Called within the accepted native authorize transaction, after the key
+/// Claim was independently verified and its original signer witness retained.
+/// Only a new raw key replacing an actual active authorization creates an
+/// episode. A first authorization and same-key renewal do not create one.
+pub(crate) async fn retain_replacement(
     conn: &mut AsyncPgConnection,
     event: &Event,
     commit: &StreamCommit,
 ) -> PersistenceResult<()> {
-    let pending = sql_query("SELECT to_jsonb(authorize_event_ref) AS payload FROM agent_pairing_receipts WHERE authorize_event_ref=$1 AND activation_state='awaiting_source_commit' FOR SHARE")
-        .bind::<Text,_>(event.event_id.as_str()).get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    if pending.is_none() {
+    let payload = event.as_agent_key_authorize().map_err(unavailable)?;
+    if payload.supersedes.is_empty() {
         return Ok(());
     }
     let (replacement, _) = endpoint(event)?;
-    if receipt(conn, event).await?.as_deref() != Some("awaiting_source_commit") {
-        return Err(unavailable(
-            "pending pairing differs from the original authorization",
-        ));
-    }
-    let account = event
-        .actor_id
-        .as_account_id()
-        .ok_or_else(|| unavailable("has no Account"))?;
-    let rows = sql_query("SELECT e.envelope AS payload FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND c.stream_position<$2 AND e.state='committed' AND e.kind='ak.agent.key.authorize' AND e.envelope->'actor_id'=$3 ORDER BY c.stream_position")
-        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<diesel::sql_types::BigInt,_>(i64::try_from(commit.stream_position).map_err(unavailable)?)
+    let account = event.actor_id.as_account_id().ok_or_else(|| unavailable("has no Account"))?;
+    let rows = sql_query("SELECT e.envelope AS payload FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$1::text) AND c.stream_position<$2 AND e.state='committed' AND e.kind='ak.agent.key.authorize' AND e.envelope->'actor_id'=$3 ORDER BY c.stream_position")
+        .bind::<Text,_>(event.require_realm_id().map_err(unavailable)?.as_str())
+        .bind::<diesel::sql_types::BigInt,_>(i64::try_from(commit.stream_position).map_err(unavailable)?)
         .bind::<Jsonb,_>(json!(event.actor_id)).get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    if rows.is_empty() {
-        return Ok(());
-    }
     let mut old = BTreeMap::new();
     for row in rows {
         let original: Event = serde_json::from_value(row.payload).map_err(unavailable)?;
         let (prior, _) = endpoint(&original)?;
-        if receipt(conn, &original).await?.is_none() {
-            return Err(unavailable(
-                "former key has no original pairing PoP receipt",
-            ));
-        }
+        accepted_authorization(conn, &original).await?;
         if prior.signature_key_base64url == replacement.signature_key_base64url {
-            return Err(PersistenceError::Conflict(
-                "failed_precondition: reused Agent recovery key".into(),
-            ));
+            return Err(PersistenceError::Conflict("failed_precondition: reused Agent recovery key".into()));
         }
         old.insert(prior.authorization_event_ref, prior.endpoint);
     }
-    super::replacement_freshness::check_mls_history(
-        conn,
-        account,
-        &old,
-        &replacement.signature_key_base64url,
-    )
-    .await?;
+    if payload.supersedes.iter().any(|prior| !old.contains_key(&prior.authorized_event_ref)) {
+        return Err(unavailable("superseded authorization original is absent"));
+    }
+    super::replacement_freshness::check_mls_history(conn, account, &old, &replacement.signature_key_base64url).await?;
     super::content_recovery_preparation::retain_endpoint(conn, replacement, commit, None).await
 }
 
@@ -163,7 +158,8 @@ pub(super) async fn current(
         ));
     }
     let payload = event.as_agent_key_authorize().map_err(unavailable)?;
-    if receipt(conn, &event).await?.as_deref() != Some("active") || !live(conn, &event).await? {
+    accepted_authorization(conn, &event).await?;
+    if !live(conn, &event).await? {
         return Ok(None);
     }
     crate::authority_commit::check_agent_endpoint_current_in_connection(

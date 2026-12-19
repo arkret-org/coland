@@ -13,6 +13,8 @@ use coland_services::authority_commit::{
 use super::*;
 use crate::routing::collection_cursor;
 
+mod installation_replay;
+
 const MAX_PEER_PAGE_BYTES: usize = 2 * 1024 * 1024;
 
 fn not_found() -> AppError {
@@ -612,8 +614,9 @@ fn governor_cursor_problem(status: u16, body: &[u8]) -> AppError {
     }
 }
 
-/// A private continuation is useful only after the same H has verified all
-/// pages again. The caller cannot substitute a governor cursor or a page hash.
+/// A private continuation is useful only after H has verified the exact
+/// signed installation binding. The caller cannot supply a verification flag
+/// or substitute a governor cursor or page hash.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InstallationContinuation {
@@ -634,7 +637,16 @@ async fn verified_installation_page(
         .map(serde_json::from_str)
         .transpose()
         .map_err(|_| invalid_cursor())?;
-    let (peer, mut excerpt) = Box::pin(complete_member_pages(state, selector)).await?;
+    let (peer, mut excerpt) = Box::pin(complete_member_pages(state, selector))
+        .await
+        .inspect_err(|_error| {
+            #[cfg(feature = "conformance-harness")]
+            tracing::warn!(
+                stage = "installation_excerpt",
+                code = _error.wire_code(),
+                "MLS installation verification unavailable"
+            );
+        })?;
     let manifest = &excerpt[0]
         .roster
         .installation
@@ -660,18 +672,71 @@ async fn verified_installation_page(
             index
         }
     };
-    let mut full_selector = selector.clone();
-    full_selector.installation_nonce = None;
-    full_selector.full_manifest_digest = Some(digest.clone());
-    let (full_peer, full) = Box::pin(complete_member_pages(state, &full_selector)).await?;
-    if peer.genesis_event_ref != full_peer.genesis_event_ref
-        || !state
-            .authority_commits()
-            .verify_roster_projection(&peer, &full, &excerpt)
+    let mut exact_excerpt = excerpt.clone();
+    for page in &mut exact_excerpt {
+        page.roster.next_cursor = None;
+    }
+    let cache_key = arkret_canonical::canonical_sha256(&(selector, &peer, &exact_excerpt))
+        .map_err(|_| unavailable())?;
+    let previously_verified = {
+        let mut cache = state.verified_roster_installations.lock();
+        cache.retain(|_, verified_at| verified_at.elapsed() < std::time::Duration::from_secs(120));
+        cache.contains_key(&cache_key)
+    };
+    if !previously_verified {
+        let mut full_selector = selector.clone();
+        full_selector.installation_nonce = None;
+        full_selector.full_manifest_digest = Some(digest.clone());
+        let (full_peer, full) = Box::pin(complete_member_pages(state, &full_selector))
             .await
-            .map_err(|error| internal_read_error(error, "verify_roster_projection"))?
-    {
-        return Err(unavailable());
+            .inspect_err(|_error| {
+                #[cfg(feature = "conformance-harness")]
+                tracing::warn!(
+                    stage = "installation_frozen_full",
+                    code = _error.wire_code(),
+                    "MLS installation verification unavailable"
+                );
+            })?;
+        if peer.genesis_event_ref != full_peer.genesis_event_ref {
+            return Err(unavailable());
+        }
+        // Prefer the exact native projection when this Station retained all
+        // accepted public state and allocation evidence. Otherwise replay the
+        // complete independent RFC history before accepting the excerpt.
+        let mut verified = state
+            .authority_commits()
+            .verify_roster_projection(&peer, &full, &excerpt, None)
+            .await
+            .map_err(|error| internal_read_error(error, "verify_native_roster_projection"))?;
+        if !verified && full[0].roster.manifest.governance_station_id != state.service_core_id() {
+            if let Some(projection) = installation_replay::replay_history(state, &peer, &full)
+                .await
+                .inspect_err(|_error| {
+                    #[cfg(feature = "conformance-harness")]
+                    tracing::warn!(
+                        stage = "installation_public_replay",
+                        code = _error.wire_code(),
+                        "MLS installation verification unavailable"
+                    );
+                })?
+            {
+                verified = state
+                    .authority_commits()
+                    .verify_roster_projection(&peer, &full, &excerpt, Some(projection))
+                    .await
+                    .map_err(|error| {
+                        internal_read_error(error, "verify_replayed_roster_projection")
+                    })?;
+            }
+        }
+        if !verified {
+            #[cfg(feature = "conformance-harness")]
+            tracing::warn!(
+                stage = "installation_projection",
+                "MLS installation verification unavailable"
+            );
+            return Err(unavailable());
+        }
     }
     let authority = state
         .authority_commits()
@@ -690,6 +755,19 @@ async fn verified_installation_page(
         return Err(unavailable());
     }
     recheck_self_cut(state, selector, &peer, &authority).await?;
+    if !previously_verified {
+        let mut cache = state.verified_roster_installations.lock();
+        if cache.len() >= 256 {
+            if let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(key, _)| key.clone())
+            {
+                cache.remove(&oldest);
+            }
+        }
+        cache.insert(cache_key, std::time::Instant::now());
+    }
     let next = if let Some(page) = excerpt.get(index + 1) {
         let source = page
             .roster

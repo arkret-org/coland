@@ -263,7 +263,6 @@ pub(crate) async fn project_agent_key_in_connection(
                     .ok_or_else(|| invalid("missing superseded Agent key"))?;
                 write_key(conn, event, commit, &payload.agent_id, &prior_id, entries).await?;
             }
-            crate::security_transactions::retain_pairing(conn, event, commit).await?;
             if !payload.supersedes.is_empty() {
                 let audit = json!({
                     "action": arkret_wire::CapabilityActionId::AGENT_KEY_AUTHORIZE,

@@ -477,6 +477,8 @@ fn agent_recipient_operation(method: &str, path: &str) -> Option<&'static str> {
         | ServiceOperationId::SelfCommittedEventResourceGetV1
         | ServiceOperationId::SelfCommittedEventStreamSubscribeV1
         | ServiceOperationId::SelfMlsContentRecoveryResourceGetV1
+        | ServiceOperationId::SelfMlsRecoveryScopeCommandReconcileV1
+        | ServiceOperationId::SelfKeysKeypackageDisposalReadResolveV1
         | ServiceOperationId::SelfKeysBackupsReadListV1
         | ServiceOperationId::SelfKeysBackupsResourceReplaceV1
         | ServiceOperationId::SelfBlobResourceGetV1
@@ -1227,6 +1229,16 @@ mod tests {
                 Operation::SELF_COMMITTED_EVENT_STREAM_SUBSCRIBE_V1,
             ),
             (
+                "POST",
+                "/_arkret/self/mls/recovery-scopes/reconcile".into(),
+                Operation::SELF_MLS_RECOVERY_SCOPE_COMMAND_RECONCILE_V1,
+            ),
+            (
+                "POST",
+                "/_arkret/self/keys/keypackage-disposals/resolve".into(),
+                Operation::SELF_KEYS_KEYPACKAGE_DISPOSAL_READ_RESOLVE_V1,
+            ),
+            (
                 "GET",
                 "/_arkret/self/blobs/{blob_ref}".into(),
                 Operation::SELF_BLOB_RESOURCE_GET_V1,
@@ -1298,6 +1310,13 @@ mod tests {
             ("GET", "/_arkret/self/blobs/{blob_ref}/extra"),
             ("GET", "/_arkret/self/blobs/{blob_ref}/"),
             ("GET", "/_arkret/self/committed-events/subscribe/extra"),
+            ("GET", "/_arkret/self/mls/recovery-scopes/reconcile"),
+            ("POST", "/_arkret/self/mls/recovery-scopes/reconcile/extra"),
+            ("GET", "/_arkret/self/keys/keypackage-disposals/resolve"),
+            (
+                "POST",
+                "/_arkret/self/keys/keypackage-disposals/resolve/extra",
+            ),
             ("GET", "/_arkret/self/committed-events/"),
             ("GET", "/_coland/self/committed-events/subscribe"),
         ] {

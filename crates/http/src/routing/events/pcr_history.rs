@@ -267,6 +267,6 @@ pub(crate) async fn event(
             Some(coland_http::result::guarded_json_ok(value, Some(guard)))
         }
         Ok(HumanPcrHistoryRead::NotApplicable | HumanPcrHistoryRead::CurrentStatusRequired)
-        | Err(_) => Some(Err(unavailable())),
+        | Err(_) => Some(Err(AppError::not_found("committed event not found"))),
     }
 }

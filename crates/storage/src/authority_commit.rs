@@ -307,6 +307,7 @@ pub enum MembershipCompensationExecutorSource {
     ForwardedDevice(
         Box<arkret_models_identity::ForwardAccountDeviceSignerEvidence>,
         Vec<arkret_models_identity::AuthenticatedServiceResolution>,
+        Vec<arkret_wire::EndpointAuthBundleEntry>,
         bool,
     ),
     LocalDevice(crate::DeviceRevocationGateSelector),
@@ -1306,6 +1307,13 @@ pub struct MlsRosterProjection {
     pub governance_generation: u64,
     pub target_ratchet_tree_ref: arkret_wire::BlobRef,
     pub sources: Vec<arkret_models_kernel::mls_roster_authority::MlsRosterInstallationSource>,
+}
+
+/// Exact original allocation preimage retained by the claim issuer. None in
+/// the predecessor field denotes the accepted first leaf of its generation.
+#[derive(Clone, Debug)]
+pub struct MlsRosterAllocationOrigin {
+    pub predecessor: Option<arkret_wire::MlsReplacedLeaf>,
 }
 
 #[derive(Clone, Debug)]
@@ -2737,6 +2745,15 @@ pub trait AuthorityCommitStore: Send + Sync {
         records: &[arkret_models_kernel::mls_roster_authority::MlsRosterRecord],
     ) -> PersistenceResult<Option<MlsRosterProjection>> {
         let _ = (request, records);
+        Ok(None)
+    }
+    /// Read the exact issuer-held allocation relation for an independently
+    /// authenticated signed claim. It never grants caller visibility itself.
+    async fn mls_roster_retained_allocation(
+        &self,
+        claim: &arkret_wire::KeyPackageClaimAttestation,
+    ) -> PersistenceResult<Option<MlsRosterAllocationOrigin>> {
+        let _ = claim;
         Ok(None)
     }
     async fn mls_roster_frozen_manifest(

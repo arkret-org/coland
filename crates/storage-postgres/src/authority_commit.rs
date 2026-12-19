@@ -204,7 +204,19 @@ fn decode_mimi_room_binding_current(
         mimi_room_uri: arkret_wire::MimiRoomUri::new(row.mimi_room_uri)
             .map_err(|error| PersistenceError::Internal(error.to_string()))?,
     };
-    let _ = row.source_stream_ref;
+    let realm_id: arkret_wire::RealmId =
+        decode_text(row.realm_id.clone(), "MIMI current Realm id")?;
+    let expected_stream = arkret_wire::StreamRef::Realm {
+        realm_id: realm_id.clone(),
+    };
+    let source: arkret_wire::StreamRef = decode_json(
+        row.source_stream_ref
+            .ok_or_else(|| invalid("MIMI current has no covering Commit"))?,
+        "MIMI current source stream",
+    )?;
+    if source != expected_stream {
+        return Err(invalid("MIMI current belongs to another stream"));
+    }
     let current = arkret_models_collaboration::events_payloads::mimi::CurrentMimiRoomBinding {
         selector,
         revision: arkret_wire::CurrentRevision {
@@ -219,7 +231,7 @@ fn decode_mimi_room_binding_current(
     Ok(coland_storage::MimiRoomBindingCurrentRecord {
         current,
         source_event_id: decode_text(row.current_event_id, "MIMI current source Event id")?,
-        realm_id: decode_text(row.realm_id, "MIMI current Realm id")?,
+        realm_id,
     })
 }
 
@@ -1387,11 +1399,32 @@ pub(crate) async fn realm_state_snapshot_material_in_connection(
                         "current stream position",
                     )?,
                 };
-            Ok(arkret_wire::CurrentState::Value {
-                selector,
-                revision,
-                value: row.value,
-            })
+            let source_stream = match &selector {
+                arkret_wire::CurrentSelector::Sidecar { realm_id }
+                | arkret_wire::CurrentSelector::SidecarContext { realm_id, .. }
+                | arkret_wire::CurrentSelector::SidecarExchangeControls { realm_id, .. } =>
+                    arkret_wire::StreamRef::Realm { realm_id: realm_id.clone() },
+                arkret_wire::CurrentSelector::MlsGroup { scope_ref } =>
+                    arkret_wire::StreamRef::from_scope(scope_ref, None).map_err(invalid)?,
+                _ => arkret_wire::StreamRef::Realm { realm_id: realm_id.clone() },
+            };
+            let entry = arkret_wire::CurrentState::Value { selector, revision: revision.clone(), value: row.value };
+            // The compact wire row omits the redundant stream. It still needs
+            // exact covering Commit evidence or the same verified replica row.
+            if let Some(source) = row.source_stream_ref {
+                let actual: arkret_wire::StreamRef = decode_json(source, "snapshot current source stream")?;
+                if actual != source_stream {
+                    return Err(invalid("snapshot current source differs from its registered family"));
+                }
+            } else if !replica_evidence.contains(&entry) {
+                return Err(invalid("snapshot current has no covering Commit or exact verified replica row"));
+            }
+            if !heads.iter().any(|head| head.stream_ref == source_stream
+                && (revision.stream_position < head.stream_position
+                    || (revision.stream_position == head.stream_position && revision.commit_id == head.commit_id))) {
+                return Err(invalid("snapshot current exceeds its covering stream head"));
+            }
+            Ok(entry)
         })
         .collect::<PersistenceResult<Vec<_>>>()?;
     // These public result values are proved by the original snapshot, but do
@@ -4105,6 +4138,12 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     ) -> PersistenceResult<Option<coland_storage::MlsRosterProjection>> {
         crate::mls_roster_authority_read::installation::projection(&self.pool, request, records)
             .await
+    }
+    async fn mls_roster_retained_allocation(
+        &self,
+        claim: &arkret_wire::KeyPackageClaimAttestation,
+    ) -> PersistenceResult<Option<coland_storage::MlsRosterAllocationOrigin>> {
+        crate::mls_roster_authority_read::installation::retained_allocation(&self.pool, claim).await
     }
     async fn mls_roster_frozen_manifest(
         &self,

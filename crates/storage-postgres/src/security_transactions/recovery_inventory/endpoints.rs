@@ -160,13 +160,7 @@ pub(super) async fn collect(
                 }
             }
             EndpointId::AgentRuntime { .. } => {
-                if super::super::agent_recovery_episode::receipt(conn, &event)
-                    .await?
-                    .as_deref()
-                    != Some("active")
-                {
-                    return Ok(None);
-                }
+                super::super::agent_recovery_episode::accepted_authorization(conn, &event).await?;
                 super::super::agent_recovery_episode::endpoint(&event)?
                     .0
                     .endpoint

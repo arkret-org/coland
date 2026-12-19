@@ -573,6 +573,7 @@ pub(super) async fn receive_compensation(
     state: &AppState,
     peer: &AuthenticatedPeerContext,
     request: arkret_models_kernel::authority_commit::MembershipCompensationFederationSubmission,
+    bundles: &[arkret_wire::EndpointAuthBundleEntry],
 ) -> ServiceResult<arkret_models_kernel::authority_commit::MembershipCompensationAcceptanceOutcome>
 {
     use arkret_models_kernel::authority_commit::{
@@ -582,12 +583,13 @@ pub(super) async fn receive_compensation(
         .validate()
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
     let item = &request.committed_event;
+    arkret_wire::validate_endpoint_auth_dictionary(bundles, item.producer_signer_fact.as_ref().and_then(|fact| fact.user_bundle_id())).map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
     let (outcome, _) = replicate_one(
         state,
         peer,
         &mut BTreeMap::new(),
         item,
-        &[],
+        bundles,
         peer.replay_receipt.as_ref(),
     )
     .await?;

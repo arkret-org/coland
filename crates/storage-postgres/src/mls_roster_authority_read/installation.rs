@@ -38,6 +38,44 @@ pub(crate) async fn frozen(
         .transpose()
 }
 
+/// Match the entire signed claim to the issuer's retained allocation row.
+/// A claim digest without the originally accepted predecessor is insufficient.
+pub(crate) async fn retained_allocation(
+    pool: &PgPool,
+    claim: &arkret_wire::KeyPackageClaimAttestation,
+) -> PersistenceResult<Option<coland_storage::MlsRosterAllocationOrigin>> {
+    let (Some(digest), Some(join), Some(realm)) = (
+        claim.leaf_allocation_digest.as_ref(),
+        claim.target_membership_commit_id.as_ref(),
+        claim.intended_scope.as_realm_scope(),
+    ) else {
+        return Ok(None);
+    };
+    let mut conn = pg_conn(pool).await?;
+    let row = sql_query("SELECT a.predecessor AS payload FROM mls_leaf_allocations a
+        JOIN peer_keypackage_claims p USING(source_id,claim_request_id)
+        WHERE a.realm_id=$1 AND a.join_commit_id=$2 AND a.target_actor_id=$3 AND a.endpoint=$4
+          AND a.authorization_event_ref=$5 AND a.source_id=$6 AND a.claim_request_id=$7
+          AND a.claim_id=$8 AND a.allocation_digest=$9 AND p.request_digest=$10
+          AND EXISTS(SELECT 1 FROM jsonb_array_elements(p.outcome->'claims') c WHERE c->'claim_attestation'=$11)")
+        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(join.as_str())
+        .bind::<Jsonb,_>(serde_json::json!(claim.actor_id)).bind::<Jsonb,_>(serde_json::json!(claim.endpoint))
+        .bind::<Text,_>(claim.authorization_event_ref.as_str()).bind::<Text,_>(claim.source_station_id.as_str())
+        .bind::<Text,_>(claim.claim_request_id.as_str()).bind::<Text,_>(claim.claim_id.as_str())
+        .bind::<Text,_>(digest.as_str()).bind::<Text,_>(claim.request_digest.as_str())
+        .bind::<Jsonb,_>(serde_json::json!(claim))
+        .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    row.map(|row| {
+        let predecessor = if row.payload == serde_json::json!({}) {
+            None
+        } else {
+            Some(serde_json::from_value(row.payload).map_err(PersistenceError::database)?)
+        };
+        Ok(coland_storage::MlsRosterAllocationOrigin { predecessor })
+    })
+    .transpose()
+}
+
 #[derive(QueryableByName)]
 struct Material {
     #[diesel(sql_type=Binary)]

@@ -215,6 +215,7 @@ pub(super) async fn peer(
             MembershipCompensationExecutorSource::ForwardedDevice(
                 Box::new(device),
                 request.service_resolutions,
+                request.endpoint_auth_bundles,
                 request.content_backup_sources.is_some(),
             )
         }
@@ -282,6 +283,8 @@ pub(super) async fn submit_self(
         ],
         producer_device_evidence: None,
     };
+    let bundle_id = state.authority_commits().direct_forward_device_bundle_id(&request.atomic_submission.event_submission.event, crate::wire::now()).await?;
+    request.endpoint_auth_bundles = vec![state.persistence().endpoint_auth_bundle_by_id(&bundle_id).await?];
     let digest = authority_forward_body_digest(&request).map_err(invalid)?;
     request.producer_device_evidence = super::authority_forward::fresh_non_managed_device_evidence(
         state,

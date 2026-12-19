@@ -34,6 +34,8 @@ fn failed() -> AppError {
 }
 fn service_error(error: coland_services::ServiceError) -> AppError {
     use coland_services::ServiceError;
+    #[cfg(feature = "conformance-harness")]
+    tracing::debug!(%error, "native recovery reconciliation failed");
     match error {
         ServiceError::NotFound(_) => missing(),
         ServiceError::SchemaViolation(_) => {
@@ -257,10 +259,9 @@ pub(super) async fn reconcile(
     req: &mut Request,
 ) -> GuardedJsonResult<SelfResponse> {
     let state = depot.get_typed::<AppState>().expect("state injected");
-    let session = aa
-        .authenticated_session(state, req)
-        .await
-        .map_err(|_| missing())?;
+    // Session/operation refusal is independent of the addressed private target.
+    // Only an authenticated, operation-qualified session reaches its episode.
+    let session = aa.authenticated_session(state, req).await?;
     let request = req.parse_json::<RequestBody>().await.map_err(|_| {
         crate::app_error!(SchemaViolation, "invalid recovery scope cleanup request")
     })?;
@@ -274,7 +275,14 @@ pub(super) async fn reconcile(
             ServiceOperationId::SELF_MLS_RECOVERY_SCOPE_COMMAND_RECONCILE_V1,
         )
         .await
-        .map_err(|_| missing())?;
+        .map_err(|error| {
+            tracing::debug!(
+                code = error.wire_code(),
+                stage = "agent_session_scope",
+                "recovery reconciliation refused"
+            );
+            missing()
+        })?;
         Bound::Agent(Box::new(input))
     } else {
         let reader = pcr_history::standard_reader(state, &session)
@@ -282,7 +290,16 @@ pub(super) async fn reconcile(
             .map_err(|_| missing())?;
         Bound::Human(Box::new(reader))
     };
-    let reserved = bound.native(state, &session, &request, None, None).await?;
+    let reserved = bound
+        .native(state, &session, &request, None, None)
+        .await
+        .inspect_err(|error| {
+            tracing::debug!(
+                code = error.wire_code(),
+                stage = "reserve_native_episode",
+                "recovery reconciliation refused"
+            );
+        })?;
     let home = state.service_core_id();
     let private = state
         .authority_commits()
@@ -349,81 +366,147 @@ pub(super) async fn reconcile(
         };
         // The home owns both records. No private selector or challenge is
         // routed to the source project's governor.
-        let result = state
+        let result = match state
             .security_transactions()
             .reconcile_peer_recovery_scope(&source, &home, &governor)
             .await
-            .map_err(service_error)?;
-        let delivery = Delivery {
-            response: Some(&result),
-            realm: None,
-            original_resolution: Some(&history),
-            delivery_resolution: Some(&history),
+        {
+            Ok(result) => Some(result),
+            Err(error) => {
+                let error = service_error(error);
+                if error.wire_code() != ErrorCode::FAILED_PRECONDITION {
+                    return Err(error);
+                }
+                None
+            }
         };
-        let Admission::Accepted(value) = bound
+        let delivery = Delivery {
+            response: result.as_ref(),
+            realm: None,
+            original_resolution: result.as_ref().map(|_| &history),
+            delivery_resolution: result.as_ref().map(|_| &history),
+        };
+        return match bound
             .native(state, &session, &request, None, Some(&delivery))
             .await?
-        else {
-            return Err(unavailable());
+        {
+            Admission::Accepted(value) => guarded_json_ok(
+                *value,
+                Some(bound.delivery_guard(state, &session, &request).await?),
+            ),
+            Admission::FailedPrecondition => Err(failed()),
+            _ => Err(unavailable()),
         };
-        return guarded_json_ok(
-            *value,
-            Some(bound.delivery_guard(state, &session, &request).await?),
-        );
     }
-    let bytes = arkret_canonical::canonical_json_bytes(&source).map_err(|_| unavailable())?;
-    let peer = crate::routing::federation::outbox::signed_peer_request(
-        state,
-        destination.as_str(),
-        arkret_wire::PATH_PEER_MLS_RECOVERY_SCOPE_CLEANUP,
-        &bytes,
-        2 * 1024 * 1024,
-    )
-    .await
-    .map_err(|_| unavailable())?;
-    let response = if peer.status == 200 {
-        Some(serde_json::from_slice::<PeerResponse>(&peer.body).map_err(|_| unavailable())?)
-    } else {
-        let problem = serde_json::from_slice::<arkret_wire::problem_details::Problem>(&peer.body)
+    let response = if destination == &home {
+        // H and G may name the same native Station. Use its independently
+        // verified ordinary Realm tenure, not the private Sidecar generation
+        // and not an inter-service request addressed back to ourselves.
+        let current = located.as_ref().ok_or_else(unavailable)?;
+        let history =
+            crate::routing::system::service_resolution::current_authenticated_service_resolution(
+                state,
+            )
+            .await?;
+        let method = state
+            .service_verification_method("station-signing")
             .map_err(|_| unavailable())?;
-        let code = problem.error_code().ok_or_else(unavailable)?;
-        if code != ErrorCode::FailedPrecondition {
-            return Err(AppError::from_rejection(
-                code,
-                "governor refused recovery scope cleanup",
-            ));
+        let key = state.station_signing_key();
+        let signer = |bytes: &[u8]| key.sign(bytes).to_bytes();
+        let governor = Governor {
+            service: &home,
+            generation: current.authority.current_generation(),
+            method: &method,
+            resolution: &history,
+            assertion_expires_at: current
+                .authority
+                .current_assertion_expires_at()
+                .ok_or_else(unavailable)?,
+            sign: &signer,
+        };
+        match state
+            .security_transactions()
+            .reconcile_peer_recovery_scope(&source, &home, &governor)
+            .await
+        {
+            Ok(result) => Some(result),
+            Err(error) => {
+                let error = service_error(error);
+                if error.wire_code() != ErrorCode::FAILED_PRECONDITION {
+                    return Err(error);
+                }
+                None
+            }
         }
-        None
+    } else {
+        let bytes = arkret_canonical::canonical_json_bytes(&source).map_err(|_| unavailable())?;
+        let peer = crate::routing::federation::outbox::signed_peer_request(
+            state,
+            destination.as_str(),
+            arkret_wire::PATH_PEER_MLS_RECOVERY_SCOPE_CLEANUP,
+            &bytes,
+            2 * 1024 * 1024,
+        )
+        .await
+        .map_err(|_| unavailable())?;
+        if peer.status == 200 {
+            Some(serde_json::from_slice::<PeerResponse>(&peer.body).map_err(|_| unavailable())?)
+        } else {
+            let problem =
+                serde_json::from_slice::<arkret_wire::problem_details::Problem>(&peer.body)
+                    .map_err(|_| unavailable())?;
+            let code = problem.error_code().ok_or_else(unavailable)?;
+            if code != ErrorCode::FailedPrecondition {
+                return Err(AppError::from_rejection(
+                    code,
+                    "governor refused recovery scope cleanup",
+                ));
+            }
+            None
+        }
     };
     let current = locate(state, &request.effective_scope).await?;
     if current.authority.current_service_id() != destination {
         return Err(unavailable());
     }
-    let (original_history, delivery_history) =
-        if let Some(PeerResponse::Retired(result)) = &response {
-            let (ContentScopeRetirementProof::Removed {
-                governance_station_id,
-                ..
-            }
-            | ContentScopeRetirementProof::Terminated {
-                governance_station_id,
-                ..
-            }) = &result.cleanup.retirement_proof;
-            let fetch = crate::routing::identity::agents::evidence::fetch_service_resolution;
-            let original = fetch(state, governance_station_id, None)
-                .await
-                .map_err(|_| unavailable())?;
-            let delivery = if governance_station_id == destination {
-                original.clone()
-            } else {
-                fetch(state, destination, None)
-                    .await
-                    .map_err(|_| unavailable())?
-            };
-            (Some(original), Some(delivery))
+    let (original_history, delivery_history) = if let Some(PeerResponse::Retired(result)) =
+        &response
+    {
+        let (ContentScopeRetirementProof::Removed {
+            governance_station_id,
+            ..
+        }
+        | ContentScopeRetirementProof::Terminated {
+            governance_station_id,
+            ..
+        }) = &result.cleanup.retirement_proof;
+        let fetch = crate::routing::identity::agents::evidence::fetch_service_resolution;
+        let original = if governance_station_id == &home {
+            crate::routing::system::service_resolution::current_authenticated_service_resolution(
+                state,
+            )
+            .await?
         } else {
-            (None, None)
+            fetch(state, governance_station_id, None)
+                .await
+                .map_err(|_| unavailable())?
         };
+        let delivery = if governance_station_id == destination {
+            original.clone()
+        } else if destination == &home {
+            crate::routing::system::service_resolution::current_authenticated_service_resolution(
+                state,
+            )
+            .await?
+        } else {
+            fetch(state, destination, None)
+                .await
+                .map_err(|_| unavailable())?
+        };
+        (Some(original), Some(delivery))
+    } else {
+        (None, None)
+    };
     let delivery = Delivery {
         response: response.as_ref(),
         realm: Some((&current.authority, &current.bundle, &current.keys)),

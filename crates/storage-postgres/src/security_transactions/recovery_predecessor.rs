@@ -109,13 +109,7 @@ pub(super) async fn verify(
             EndpointId::AgentRuntime { .. } => {
                 let (endpoint, _) = agent_recovery_episode::endpoint(&event)?;
                 let key = event.as_agent_key_authorize().map_err(invalid)?;
-                if agent_recovery_episode::receipt(conn, &event)
-                    .await?
-                    .as_deref()
-                    != Some("active")
-                {
-                    return Err(invalid("missing activated original pairing"));
-                }
+                agent_recovery_episode::accepted_authorization(conn, &event).await?;
                 if id == prior_cut.event_id
                     || key.supersedes.iter().any(|prior| {
                         descendants

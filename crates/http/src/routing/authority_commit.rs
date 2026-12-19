@@ -1354,12 +1354,7 @@ async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
                 no_store(res);
                 salvo::Scribe::render(outcome, res);
             }
-            Err(error) => crate::routing::render_error(
-                res,
-                error.http_status(),
-                error.wire_code(),
-                &error.message,
-            ),
+            Err(error) => render_self_scan_target_error(res, error),
         }
         return;
     }
@@ -1393,7 +1388,8 @@ async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
                 return;
             }
             Ok(Some(_)) => {}
-            _ => {
+            Ok(None) => return render_self_scan_target_error(res, self_scan_target_not_found()),
+            Err(_) => {
                 return crate::error::render_error_code(
                     ErrorCode::TemporarilyUnavailable,
                     res,
@@ -1445,12 +1441,7 @@ async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
                 no_store(res);
                 salvo::Scribe::render(output, res);
             }
-            Err(error) => crate::routing::render_error(
-                res,
-                error.http_status(),
-                error.wire_code(),
-                &error.message,
-            ),
+            Err(error) => render_self_scan_target_error(res, error),
         }
         return;
     }
@@ -1662,11 +1653,11 @@ async fn hosted_project_scan(
         .await
         .map_err(|cause| {
             tracing::warn!(?cause, "hosted project history preparation failed");
-            denied()
+            self_scan_target_not_found()
         })?;
     // Resolve the governing floor before accepting the request. Business bytes
     // are requested only after dispatch, under fresh cuts at both Stations.
-    crate::state::verify_foreign_project_history(
+    if let Err(error) = crate::state::verify_foreign_project_history(
         state,
         governor,
         session,
@@ -1675,7 +1666,18 @@ async fn hosted_project_scan(
         &mut *preflight,
         None,
     )
-    .await?;
+    .await
+    {
+        // A fresh session failure belongs to the operation, not the target.
+        crate::routing::identity::auth::revalidate_current_read_session(
+            state,
+            session,
+            Some(&secret),
+        )
+        .await
+        .map_err(|_| denied())?;
+        return Err(normalize_self_scan_target_error(error));
+    }
     preflight.discard().await.map_err(|_| denied())?;
     let state = state.clone();
     let session = session.clone();
@@ -1737,13 +1739,16 @@ async fn native_stream_scan(
     device: &crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice,
     request: StreamScanRequestBody,
 ) -> coland_http::result::GuardedJsonResult<arkret_wire::StreamScanResponseBody> {
-    let unavailable =
-        || coland_http::error::AppError::capability_denied("native stream content is unavailable");
+    let unavailable = self_scan_target_not_found;
     request
         .validate()
         .map_err(|e| coland_http::error::AppError::schema_violation(e.to_string()))?;
-    if device.operation != arkret_wire::ServiceOperationId::SelfCommittedEventReadScanV1
-        || request.stream_ref.scope_ref() != device.metadata.effective_scope
+    if device.operation != arkret_wire::ServiceOperationId::SelfCommittedEventReadScanV1 {
+        return Err(coland_http::error::AppError::capability_denied(
+            "managed Device lacks the scan operation",
+        ));
+    }
+    if request.stream_ref.scope_ref() != device.metadata.effective_scope
         || !matches!(
             device.metadata.effective_scope,
             arkret_wire::ScopeRef::Realm { .. }
@@ -1759,9 +1764,27 @@ async fn native_stream_scan(
             &state.service_core_id(),
         )
         .await
-        .map_err(|_| unavailable())?;
-    let coland_storage::AccountStreamScan::Page(outcome) = result else {
-        return Err(unavailable());
+        .map_err(|error| {
+            if error.is_not_found()
+                || error.conflict_code() == Some(coland_storage::ConflictCode::CapabilityDenied)
+            {
+                unavailable()
+            } else {
+                crate::error::AppError::new(
+                    ErrorCode::TemporarilyUnavailable,
+                    "stream read is unavailable",
+                )
+            }
+        })?;
+    let outcome = match result {
+        coland_storage::AccountStreamScan::Page(outcome) => outcome,
+        coland_storage::AccountStreamScan::NotAuthorized => return Err(unavailable()),
+        coland_storage::AccountStreamScan::Unproved(_) => {
+            return Err(crate::error::AppError::new(
+                ErrorCode::TemporarilyUnavailable,
+                "the caller's readable interval cannot be proved at this cut",
+            ));
+        }
     };
     let outcome = outcome
         .into_effective_scope(&device.metadata.effective_scope)
@@ -1783,9 +1806,29 @@ async fn native_stream_scan(
     coland_http::result::guarded_json_ok(outcome, Some(guard))
 }
 
-/// Render one caller-scoped scan decision. A refused caller receives the
-/// universal non-enumerating `capability_denied`; an interval this Station
-/// cannot prove fails closed as `temporarily_unavailable`, never as a page.
+const SELF_SCAN_NOT_FOUND: &str = "committed stream not found";
+
+fn self_scan_target_not_found() -> crate::error::AppError {
+    crate::error::AppError::not_found(SELF_SCAN_NOT_FOUND)
+}
+
+fn normalize_self_scan_target_error(error: crate::error::AppError) -> crate::error::AppError {
+    if matches!(
+        error.http_status(),
+        StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+    ) {
+        return self_scan_target_not_found();
+    }
+    error
+}
+
+fn render_self_scan_target_error(res: &mut Response, error: crate::error::AppError) {
+    let error = normalize_self_scan_target_error(error);
+    crate::routing::render_error(res, error.http_status(), error.wire_code(), &error.message);
+}
+
+/// Render one caller-scoped scan decision. Target denials share `not_found`;
+/// an interval this Station cannot prove fails closed as `temporarily_unavailable`.
 fn render_stream_scan(
     res: &mut Response,
     request: &StreamScanRequestBody,
@@ -1804,13 +1847,9 @@ fn render_stream_scan(
             trace_stream_read_refusal(
                 "stream_readability",
                 diagnostic_stream_class(request),
-                Some(ErrorCode::CapabilityDenied),
+                Some(ErrorCode::NotFound),
             );
-            crate::error::render_error_code(
-                ErrorCode::CapabilityDenied,
-                res,
-                "the stream is not readable by this caller",
-            );
+            render_self_scan_target_error(res, self_scan_target_not_found());
         }
         Ok(coland_storage::AccountStreamScan::Unproved(reason)) => {
             #[cfg(feature = "conformance-harness")]
@@ -1836,7 +1875,13 @@ fn render_stream_scan(
                     .conflict_code()
                     .and_then(|code| ErrorCode::from_wire(code.as_str())),
             );
-            render_service_error(res, error);
+            if matches!(&error, ServiceError::NotFound(_))
+                || error.conflict_code() == Some(coland_storage::ConflictCode::CapabilityDenied)
+            {
+                render_self_scan_target_error(res, self_scan_target_not_found());
+            } else {
+                render_service_error(res, error);
+            }
         }
     }
 }

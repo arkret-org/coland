@@ -333,10 +333,11 @@ impl AuthorityProtocolPort for AppState {
         &self,
         peer: &AuthenticatedPeerContext,
         request: arkret_models_kernel::authority_commit::MembershipCompensationFederationSubmission,
+        bundles: &[arkret_wire::EndpointAuthBundleEntry],
     ) -> ServiceResult<
         arkret_models_kernel::authority_commit::MembershipCompensationAcceptanceOutcome,
     > {
-        super::committed_replication::receive_compensation(self, peer, request).await
+        super::committed_replication::receive_compensation(self, peer, request, bundles).await
     }
 
     async fn submit_self_ordinary_realm_bootstrap(
@@ -562,6 +563,14 @@ impl AuthorityProtocolPort for AppState {
         super::authority_agent_pcr_genesis::refuse_standalone_birth(event)?;
         super::authority_forward::refuse_bare_mls_commit(event)?;
         super::authority_self_event_unit::validate_replay_event_identity(event)?;
+        if event.kind == arkret_wire::EventKind::MlsHistoryRecovery
+            && (event.executed_by.is_some() || event.authorization_ref.is_some())
+        {
+            return Err(ServiceError::protocol(
+                arkret_wire::ErrorCode::CapabilityDenied,
+                "recovery progress requires the exact replacement endpoint's own signature",
+            ));
+        }
         refuse_actor_private_event(&event.kind)?;
         if event.kind == arkret_wire::EventKind::RealmGhostCreate {
             return Box::pin(super::submit_applet_ghost_creation(self, session, &request)).await;

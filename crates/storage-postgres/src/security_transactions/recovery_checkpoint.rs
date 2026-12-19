@@ -43,9 +43,9 @@ pub(crate) async fn accept(
     tx: &AuthorityCommitTransaction,
 ) -> PersistenceResult<()> {
     let event = &tx.event;
-    if event.executed_by.is_some() {
-        return Err(invalid(
-            "controller cannot attest deprecated custody progress",
+    if event.executed_by.is_some() || event.authorization_ref.is_some() {
+        return Err(PersistenceError::Conflict(
+            "capability_denied: recovery progress requires the exact replacement endpoint's own signature".into(),
         ));
     }
     let checkpoint = NativeProgress::from_event(event)?;

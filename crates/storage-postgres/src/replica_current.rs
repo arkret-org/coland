@@ -845,7 +845,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
         #[diesel(sql_type=diesel::sql_types::Bool)]
         present: bool,
     }
-    let omitted = diesel::sql_query("SELECT EXISTS(SELECT 1 FROM scope_read_receipt_policy_current_states r WHERE r.realm_id=$1 AND EXISTS(SELECT 1 FROM jsonb_array_elements($3) h WHERE h->'stream_ref'=r.source_stream_ref) AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements($2) incoming WHERE incoming->'selector'->>'kind'='scope_read_receipt_policy' AND incoming->'source_stream_ref'=r.source_stream_ref)) AS present")
+    let omitted = diesel::sql_query("SELECT EXISTS(SELECT 1 FROM scope_read_receipt_policy_current_states r WHERE r.realm_id=$1 AND EXISTS(SELECT 1 FROM jsonb_array_elements($3) h WHERE h->'stream_ref'=r.source_stream_ref) AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements($2) incoming WHERE incoming->'selector'->>'kind'='scope_read_receipt_policy' AND r.source_stream_ref=jsonb_build_object('kind','realm','realm_id',$1))) AS present")
         .bind::<Text,_>(realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(entries).map_err(malformed)?)
         .bind::<Jsonb,_>(serde_json::to_value(visible_heads).map_err(malformed)?)
         .get_result::<PolicyOmitted>(&mut *conn).await.map_err(PersistenceError::database)?.present;

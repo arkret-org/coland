@@ -366,17 +366,22 @@ pub(crate) async fn accept_signed(
         }
         "remove"
     };
-    let predecessors = super::rekey_exclusions::verified_predecessors(
+    let cleanup = super::rekey_exclusions::verified_scope_cleanup(
         conn, "governor", &recovery, &entry, governor,
     )
     .await?;
+    let superseded_endpoints = cleanup.superseded_endpoints.as_deref().ok_or_else(|| {
+        PersistenceError::Conflict(
+            "revision_unavailable: missing signed origin replacement census".into(),
+        )
+    })?;
     let excluded = super::rekey_exclusions::accepted_endpoints(
         conn,
         &key,
         &group.value,
         &a.replacement,
         &previous,
-        &predecessors,
+        superseded_endpoints,
     )
     .await?;
     if step == "remove" {

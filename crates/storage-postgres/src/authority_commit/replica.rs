@@ -1112,7 +1112,6 @@ pub(super) async fn install_registered_replica_in_connection(
         &replica.commit,
         replica.producer_signer_fact.as_ref(),
     )?;
-    crate::endpoint_authority::verify_replica(conn, replica).await?;
     let outcome = install_replica_commit_in_connection(conn, replica).await?;
     match outcome {
         CommittedReplicaOutcome::Stored => {
@@ -1544,6 +1543,10 @@ async fn install_replica_commit_in_connection(
     require_replica_governance_eligibility(conn, event).await?;
     record_remote_authority_in_connection(conn, &replica.authority, &replica.local_service_id)
         .await?;
+    // The accepting path takes the Realm row before retaining endpoint
+    // history. Replica admission must use that same order to avoid a cycle
+    // between the Realm row and the account endpoint advisory lock.
+    crate::endpoint_authority::verify_replica(conn, replica).await?;
     if let Some(outcome) = held_duplicate(conn, commit, Some(event)).await? {
         return Ok(outcome);
     }

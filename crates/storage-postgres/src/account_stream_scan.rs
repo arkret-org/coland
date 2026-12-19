@@ -112,11 +112,6 @@ pub(crate) async fn scan_stream_for_actor_in_connection(
     request
         .validate()
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
-    crate::authority_commit::replica::require_stream_not_quarantined_in_connection(
-        conn,
-        &request.stream_ref,
-    )
-    .await?;
     let caller_actor = actor.clone();
     let private =
         crate::sidecar_authority_cut::private_id(conn, &request.stream_ref.scope_ref()).await?;
@@ -176,6 +171,14 @@ pub(crate) async fn scan_stream_for_actor_in_connection(
             "the caller's join or history floor is not proved at this cut",
         ));
     };
+    // Establish target readability before checking its private chain state.
+    // An unauthorized selector must not distinguish a quarantined stream
+    // from an absent or hidden stream.
+    crate::authority_commit::replica::require_stream_not_quarantined_in_connection(
+        conn,
+        &request.stream_ref,
+    )
+    .await?;
     let page = crate::boxed_future(|| {
         crate::authority_commit::stream_page_above_floor_in_connection(conn, request, Some(floor))
     })

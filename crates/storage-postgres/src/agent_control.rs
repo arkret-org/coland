@@ -663,29 +663,10 @@ async fn admit_agent_control_in_connection(
     )> = None;
     match event.kind {
         EventKind::MlsHistoryRecovery => {
-            let (owner_pcr, provision, _) =
-                crate::agent_provisioning::declared_agent_provision_in_connection(
-                    conn,
-                    &event
-                        .require_realm_id()
-                        .map_err(coland_storage::PersistenceError::wire_validation)?,
-                )
-                .await?
-                .ok_or_else(|| precondition("Agent has no accepted provision"))?;
-            if !non_terminal
-                || owner_pcr != controller_realm
-                || provision.agent_id != agent.principal_id
-                || event
-                    .executed_by
-                    .as_ref()
-                    .and_then(|a| a.as_account_id())
-                    .map(|a| &a.principal_id)
-                    != Some(&provision.controller_principal_id)
-            {
-                return Err(precondition(
-                    "Agent recovery requires its current original custodian",
-                ));
-            }
+            return Err(rejected(
+                ConflictCode::CapabilityDenied,
+                "recovery progress requires the exact replacement endpoint's own signature",
+            ));
         }
         EventKind::KeyBackupActiveSeries => {
             use arkret_models_kernel::events_payloads::key_backup::{
@@ -709,6 +690,12 @@ async fn admit_agent_control_in_connection(
         EventKind::AgentKeyAuthorize => {
             let payload: AgentKeyAuthorizePayload = serde_json::from_value(payload_value)
                 .map_err(|error| schema(&format!("Agent key authorization is invalid: {error}")))?;
+            if lifecycle.as_deref() == Some("deactivated") {
+                return Err(rejected(
+                    ConflictCode::AgentDeactivated,
+                    "Agent is permanently deactivated",
+                ));
+            }
             if !non_terminal {
                 return Err(precondition(
                     "an Agent key is authorized only while the Agent is active or paused",
@@ -986,5 +973,8 @@ async fn admit_agent_control_in_connection(
         conn, event, commit, historical,
     )
     .await?;
+    if write.agent_runtime_key_claim.is_some() {
+        crate::security_transactions::retain_replacement(conn, event, commit).await?;
+    }
     Ok(AgentControlAdmissionOutcome::Committed(commit.clone()))
 }

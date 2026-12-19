@@ -161,7 +161,7 @@ fn owned_current_source(
 
 /// Require the original native self-admission witness, not a newly resolved
 /// device or a principal projection, and verify its original Event signature.
-async fn require_owned_controller_source(
+pub(crate) async fn require_owned_controller_source(
     conn: &mut AsyncPgConnection,
     event: &Event,
     commit: &StreamCommit,
@@ -556,13 +556,23 @@ pub(crate) async fn owned_provenance_in_connection(
     owned_provenance(conn, agent, controller, at, lock, false).await
 }
 
+/// Current controller audit of terminal or paused Agent control originals.
+pub(crate) async fn owned_control_archive_provenance(
+    conn: &mut AsyncPgConnection,
+    agent: &AccountId,
+    controller: &AccountId,
+    at: arkret_canonical::Timestamp,
+) -> PersistenceResult<Option<Value>> {
+    owned_provenance(conn, agent, controller, at, true, true).await
+}
+
 async fn owned_provenance(
     conn: &mut AsyncPgConnection,
     agent: &AccountId,
     controller: &AccountId,
     at: arkret_canonical::Timestamp,
     lock: bool,
-    allow_paused_history: bool,
+    allow_control_archive: bool,
 ) -> PersistenceResult<Option<Value>> {
     let controller = controller.clone();
     let provisions = sql_query(format!("SELECT p.realm_id,p.current_commit_id,p.current_stream_position,p.value,e.envelope,c.commit_json,NULL::text AS scope_set_digest,NULL::jsonb AS accountability_scope FROM agent_provisioning_current_states p JOIN pcr_genesis_units g ON g.realm_id=p.realm_id AND g.principal_id=$2 AND g.station_id=$3 LEFT JOIN stream_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE p.agent_id=$1{}", if lock { " FOR SHARE OF p" } else { "" }))
@@ -697,7 +707,9 @@ async fn owned_provenance(
         Some(&provision_ref),
     )
     .await?;
-    if expected_status != "active" && !(allow_paused_history && expected_status == "paused") {
+    if expected_status != "active"
+        && !(allow_control_archive && matches!(expected_status, "paused" | "deactivated"))
+    {
         return Ok(None);
     }
     let rows = sql_query(format!("SELECT a.realm_id,a.current_commit_id,a.current_stream_position,a.value,e.envelope,c.commit_json,a.scope_set_digest,a.accountability_scope FROM identity_accountability_current_states a LEFT JOIN stream_commits c ON c.commit_id=a.current_commit_id AND c.realm_id=a.realm_id AND c.stream_position=a.current_stream_position LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE a.subject_id=$1 AND a.issuer_id=$2 AND a.realm_id=$3 ORDER BY a.realm_id,a.scope_set_digest{}", if lock { " FOR SHARE OF a" } else { "" }))

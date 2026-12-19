@@ -1,5 +1,5 @@
 //! Durable exclusion facts from the governor's verified recovery transition.
-use arkret_models_crypto::ContentEndpoint;
+use arkret_models_crypto::{ContentEndpoint, ContentSupersededEndpoint};
 use arkret_wire::EventKind;
 use coland_storage::{MlsStateInstallation, PersistenceError, PersistenceResult};
 use diesel::sql_query;
@@ -64,13 +64,18 @@ pub(super) async fn replaced_authorization(
 
 /// The origin signs the frozen causal association, including on a refused retirement.
 /// Verify the held historical source at issuance, never against today's service key.
-pub(super) async fn verified_predecessors(
+pub(super) struct VerifiedScopeCleanup {
+    pub(super) predecessors: Vec<arkret_wire::EventId>,
+    pub(super) superseded_endpoints: Option<Vec<ContentSupersededEndpoint>>,
+}
+
+pub(super) async fn verified_scope_cleanup(
     conn: &mut AsyncPgConnection,
     custodian: &str,
     binding: &arkret_models_crypto::ContentRecoveryBinding,
     entry: &arkret_models_crypto::ContentRecoveryInventoryEntry,
     destination: &arkret_wire::DidCoreId,
-) -> PersistenceResult<Vec<arkret_wire::EventId>> {
+) -> PersistenceResult<VerifiedScopeCleanup> {
     use serde_json::json;
     let unavailable = || {
         PersistenceError::Conflict(
@@ -86,7 +91,7 @@ pub(super) async fn verified_predecessors(
         .bind::<Text,_>(custodian).bind::<Jsonb,_>(json!(binding.replacement)).bind::<Text,_>(binding.inventory_digest.as_str())
         .bind::<Jsonb,_>(json!(entry)).bind::<Text,_>(destination.as_str())
         .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    let refs = if let Some(row) = row {
+    let (refs, superseded_endpoints) = if let Some(row) = row {
         let source: coland_storage::RecoveryScopeCleanupSource =
             serde_json::from_value(row.payload["source"].clone())
                 .map_err(PersistenceError::database)?;
@@ -109,13 +114,22 @@ pub(super) async fn verified_predecessors(
             || json!(a.predecessor_authorization_event_refs) != row.payload["refs"]
             || json!(a.superseded_endpoints) != row.payload["superseded"]
             || a.nonce_base64url != row.payload["nonce"]
-            || a.delivery_challenge_base64url != row.payload["challenge"]
+            // H keys its original request by the client's nonce; G keys its
+            // observation by the independently generated delivery challenge.
+            || match custodian {
+                "origin" => a.nonce_base64url != row.payload["challenge"],
+                "governor" => a.delivery_challenge_base64url != row.payload["challenge"],
+                _ => true,
+            }
         {
             return Err(unavailable());
         }
-        a.predecessor_authorization_event_refs.clone()
+        (
+            a.predecessor_authorization_event_refs.clone(),
+            Some(a.superseded_endpoints.clone()),
+        )
     } else {
-        Vec::new()
+        (Vec::new(), None)
     };
     if custodian == "governor" {
         let ids = refs.iter().map(|id| id.as_str()).collect::<Vec<_>>();
@@ -134,7 +148,36 @@ pub(super) async fn verified_predecessors(
             return Err(unavailable());
         }
     }
-    Ok(refs)
+    Ok(VerifiedScopeCleanup {
+        predecessors: refs,
+        superseded_endpoints,
+    })
+}
+
+/// The governor verifies the signed origin census against its own exact
+/// historical admissions, including authorizations that share one actor.
+fn scope_replaced(
+    before: &ContentEndpoint,
+    replacement: &ContentEndpoint,
+    superseded_endpoints: &[ContentSupersededEndpoint],
+) -> PersistenceResult<bool> {
+    if before.actor_id != replacement.actor_id
+        || before.authorization_event_ref == replacement.authorization_event_ref
+    {
+        return Ok(false);
+    }
+    if let Some(item) = superseded_endpoints
+        .iter()
+        .find(|item| item.authorization_event_ref == before.authorization_event_ref)
+    {
+        if item.endpoint != before.endpoint {
+            return Err(PersistenceError::Conflict(
+                "revision_unavailable: signed endpoint differs from original admission".into(),
+            ));
+        }
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// A durable fence covers both the admitted key and later Update keys.
@@ -145,7 +188,7 @@ pub(super) async fn accepted_endpoints(
     group: &arkret_wire::MlsGroupValue,
     replacement: &ContentEndpoint,
     leaves: &[arkret_mls::MlsPublicEndpointLeaf],
-    predecessors: &[arkret_wire::EventId],
+    superseded_endpoints: &[ContentSupersededEndpoint],
 ) -> PersistenceResult<Vec<ContentEndpoint>> {
     let mut excluded = Vec::new();
     let rows = sql_query(
@@ -161,7 +204,7 @@ pub(super) async fn accepted_endpoints(
     for row in rows {
         let old: ContentEndpoint =
             serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
-        if replaced(conn, &old, replacement, predecessors).await? {
+        if scope_replaced(&old, replacement, superseded_endpoints)? {
             excluded.push(old);
         }
     }
@@ -181,7 +224,7 @@ pub(super) async fn accepted_endpoints(
                 "revision_unavailable: inconsistent current leaf admission".into(),
             ));
         }
-        if replaced(conn, &endpoint, replacement, predecessors).await? {
+        if scope_replaced(&endpoint, replacement, superseded_endpoints)? {
             if !excluded.contains(&endpoint) {
                 excluded.push(endpoint.clone());
             }

@@ -152,10 +152,10 @@ async fn executor(
             }
             Ok(CompensationExecutorSignerFact::AccountDevice(f))
         }
-        MembershipCompensationExecutorSource::ForwardedDevice(device, resolutions, empty_sources_present) => {
+        MembershipCompensationExecutorSource::ForwardedDevice(device, resolutions, bundles, empty_sources_present) => {
             let digest =
                 authority_forward_body_digest(&PeerAuthorityForwardCompensationRequestBody {
-                    endpoint_auth_bundles: Vec::new(),
+                    endpoint_auth_bundles: bundles.clone(),
                     branch: AuthorityForwardBranch::AuthorityForward,
                     atomic_submission: unit.clone(),
                     content_backup_sources: empty_sources_present.then(Vec::new),
@@ -308,6 +308,10 @@ pub(super) async fn commit(
             compensation_basis_digest: opening.basis_digest().map_err(invalid)?,
             executor_signer_fact: executor(conn, unit, source, local, at).await?,
         });
+    if let MembershipCompensationExecutorSource::ForwardedDevice(_, _, bundles, _) = source {
+        arkret_wire::validate_endpoint_auth_dictionary(bundles, fact.user_bundle_id()).map_err(invalid)?;
+        crate::endpoint_authority::verify_replica_endpoint(conn, Some(&fact), bundles.first(), at).await?;
+    }
     let commit = sign(&authority, Some(&head), &fact, at)?;
     let full = CommittedEventFullView {
         event: event.clone(),

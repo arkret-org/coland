@@ -1444,7 +1444,6 @@ pub(crate) async fn stream_bundles(
     conn: &mut AsyncPgConnection,
     events: &[arkret_wire::CommittedEventView],
 ) -> PersistenceResult<Vec<EndpointAuthBundleEntry>> {
-    use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
     let mut ids = std::collections::BTreeSet::new();
     for view in events {
         if let arkret_wire::CommittedEventView::Full(full) = view
@@ -1457,14 +1456,8 @@ pub(crate) async fn stream_bundles(
             )
             .await?
             .ok_or_else(|| invalid("missing committed producer source"))?;
-            match fact {
-                Fact::AccountDevice(fact) => {
-                    ids.insert(fact.endpoint_auth_bundle_id);
-                }
-                Fact::AgentRuntime(fact) => {
-                    ids.insert(fact.endpoint_auth_bundle_id);
-                }
-                _ => {}
+            if let Some(id) = fact.user_bundle_id() {
+                ids.insert(id.clone());
             }
         }
     }
@@ -1504,7 +1497,7 @@ pub(crate) async fn verify_replica_endpoint(
     bundle: Option<&EndpointAuthBundleEntry>,
     at: Timestamp,
 ) -> Result<(), crate::PgTransactionError> {
-    use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
+    use arkret_models_kernel::authority_commit::{HistoricalProducerSignerFact as Fact, CompensationExecutorSignerFact, MembershipCompensationSignerFact};
     let Some((fact, id)) = fact.and_then(|f| Some((f, f.user_bundle_id()?))) else {
         if bundle.is_some() {
             return Err(invalid("unrelated replica endpoint evidence").into());
@@ -1542,7 +1535,7 @@ pub(crate) async fn verify_replica_endpoint(
     let authorization =
         match (fact, &subject) {
             (
-                Fact::AccountDevice(f),
+                Fact::AccountDevice(f) | Fact::MembershipCompensation(MembershipCompensationSignerFact { executor_signer_fact: CompensationExecutorSignerFact::AccountDevice(f), .. }),
                 EndpointSubject::HumanDevice {
                     device_id,
                     signing_key,

@@ -900,7 +900,7 @@ pub(crate) async fn plan_realm_fanout_in_connection(
             PeerAuthoritySubmitRequestBody::RegisteredAtomicUnit(
                 PeerRegisteredAtomicUnitRequestBody {
                     branch: RegisteredAtomicUnitBranch::RegisteredAtomicUnit,
-                    endpoint_auth_bundles: Vec::new(),
+                    endpoint_auth_bundles: crate::endpoint_authority::stream_bundles(conn, &[arkret_wire::CommittedEventView::Full(arkret_wire::CommittedEventFullView { event: event.clone(), commit: commit.clone() })]).await?,
                     unit: PeerRegisteredAtomicUnit::MembershipCompensation(
                         MembershipCompensationFederationSubmission {
                             unit_kind: MembershipCompensationUnitKind::MembershipCompensation,

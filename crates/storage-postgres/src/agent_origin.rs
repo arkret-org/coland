@@ -76,7 +76,7 @@ pub(crate) async fn check_origin_cut(
     if actual_head.value != state.source_commit_id.as_str() {
         return Err(missing("Origin source cut changed"));
     }
-    let status = sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','agent_status','agent_id',s.agent_id),'source_stream_ref',c.stream_ref,'revision',jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position),'value',s.value) AS value FROM agent_status_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.agent_id=$2 FOR SHARE OF s,c")
+    let status = sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','agent_status','agent_id',s.agent_id),'revision',jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position),'value',s.value) AS value FROM agent_status_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',s.realm_id) WHERE s.realm_id=$1 AND s.agent_id=$2 FOR SHARE OF s,c")
         .bind::<Text,_>(realm).bind::<Text,_>(account.principal_id.as_str())
         .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| missing("Origin lifecycle current missing"))?;
@@ -85,7 +85,7 @@ pub(crate) async fn check_origin_cut(
     if actual_status != state.agent_lifecycle_witness.current_state {
         return Err(missing("Origin lifecycle witness changed"));
     }
-    let key = sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','agent_key','agent_id',s.agent_id,'agent_key_id',s.agent_key_id),'source_stream_ref',c.stream_ref,'revision',jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position),'value',s.value) AS value FROM agent_key_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.agent_id=$2 AND s.agent_key_id=$3 FOR SHARE OF s,c")
+    let key = sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','agent_key','agent_id',s.agent_id,'agent_key_id',s.agent_key_id),'revision',jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position),'value',s.value) AS value FROM agent_key_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',s.realm_id) WHERE s.realm_id=$1 AND s.agent_id=$2 AND s.agent_key_id=$3 FOR SHARE OF s,c")
         .bind::<Text,_>(realm).bind::<Text,_>(account.principal_id.as_str())
         .bind::<Text,_>(state.authorization.agent_key_id.as_str())
         .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
@@ -604,7 +604,7 @@ pub(crate) async fn assemble_state_in_connection(
         .ok_or_else(|| missing("Agent source Commit missing"))?
         .clone();
     let genesis = (original_event(conn, &genesis_commit).await?, genesis_commit);
-    let key = sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','agent_key','agent_id',s.agent_id,'agent_key_id',s.agent_key_id),'source_stream_ref',c.stream_ref,'revision',jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position),'value',s.value) AS value FROM agent_key_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.agent_id=$2 AND EXISTS(SELECT 1 FROM jsonb_array_elements(s.value->'authorizations') a WHERE a->'value'->>'verification_method'=$3) FOR SHARE OF s,c")
+    let key = sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','agent_key','agent_id',s.agent_id,'agent_key_id',s.agent_key_id),'revision',jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position),'value',s.value) AS value FROM agent_key_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',s.realm_id) WHERE s.realm_id=$1 AND s.agent_id=$2 AND EXISTS(SELECT 1 FROM jsonb_array_elements(s.value->'authorizations') a WHERE a->'value'->>'verification_method'=$3) FOR SHARE OF s,c")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(account.principal_id.as_str())
         .bind::<Text,_>(proof.verification_method.as_str()).get_result::<JsonRow>(&mut *conn).await.optional()
         .map_err(PersistenceError::database)?.ok_or_else(|| missing("Agent runtime method is not active"))?;
@@ -667,7 +667,7 @@ pub(crate) async fn assemble_state_in_connection(
     {
         return Err(missing("Agent runtime and exact key witness differ"));
     }
-    let status = sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','agent_status','agent_id',s.agent_id),'source_stream_ref',c.stream_ref,'revision',jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position),'value',s.value) AS value FROM agent_status_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.agent_id=$2 AND s.value='\"active\"'::jsonb FOR SHARE OF s,c")
+    let status = sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','agent_status','agent_id',s.agent_id),'revision',jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position),'value',s.value) AS value FROM agent_status_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',s.realm_id) WHERE s.realm_id=$1 AND s.agent_id=$2 AND s.value='\"active\"'::jsonb FOR SHARE OF s,c")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(account.principal_id.as_str())
         .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| missing("Agent current lifecycle is not active"))?;

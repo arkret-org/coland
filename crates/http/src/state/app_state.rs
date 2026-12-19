@@ -109,6 +109,9 @@ pub struct AppState {
     identities: IdentityService,
     account_data: AccountDataService,
     consents: ConsentService,
+    /// Only immutable, independently verified installation bindings are cached.
+    /// Every delivery rechecks live authority and reader cuts in its handler.
+    pub(crate) verified_roster_installations: Arc<Mutex<BTreeMap<String, std::time::Instant>>>,
     pub(crate) call_invitations: Arc<
         Mutex<
             BTreeMap<
@@ -1257,6 +1260,7 @@ impl AppState {
             jobs,
             projections,
             device_history_cache: Default::default(),
+            verified_roster_installations: Default::default(),
             call_invitations: Default::default(),
             realm_directory,
             account_registration_policy: Arc::new(Mutex::new(AccountRegistrationPolicy::default())),

@@ -168,7 +168,7 @@ pub(crate) async fn finish_root(
         } else {
             continue;
         };
-        let refs = super::rekey_exclusions::verified_predecessors(
+        let cleanup = super::rekey_exclusions::verified_scope_cleanup(
             conn,
             "origin",
             binding,
@@ -176,14 +176,15 @@ pub(crate) async fn finish_root(
             &destination,
         )
         .await?;
-        if refs
-            != super::recovery_inventory::predecessors_at(
-                conn,
-                &binding.replacement,
-                &inventory.pcr_cut,
-                entry,
-            )
-            .await?
+        if cleanup.superseded_endpoints.is_none()
+            || cleanup.predecessors
+                != super::recovery_inventory::predecessors_at(
+                    conn,
+                    &binding.replacement,
+                    &inventory.pcr_cut,
+                    entry,
+                )
+                .await?
             || !super::recovery_scope_cleanup::governor::scope_admissions_closed(
                 conn,
                 &ctx.effective_scope,

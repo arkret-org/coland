@@ -140,6 +140,17 @@ pub(crate) async fn submit_self(
         )
         .await?
     else {
+        if event.actor_id.as_account_id().is_some()
+            && matches!(
+                event.kind,
+                EventKind::ProfileCreate | EventKind::ProfileUpdate
+            )
+        {
+            return Err(ServiceError::protocol(
+                arkret_wire::ErrorCode::CapabilityDenied,
+                "Account Profile Events require the subject's Principal Control Realm (PCR)",
+            ));
+        }
         return Ok(None);
     };
     if matches!(

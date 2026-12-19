@@ -18,7 +18,7 @@ use super::{
 mod agent_recovery_episode;
 pub(crate) use agent_recovery_episode::runtime_backup_catalog;
 mod content_recovery_preparation;
-pub(crate) use agent_recovery_episode::retain_pairing;
+pub(crate) use agent_recovery_episode::retain_replacement;
 mod content_recovery_source;
 pub(crate) mod federated_rekey;
 pub(crate) mod local_rekey;
@@ -735,21 +735,6 @@ impl SecurityTransactionStore for PgSecurityTransactionStore {
         head: bool,
     ) -> PersistenceResult<coland_storage::HumanPcrHistoryRead<Vec<u8>>> {
         agent_recovery_episode::inventory(&self.pool, input, authorization, reference, head).await
-    }
-
-    async fn stage_agent_recovery_manifest(
-        &self,
-        reader: &coland_storage::HumanPcrHistoryReader,
-        authorization: &arkret_wire::EventId,
-        sealed_bytes: &[u8],
-    ) -> PersistenceResult<Option<arkret_wire::BlobRef>> {
-        content_recovery_preparation::stage_agent_manifest(
-            &self.pool,
-            reader,
-            authorization,
-            sealed_bytes,
-        )
-        .await
     }
 
     async fn human_content_recovery_preparation(

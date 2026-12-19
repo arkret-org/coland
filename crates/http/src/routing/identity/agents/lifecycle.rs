@@ -368,16 +368,12 @@ pub(super) async fn list_agents(
             agent_id: last.id.clone(),
             created_through,
         });
-    // Lazily expire any agent past its pairing window before projecting, so
-    // the derived runtime_state reflects `pairing_expired` without changing the
-    // lifecycle intent or Realm grants.
+    // Reads project the accepted authorization cut without mutating private state.
     let mut agents = Vec::with_capacity(records.len());
-    for record in records {
+    for mut record in records {
         if !agent_record_is_materialized(&record) {
             continue;
         }
-        let record = reconcile_accepted_agent_authorization(state, record).await?;
-        let mut record = lazily_expire_pairing(state, record).await?;
         let (keys, _, lifecycle) =
             accepted_agent_key_authorization_snapshot(state, &record).await?;
         record.state = projected_agent_lifecycle(record.state, lifecycle)?;
@@ -452,8 +448,6 @@ pub(super) async fn get_agent(
         }
     }
 
-    let record = reconcile_accepted_agent_authorization(state, record).await?;
-    let record = lazily_expire_pairing(state, record).await?;
     crate::routing::identity::agent_pcr::validate_agent_controller_binding(
         state,
         &record,
@@ -630,48 +624,4 @@ pub(super) async fn get_agent(
         .collect::<Vec<_>>()
         .into();
     json_ok(AgentGetResponseBody::Controller(Box::new(view)))
-}
-
-/// Lazily clean up an agent whose open pairing window has elapsed. Pairing is
-/// independent from the lifecycle intent and from Realm grants, so expiry never
-/// changes the lifecycle, creates, revokes, or rewrites a grant; the derived
-/// runtime_state simply falls to `pairing_expired` (never-keyed) or `ready`
-/// (keyed) once the handle lapses (key-management.md §3.6.1).
-pub(super) async fn lazily_expire_pairing(
-    state: &AppState,
-    mut record: AgentPrincipalRecord,
-) -> Result<AgentPrincipalRecord, AppError> {
-    if !agent_pairing_handle_is_open(&record) {
-        return Ok(record);
-    }
-    let expired = record
-        .pairing_expires_at
-        .map(|expires| arkret_canonical::Timestamp::now() > expires)
-        .unwrap_or(false);
-    if !expired {
-        return Ok(record);
-    }
-    let now = arkret_canonical::Timestamp::now();
-    // Pairing expiry is not a lifecycle transition (key-management.md §3.6.1):
-    // the lifecycle intent is untouched, and the derived runtime_state falls to
-    // pairing_expired (never-keyed) or ready (keyed) once the handle lapses.
-    // Only the dead pending runtime-key request is cleaned up here.
-    record.pending_pairing_commit_intent = None;
-    record.approval_request_id = None;
-    record.runtime_key_request = None;
-    record.approval_requested_at = None;
-    record.runtime_key_binding_digest = None;
-    record.runtime_public_key_digest = None;
-    record.runtime_attestation_digest = None;
-    record.runtime_proof_verified_at = None;
-    record.approval_notification_id = None;
-    record.updated_at = now;
-    state
-        .agent_pairings()
-        .save_accepted_agent_projection(record.clone())
-        .await
-        .map_err(|error| {
-            AppError::internal(format!("failed to persist expired Agent pairing: {error}"))
-        })?;
-    Ok(record)
 }

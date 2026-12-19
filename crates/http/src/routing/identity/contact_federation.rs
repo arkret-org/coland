@@ -31,96 +31,6 @@ fn event_digest_for_frozen_claim(event: &Event, claim: &Hash) -> Result<Hash, Ap
     .map_err(|error| AppError::internal(format!("Contact Event digest invalid: {error}")))
 }
 
-fn verify_exact_contact_event_producer(
-    event: &Event,
-    holder: &ContactPeer,
-    signer: &ContactProducerSigner,
-    source_id: &str,
-) -> Result<(), AppError> {
-    signer.validate_for_event(event, holder).map_err(|error| {
-        super::super::events::peer::schema_violation(format!(
-            "Contact producer descriptor does not bind Event: {error}"
-        ))
-    })?;
-    if holder.delivery_station_id().as_str() != source_id
-        || event
-            .actor_id
-            .as_account_id()
-            .map(|a| a.station_id.as_str())
-            != Some(source_id)
-    {
-        return Err(super::super::events::peer::schema_violation(
-            "Contact producer holder is hosted by another Station",
-        ));
-    }
-    if matches!(holder, ContactPeer::Agent { .. }) {
-        arkret_identity::contact_producer_identity::validate_agent_contact_birth_identity(
-            event, holder, signer,
-        )
-        .map_err(|error| super::super::events::peer::schema_violation(error.to_string()))?;
-    }
-    event
-        .validate_for_contact_history_structural()
-        .map_err(|error| super::super::events::peer::schema_violation(error.to_string()))?;
-    arkret_schema::validate_event_wire_schema(event)
-        .map_err(|error| super::super::events::peer::schema_violation(error.to_string()))?;
-    let suite = event
-        .event_id
-        .event_digest()
-        .digest_suite()
-        .map_err(|error| super::super::events::peer::schema_violation(error.to_string()))?;
-    event
-        .verify_event_id_matches_content_with_digest_suite(suite)
-        .map_err(|error| super::super::events::peer::schema_violation(error.to_string()))?;
-    let proof = event.producer_proof.as_ref().ok_or_else(|| {
-        super::super::events::peer::schema_violation("Contact Event has no producer proof")
-    })?;
-    proof
-        .validate_production()
-        .map_err(|error| super::super::events::peer::schema_violation(error.to_string()))?;
-    // The descriptor binds the exact producer method; the proof's own signing
-    // time is covered by the JWS and is not required to equal the Event's
-    // declared `created_at` (contact-and-direct-conversation.md, Contact
-    // producer projection).
-    if &proof.verification_method != signer.verification_method() {
-        return Err(super::super::events::peer::schema_violation(
-            "Contact producer method differs from source descriptor",
-        ));
-    }
-    let producer = event.executed_by.as_ref().unwrap_or(&event.actor_id);
-    let did = arkret_identity::verification_method_did(signer.verification_method().as_str())
-        .map_err(|error| super::super::events::peer::schema_violation(error.to_string()))?;
-    if arkret_wire::project_did_to_core_id(&did)
-        .map_err(|error| super::super::events::peer::schema_violation(error.to_string()))?
-        != *producer.require_signing_principal_id()?
-    {
-        return Err(super::super::events::peer::schema_violation(
-            "Contact producer method belongs to another principal",
-        ));
-    }
-    let key = arkret_signatures::proof::PublicKeyMaterial::Ed25519Raw {
-        bytes: signer
-            .public_key_bytes()
-            .map_err(|error| super::super::events::peer::schema_violation(error.to_string()))?
-            .to_vec(),
-    };
-    let bytes = arkret_signatures::EventProofBuilder::new()
-        .envelope_bytes(event)
-        .map_err(|error| super::super::events::peer::schema_violation(error.to_string()))?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
-        proof,
-        &bytes,
-        &event.actor_id,
-        &key,
-        suite,
-    )
-    .map_err(|error| {
-        super::super::events::peer::schema_violation(format!(
-            "Contact original Event producer proof is invalid: {error}"
-        ))
-    })
-}
-
 pub(crate) fn peer_router() -> Router {
     Router::new().push(Router::with_path("contacts").post(peer_contacts_submit))
 }
@@ -731,12 +641,19 @@ pub(crate) async fn verify_original_contact_operation(
         }
         _ => {}
     }
-    verify_exact_contact_event_producer(
+    let suite = operation
+        .event()
+        .event_id
+        .event_digest()
+        .digest_suite()
+        .map_err(|error| super::super::events::peer::schema_violation(error.to_string()))?;
+    arkret_identity::contact_authorization::verify_contact_event_producer(
         operation.event(),
         operation.holder(),
         operation.producer_signer(),
-        operation.holder().delivery_station_id().as_str(),
+        suite,
     )
+    .map_err(|error| super::super::events::peer::schema_violation(error.to_string()))
 }
 async fn verify_round_originals(
     state: &AppState,

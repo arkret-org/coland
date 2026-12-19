@@ -646,7 +646,6 @@ struct CommittedAgent {
     store: coland_storage_postgres::PgAuthorityCommitStore,
     controller: device_authorization_history::DeviceHistoryFixture,
     station: arkret_wire::DidCoreId,
-    agent_did: arkret_wire::Did,
     agent_account: arkret_wire::AccountId,
     pcr_realm_id: arkret_wire::RealmId,
     verification_method: arkret_wire::DidUrl,
@@ -978,7 +977,6 @@ impl CommittedAgent {
         agent_scope_custody::bind_native_pairing_approval(&mut payload, &station);
         let authorize = controller_signed(
             &controller,
-            &agent_did,
             &agent_account,
             arkret_wire::EventKind::AgentKeyAuthorize,
             arkret_wire::ScopeRef::Realm {
@@ -1009,7 +1007,6 @@ impl CommittedAgent {
             store,
             controller,
             station,
-            agent_did,
             agent_account,
             pcr_realm_id,
             verification_method,
@@ -1046,7 +1043,6 @@ impl CommittedAgent {
         .unwrap();
         let event = controller_signed(
             &self.controller,
-            &self.agent_did,
             &self.agent_account,
             kind,
             arkret_wire::ScopeRef::Realm {
@@ -1113,11 +1109,10 @@ impl CommittedAgent {
 }
 
 /// A controller-executed Agent Event: the Agent account is the actor, the
-/// controller account executes it under the managed-controller delegation,
+/// controller account executes it under the Agent PCR genesis delegation,
 /// and the controller's accepted device signs the producer proof.
 fn controller_signed(
     controller: &device_authorization_history::DeviceHistoryFixture,
-    agent_did: &arkret_wire::Did,
     agent_account: &arkret_wire::AccountId,
     kind: arkret_wire::EventKind,
     scope_ref: arkret_wire::ScopeRef,
@@ -1133,11 +1128,7 @@ fn controller_signed(
     )
     .unwrap();
     event.executed_by = Some(arkret_wire::ActorId::account(controller.account.clone()));
-    event.authorization_ref = Some(
-        arkret_wire::DidUrl::new(format!("{agent_did}#managed-controller"))
-            .unwrap()
-            .into(),
-    );
+    event.authorization_ref = Some(event.require_realm_id().unwrap().event_id().into());
     device_authorization_history::sign_event(
         event,
         controller.device_verification_method.clone(),

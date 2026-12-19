@@ -862,10 +862,42 @@ fn list_dependencies(
     Ok(selected)
 }
 
-/// The effective scope of a non-terminal Strand that `actor` currently reads,
+/// A non-terminal Strand that `actor` currently reads,
 /// from durable current rows at one cut: the actor is a current joined member
 /// of the Realm, governed here or held as a verified replica. Every hidden,
 /// missing or terminal target is the same `None`.
+pub(crate) async fn visible_strand_in_connection(
+    conn: &mut diesel_async::AsyncPgConnection,
+    realm_id: &RealmId,
+    strand_id: &StrandId,
+    actor: &ActorId,
+) -> Result<Option<Strand>, PgTransactionError> {
+    if !crate::authority_commit::accepted_current_member_joined_in_connection(conn, realm_id, actor)
+        .await?
+    {
+        return Ok(None);
+    }
+    let row: Option<ValueRow> = diesel::sql_query(
+        "SELECT s.value FROM strand_current_states s JOIN stream_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.strand_id=$2 AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',s.realm_id)",
+    )
+    .bind::<Text, _>(realm_id.as_str())
+    .bind::<Text, _>(strand_id.as_str())
+    .get_result(&mut *conn)
+    .await
+    .optional()?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let strand: Strand = serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+    if strand.realm_id != *realm_id || strand.id.as_ref() != Some(strand_id) {
+        return Err(corrupt("Strand current identity disagrees with its row").into());
+    }
+    if strand.state.ok_or_else(|| corrupt("Strand state absent"))? == ObjectState::Redacted {
+        return Ok(None);
+    }
+    Ok(Some(strand))
+}
+
 pub(crate) async fn visible_strand_scope_for_actor(
     pool: &PgPool,
     realm_id: &RealmId,
@@ -877,33 +909,13 @@ pub(crate) async fn visible_strand_scope_for_actor(
         diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *conn)
             .await?;
-        if !crate::authority_commit::accepted_current_member_joined_in_connection(
-            conn, realm_id, actor,
+        Ok(
+            visible_strand_in_connection(conn, realm_id, strand_id, actor)
+                .await?
+                .map(|_| ScopeRef::Realm {
+                    realm_id: realm_id.clone(),
+                }),
         )
-        .await?
-        {
-            return Ok(None);
-        }
-        let row: Option<ValueRow> = diesel::sql_query(
-            "SELECT s.value FROM strand_current_states s JOIN stream_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.strand_id=$2 AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',s.realm_id)",
-        )
-        .bind::<Text, _>(realm_id.as_str())
-        .bind::<Text, _>(strand_id.as_str())
-        .get_result(&mut *conn)
-        .await
-        .optional()?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let strand: Strand =
-            serde_json::from_value(row.value).map_err(PersistenceError::database)?;
-        if strand.realm_id != *realm_id || strand.id.as_ref() != Some(strand_id) {
-            return Err(corrupt("Strand current identity disagrees with its row").into());
-        }
-        if strand.state.ok_or_else(|| corrupt("Strand state absent"))? == ObjectState::Redacted {
-            return Ok(None);
-        }
-        Ok(Some(ScopeRef::Realm { realm_id: realm_id.clone() }))
     })
     .await
     .map_err(PgTransactionError::into_persistence)

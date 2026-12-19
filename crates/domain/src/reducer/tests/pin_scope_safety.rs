@@ -102,7 +102,10 @@ fn foreign_realm_pin_rejects_message_target() {
     );
     assert_eq!(state.check_pin_scope_safety(&operation), Err("not_found"));
 
-    let effect = state.apply(&operation, &hlc);
+    let effect = state.apply(
+        &super::pin_rsvp_encryption::committed_pin(operation, 1),
+        &hlc,
+    );
     assert!(matches!(
         effect,
         ProjectionEffect::Rejected { ref reason } if reason == "not_found"
@@ -119,7 +122,10 @@ fn realm_pin_accepts_same_realm_message_target() {
     let operation = pin_add(serde_json::json!({"kind": "realm", "id": REALM_ID}));
     assert_eq!(state.check_pin_scope_safety(&operation), Ok(()));
 
-    let effect = state.apply(&operation, &hlc);
+    let effect = state.apply(
+        &super::pin_rsvp_encryption::committed_pin(operation, 1),
+        &hlc,
+    );
     assert!(matches!(
         effect,
         ProjectionEffect::PinProjected { active: true, .. }

@@ -425,10 +425,9 @@ pub struct RsvpProjection {
 pub struct PinProjection {
     pub pin_scope: Value,
     pub target_ref: String,
-    pub rank: Option<String>,
-    pub note: Option<Value>,
+    pub rank: String,
+    pub note_source: Option<arkret_wire::CommittedEventRef>,
     pub actor_id: String,
-    pub active: bool,
     pub updated_at: arkret_canonical::Timestamp,
 }
 

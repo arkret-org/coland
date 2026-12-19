@@ -290,6 +290,32 @@ async fn prove_position(
     {
         return Ok(Err(ReadCursorAdvanceRefusal::PositionNotReadable));
     }
+    // The target may be anywhere in the Realm stream, but a named track
+    // must be registered on a Strand visible to this account at this cut.
+    if let Some(track) = advance.cursor.read_scope.track.as_deref() {
+        let strand_id = arkret_wire::StrandId::new(
+            advance
+                .cursor
+                .read_scope
+                .container_ref
+                .as_deref()
+                .unwrap_or_default(),
+        )
+        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+        let visible = crate::object_projection_reads::visible_strand_in_connection(
+            conn,
+            &advance.cursor.realm_id,
+            &strand_id,
+            &advance.cursor.actor_id,
+        )
+        .await?;
+        if !visible.is_some_and(|strand| strand.tracks.contains_key(track)) {
+            return Err(PersistenceError::SchemaViolation(
+                "read cursor track is not registered on a visible Strand".into(),
+            )
+            .into());
+        }
+    }
     Ok(Ok(ProvedPosition {
         stream_key: position.stream_key,
         stream_position: position.stream_position,

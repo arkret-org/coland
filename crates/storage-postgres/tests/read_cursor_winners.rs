@@ -806,3 +806,55 @@ async fn read_cursor_origin_and_revoked_sibling_are_not_delivery_targets() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn only_registered_tracks_on_visible_strands_create_cursor_keys() {
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let discussion = open_human_discussion(&pool, "read-cursor-track").await;
+    let principal = discussion
+        .head
+        .authority_commit
+        .event
+        .actor_id
+        .signing_principal_id()
+        .unwrap();
+    let (first, _) = two_messages(&pool, &discussion).await;
+    let owner_id = owner(principal);
+    let store = PgReadCursorStore::new(pool.clone());
+    let make = |strand: &str, track: &str| {
+        let event = event_for_actor(
+            arkret_wire::EventKind::ReadCursorAdvance,
+            arkret_wire::ScopeRef::Realm {
+                realm_id: discussion.realm_id(),
+            },
+            arkret_wire::ActorId::account(owner_id.clone()),
+            serde_json::json!({
+                "read_scope": {"kind":"strand","container_ref":strand,"track_name":track},
+                "position": {"event_id":first,"hlc":"019641370000-0000-00000001"}
+            }),
+            discussion.committed_at() + jiff::SignedDuration::from_millis(1),
+        );
+        with_event(event, owner_id.clone(), station(), DEVICE_A)
+    };
+    let unknown = make(discussion.strand_id.as_str(), "unknown_track");
+    let absent = make(
+        "ak:strand:AT_TSQZlyY7Fu85J33nzo3fSau9RjJOeu21RspghP1gC",
+        "discussion",
+    );
+    for candidate in [unknown, absent] {
+        assert!(matches!(
+            store.advance(&candidate).await,
+            Err(coland_storage::PersistenceError::SchemaViolation(_))
+        ));
+    }
+    assert!(store.list(&owner_id, None).await.unwrap().is_empty());
+    let valid = make(discussion.strand_id.as_str(), "discussion");
+    assert!(matches!(
+        store.advance(&valid).await.unwrap(),
+        ReadCursorAdvanceOutcome::Accepted {
+            candidate_won: true,
+            ..
+        }
+    ));
+}

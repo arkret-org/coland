@@ -7,7 +7,7 @@
 //! protocol surface at `/_arkret/self/read-cursors*`.
 
 use arkret_models_collaboration::objects::read_receipts::{BoundReadCursor, ReadCursorPage};
-use arkret_wire::{ActorPrivateEventSubmitResponseBody, Event, ReadCursorScope, ReadScopeKind};
+use arkret_wire::{ActorPrivateEventSubmitResponseBody, Event};
 use coland_http::error::AppError;
 use coland_storage::{ReadCursorAdvanceOutcome, ReadCursorAdvanceRefusal};
 use salvo::extract::QueryParam;
@@ -143,7 +143,6 @@ fn validate_caller_signed_read_cursor(
     // No payload/envelope timestamp comparison: the cursor object carries no
     // `updated_at` at all (read-receipts.md §6.1). A payload that still ships
     // one is rejected above by the closed `ReadCursor` shape.
-    validate_read_scope(&cursor.read_scope)?;
     // `position` needs no local check: `ReadCursorPosition` carries the SDK
     // `EventId` and `Hlc` newtypes, so a non-canonical Event token or HLC is
     // already rejected when the payload is decoded.
@@ -179,7 +178,6 @@ pub(super) async fn get_read_cursors(
     };
     let realm_id = realm_id
         .into_inner()
-        .filter(|value| !value.is_empty())
         .map(|value| {
             arkret_wire::RealmId::new(value)
                 .map_err(|error| AppError::param_invalid(format!("realm_id: {error}")))
@@ -228,88 +226,6 @@ pub(super) async fn get_read_cursors(
     page.validate()
         .map_err(|error| AppError::internal(error.to_string()))?;
     json_ok(page)
-}
-
-fn validate_read_scope(scope: &ReadCursorScope) -> Result<(), AppError> {
-    // A read cursor supports only the realm/space/strand/thread subset of
-    // the shared read-scope discriminator family (read-cursor.schema.json §2.2).
-    // The view/message kinds belong only to receipts.
-    if !scope.kind.valid_for_read_cursor() {
-        return Err(AppError::param_invalid(
-            "read_scope.kind must be one of realm/space/strand/thread for a read cursor",
-        ));
-    }
-    match &scope.kind {
-        ReadScopeKind::Realm => {
-            if scope.container_ref.is_some() || scope.track.is_some() {
-                return Err(AppError::param_invalid(
-                    "read_scope.container_ref/track_name must be omitted when kind is realm",
-                ));
-            }
-        }
-        _ => {
-            let Some(container_ref) = scope
-                .container_ref
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            else {
-                return Err(AppError::param_invalid(
-                    "read_scope.container_ref is required when kind is not realm",
-                ));
-            };
-            validate_scope_ref(&scope.kind, container_ref)?;
-            if !matches!(scope.kind, ReadScopeKind::Strand) && scope.track.is_some() {
-                return Err(AppError::param_invalid(
-                    "read_scope.track_name is only valid when kind is strand",
-                ));
-            }
-        }
-    }
-
-    if matches!(scope.kind, ReadScopeKind::Strand)
-        && let Some(track) = scope.track.as_deref()
-    {
-        validate_track(track)?;
-    }
-
-    Ok(())
-}
-
-fn validate_scope_ref(kind: &ReadScopeKind, object_ref: &str) -> Result<(), AppError> {
-    let expected_prefix = match kind {
-        ReadScopeKind::Space => "ak:space:",
-        ReadScopeKind::Strand => "ak:strand:",
-        ReadScopeKind::Thread => "ak:message:",
-        ReadScopeKind::Realm => return Ok(()),
-        _ => {
-            return Err(AppError::param_invalid(
-                "read_scope.kind must be one of realm/space/strand/thread for a read cursor",
-            ));
-        }
-    };
-    if !object_ref.starts_with(expected_prefix) {
-        return Err(AppError::param_invalid(format!(
-            "read_scope.ref must use {expected_prefix} for this kind"
-        )));
-    }
-    Ok(())
-}
-
-fn validate_track(track: &str) -> Result<(), AppError> {
-    let mut bytes = track.bytes();
-    let Some(first) = bytes.next() else {
-        return Err(AppError::param_invalid(
-            "read_scope.track_name must not be empty",
-        ));
-    };
-    if !first.is_ascii_lowercase()
-        || track.len() > 64
-        || !bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-    {
-        return Err(AppError::param_invalid("invalid read_scope.track_name"));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -381,6 +297,18 @@ mod tests {
         )
         .expect_err("cross-device cursor must fail closed");
         assert!(error.message.contains("session device"));
+    }
+
+    #[test]
+    fn rejects_noncanonical_cursor_key_before_persistence() {
+        let mut event = signed_shape();
+        event.payload.insert(
+            "read_scope".into(),
+            json!({"kind":"realm","track_name":null}),
+        );
+        let error = validate_caller_signed_read_cursor(&actor(), DEVICE_ID, &event)
+            .expect_err("an explicit null must not collapse to an omitted key");
+        assert_eq!(error.wire_code(), "param_invalid");
     }
 
     #[test]

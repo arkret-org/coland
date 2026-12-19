@@ -748,61 +748,73 @@ impl ProjectionState {
                 reason: reason.to_owned(),
             };
         }
-        if crate::kinds::canonical_kind_for_operation(operation)
-            == Some(arkret_wire::EventKind::PinAdd)
-            && serde_json::from_value::<
-                arkret_models_collaboration::objects::productivity::PinAddPayload,
-            >(operation.payload.clone())
-            .is_err()
+        use arkret_models_collaboration::objects::productivity::{
+            PinApplyError, PinCurrentValue, PinEntry, PinOperation,
+        };
+        let reject = |reason: &str| ProjectionEffect::Rejected {
+            reason: reason.to_owned(),
+        };
+        let invalid = arkret_wire::ErrorCode::SCHEMA_VIOLATION;
+        let Ok(payload) =
+            PinOperation::from_payload(&operation.event_kind, operation.payload.clone())
+        else {
+            return reject(invalid);
+        };
+        let Some(source) = operation.context.committed_ref.as_ref() else {
+            return reject("pin_commit_source_missing");
+        };
+        let Ok(realm) = operation.require_realm_id() else {
+            return reject(invalid);
+        };
+        let Ok(stream) = arkret_wire::StreamRef::from_scope(
+            &operation.context.accepted_scope_ref,
+            Some(realm.clone()),
+        ) else {
+            return reject(invalid);
+        };
+        if source.event_id != operation.context.event_id
+            || source.event_id != operation.context.accepted_event_id
+            || source.stream_ref != stream
         {
-            return ProjectionEffect::Rejected {
-                reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
-            };
+            return reject("pin_commit_source_mismatch");
         }
+        // Pin operations touch exactly one target. Use the authority reducer on that
+        // slice, keeping only the reference to the accepted Add, never its content.
         let map_key = (pin_scope_key.clone(), target_ref.to_owned());
-        let operation_kind = crate::kinds::canonical_kind_for_operation(operation);
-        if operation_kind == Some(arkret_wire::EventKind::PinRemove) {
-            if let Some(pin) = self.pins.get_mut(&map_key) {
-                pin.active = false;
-                pin.updated_at = now;
-            }
-            return ProjectionEffect::PinProjected {
-                pin_scope_key,
-                target_ref: target_ref.to_owned(),
-                active: false,
-            };
+        let prior = self.pins.get(&map_key).map(|pin| PinEntry {
+            target_ref: pin.target_ref.clone(),
+            rank: pin.rank.clone(),
+            note_source: pin.note_source.clone(),
+        });
+        let Ok(mut value) = PinCurrentValue::new(prior.into_iter().collect()) else {
+            return reject(invalid);
+        };
+        if let Err(error) = value.apply(&payload, source) {
+            return reject(match error {
+                PinApplyError::TargetNotPinned => "pin_target_not_pinned",
+                PinApplyError::ExpectedRankMismatch => "failed_precondition",
+                PinApplyError::Invalid(_) => invalid,
+            });
         }
-        let Some(rank) = operation.payload.get("rank").and_then(Value::as_str) else {
-            return ProjectionEffect::Rejected {
-                reason: "pin_rank_missing".to_owned(),
-            };
-        };
-        let previous = self.pins.get(&map_key);
-        let note = if operation_kind == Some(arkret_wire::EventKind::PinReorder) {
-            previous.and_then(|pin| pin.note.clone())
+        if let Some(entry) = value.entries().first() {
+            self.pins.insert(
+                map_key,
+                PinProjection {
+                    pin_scope: pin_scope.clone(),
+                    target_ref: target_ref.to_owned(),
+                    rank: entry.rank.clone(),
+                    note_source: entry.note_source.clone(),
+                    actor_id: operation_actor_id(operation),
+                    updated_at: now,
+                },
+            );
         } else {
-            operation
-                .payload
-                .get("note")
-                .or_else(|| operation.payload.get("encrypted_note"))
-                .cloned()
-        };
-        self.pins.insert(
-            map_key,
-            PinProjection {
-                pin_scope: pin_scope.clone(),
-                target_ref: target_ref.to_owned(),
-                rank: Some(rank.to_owned()),
-                note,
-                actor_id: operation_actor_id(operation),
-                active: true,
-                updated_at: now,
-            },
-        );
+            self.pins.remove(&map_key);
+        }
         ProjectionEffect::PinProjected {
             pin_scope_key,
             target_ref: target_ref.to_owned(),
-            active: true,
+            active: !value.entries().is_empty(),
         }
     }
 

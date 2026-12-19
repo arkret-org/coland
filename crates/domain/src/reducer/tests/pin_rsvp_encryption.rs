@@ -156,29 +156,78 @@ fn pin_note_rejects_plaintext_projection_payload() {
     assert!(state.pins.is_empty());
 }
 
+pub(super) fn committed_pin(operation: Operation, position: u64) -> Operation {
+    let source = arkret_wire::CommittedEventRef {
+        event_id: operation.context.accepted_event_id.clone(),
+        commit_id: arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
+            format!("pin:{position}").as_bytes(),
+        )),
+        stream_ref: arkret_wire::StreamRef::from_scope(
+            &operation.context.accepted_scope_ref,
+            Some(operation.require_realm_id().unwrap().clone()),
+        )
+        .unwrap(),
+        stream_position: position,
+    };
+    operation.with_committed_ref(source).unwrap()
+}
+
 #[test]
 fn pin_note_accepts_encrypted_projection_payload() {
+    use arkret_wire::EventKind::{PinAdd, PinRemove, PinReorder};
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     seed_pin_target(&mut state, &hlc);
     let mut note = encrypted_payload();
     note["content_type"] = serde_json::json!("text/plain");
-
-    let effect = state.apply(
-        &make_operation(
-            arkret_wire::EventKind::PinAdd,
-            REALM_ID,
-            pin_payload(note.clone()),
-        ),
-        &hlc,
-    );
-
+    let operation = make_operation(PinAdd, REALM_ID, pin_payload(note));
     assert!(matches!(
-        effect,
+        state.apply_pin(&operation, operation.created_at),
+        ProjectionEffect::Rejected { .. }
+    ));
+    let add = committed_pin(operation, 1);
+    assert!(matches!(
+        state.apply(&add, &hlc),
         ProjectionEffect::PinProjected { active: true, .. }
     ));
-    let pin = state.pins.values().next().expect("pin should project");
-    assert_eq!(pin.note.as_ref(), Some(&note));
+    let source = add.context.committed_ref.clone();
+    let mut body = add.payload.clone();
+    body.as_object_mut().unwrap().remove("encrypted_note");
+    body["rank"] = serde_json::json!("b1");
+    let change = |kind: arkret_wire::EventKind, payload, position| {
+        committed_pin(make_operation(kind, REALM_ID, payload), position)
+    };
+    let reorder = change(PinReorder, body.clone(), 2);
+    assert!(matches!(
+        state.apply(&reorder, &hlc),
+        ProjectionEffect::PinProjected { active: true, .. }
+    ));
+    let pin = state.pins.values().next().unwrap();
+    assert_eq!(pin.note_source, source);
+    assert_eq!(pin.rank, "b1");
+    let mut stale = body.clone();
+    stale["expected_rank"] = serde_json::json!("a0");
+    assert!(matches!(
+        state.apply(&change(PinReorder, stale, 3), &hlc),
+        ProjectionEffect::Rejected { .. }
+    ));
+    assert_eq!(state.pins.values().next().unwrap().note_source, source);
+    assert!(matches!(
+        state.apply(&change(PinAdd, body.clone(), 4), &hlc),
+        ProjectionEffect::PinProjected { active: true, .. }
+    ));
+    assert!(state.pins.values().next().unwrap().note_source.is_none());
+    let mut remove = body.clone();
+    remove.as_object_mut().unwrap().remove("rank");
+    assert!(matches!(
+        state.apply(&change(PinRemove, remove, 5), &hlc),
+        ProjectionEffect::PinProjected { active: false, .. }
+    ));
+    body["rank"] = serde_json::json!("c2");
+    assert!(
+        matches!(state.apply(&change(PinReorder, body, 6), &hlc), ProjectionEffect::Rejected { reason } if reason == "pin_target_not_pinned")
+    );
+    assert!(state.pins.is_empty());
 }
 
 #[test]
@@ -191,7 +240,10 @@ fn pin_projection_leaves_producer_backup_policy_to_native_admission() {
     note["encryption_context"]["protection"]["backup_ids"] = serde_json::json!([]);
 
     let effect = state.apply(
-        &make_operation(arkret_wire::EventKind::PinAdd, REALM_ID, pin_payload(note)),
+        &committed_pin(
+            make_operation(arkret_wire::EventKind::PinAdd, REALM_ID, pin_payload(note)),
+            1,
+        ),
         &hlc,
     );
 

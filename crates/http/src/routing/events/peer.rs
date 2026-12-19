@@ -64,19 +64,18 @@ pub(super) async fn admit_private_principal_genesis(
             AppError::json_invalid(format!("unable to read principal genesis body: {error}"))
         })?
         .to_vec();
-    let request = parse_json_body::<PcrGenesisAdmissionInput>(
-        req,
-        "invalid private principal genesis admission body",
-    )
-    .await?;
-    request
-        .validate()
-        .map_err(|error| schema_violation(error.to_string()))?;
+    let value = arkret_canonical::parse_json_rejecting_duplicate_keys(&exact_request_body)
+        .map_err(|_| AppError::json_invalid("invalid private PCR genesis JSON"))?;
+    let request: PcrGenesisAdmissionInput = serde_json::from_value(value)
+        .map_err(|_| schema_violation("invalid private principal genesis admission body"))?;
     if header_idempotency_key != request.idempotency_key.as_str() {
         return Err(cross_domain_replay(
             "principal genesis private adapter idempotency binding mismatch",
         ));
     }
+    request
+        .validate()
+        .map_err(|error| schema_violation(error.to_string()))?;
     let configured_authority = trusted_account_authority_id(state).await?;
     if configured_authority != request.account_authority_id {
         return Err(AppError::capability_denied(
@@ -88,19 +87,19 @@ pub(super) async fn admit_private_principal_genesis(
             "configured Account Authority origin is invalid: {error}"
         ))
     })?;
-    let origin = request
+    let registration_domain = request
         .identity_creation_control_proof
         .as_ref()
-        .map(|p| &p.origin)
+        .map(|p| (&p.origin, &p.trust_domain))
         .or_else(|| {
             request
                 .account_registration_control_proof
                 .as_ref()
-                .map(|p| &p.origin)
+                .map(|p| (&p.origin, &p.trust_domain))
         });
-    if origin != Some(&authority_origin) {
+    if registration_domain != Some((&authority_origin, &state.config().trust_domain)) {
         return Err(cross_domain_replay(
-            "principal genesis creation-proof origin does not match the configured Account Authority",
+            "principal genesis proof origin or trust domain does not match this deployment",
         ));
     }
     super::event_log::submit_peer_pcr_genesis(state, &request, exact_request_body)

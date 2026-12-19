@@ -5675,6 +5675,7 @@ CREATE TABLE pcr_genesis_units (
  station_id TEXT NOT NULL CHECK (station_id LIKE 'ak:did_core:%'),
  idempotency_key TEXT NOT NULL UNIQUE,
  exact_request_body BYTEA NOT NULL,
+ registration_evidence_digest TEXT NOT NULL CHECK(registration_evidence_digest ~ '^sha256:[0-9a-f]{64}$'),
  commits_json JSONB NOT NULL,
  result_json JSONB NOT NULL,
  committed_at TIMESTAMPTZ NOT NULL,

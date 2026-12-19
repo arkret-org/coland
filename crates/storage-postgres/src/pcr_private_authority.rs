@@ -64,10 +64,12 @@ pub(crate) async fn accepted_governance(
         commit_json: serde_json::Value,
         #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::Binary>)]
         exact_request_body: Option<Vec<u8>>,
+        #[diesel(sql_type=diesel::sql_types::Nullable<Text>)]
+        registration_evidence_digest: Option<String>,
         #[diesel(sql_type=diesel::sql_types::Nullable<Jsonb>)]
         result_json: Option<serde_json::Value>,
     }
-    let row = sql_query("SELECT e.envelope,c.commit_json,g.exact_request_body,g.result_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk LEFT JOIN pcr_genesis_units g ON g.realm_id=c.realm_id WHERE c.realm_id=$1 AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$1::text) AND c.stream_position=0 AND e.kind='ak.realm.create' AND e.state='committed'")
+    let row = sql_query("SELECT e.envelope,c.commit_json,g.exact_request_body,g.registration_evidence_digest,g.result_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk LEFT JOIN pcr_genesis_units g ON g.realm_id=c.realm_id WHERE c.realm_id=$1 AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$1::text) AND c.stream_position=0 AND e.kind='ak.realm.create' AND e.state='committed'")
         .bind::<Text,_>(realm.as_str()).get_result::<Genesis>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| refused("accepted inception original is missing"))?;
     let event: arkret_wire::Event =
@@ -103,7 +105,10 @@ pub(crate) async fn accepted_governance(
             )
             .map_err(refused)?;
         outcome.validate_against(&input).map_err(refused)?;
-        if input.genesis_unit.create() != &event
+        let digest = arkret_canonical::canonical_sha256(&input.registration_did_evidence)
+            .map_err(refused)?;
+        if row.registration_evidence_digest.as_ref() != Some(&digest)
+            || input.genesis_unit.create() != &event
             || outcome.commits[0] != commit
             || account.station_id != input.account_authority_id
             || account.principal_id != input.principal_id

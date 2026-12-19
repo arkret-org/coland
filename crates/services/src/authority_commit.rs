@@ -127,8 +127,7 @@ pub fn build_signed_realm_state_snapshot(
 
 /// Verify both genesis Event signatures against keys pinned by the exact
 /// registration anchor and founding device descriptor, never current DID
-/// resolution. The short-lived control-proof time window is checked by the
-/// authenticated peer ingress before a fresh admission.
+/// resolution. The Account Authority freezes the lease before the handoff.
 fn validate_pcr_genesis_producer_proofs(
     submission: &PcrGenesisAdmissionInput,
 ) -> ServiceResult<()> {
@@ -1269,9 +1268,8 @@ impl AuthorityCommitApplication {
         Ok(self.store().admit_pcr_genesis_unit(unit, queued_at).await?)
     }
 
-    /// Resolve an exact durable retry before checking a now-expired producer
-    /// proof. This grants no fresh admission: altered bytes or a reused key
-    /// fail as a duplicate conflict in the same receipt ledger as the writer.
+    /// Resolve an exact durable retry even after lease expiry. A reused key
+    /// with different bytes conflicts independently of account uniqueness.
     pub async fn pcr_genesis_replay(
         &self,
         submission: &PcrGenesisAdmissionInput,

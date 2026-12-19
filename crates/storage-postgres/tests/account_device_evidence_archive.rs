@@ -64,6 +64,11 @@ fn genesis_unit(station: DidCoreId, fixture: &DeviceHistoryFixture) -> PcrGenesi
     let authorize_digest =
         device_authorize_payload_digest(&authorize_value, arkret_canonical::DigestSuite::Sha256)
             .unwrap();
+    let initial_session = coland_test_support::pcr_genesis::fixture_initial_session(
+        &station,
+        &fixture.founding_device_id,
+    );
+    let registration_request_digest = hash(create.event_id.as_str());
     let proof = arkret_signatures::webvh::sign_identity_creation_control_proof(
         UnsignedIdentityCreationControlProof::new(UnsignedIdentityCreationControlProofBody {
             proof_kind: IdentityCreationControlProofKind::DidWebvhInceptionUpdateKey,
@@ -77,11 +82,14 @@ fn genesis_unit(station: DidCoreId, fixture: &DeviceHistoryFixture) -> PcrGenesi
             pcr_realm_id: create.require_realm_id().expect("Realm event").clone(),
             realm_create_payload_digest: create_digest,
             founding_authorize_payload_digest: authorize_digest,
-            initial_session_request_digest: hash("fixture-initial-session"),
+            initial_session_request_digest: initial_session.canonical_request_digest().unwrap(),
             genesis_unit_kinds: PCR_GENESIS_UNIT_KINDS,
             identity_creation_lease_id: "fixture-lease".into(),
             lease_fence: 1,
-            dpop_jkt: "fixture-thumbprint".into(),
+            dpop_jkt: initial_session
+                .session_public_key
+                .thumbprint_sha256()
+                .unwrap(),
             audience_id: station.clone(),
             origin: WebOrigin::new("https://principal.example").unwrap(),
             trust_domain: TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
@@ -101,8 +109,13 @@ fn genesis_unit(station: DidCoreId, fixture: &DeviceHistoryFixture) -> PcrGenesi
         pcr_realm_id: create.require_realm_id().expect("Realm event").clone(),
         did_version_id: evidence.version_id.clone(),
         control_key_digest: evidence.control_key_digest.clone(),
-        idempotency_key: IdempotencyKey::new(uuid::Uuid::now_v7().to_string()).unwrap(),
-        registration_request_digest: hash("fixture-registration"),
+        idempotency_key: IdempotencyKey::new(format!("pcr-genesis:{registration_request_digest}"))
+            .unwrap(),
+        registration_request_digest,
+        account_subject: proof.account_subject.clone(),
+        identity_creation_lease_id: proof.identity_creation_lease_id.clone(),
+        lease_fence: proof.lease_fence,
+        initial_session,
         principal_registration_anchor: fixture.registration_anchor.clone(),
         registration_did_evidence: evidence,
         identity_creation_control_proof: Some(proof),

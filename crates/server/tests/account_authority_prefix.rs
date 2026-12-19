@@ -53,6 +53,7 @@ fn prefixed_authority_genesis_admits_its_origin_and_rejects_substituted_origins(
                 .block_on(async {
                     let mut config = coland_test_support::app_config();
                     config.account_authority_url = Some("https://principal.example/auth/".to_owned());
+                    config.trust_domain = arkret_wire::TrustDomainId::new("ak:trust_domain:example.net").unwrap();
                     config.register_test_internal_authority_channel("prefix-test-credential");
                     let state = coland_test_support::app_state(config);
                     let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
@@ -70,9 +71,14 @@ fn prefixed_authority_genesis_admits_its_origin_and_rejects_substituted_origins(
                     let app = coland_http::service(state.clone());
                     let endpoint = "http://server/_coland/account-authority/principal-genesis/admit";
 
-                    for origin in ["http://principal.example", "https://other.example", "https://principal.example:8443"] {
+                    for origin in [Some("http://principal.example"), Some("https://other.example"), Some("https://principal.example:8443"), None] {
                         let mut substituted = request.clone();
-                        substituted.identity_creation_control_proof.as_mut().unwrap().origin = arkret_wire::WebOrigin::new(origin).unwrap();
+                        let proof = substituted.identity_creation_control_proof.as_mut().unwrap();
+                        if let Some(origin) = origin {
+                            proof.origin = arkret_wire::WebOrigin::new(origin).unwrap();
+                        } else {
+                            proof.trust_domain = arkret_wire::TrustDomainId::new("ak:trust_domain:other.example").unwrap();
+                        }
                         let body = arkret_canonical::canonical_json_bytes(&substituted).unwrap();
                         let mut response = TestClient::post(endpoint)
                             .add_header("Authorization", "Bearer prefix-test-credential", true)
@@ -84,8 +90,31 @@ fn prefixed_authority_genesis_admits_its_origin_and_rejects_substituted_origins(
                         let status = response.status_code;
                         let problem = response.take_string().await.unwrap();
                         assert_eq!(status, Some(salvo::http::StatusCode::CONFLICT), "{problem}");
-                        assert!(problem.contains("creation-proof origin does not match"), "{problem}");
+                        assert!(problem.contains("cross_domain_replay_rejected"), "{problem}");
                         assert!(persistence.authority_commits().pcr_genesis_replay(&substituted, &body).await.unwrap().is_none());
+                    }
+
+                    for field in ["account_subject", "identity_creation_lease_id", "lease_fence", "initial_session", "audience_id", "branch"] {
+                        let mut altered = serde_json::to_value(request).unwrap();
+                        match field {
+                            "account_subject" => altered[field] = serde_json::json!(request.control_key_digest),
+                            "identity_creation_lease_id" => altered[field] = serde_json::json!("wrong-lease"),
+                            "lease_fence" => altered[field] = serde_json::json!(2),
+                            "initial_session" => altered[field]["audience_id"] = serde_json::json!("ak:did_core:web:other.example"),
+                            "audience_id" => altered["identity_creation_control_proof"][field] = serde_json::json!("ak:did_core:web:other.example"),
+                            _ => altered["registration_did_evidence"]["validated_at"] = serde_json::json!(now),
+                        }
+                        let mut response = TestClient::post(endpoint)
+                            .add_header("Authorization", "Bearer prefix-test-credential", true)
+                            .add_header("Idempotency-Key", request.idempotency_key.as_str(), true)
+                            .add_header("Content-Type", "application/json", true)
+                            .body(arkret_canonical::canonical_json_bytes(&altered).unwrap())
+                            .send(&app)
+                            .await;
+                        let status = response.status_code;
+                        let problem = response.take_string().await.unwrap();
+                        assert_eq!(status, Some(salvo::http::StatusCode::UNPROCESSABLE_ENTITY), "{field}: {problem}");
+                        assert!(problem.contains("schema_violation"), "{field}: {problem}");
                     }
 
                     let operation = serde_json::to_value(&fixture.history.inception.operation).unwrap();
@@ -108,6 +137,39 @@ fn prefixed_authority_genesis_admits_its_origin_and_rejects_substituted_origins(
                     assert_eq!(status, Some(salvo::http::StatusCode::OK), "{body}");
                     let outcome: arkret_models_kernel::principal_operations::PcrGenesisAdmissionResponseBody = serde_json::from_str(&body).unwrap();
                     outcome.validate_against(request).unwrap();
+
+                    for (key, change_bytes, expected) in [
+                        (request.idempotency_key.as_str(), false, None),
+                        (request.idempotency_key.as_str(), true, Some("duplicate_conflict")),
+                        ("wrong-key", false, Some("cross_domain_replay_rejected")),
+                    ] {
+                        let mut retry = request.clone();
+                        if change_bytes {
+                            // Change a valid frozen fact. Trailing whitespace would be
+                            // rejected by canonical JSON decoding before replay lookup.
+                            let evidence = &request.registration_did_evidence;
+                            retry.registration_did_evidence = evidence.draft()
+                                .accept(evidence.accepted_at().unwrap() + jiff::SignedDuration::from_secs(1))
+                                .unwrap();
+                        }
+                        let bytes = arkret_canonical::canonical_json_bytes(&retry).unwrap();
+                        let mut response = TestClient::post(endpoint)
+                            .add_header("Authorization", "Bearer prefix-test-credential", true)
+                            .add_header("Idempotency-Key", key, true)
+                            .add_header("Content-Type", "application/json", true)
+                            .body(bytes)
+                            .send(&app)
+                            .await;
+                        let status = response.status_code;
+                        let result = response.take_string().await.unwrap();
+                        if let Some(code) = expected {
+                            assert_eq!(status, Some(salvo::http::StatusCode::CONFLICT), "{result}");
+                            assert!(result.contains(code), "{result}");
+                        } else {
+                            assert_eq!(status, Some(salvo::http::StatusCode::OK), "{result}");
+                            assert_eq!(serde_json::from_str::<serde_json::Value>(&result).unwrap(), serde_json::to_value(&outcome).unwrap());
+                        }
+                    }
                 });
         })
         .unwrap()

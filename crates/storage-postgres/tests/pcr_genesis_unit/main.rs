@@ -354,6 +354,11 @@ fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisComm
     let authorize_digest =
         device_authorize_payload_digest(&authorize_value, arkret_canonical::DigestSuite::Sha256)
             .unwrap();
+    let initial_session = coland_test_support::pcr_genesis::fixture_initial_session(
+        &station,
+        &fixture.founding_device_id,
+    );
+    let registration_request_digest = hash(create.event_id.as_str());
     let proof = arkret_signatures::webvh::sign_identity_creation_control_proof(
         UnsignedIdentityCreationControlProof::new(UnsignedIdentityCreationControlProofBody {
             proof_kind: IdentityCreationControlProofKind::DidWebvhInceptionUpdateKey,
@@ -367,11 +372,14 @@ fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisComm
             pcr_realm_id: create.require_realm_id().expect("Realm event").clone(),
             realm_create_payload_digest: create_digest,
             founding_authorize_payload_digest: authorize_digest,
-            initial_session_request_digest: hash("fixture-initial-session"),
+            initial_session_request_digest: initial_session.canonical_request_digest().unwrap(),
             genesis_unit_kinds: PCR_GENESIS_UNIT_KINDS,
             identity_creation_lease_id: "fixture-lease".to_owned(),
             lease_fence: 1,
-            dpop_jkt: "fixture-thumbprint".to_owned(),
+            dpop_jkt: initial_session
+                .session_public_key
+                .thumbprint_sha256()
+                .unwrap(),
             audience_id: station.clone(),
             origin: WebOrigin::new("https://principal.example").unwrap(),
             trust_domain: TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
@@ -393,8 +401,13 @@ fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisComm
         pcr_realm_id: create.require_realm_id().expect("Realm event").clone(),
         did_version_id: evidence.version_id.clone(),
         control_key_digest: evidence.control_key_digest.clone(),
-        idempotency_key: IdempotencyKey::new(uuid::Uuid::now_v7().to_string()).unwrap(),
-        registration_request_digest: hash("fixture-registration"),
+        idempotency_key: IdempotencyKey::new(format!("pcr-genesis:{registration_request_digest}"))
+            .unwrap(),
+        registration_request_digest,
+        account_subject: proof.account_subject.clone(),
+        identity_creation_lease_id: proof.identity_creation_lease_id.clone(),
+        lease_fence: proof.lease_fence,
+        initial_session,
         principal_registration_anchor: fixture.registration_anchor,
         registration_did_evidence: evidence,
         identity_creation_control_proof: Some(proof),
@@ -643,10 +656,7 @@ async fn every_pcr_genesis_write_rolls_back_and_restart_preserves_the_first_outc
         Some(result)
     );
     let mut different = unit.clone();
-    different.submission.idempotency_key =
-        IdempotencyKey::new(uuid::Uuid::now_v7().to_string()).unwrap();
-    different.exact_request_body =
-        arkret_canonical::canonical_json_bytes(&different.submission).unwrap();
+    different.exact_request_body.push(b' ');
     assert!(is_duplicate_conflict(
         &reopened.admit_pcr_genesis_unit(&different, at).await
     ));
@@ -730,6 +740,9 @@ async fn human_genesis_relay_cannot_replace_its_account_station_or_principal() {
         if change_station {
             request.submission.account_authority_id =
                 DidCoreId::new("ak:did_core:web:foreign.example").unwrap();
+            // Keep the session internally consistent to exercise the signed Account check.
+            request.submission.initial_session.audience_id =
+                request.submission.account_authority_id.clone();
         } else {
             request.submission.principal_id =
                 DidCoreId::new("ak:did_core:web:other-principal.example").unwrap();
@@ -809,10 +822,10 @@ async fn founding_authorize_generation_other_than_one_is_rejected_with_no_durabl
 }
 
 /// `account-lifecycle.md` section 2.1.2: the same idempotency key with
-/// different bytes, or the same PCR under a different key, is a zero-write
-/// `duplicate_conflict`; only the exact first request replays its outcome.
+/// different bytes yields `duplicate_conflict`. A different key targeting
+/// the same PCR yields `pcr_genesis_conflict`. Neither conflict writes state.
 #[tokio::test]
-async fn reused_genesis_realm_or_idempotency_key_is_a_zero_write_duplicate_conflict() {
+async fn reused_genesis_realm_and_idempotency_key_have_distinct_zero_write_conflicts() {
     let (pool, station) = contract_store().await;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let accepted = unit(station.clone());
@@ -824,23 +837,28 @@ async fn reused_genesis_realm_or_idempotency_key_is_a_zero_write_duplicate_confl
     };
     assert_eq!(unit_footprint(&pool, &accepted).await, ACCEPTED_FOOTPRINT);
 
-    let rekey = |mut unit: PcrGenesisCommitUnit, key: IdempotencyKey| {
-        unit.submission.idempotency_key = key;
+    let rekey = |mut unit: PcrGenesisCommitUnit, digest: Hash| {
+        unit.submission.idempotency_key =
+            IdempotencyKey::new(format!("pcr-genesis:{digest}")).unwrap();
+        unit.submission.registration_request_digest = digest;
         unit.exact_request_body = serde_json::to_vec(&unit.submission).unwrap();
         unit.validate().unwrap();
         unit
     };
 
-    let same_realm = rekey(
-        accepted.clone(),
-        IdempotencyKey::new(uuid::Uuid::now_v7().to_string()).unwrap(),
-    );
+    let same_realm = rekey(accepted.clone(), hash("other-registration"));
     let replayed = store
         .pcr_genesis_replay(&same_realm.submission, &same_realm.exact_request_body)
         .await;
-    assert!(is_duplicate_conflict(&replayed), "{replayed:?}");
+    assert!(
+        matches!(&replayed, Err(PersistenceError::Conflict(code)) if code == "pcr_genesis_conflict"),
+        "{replayed:?}"
+    );
     let admitted = store.admit_pcr_genesis_unit(&same_realm, at).await;
-    assert!(is_duplicate_conflict(&admitted), "{admitted:?}");
+    assert!(
+        matches!(&admitted, Err(PersistenceError::Conflict(code)) if code == "pcr_genesis_conflict"),
+        "{admitted:?}"
+    );
     assert_eq!(unit_footprint(&pool, &accepted).await, ACCEPTED_FOOTPRINT);
     let mut conn = pool.get().await.unwrap();
     let foreign_key_receipts = diesel::sql_query(
@@ -855,7 +873,7 @@ async fn reused_genesis_realm_or_idempotency_key_is_a_zero_write_duplicate_confl
 
     let same_key = rekey(
         unit(station.clone()),
-        accepted.submission.idempotency_key.clone(),
+        accepted.submission.registration_request_digest.clone(),
     );
     let replayed = store
         .pcr_genesis_replay(&same_key.submission, &same_key.exact_request_body)
@@ -870,6 +888,63 @@ async fn reused_genesis_realm_or_idempotency_key_is_a_zero_write_duplicate_confl
         PcrGenesisCommitOutcome::Duplicate(result),
     );
     assert_eq!(unit_footprint(&pool, &accepted).await, ACCEPTED_FOOTPRINT);
+}
+
+#[tokio::test]
+async fn genesis_uniqueness_uses_the_full_account_and_checks_its_archived_evidence() {
+    let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
+    let pool = database.pool();
+    let station = contract_station(&pool).await;
+    let store = PgAuthorityCommitStore { pool: pool.clone() };
+    let mut options = DeviceHistoryFixtureOptions {
+        local_id: format!("pcr-{}", uuid::Uuid::now_v7().simple()),
+        ..Default::default()
+    };
+    let build = |options| {
+        assemble(
+            station.clone(),
+            DeviceHistoryFixture::new_with(
+                device_history_fixture::did_web_station(&station),
+                options,
+            ),
+        )
+    };
+    let original = Box::new(build(options.clone()));
+    options.founding_device_hpke_seed = [39; 32];
+    let competing = Box::new(build(options));
+    assert_eq!(
+        original.submission.principal_id,
+        competing.submission.principal_id
+    );
+    assert_ne!(
+        original.submission.pcr_realm_id,
+        competing.submission.pcr_realm_id
+    );
+    let at = original.transactions[0].commit.committed_at;
+    store.admit_pcr_genesis_unit(&original, at).await.unwrap();
+    assert!(
+        matches!(store.pcr_genesis_replay(&competing.submission, &competing.exact_request_body).await,
+        Err(PersistenceError::Conflict(code)) if code == "pcr_genesis_conflict")
+    );
+    assert!(matches!(store.admit_pcr_genesis_unit(&competing, at).await,
+        Err(PersistenceError::Conflict(code)) if code == "pcr_genesis_conflict"));
+    assert_eq!(unit_footprint(&pool, &original).await, ACCEPTED_FOOTPRINT);
+    let mut conn = pool.get().await.unwrap();
+    assert_eq!(diesel::sql_query(
+        "UPDATE pcr_genesis_units SET registration_evidence_digest=$1 WHERE realm_id=$2 AND registration_evidence_digest=$3"
+    )
+    .bind::<Text, _>(arkret_canonical::sha256_digest(b"wrong evidence"))
+    .bind::<Text, _>(original.submission.pcr_realm_id.as_str())
+    .bind::<Text, _>(arkret_canonical::canonical_sha256(&original.submission.registration_did_evidence).unwrap())
+    .execute(&mut *conn).await.unwrap(), 1);
+    drop(conn);
+    assert!(
+        store
+            .pcr_genesis_replay(&original.submission, &original.exact_request_body)
+            .await
+            .is_err()
+    );
+    assert!(store.admit_pcr_genesis_unit(&original, at).await.is_err());
 }
 
 #[tokio::test]

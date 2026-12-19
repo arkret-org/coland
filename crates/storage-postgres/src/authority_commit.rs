@@ -107,6 +107,8 @@ struct OrdinaryBootstrapUnitRow {
 #[derive(QueryableByName)]
 struct PcrGenesisUnitRow {
     #[diesel(sql_type = Text)]
+    registration_evidence_digest: String,
+    #[diesel(sql_type = Text)]
     realm_id: String,
     #[diesel(sql_type = Text)]
     idempotency_key: String,
@@ -4406,12 +4408,14 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         let mut conn = pg_conn(&self.pool).await?;
         let key = submission.idempotency_key.to_string();
         let existing = sql_query(
-            "SELECT realm_id,idempotency_key,exact_request_body,result_json \
-             FROM pcr_genesis_units WHERE realm_id=$1 OR idempotency_key=$2 \
-             ORDER BY (realm_id=$1) DESC LIMIT 1",
+            "SELECT realm_id,idempotency_key,exact_request_body,registration_evidence_digest,result_json \
+             FROM pcr_genesis_units WHERE realm_id=$1 OR idempotency_key=$2 OR (principal_id=$3 AND station_id=$4) \
+             ORDER BY (idempotency_key=$2) DESC LIMIT 1",
         )
         .bind::<Text, _>(submission.pcr_realm_id.as_str())
         .bind::<Text, _>(&key)
+        .bind::<Text, _>(submission.principal_id.as_str())
+        .bind::<Text, _>(submission.account_authority_id.as_str())
         .get_result::<PcrGenesisUnitRow>(&mut conn)
         .await
         .optional()
@@ -4419,11 +4423,23 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         let Some(existing) = existing else {
             return Ok(None);
         };
+        if existing.idempotency_key != key {
+            return Err(PersistenceError::Conflict(
+                "pcr_genesis_conflict".to_owned(),
+            ));
+        }
         if existing.realm_id != submission.pcr_realm_id.as_str()
-            || existing.idempotency_key != key
             || existing.exact_request_body != exact_request_body
         {
             return Err(PersistenceError::Conflict("duplicate_conflict".to_owned()));
+        }
+        if existing.registration_evidence_digest
+            != arkret_canonical::canonical_sha256(&submission.registration_did_evidence)
+                .map_err(invalid)?
+        {
+            return Err(PersistenceError::Internal(
+                "stored PCR registration evidence digest mismatch".into(),
+            ));
         }
         let stored: PcrGenesisAdmissionResponseBody =
             decode_json(existing.result_json, "PCR genesis result")?;
@@ -4442,6 +4458,9 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         unit.validate().map_err(invalid)?;
         let submission = &unit.submission;
         let authority = &unit.transactions[0].expected_authority;
+        let evidence_digest =
+            arkret_canonical::canonical_sha256(&submission.registration_did_evidence)
+                .map_err(invalid)?;
         let realm_id = submission.pcr_realm_id.as_str();
         let key = submission.idempotency_key.to_string();
         let authorize_payload: DeviceAuthorizePayload = serde_json::from_value(Value::Object(
@@ -4506,8 +4525,8 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             let inserted = sql_query(
                 "INSERT INTO pcr_genesis_units \
                  (realm_id,principal_id,station_id,idempotency_key,exact_request_body,commits_json,\
-                  result_json,committed_at) \
-                 VALUES ($1,$2,$3,$4,$5,'[]'::jsonb,'{}'::jsonb,$6) ON CONFLICT DO NOTHING",
+                  result_json,committed_at,registration_evidence_digest) \
+                 VALUES ($1,$2,$3,$4,$5,'[]'::jsonb,'{}'::jsonb,$6,$7) ON CONFLICT DO NOTHING",
             )
             .bind::<Text, _>(realm_id)
             .bind::<Text, _>(submission.principal_id.as_str())
@@ -4515,24 +4534,33 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             .bind::<Text, _>(&key)
             .bind::<Binary, _>(&unit.exact_request_body)
             .bind::<Timestamptz, _>(queued_at)
+            .bind::<Text, _>(&evidence_digest)
             .execute(&mut *conn)
             .await?;
             if inserted == 0 {
                 let existing = sql_query(
-                    "SELECT realm_id,idempotency_key,exact_request_body,result_json \
-                     FROM pcr_genesis_units WHERE realm_id=$1 OR idempotency_key=$2 \
-                     ORDER BY (realm_id=$1) DESC LIMIT 1 FOR UPDATE",
+                    "SELECT realm_id,idempotency_key,exact_request_body,registration_evidence_digest,result_json \
+                     FROM pcr_genesis_units WHERE realm_id=$1 OR idempotency_key=$2 OR (principal_id=$3 AND station_id=$4) \
+                     ORDER BY (idempotency_key=$2) DESC LIMIT 1 FOR UPDATE",
                 )
                 .bind::<Text, _>(realm_id)
                 .bind::<Text, _>(&key)
+                .bind::<Text, _>(submission.principal_id.as_str())
+                .bind::<Text, _>(submission.account_authority_id.as_str())
                 .get_result::<PcrGenesisUnitRow>(&mut *conn)
                 .await
                 .optional()?;
                 let Some(existing) = existing else {
-                    return Err(PersistenceError::Conflict("duplicate_conflict".to_owned()).into());
+                    return Err(PersistenceError::Conflict("pcr_genesis_conflict".to_owned()).into());
                 };
-                if existing.realm_id != realm_id || existing.idempotency_key != key || existing.exact_request_body != unit.exact_request_body {
+                if existing.idempotency_key != key {
+                    return Err(PersistenceError::Conflict("pcr_genesis_conflict".to_owned()).into());
+                }
+                if existing.realm_id != realm_id || existing.exact_request_body != unit.exact_request_body {
                     return Err(PersistenceError::Conflict("duplicate_conflict".to_owned()).into());
+                }
+                if existing.registration_evidence_digest != evidence_digest {
+                    return Err(PersistenceError::Internal("stored PCR registration evidence digest mismatch".into()).into());
                 }
                 let stored: PcrGenesisAdmissionResponseBody = decode_json(existing.result_json, "PCR genesis result")?;
                 stored.validate_against(submission).map_err(invalid)?;
@@ -4549,7 +4577,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             .execute(&mut *conn)
             .await?;
             if authority_inserted != 1 {
-                return Err(PersistenceError::Conflict("realm_already_exists".to_owned()).into());
+                return Err(PersistenceError::Conflict("pcr_genesis_conflict".to_owned()).into());
             }
             for transaction in &unit.transactions {
                 queue_event_in_connection(conn, &transaction.event, queued_at).await?;

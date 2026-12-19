@@ -575,25 +575,15 @@ pub(in crate::routing) async fn submit_peer_pcr_genesis(
             )
         })?;
     let accepted_device_id = descriptor.device_id.clone();
-    // Exact replay is resolved before the short-lived proof's freshness gate.
-    // The PG ledger compares the original HTTP bytes and idempotency key,
-    // including after proof expiry; matching Event ids alone prove no replay.
+    validate_registration_audience(state, request)?;
+    // Frozen registration inputs remain replayable after the lease expires.
+    // Matching Event IDs alone do not establish a replay. The PG ledger
+    // compares the authenticated HTTP bytes and idempotency key.
     if let Some(outcome) = state
         .authority_commits()
         .pcr_genesis_replay(request, &exact_request_body)
         .await
-        .map_err(|error| {
-            let (status, code) = if error.is_conflict_kind() {
-                (StatusCode::CONFLICT, "duplicate_conflict")
-            } else {
-                (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
-            };
-            SubmitOneError::new(
-                status,
-                code,
-                format!("PCR genesis replay lookup failed: {error}"),
-            )
-        })?
+        .map_err(|error| pcr_admission_error("replay lookup", error))?
     {
         outcome.validate_against(request).map_err(|error| {
             SubmitOneError::new(
@@ -604,7 +594,6 @@ pub(in crate::routing) async fn submit_peer_pcr_genesis(
         })?;
         return Ok(outcome);
     }
-    validate_registration_audience(state, request)?;
     let authority = coland_storage::CurrentRealmAuthority {
         realm_id: request.pcr_realm_id.clone(),
         generation: 0,
@@ -648,14 +637,7 @@ pub(in crate::routing) async fn submit_peer_pcr_genesis(
         .authority_commits()
         .admit_pcr_genesis_unit(&unit, queued_at)
         .await
-        .map_err(|error| {
-            let (status, code) = if error.is_conflict_kind() {
-                (StatusCode::CONFLICT, "duplicate_conflict")
-            } else {
-                (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
-            };
-            SubmitOneError::new(status, code, format!("PCR genesis commit failed: {error}"))
-        })?;
+        .map_err(|error| pcr_admission_error("commit", error))?;
     let outcome = match result {
         coland_storage::PcrGenesisCommitOutcome::Committed(outcome)
         | coland_storage::PcrGenesisCommitOutcome::Duplicate(outcome) => outcome,
@@ -675,6 +657,23 @@ pub(in crate::routing) async fn submit_peer_pcr_genesis(
         )
     })?;
     Ok(outcome)
+}
+
+fn pcr_admission_error(context: &str, error: coland_services::ServiceError) -> SubmitOneError {
+    use coland_services::ServiceError;
+    let (status, code) = match &error {
+        ServiceError::Conflict(reason) if reason == "duplicate_conflict" => {
+            (StatusCode::CONFLICT, "duplicate_conflict")
+        }
+        ServiceError::Conflict(_) => (StatusCode::CONFLICT, "pcr_genesis_conflict"),
+        ServiceError::SchemaViolation(_) => (StatusCode::UNPROCESSABLE_ENTITY, "schema_violation"),
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
+    };
+    SubmitOneError::new(
+        status,
+        code,
+        format!("PCR genesis {context} failed: {error}"),
+    )
 }
 
 fn validate_registration_audience(

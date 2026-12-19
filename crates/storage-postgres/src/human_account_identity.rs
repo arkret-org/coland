@@ -121,6 +121,8 @@ struct PresentRow {
 
 #[derive(QueryableByName)]
 struct HumanGenesisRow {
+    #[diesel(sql_type = Text)]
+    registration_evidence_digest: String,
     #[diesel(sql_type = diesel::sql_types::Binary)]
     exact_request_body: Vec<u8>,
     #[diesel(sql_type = Jsonb)]
@@ -176,7 +178,7 @@ pub(crate) async fn require_accepted_human_pcr_in_connection(
     };
     // Positive closed human registration evidence, not an absent Agent row or
     // a non-authoritative Actor Profile classification.
-    let row = sql_query("SELECT g.exact_request_body,g.result_json,r.pcr_realm_id,r.genesis_event_id,r.value->>'resolution_event_ref' AS current_event_id,r.value AS projection FROM pcr_genesis_units g \
+    let row = sql_query("SELECT g.exact_request_body,g.registration_evidence_digest,g.result_json,r.pcr_realm_id,r.genesis_event_id,r.value->>'resolution_event_ref' AS current_event_id,r.value AS projection FROM pcr_genesis_units g \
         JOIN principal_resolution_current_states r ON r.principal_id=g.principal_id AND r.station_id=g.station_id AND r.pcr_realm_id=g.realm_id \
         WHERE g.principal_id=$1 AND g.station_id=$2 FOR SHARE OF g,r")
         .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str())
@@ -192,6 +194,12 @@ pub(crate) async fn require_accepted_human_pcr_in_connection(
         let result: Box<PcrGenesisAdmissionResponseBody> =
             serde_json::from_value(result_json).map_err(unavailable)?;
         result.validate_against(&request).map_err(unavailable)?;
+        if row.registration_evidence_digest
+            != arkret_canonical::canonical_sha256(&request.registration_did_evidence)
+                .map_err(unavailable)?
+        {
+            return Err(unavailable("PCR registration evidence digest mismatch"));
+        }
         Ok((request, result))
     })
     .await

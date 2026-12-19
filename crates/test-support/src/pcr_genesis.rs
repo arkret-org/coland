@@ -37,6 +37,20 @@ fn hash(value: &str) -> Hash {
     Hash::new(arkret_canonical::sha256_digest(value.as_bytes())).expect("fixture digest")
 }
 
+pub fn fixture_initial_session(
+    station: &arkret_wire::DidCoreId,
+    device_id: &DeviceId,
+) -> arkret_models_identity::InitialSessionGrantIntent {
+    arkret_models_identity::InitialSessionGrantIntent {
+        audience_id: station.clone(),
+        device_id: device_id.clone(),
+        session_public_key: arkret_models_identity::CanonicalSessionPublicJwk::new(
+            r#"{"kty":"OKP","crv":"Ed25519","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}"#,
+        )
+        .unwrap(),
+    }
+}
+
 /// Signed PCR material with its exact request body and atomic PG command.
 pub struct PcrGenesisFixture {
     pub history: DeviceHistoryFixture,
@@ -114,6 +128,8 @@ impl PcrGenesisFixture {
             arkret_canonical::DigestSuite::Sha256,
         )
         .expect("fixture authorize payload digest");
+        let initial_session = fixture_initial_session(&station, &history.founding_device_id);
+        let registration_request_digest = hash(create.event_id.as_str());
         let proof = arkret_signatures::webvh::sign_identity_creation_control_proof(
             UnsignedIdentityCreationControlProof::new(UnsignedIdentityCreationControlProofBody {
                 proof_kind: IdentityCreationControlProofKind::DidWebvhInceptionUpdateKey,
@@ -130,11 +146,14 @@ impl PcrGenesisFixture {
                 pcr_realm_id: create.require_realm_id().expect("Realm fixture").clone(),
                 realm_create_payload_digest: create_digest,
                 founding_authorize_payload_digest: authorize_digest,
-                initial_session_request_digest: hash("fixture-initial-session"),
+                initial_session_request_digest: initial_session.canonical_request_digest().unwrap(),
                 genesis_unit_kinds: PCR_GENESIS_UNIT_KINDS,
                 identity_creation_lease_id: "fixture-lease".to_owned(),
                 lease_fence: 1,
-                dpop_jkt: "fixture-thumbprint".to_owned(),
+                dpop_jkt: initial_session
+                    .session_public_key
+                    .thumbprint_sha256()
+                    .unwrap(),
                 audience_id: station.clone(),
                 origin: WebOrigin::new("https://principal.example").unwrap(),
                 trust_domain: TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
@@ -156,8 +175,15 @@ impl PcrGenesisFixture {
             pcr_realm_id: create.require_realm_id().expect("Realm fixture").clone(),
             did_version_id: evidence.version_id.clone(),
             control_key_digest: evidence.control_key_digest.clone(),
-            idempotency_key: IdempotencyKey::new(uuid::Uuid::now_v7().to_string()).unwrap(),
-            registration_request_digest: hash("fixture-registration"),
+            idempotency_key: IdempotencyKey::new(format!(
+                "pcr-genesis:{registration_request_digest}"
+            ))
+            .unwrap(),
+            registration_request_digest,
+            account_subject: proof.account_subject.clone(),
+            identity_creation_lease_id: proof.identity_creation_lease_id.clone(),
+            lease_fence: proof.lease_fence,
+            initial_session,
             principal_registration_anchor: history.registration_anchor.clone(),
             registration_did_evidence: evidence,
             identity_creation_control_proof: Some(proof),

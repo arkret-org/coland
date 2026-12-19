@@ -40,7 +40,7 @@ fn link_op(source: &str, target: &str, link_kind: &str, status: Option<&str>) ->
 #[test]
 fn realm_link_projects_all_seven_canonical_kinds() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let kinds = [
         "governed_by",
         "discoverable_from",
@@ -82,7 +82,7 @@ fn realm_link_projects_all_seven_canonical_kinds() {
 #[test]
 fn realm_link_query_filters_by_allowed_link_kinds() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     state.apply(&link_op(REALM_A, REALM_B, "governed_by", None), &hlc);
     state.apply(&link_op(REALM_A, REALM_C, "mirror_of", None), &hlc);
     state.apply(&link_op(REALM_A, REALM_B, "split_from", None), &hlc);
@@ -106,7 +106,7 @@ fn realm_link_query_filters_by_allowed_link_kinds() {
 #[test]
 fn realm_link_rejects_invalid_link_kind() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let bad = link_op(REALM_A, REALM_B, "totally_made_up_kind", None);
     match state.apply(&bad, &hlc) {
         ProjectionEffect::Rejected { reason } => {
@@ -119,7 +119,7 @@ fn realm_link_rejects_invalid_link_kind() {
 #[test]
 fn realm_link_rejects_self_reference() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let bad = link_op(REALM_A, REALM_A, "governed_by", None);
     match state.apply(&bad, &hlc) {
         ProjectionEffect::Rejected { reason } => {
@@ -132,7 +132,7 @@ fn realm_link_rejects_self_reference() {
 #[test]
 fn realm_link_rejects_invalid_status() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let bad = link_op(REALM_A, REALM_B, "governed_by", Some("not_a_status"));
     match state.apply(&bad, &hlc) {
         ProjectionEffect::Rejected { reason } => {
@@ -145,7 +145,7 @@ fn realm_link_rejects_invalid_status() {
 #[test]
 fn realm_link_status_flip_replaces_in_place() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     state.apply(
         &link_op(REALM_A, REALM_B, "governed_by", Some("active")),
         &hlc,
@@ -163,7 +163,7 @@ fn realm_link_status_flip_replaces_in_place() {
 #[test]
 fn realm_link_facet_value_projected() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     state.apply(&link_op(REALM_A, REALM_B, "join_gate_from", None), &hlc);
     let facet = coland_domain::reducer::realm_links::realm_link_facet(REALM_B, "join_gate_from");
     let value = state

@@ -44,7 +44,7 @@ pub(super) struct RootFixture {
     pub(super) package: KeyBackup,
     pub(super) pcr: pcr_genesis::PcrGenesisFixture,
     pub(super) policy: RecoveryPolicy,
-    pub(super) recovery_words: Option<String>,
+    pub(super) recovery_words: Option<zeroize::Zeroizing<String>>,
 }
 
 impl RootFixture {
@@ -62,7 +62,10 @@ impl RootFixture {
         Box::pin(Self::with_recovery_words(pool, Some(words))).await
     }
 
-    async fn with_recovery_words(pool: PgPool, recovery_words: Option<String>) -> Self {
+    async fn with_recovery_words(
+        pool: PgPool,
+        recovery_words: Option<zeroize::Zeroizing<String>>,
+    ) -> Self {
         Box::pin(Self::with_station(
             pool,
             recovery_words,
@@ -73,7 +76,7 @@ impl RootFixture {
 
     pub(super) async fn with_station(
         pool: PgPool,
-        recovery_words: Option<String>,
+        recovery_words: Option<zeroize::Zeroizing<String>>,
         station: arkret_wire::Did,
     ) -> Self {
         let material = recovery_words.as_ref().map(|words| {

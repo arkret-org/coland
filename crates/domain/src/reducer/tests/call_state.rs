@@ -107,7 +107,7 @@ fn call_facet_value<'a>(
 #[test]
 fn call_create_derives_call_id_and_establishes_initial_state() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm = TEST_REALM;
     let input = call_input(
         arkret_wire::EventKind::CallCreate.as_str(),
@@ -146,7 +146,7 @@ fn call_create_derives_call_id_and_establishes_initial_state() {
 #[test]
 fn call_create_without_optional_focus_establishes_initial_state() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm = TEST_REALM;
     let input = call_input(
         arkret_wire::EventKind::CallCreate.as_str(),
@@ -168,7 +168,7 @@ fn call_create_without_optional_focus_establishes_initial_state() {
 #[test]
 fn retired_calendar_schedule_never_projects_a_call() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     for payload in [
         serde_json::json!({"initial_state":"scheduled"}),
         serde_json::json!({"initial_state":"ringing","schedule_binding":null}),
@@ -205,7 +205,7 @@ fn retired_calendar_schedule_never_projects_a_call() {
 #[test]
 fn call_create_is_idempotent_against_an_identical_settled_facet() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm = TEST_REALM;
     let input = call_input(
         arkret_wire::EventKind::CallCreate.as_str(),
@@ -228,7 +228,7 @@ fn call_create_is_idempotent_against_an_identical_settled_facet() {
 #[test]
 fn call_state_projects_independent_state_focus_and_roster_facets() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm = TEST_REALM;
     let call_id = create_call(&mut state, &hlc, realm, "ringing");
     let participant = serde_json::json!({
@@ -269,7 +269,7 @@ fn call_state_projects_independent_state_focus_and_roster_facets() {
 #[test]
 fn focus_update_cannot_omit_or_replace_committed_session_focus() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm = TEST_REALM;
     let call_id = create_call(&mut state, &hlc, realm, "ringing");
     let first = call_input(
@@ -308,7 +308,7 @@ fn focus_update_cannot_omit_or_replace_committed_session_focus() {
 #[test]
 fn moderation_removal_is_tagged_with_the_accepted_event_id() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm = TEST_REALM;
     let call_id = create_call(&mut state, &hlc, realm, "ringing");
     // `action: "ban"` is the whole-actor branch and therefore MUST NOT name a
@@ -365,7 +365,7 @@ fn moderation_removal_is_tagged_with_the_accepted_event_id() {
 #[test]
 fn recording_start_requires_consent_before_both_facets_are_written() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm = TEST_REALM;
     let call_id = create_call(&mut state, &hlc, realm, "ringing");
     let recording_id = "capture-1";
@@ -447,7 +447,7 @@ fn accepted_capture_results_do_not_reopen_permission_or_overwrite_pending_on_sto
     // This is the accepted-Event cache boundary. The native authority, tested
     // separately against PostgreSQL, decides source proof and exact CAS.
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let call_id = create_call(&mut state, &hlc, TEST_REALM, "ringing");
     let subject = [call_id.as_str(), "segment"];
     let capture = FacetRef::composite(facet::CALL_RECORDING, &subject);
@@ -510,7 +510,7 @@ fn accepted_capture_results_do_not_reopen_permission_or_overwrite_pending_on_sto
 #[test]
 fn call_transition_rejects_wrong_predecessor_and_terminal_exit() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm = TEST_REALM;
     let call_id = create_call(&mut state, &hlc, realm, "ringing");
 
@@ -556,7 +556,7 @@ fn call_transition_rejects_wrong_predecessor_and_terminal_exit() {
 #[test]
 fn unrecognized_payload_labels_do_not_bypass_the_lifecycle_edge() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm = TEST_REALM;
     let call_id = create_call(&mut state, &hlc, realm, "ringing");
 

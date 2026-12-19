@@ -114,10 +114,9 @@ fn build_app_state_with_notifications(
     let serving_identity = service_identity
         .identity()
         .ok_or_else(|| anyhow::anyhow!("runtime requires a serving service identity"))?;
-    let service_id = serving_identity.service_id.to_string();
     let (clock_store, node_secret) = load_hlc_material(&config.key_store)?;
     let projections = coland_services::projection::ProjectionService::new_durable(
-        &service_id,
+        &serving_identity.service_id,
         node_secret.as_slice(),
         clock_store,
     )?;
@@ -463,10 +462,10 @@ mod notification_tests {
             path: dir.path().join("keystore-v1"),
             master_key: Arc::new(zeroize::Zeroizing::new([0x37; 32])),
         };
-        let deployment = "ak:did_core:web:coland.example";
+        let deployment = "ak:did_core:web:coland.example".parse().unwrap();
         let (first_store, first_secret) = load_hlc_material(&config).unwrap();
         let first =
-            ProjectionService::new_durable(deployment, first_secret.as_slice(), first_store)
+            ProjectionService::new_durable(&deployment, first_secret.as_slice(), first_store)
                 .unwrap();
         let issued = first.clock().now().unwrap();
         let node = parse_hlc(&issued).unwrap().node_id;
@@ -490,7 +489,7 @@ mod notification_tests {
         let (reopened_store, restored_secret) = load_hlc_material(&config).unwrap();
         assert_eq!(first_secret.as_slice(), restored_secret.as_slice());
         let reopened =
-            ProjectionService::new_durable(deployment, restored_secret.as_slice(), reopened_store)
+            ProjectionService::new_durable(&deployment, restored_secret.as_slice(), reopened_store)
                 .unwrap();
         assert_eq!(reopened.clock().current().unwrap(), floor.as_str());
         let next = parse_hlc(&reopened.clock().now().unwrap()).unwrap();

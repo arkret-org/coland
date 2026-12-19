@@ -72,7 +72,6 @@ pub(super) async fn run_configuration(pool: PgPool) {
         "arkret-configuration-{}.redb",
         uuid::Uuid::now_v7()
     ));
-    let http = native_http_client(std::time::Duration::from_secs(30));
     let station_url: Url = factory
         .fixture
         .state
@@ -83,7 +82,8 @@ pub(super) async fn run_configuration(pool: PgPool) {
     let client = arkret::ClientBuilder::new(station_url.clone())
         .loopback_service_discovery(station_url.host_str().unwrap(), station_url.port().unwrap())
         .unwrap()
-        .http_client(http)
+        .tls_certs_only(native_roots())
+        .timeout(std::time::Duration::from_secs(30))
         .build()
         .unwrap();
     let make_edge = || {
@@ -744,16 +744,12 @@ async fn deliver_configuration_completion(
     completion: &coland_storage::AppletAuthoringCompletion,
     delivery: &coland_storage::AppletAuthoringCompletion,
 ) -> Result<arkret_models_applet::AppletTransactionResponseBody, String> {
-    let http = reqwest::Client::builder()
-        .tls_backend_rustls()
-        .tls_certs_only(reqwest::Certificate::from_pem_bundle(&native_tls_material().ca).unwrap())
-        .build()
-        .unwrap();
     let endpoint: Url = delivery.endpoint.parse().unwrap();
     let client = arkret_http_client::Client::builder(endpoint.clone())
         .loopback_service_discovery(endpoint.host_str().unwrap(), endpoint.port().unwrap())
         .unwrap()
-        .http_client(http)
+        .tls_certs_only(native_roots())
+        .timeout(std::time::Duration::from_secs(30))
         .retry(arkret_http_client::RetryConfig::disabled())
         .http_message_signer(arkret_http_client::HttpMessageSigner::new(
             fixture
@@ -1018,11 +1014,16 @@ async fn activate_fixture_handoff(
     };
     let core = arkret_canonical::unsigned_value(
         &handoff,
-        &["handoff_id", "old_authority_signature", "new_authority_acceptance_signature"],
-    ).unwrap();
-    handoff.handoff_id = RealmAuthorityHandoffId::from_digest(
-        arkret_canonical::sha256_bytes(&arkret_canonical::canonical_json_bytes(&core).unwrap()),
-    );
+        &[
+            "handoff_id",
+            "old_authority_signature",
+            "new_authority_acceptance_signature",
+        ],
+    )
+    .unwrap();
+    handoff.handoff_id = RealmAuthorityHandoffId::from_digest(arkret_canonical::sha256_bytes(
+        &arkret_canonical::canonical_json_bytes(&core).unwrap(),
+    ));
     let unsigned = arkret_canonical::unsigned_value(
         &handoff,
         &[

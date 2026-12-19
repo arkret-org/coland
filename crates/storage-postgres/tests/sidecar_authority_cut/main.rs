@@ -9734,7 +9734,7 @@ async fn owned_consumer_http_for_endpoint_with_storage(
                     std::sync::Arc::new(PgPersistenceStore::new(receiver_pool.clone())),
                 ),
                 projections: coland_services::projection::ProjectionService::new(
-                    &state.service_id().to_string(),
+                    &state.service_core_id(),
                     &[1; 32],
                 )
                 .unwrap(),

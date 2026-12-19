@@ -1,6 +1,6 @@
 //! At-least-once delivery of the exact accepted Applet authoring context.
 
-use arkret_http_client::{Client, HttpMessageSigner, RetryConfig};
+use arkret_http_client::{HttpMessageSigner, RetryConfig};
 use arkret_models_applet::{
     AppletAuthoringTransactionRequestBody, AppletTransactionRequestBody, AppletTransactionStatus,
 };
@@ -140,19 +140,18 @@ async fn deliver_one(
         &key,
     )
     .map_err(|error| error.to_string())?;
-    let (base, transport) = crate::security::validate_http_url_for_egress_with_pinned_client(
+    let mut builder = crate::security::pinned_sdk_builder(
         &completion.endpoint,
         "Applet authoring completion",
         state.config().development_mode,
         std::time::Duration::from_secs(15),
-    )?;
-    let mut builder = Client::builder(base)
-        .http_client(transport)
-        .retry(RetryConfig::disabled())
-        .http_message_signer(HttpMessageSigner::new(
-            method.to_string(),
-            state.station_signing_key().as_ref().clone(),
-        ));
+    )
+    .await?
+    .retry(RetryConfig::disabled())
+    .http_message_signer(HttpMessageSigner::new(
+        method.to_string(),
+        state.station_signing_key().as_ref().clone(),
+    ));
     if state.config().development_mode {
         builder = builder.allow_insecure_localhost();
     }

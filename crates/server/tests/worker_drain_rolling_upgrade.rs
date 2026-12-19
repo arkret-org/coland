@@ -753,8 +753,11 @@ fn test_state_over_db(database: &TestDatabase, config: AppConfig) -> AppState {
         config,
         AppStateRuntime {
             persistence,
-            projections: coland_services::projection::ProjectionService::new("fixture", &[1; 32])
-                .unwrap(),
+            projections: coland_services::projection::ProjectionService::new(
+                &"ak:did_core:web:fixture.example".parse().unwrap(),
+                &[1; 32],
+            )
+            .unwrap(),
             realm_directory: coland_http::state::build_realm_directory(
                 &AppConfig::test_default(),
                 &commitment.did,

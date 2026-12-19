@@ -2006,6 +2006,10 @@ mod realm_native_fixture {
         }
     }
 
+    pub(super) fn native_roots() -> Vec<reqwest::Certificate> {
+        reqwest::Certificate::from_pem_bundle(&native_tls_material().ca).unwrap()
+    }
+
     pub(super) fn native_http_client(timeout: std::time::Duration) -> reqwest::Client {
         reqwest::Client::builder()
             .tls_backend_rustls()
@@ -7875,15 +7879,6 @@ mod realm_native_fixture {
         })).unwrap();
         let path =
             std::env::temp_dir().join(format!("arkret-bridge-real-{}.redb", uuid::Uuid::now_v7()));
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .tls_backend_rustls()
-            .tls_certs_only(
-                reqwest::Certificate::from_pem_bundle(&native_tls_material().ca).unwrap(),
-            )
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .unwrap();
         let station_url: url::Url = factory
             .fixture
             .state
@@ -7897,7 +7892,8 @@ mod realm_native_fixture {
                 station_url.port().unwrap(),
             )
             .unwrap()
-            .http_client_without_redirects(http)
+            .tls_certs_only(native_roots())
+            .timeout(std::time::Duration::from_secs(30))
             .build()
             .unwrap();
         let lost_receipt = Arc::new(std::sync::atomic::AtomicBool::new(false));

@@ -985,28 +985,19 @@ fn spawn_federation_peer_discovery(state: AppState) -> tokio::task::JoinHandle<(
                 if state.is_draining() {
                     break;
                 }
-                let (base_url, http) =
-                    match coland_http::security::validate_http_url_for_egress_with_pinned_client(
-                        endpoint.as_str(),
-                        "federation peer discovery",
-                        state.config().development_mode,
-                        std::time::Duration::from_secs(10),
-                    ) {
-                        Ok(validated) => validated,
-                        Err(error) => {
-                            tracing::warn!(%endpoint, %error, "invalid federation peer endpoint");
-                            continue;
-                        }
-                    };
-                // Mirror the pinned client only for the configured local TLS peer.
-                let local = state.config().development_mode
-                    && base_url.scheme() == "https"
-                    && base_url.host_str() == Some("127.0.0.1");
-                let builder = arkret_http_client::ClientBuilder::new(base_url).http_client(http);
-                let builder = if local {
-                    builder.allow_insecure_localhost()
-                } else {
-                    builder
+                let builder = match coland_http::security::pinned_sdk_builder(
+                    endpoint.as_str(),
+                    "federation peer discovery",
+                    state.config().development_mode,
+                    std::time::Duration::from_secs(10),
+                )
+                .await
+                {
+                    Ok(validated) => validated,
+                    Err(error) => {
+                        tracing::warn!(%endpoint, %error, "invalid federation peer endpoint");
+                        continue;
+                    }
                 };
                 let client = match builder.build() {
                     Ok(client) => client,

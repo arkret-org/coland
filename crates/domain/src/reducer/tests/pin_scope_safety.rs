@@ -94,7 +94,7 @@ fn pin_add(pin_scope: serde_json::Value) -> Operation {
 #[test]
 fn foreign_realm_pin_rejects_message_target() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     seed_scoped_message(&mut state, &hlc);
 
     let operation = pin_add(
@@ -116,7 +116,7 @@ fn foreign_realm_pin_rejects_message_target() {
 #[test]
 fn realm_pin_accepts_same_realm_message_target() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     seed_scoped_message(&mut state, &hlc);
 
     let operation = pin_add(serde_json::json!({"kind": "realm", "id": REALM_ID}));
@@ -136,7 +136,7 @@ fn realm_pin_accepts_same_realm_message_target() {
 #[test]
 fn pin_rejects_redacted_message_target() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     seed_scoped_message(&mut state, &hlc);
 
     state.apply(
@@ -159,7 +159,7 @@ fn pin_rejects_redacted_message_target() {
 #[test]
 fn pin_rejects_quarantined_message_target() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     seed_scoped_message(&mut state, &hlc);
     // The decision is deliberately filed under a facet subject that is NOT the
     // message: an active decision must be found by the `target_ref` it carries,
@@ -186,7 +186,7 @@ fn pin_rejects_quarantined_message_target() {
 #[test]
 fn pin_rejects_active_moderation_decision_head() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     seed_scoped_message(&mut state, &hlc);
     state.set_facet(
         REALM_ID,

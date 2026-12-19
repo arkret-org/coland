@@ -4,7 +4,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use arkret_canonical::Timestamp;
-use arkret_http_client::{Client, HttpMessageSigner};
+use arkret_http_client::HttpMessageSigner;
 use arkret_push::{
     PushRegisterDeviceRequestBody, PushRegisterDeviceResponseBody,
     PushRegistrationHandoffRequestBody, PushRegistrationId, PushRegistrationInstallationReceipt,
@@ -678,23 +678,20 @@ async fn send_and_verify_handoff_intent(
         .current_service_receipt_binding()
         .await
         .map_err(|error| handoff_unavailable("source signer is not current", error))?;
-    let (_, http) = crate::security::validate_http_url_for_egress_with_pinned_client(
+    let client = crate::security::pinned_sdk_builder(
         route.base_url(),
         "public Push Gateway registration handoff",
         state.config().development_mode,
         GATEWAY_REQUEST_TIMEOUT,
     )
-    .map_err(|error| handoff_unavailable("Gateway egress denied", error))?;
-    let base_url = reqwest::Url::parse(route.base_url())
-        .map_err(|error| handoff_unavailable("verified Gateway route is invalid", error))?;
-    let client = Client::builder(base_url)
-        .http_client(http)
-        .http_message_signer(HttpMessageSigner::new(
-            assertion_method.as_str(),
-            state.station_signing_key().as_ref().clone(),
-        ))
-        .build()
-        .map_err(|error| handoff_unavailable("Gateway client setup failed", error))?;
+    .await
+    .map_err(|error| handoff_unavailable("Gateway egress denied", error))?
+    .http_message_signer(HttpMessageSigner::new(
+        assertion_method.as_str(),
+        state.station_signing_key().as_ref().clone(),
+    ))
+    .build()
+    .map_err(|error| handoff_unavailable("Gateway client setup failed", error))?;
     let outcome = client
         .push_apply_registration(&request, &intent.source_station_id, gateway.service_id())
         .await

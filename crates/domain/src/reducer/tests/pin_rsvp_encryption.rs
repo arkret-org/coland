@@ -136,7 +136,7 @@ fn rsvp_operation(payload: Value) -> arkret_event_draft::ProjectedEventOperation
 #[test]
 fn pin_note_rejects_plaintext_projection_payload() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     seed_pin_target(&mut state, &hlc);
 
     let effect = state.apply(
@@ -176,7 +176,7 @@ pub(super) fn committed_pin(operation: Operation, position: u64) -> Operation {
 fn pin_note_accepts_encrypted_projection_payload() {
     use arkret_wire::EventKind::{PinAdd, PinRemove, PinReorder};
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     seed_pin_target(&mut state, &hlc);
     let mut note = encrypted_payload();
     note["content_type"] = serde_json::json!("text/plain");
@@ -233,7 +233,7 @@ fn pin_note_accepts_encrypted_projection_payload() {
 #[test]
 fn pin_projection_leaves_producer_backup_policy_to_native_admission() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     seed_pin_target(&mut state, &hlc);
     let mut note = encrypted_payload();
     note["content_type"] = serde_json::json!("text/plain");
@@ -256,7 +256,7 @@ fn pin_projection_leaves_producer_backup_policy_to_native_admission() {
 #[test]
 fn pin_note_rejects_unregistered_encryption_scheme() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     seed_pin_target(&mut state, &hlc);
     let mut note = encrypted_payload();
     note["content_type"] = serde_json::json!("text/plain");
@@ -282,7 +282,7 @@ fn pin_note_rejects_unregistered_encryption_scheme() {
 #[test]
 fn rsvp_target_must_be_an_active_calendar_in_the_same_realm() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     seed_pin_target(&mut state, &hlc);
     let operation = rsvp_operation(rsvp_payload(Value::Null));
 
@@ -322,7 +322,7 @@ fn rsvp_target_must_be_an_active_calendar_in_the_same_realm() {
 #[test]
 fn calendar_schedule_source_tracks_only_calendar_writes() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     seed_pin_target(&mut state, &hlc);
     assert_eq!(
         state.strands[STRAND_ID].schedule_revision_source.as_deref(),
@@ -369,7 +369,7 @@ fn calendar_schedule_source_tracks_only_calendar_writes() {
 #[test]
 fn rsvp_projects_the_complete_entry_as_the_settled_value() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     seed_pin_target(&mut state, &hlc);
 
     let effect = state.apply(&rsvp_operation(rsvp_payload(Value::Null)), &hlc);
@@ -396,7 +396,8 @@ fn rsvp_schedule_basis_requires_one_exact_event_id() {
         serde_json::json!(["ak:event:not-an-event-id"]),
     ] {
         let mut state = ProjectionState::new();
-        let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+        let hlc =
+            ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
         seed_pin_target(&mut state, &hlc);
         let mut payload = rsvp_payload(Value::Null);
         payload["entry"]["schedule_basis_event_ids"] = invalid_basis.clone();
@@ -416,7 +417,7 @@ fn rsvp_schedule_basis_requires_one_exact_event_id() {
 #[test]
 fn rsvp_occurrence_must_be_canonical_and_is_never_rewritten() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     seed_pin_target(&mut state, &hlc);
 
     // A UTC instant is not a canonical instance key. The cell subject derives
@@ -463,7 +464,7 @@ fn rsvp_occurrence_must_be_canonical_and_is_never_rewritten() {
 #[test]
 fn replaying_the_same_rsvp_event_changes_nothing() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     seed_pin_target(&mut state, &hlc);
 
     let operation = rsvp_operation(rsvp_payload(Value::Null));

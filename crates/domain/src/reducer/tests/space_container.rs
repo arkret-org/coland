@@ -39,7 +39,7 @@ fn seed_realm_member(state: &mut ProjectionState, realm_id: &str, member: &str) 
 #[test]
 fn space_structure_rejects_cross_realm_and_protects_archived_children() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm = "ak:realm:ATYL-87CDhaLQem29G2JQCXbZ_8zuu7khej2MbrsGLK6";
     let other = "ak:realm:AS1N4QnbZ6JgVObAF-yTx1GWoK2XnO_vUaZ2qe0WCyQV";
     let parent = "ak:space:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19";
@@ -115,7 +115,7 @@ fn space_structure_rejects_cross_realm_and_protects_archived_children() {
 #[test]
 fn space_container_lifecycle_round_trip() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let container_space_id = "ak:space:Af5YDKFhOiySm76T_pF7GQrzaF8vEejTcqTWpmnqGUid";
 
@@ -215,7 +215,7 @@ fn space_container_lifecycle_round_trip() {
 #[test]
 fn space_update_and_parent_accept_canonical_payload_fields() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let container_space_id = "ak:space:ATu1E_hCvaxzpXDswPMlN3ypwETWAa7O994Etg387rA6";
     let parent_space_id = "ak:space:ATw_yJRaz2EEXAz-44u3FE2jGCVrpM3MQQZhKmxheDqW";
@@ -319,7 +319,7 @@ fn space_update_and_parent_accept_canonical_payload_fields() {
 #[test]
 fn only_lists_can_project_a_space_wip_policy() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let space_id = "ak:space:AS7NdtRvqxhu3wM0FfhkaJOHklRLIXxt2MexCUKLYVNW";
 
@@ -373,7 +373,7 @@ fn only_lists_can_project_a_space_wip_policy() {
 #[test]
 fn space_container_child_order_tracks_rank_updates() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let board_id = "ak:space:AdF-OpLT-7la09L28Pgl41aEHXK3MEZNnwMNhc02Uz19";
     let first_id = "ak:space:AYqEzQ3jW02EHkMjxFQTlyeowxPQXJE4fI6JGOnzi23t";
@@ -450,7 +450,7 @@ fn space_container_child_order_tracks_rank_updates() {
 #[test]
 fn space_list_archive_restore_and_tombstone_protect_card_lifecycle_and_rank() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let board_id = "ak:space:AdF-OpLT-7la09L28Pgl41aEHXK3MEZNnwMNhc02Uz19";
     let list_id = "ak:space:AYqEzQ3jW02EHkMjxFQTlyeowxPQXJE4fI6JGOnzi23t";
@@ -598,7 +598,7 @@ fn space_list_archive_restore_and_tombstone_protect_card_lifecycle_and_rank() {
 #[test]
 fn board_archive_and_restore_preserve_child_lists_and_cards() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let board_id = "ak:space:AdF-OpLT-7la09L28Pgl41aEHXK3MEZNnwMNhc02Uz19";
     let list_id = "ak:space:AYqEzQ3jW02EHkMjxFQTlyeowxPQXJE4fI6JGOnzi23t";
@@ -728,7 +728,7 @@ fn board_archive_and_restore_preserve_child_lists_and_cards() {
 #[test]
 fn strand_placement_before_realm_mls_activation() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let list_id = "ak:space:AYqEzQ3jW02EHkMjxFQTlyeowxPQXJE4fI6JGOnzi23t";
     let public_strand_id = "ak:strand:AUAf2-oZl31wupPqnQLO-zloaqgMoX5xk2tpVSbi8zjD";
@@ -799,7 +799,7 @@ fn strand_placement_before_realm_mls_activation() {
 #[test]
 fn space_reparent_before_realm_mls_activation() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let parent_id = "ak:space:AZaaHAEvC1DejakImwHCcJHb0F1pgE-Jd-3_9BGirbuW";
     let child_id = "ak:space:AUZVSPb9v-NuEN6dQgTA44vXJnQ1d-pxAvvfplV4zgOc";
@@ -855,7 +855,7 @@ fn space_reparent_before_realm_mls_activation() {
 #[test]
 fn create_time_placement_rejects_a_list_reference_that_is_not_a_space_id() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let board_id = "ak:space:AdF-OpLT-7la09L28Pgl41aEHXK3MEZNnwMNhc02Uz19";
     let list_id = "ak:space:AYqEzQ3jW02EHkMjxFQTlyeowxPQXJE4fI6JGOnzi23t";
@@ -1020,7 +1020,11 @@ fn create_time_placement_rejects_incomplete_or_invalid_position_shapes() {
         );
         assert!(
             matches!(
-                state.apply(&operation, &ServerHlc::new("test", &[1; 32]).unwrap()),
+                state.apply(
+                    &operation,
+                    &ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32])
+                        .unwrap()
+                ),
                 ProjectionEffect::Rejected { .. }
             ),
             "{label} must also fail closed during direct reducer replay"

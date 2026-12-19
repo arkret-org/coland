@@ -43,7 +43,8 @@ async fn query_managed_actor(
     );
     let client = arkret_http_client::Client::builder(base)
         .allow_insecure_localhost()
-        .http_client(native_http_client(std::time::Duration::from_secs(30)))
+        .tls_certs_only(native_roots())
+        .timeout(std::time::Duration::from_secs(30))
         .retry(arkret_http_client::RetryConfig::disabled())
         .http_message_signer(arkret_http_client::HttpMessageSigner::new(
             fixture

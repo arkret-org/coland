@@ -86,7 +86,7 @@ fn moderation_decision_identity_uses_accepted_event_context() {
         arkret_identifiers::OperationId::new(format!("ak:operation:{}", uuid::Uuid::now_v7()))
             .unwrap();
     assert_ne!(operation.operation_id, replay.operation_id);
-    let hlc = ServerHlc::new("ak:did_core:web:test.coland", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.coland".parse().unwrap(), &[1; 32]).unwrap();
     let mut original_state = ProjectionState::new();
     let mut replay_state = ProjectionState::new();
     for (state, input) in [
@@ -109,7 +109,7 @@ fn moderation_decision_identity_uses_accepted_event_context() {
 #[test]
 fn moderation_decision_then_lift_converges_on_the_target_facet() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("ak:did_core:web:test.coland", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.coland".parse().unwrap(), &[1; 32]).unwrap();
     seed_decision(&mut state, &hlc, "ak:did_core:web:mod.example");
     assert!(state.moderation_decision_is_live(MOD_DECISION_ID));
     assert!(!state.moderation_decision_is_lifted(MOD_DECISION_ID));
@@ -151,7 +151,7 @@ fn moderation_decision_then_lift_converges_on_the_target_facet() {
 #[test]
 fn lifting_one_decision_retains_both_assertions_and_the_lift() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("ak:did_core:web:test.coland", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.coland".parse().unwrap(), &[1; 32]).unwrap();
     seed_decision(&mut state, &hlc, "ak:did_core:web:mod.example");
     let other = moderation_decision_operation(
         OTHER_DECISION_ID,
@@ -191,7 +191,7 @@ fn lifting_one_decision_retains_both_assertions_and_the_lift() {
 #[test]
 fn review_resolution_replaces_all_matching_pending_assertions_in_one_step() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("ak:did_core:web:test.coland", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.coland".parse().unwrap(), &[1; 32]).unwrap();
     for id in [MOD_DECISION_ID, OTHER_DECISION_ID] {
         let mut op =
             moderation_decision_operation(id, "ak:did_core:web:mod.example", MOD_REQUEST_DIGEST);

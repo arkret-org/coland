@@ -840,7 +840,9 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
     let footprint_before_restart = footprint(&member_pool).await;
     for _ in 0..2 {
         let restarted = coland_services::projection::ProjectionService::new(
-            "disclosed-genesis-restart",
+            &"ak:did_core:web:disclosed-genesis-restart.example"
+                .parse()
+                .unwrap(),
             &[1; 32],
         )
         .unwrap();

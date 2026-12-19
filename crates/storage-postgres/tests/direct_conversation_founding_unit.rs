@@ -1341,8 +1341,11 @@ async fn committed_direct_conversation_founding_rebuilds_resolver_projection_aft
     let at = now();
     let unit = founding_unit(&pair, &UnitShape::exact(&pair), key(), at).await;
     let realm = realm_of(&unit);
-    let live =
-        coland_services::projection::ProjectionService::new("dm-live-test", &[1; 32]).unwrap();
+    let live = coland_services::projection::ProjectionService::new(
+        &"ak:did_core:web:dm-live-test.example".parse().unwrap(),
+        &[1; 32],
+    )
+    .unwrap();
     let operations = unit
         .transactions
         .iter()
@@ -1376,9 +1379,11 @@ async fn committed_direct_conversation_founding_rebuilds_resolver_projection_aft
             .is_some()
     );
     for _ in 0..2 {
-        let projection =
-            coland_services::projection::ProjectionService::new("dm-restart-test", &[1; 32])
-                .unwrap();
+        let projection = coland_services::projection::ProjectionService::new(
+            &"ak:did_core:web:dm-restart-test.example".parse().unwrap(),
+            &[1; 32],
+        )
+        .unwrap();
         let persistence = PgPersistenceStore::new(pool.clone());
         projection
             .hydrate_from_persistence(&persistence, &CanonicalHydrationAdapter, [realm.clone()])
@@ -1413,9 +1418,13 @@ async fn committed_direct_conversation_founding_rebuilds_resolver_projection_aft
         1
     );
     drop(conn);
-    let projection =
-        coland_services::projection::ProjectionService::new("damaged-dm-restart", &[1; 32])
-            .unwrap();
+    let projection = coland_services::projection::ProjectionService::new(
+        &"ak:did_core:web:damaged-dm-restart.example"
+            .parse()
+            .unwrap(),
+        &[1; 32],
+    )
+    .unwrap();
     let error = projection
         .hydrate_from_persistence(
             &PgPersistenceStore::new(pool),
@@ -5250,9 +5259,13 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
                 .snapshot()
                 .await
                 .unwrap();
-        let projection =
-            coland_services::projection::ProjectionService::new("topic-watch-restart", &[1; 32])
-                .unwrap();
+        let projection = coland_services::projection::ProjectionService::new(
+            &"ak:did_core:web:topic-watch-restart.example"
+                .parse()
+                .unwrap(),
+            &[1; 32],
+        )
+        .unwrap();
         projection
             .hydrate_from_persistence(&persistence, &CanonicalHydrationAdapter, [realm_id.clone()])
             .await

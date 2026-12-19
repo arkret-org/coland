@@ -46,6 +46,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+zeroize = { workspace = true }
 arkret-test-kit.workspace = true
 rand.workspace = true
 arkret-crypto = { workspace = true, features = ["backup", "content-history", "hpke", "identity-root"] }

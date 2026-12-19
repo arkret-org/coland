@@ -44,7 +44,7 @@ fn strand_create() -> Operation {
 #[test]
 fn space_lifecycle_pending_replays_after_create() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let archive = make_operation(
         arkret_wire::EventKind::SpaceArchive,
         REALM,
@@ -70,7 +70,7 @@ fn space_lifecycle_pending_replays_after_create() {
 #[test]
 fn strand_update_pending_replays_after_create() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let update = make_operation(
         arkret_wire::EventKind::StrandUpdate,
         REALM,
@@ -94,7 +94,7 @@ fn strand_update_pending_replays_after_create() {
 #[test]
 fn relation_create_waits_for_unknown_endpoint() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let relation = make_operation(
         arkret_wire::EventKind::RelationCreate,
         REALM,
@@ -135,7 +135,7 @@ fn relation_create_waits_for_unknown_endpoint() {
 #[test]
 fn relation_update_for_missing_current_value_is_not_queued_for_replay() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let update = make_operation(
         arkret_wire::EventKind::RelationUpdate,
         REALM,
@@ -168,7 +168,7 @@ fn relation_update_for_missing_current_value_is_not_queued_for_replay() {
 #[test]
 fn message_revision_pending_replays_after_original_event() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let revise = make_operation(
         arkret_wire::EventKind::MessageRevise,
         REALM,
@@ -209,7 +209,7 @@ fn message_revision_pending_replays_after_original_event() {
 #[test]
 fn object_redaction_pending_replays_after_object_create() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let redaction = make_operation(
         arkret_wire::EventKind::Redaction,
         REALM,

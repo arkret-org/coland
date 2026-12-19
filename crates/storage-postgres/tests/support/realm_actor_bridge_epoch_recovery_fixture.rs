@@ -233,7 +233,8 @@ pub(super) async fn bridge_epoch_ack_loss_recovers_original(pool: PgPool) {
     let client = arkret::ClientBuilder::new(station_url.clone())
         .loopback_service_discovery(station_url.host_str().unwrap(), station_url.port().unwrap())
         .unwrap()
-        .http_client(native_http_client(std::time::Duration::from_secs(90)))
+        .tls_certs_only(native_roots())
+        .timeout(std::time::Duration::from_secs(90))
         .build()
         .unwrap();
     let path = std::env::temp_dir().join(format!("bridge-epoch-ack-{}.redb", uuid::Uuid::now_v7()));

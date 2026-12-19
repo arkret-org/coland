@@ -180,22 +180,22 @@ impl ProjectionService {
     }
 
     pub fn new(
-        clock_node: &str,
+        service_id: &arkret_wire::DidCoreId,
         local_node_secret: &[u8],
     ) -> arkret_wire::hlc_generator::Result<Self> {
         Ok(Self::with_clock(ServerHlc::new(
-            clock_node,
+            service_id,
             local_node_secret,
         )?))
     }
 
     pub fn new_durable(
-        deployment: &str,
+        service_id: &arkret_wire::DidCoreId,
         local_node_secret: &[u8],
         store: Box<dyn arkret_keystore::KeyStore>,
     ) -> arkret_wire::hlc_generator::Result<Self> {
         Ok(Self::with_clock(ServerHlc::new_durable(
-            deployment,
+            service_id,
             local_node_secret,
             store,
         )?))
@@ -722,7 +722,13 @@ mod projection_service_tests {
     use super::*;
 
     fn service() -> ProjectionService {
-        ProjectionService::new("projection-service-test", &[1; 32]).unwrap()
+        ProjectionService::new(
+            &"ak:did_core:web:projection-service-test.example"
+                .parse()
+                .unwrap(),
+            &[1; 32],
+        )
+        .unwrap()
     }
 
     #[test]

@@ -902,9 +902,9 @@ async fn boundary_publish_first_root(
     let fingerprint = arkret_canonical::ed25519_pubkey_to_did_key_multibase(&authority.public_key);
     let base: url::Url = fixture.state.config().public_base_url.parse().unwrap();
     let client = arkret_http_client::Client::builder(base)
-        .http_client(super::realm_native_fixture::native_http_client(
-            std::time::Duration::from_secs(30),
-        ))
+        .allow_insecure_localhost()
+        .tls_certs_only(super::realm_native_fixture::native_roots())
+        .timeout(std::time::Duration::from_secs(30))
         .retry(arkret_http_client::RetryConfig::disabled())
         .build()
         .unwrap()

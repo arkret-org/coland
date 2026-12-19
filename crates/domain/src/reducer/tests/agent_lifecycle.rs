@@ -69,7 +69,7 @@ fn deactivate_agent() -> Operation {
 #[test]
 fn lifecycle_transitions_are_guarded_and_deactivate_is_terminal() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
 
     let effect = state.apply(&pause_agent(), &hlc);
     assert!(matches!(
@@ -90,7 +90,7 @@ fn lifecycle_transitions_are_guarded_and_deactivate_is_terminal() {
 #[test]
 fn actor_private_agent_kinds_never_reach_the_shared_reducer() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
 
     for kind in [
         arkret_wire::EventKind::AgentActionRequest,

@@ -127,7 +127,10 @@ fn document_for_verification_sync(
             )]),
             also_known_as: Vec::new(),
             updated_at: Some(arkret_canonical::Timestamp::now()),
-            raw_properties: BTreeMap::new(),
+            raw_properties: BTreeMap::from([(
+                "assertionMethod".to_owned(),
+                serde_json::json!([verification_method]),
+            )]),
         });
     }
     if let Some(key) = state.federation_peer_verification_method_key(verification_method) {
@@ -139,7 +142,10 @@ fn document_for_verification_sync(
             )]),
             also_known_as: Vec::new(),
             updated_at: Some(arkret_canonical::Timestamp::now()),
-            raw_properties: BTreeMap::new(),
+            raw_properties: BTreeMap::from([(
+                "assertionMethod".to_owned(),
+                serde_json::json!([verification_method]),
+            )]),
         });
     }
     resolve_did_document(state, did)
@@ -172,7 +178,10 @@ async fn document_for_verification(
             )]),
             also_known_as: Vec::new(),
             updated_at: Some(arkret_canonical::Timestamp::now()),
-            raw_properties: BTreeMap::new(),
+            raw_properties: BTreeMap::from([(
+                "assertionMethod".to_owned(),
+                serde_json::json!([verification_method]),
+            )]),
         });
     }
     if let Some(key) = state.federation_peer_verification_method_key(verification_method) {
@@ -184,7 +193,10 @@ async fn document_for_verification(
             )]),
             also_known_as: Vec::new(),
             updated_at: Some(arkret_canonical::Timestamp::now()),
-            raw_properties: BTreeMap::new(),
+            raw_properties: BTreeMap::from([(
+                "assertionMethod".to_owned(),
+                serde_json::json!([verification_method]),
+            )]),
         });
     }
     resolve_did_document_async(state, did).await
@@ -444,7 +456,10 @@ async fn principal_authorized_device_binding_with_account_authority_async(
         )]),
         also_known_as: Vec::new(),
         updated_at: None,
-        raw_properties: BTreeMap::new(),
+        raw_properties: BTreeMap::from([(
+            "assertionMethod".to_owned(),
+            serde_json::json!([verification_method]),
+        )]),
     };
     let accepted = principal_binding_acceptance(state, &method_did, verification_method, &document)
         .map_err(fail)?;
@@ -776,7 +791,10 @@ pub fn verify_principal_authorized_event_proof_async<'a>(
             )]),
             also_known_as: Vec::new(),
             updated_at: None,
-            raw_properties: BTreeMap::new(),
+            raw_properties: BTreeMap::from([(
+                "assertionMethod".to_owned(),
+                serde_json::json!([verification_method]),
+            )]),
         };
         let accepted =
             principal_binding_acceptance(state, &method_did, verification_method, &document)
@@ -1285,7 +1303,10 @@ mod did_binding_tests {
             )]),
             also_known_as: Vec::new(),
             updated_at: Some(arkret_canonical::Timestamp::now()),
-            raw_properties: BTreeMap::new(),
+            raw_properties: BTreeMap::from([(
+                "assertionMethod".to_owned(),
+                serde_json::json!([verification_method]),
+            )]),
         }
     }
 

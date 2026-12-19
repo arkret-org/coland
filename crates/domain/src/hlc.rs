@@ -29,7 +29,7 @@ struct DurableClock {
 
 impl ServerHlc {
     /// Explicit fixture clock; a serving runtime always uses the durable constructor.
-    pub fn new(service_id: &str, local_node_secret: &[u8]) -> Result<Self> {
+    pub fn new(service_id: &arkret_wire::DidCoreId, local_node_secret: &[u8]) -> Result<Self> {
         Ok(Self {
             inner: Arc::new(Clock::Fixture(Mutex::new(HlcGenerator::new(
                 HlcScope::Deployment(service_id),
@@ -40,7 +40,7 @@ impl ServerHlc {
 
     /// Create the production clock with its independent durable secret and atomic floor.
     pub fn new_durable(
-        service_id: &str,
+        service_id: &arkret_wire::DidCoreId,
         local_node_secret: &[u8],
         store: Box<dyn KeyStore>,
     ) -> Result<Self> {
@@ -159,11 +159,8 @@ mod tests {
 
     #[test]
     fn hlc_generates_valid_format() {
-        let hlc = ServerHlc::new(
-            "did:webvh:z2dmjYwAPJzv5CZsnAzt8auVZRn1GfuxhpK2t3Q3K3rj4B1x:coland.local:webvh:service",
-            &[1; 32],
-        )
-        .unwrap();
+        let hlc =
+            ServerHlc::new(&"ak:did_core:web:coland.example".parse().unwrap(), &[1; 32]).unwrap();
         let val = hlc.now().unwrap();
         assert_eq!(val.len(), 26);
         assert!(val.chars().all(|c| c.is_ascii_hexdigit() || c == '-'));
@@ -174,11 +171,8 @@ mod tests {
 
     #[test]
     fn hlc_is_monotonic() {
-        let hlc = ServerHlc::new(
-            "did:webvh:z2dmjYwAPJzv5CZsnAzt8auVZRn1GfuxhpK2t3Q3K3rj4B1x:coland.local:webvh:service",
-            &[1; 32],
-        )
-        .unwrap();
+        let hlc =
+            ServerHlc::new(&"ak:did_core:web:coland.example".parse().unwrap(), &[1; 32]).unwrap();
         let v1 = hlc.now().unwrap();
         let v2 = hlc.now().unwrap();
         let v3 = hlc.now().unwrap();
@@ -188,11 +182,8 @@ mod tests {
 
     #[test]
     fn hlc_clone_shares_state() {
-        let hlc1 = ServerHlc::new(
-            "did:webvh:z2dmjYwAPJzv5CZsnAzt8auVZRn1GfuxhpK2t3Q3K3rj4B1x:coland.local:webvh:service",
-            &[1; 32],
-        )
-        .unwrap();
+        let hlc1 =
+            ServerHlc::new(&"ak:did_core:web:coland.example".parse().unwrap(), &[1; 32]).unwrap();
         let hlc2 = hlc1.clone();
         let v1 = hlc1.now().unwrap();
         let v2 = hlc2.now().unwrap();

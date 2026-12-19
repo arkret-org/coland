@@ -279,7 +279,14 @@ mod tests {
     fn sidecar_create_retypes_the_accepted_event() {
         let mut state = ProjectionState::default();
         let first = create("AUbhLbszCE22Bm-rjOxxh9NLjudxjc1Jm38OX5PZttdw");
-        match state.apply(&first, &ServerHlc::new("sidecar-test", &[1; 32]).unwrap()) {
+        match state.apply(
+            &first,
+            &ServerHlc::new(
+                &"ak:did_core:web:sidecar-test.example".parse().unwrap(),
+                &[1; 32],
+            )
+            .unwrap(),
+        ) {
             ProjectionEffect::Ignored => {}
             other => panic!("expected the create to be accepted, got {other:?}"),
         }
@@ -297,7 +304,14 @@ mod tests {
         );
 
         let second = create("AQcksDTzb8Sxrn1BUVVlHtH4vBOy99RKUB4EwOq_413b");
-        match state.apply(&second, &ServerHlc::new("sidecar-test", &[1; 32]).unwrap()) {
+        match state.apply(
+            &second,
+            &ServerHlc::new(
+                &"ak:did_core:web:sidecar-test.example".parse().unwrap(),
+                &[1; 32],
+            )
+            .unwrap(),
+        ) {
             ProjectionEffect::Rejected { reason } => {
                 assert_eq!(reason, "sidecar_singleton_conflict");
             }

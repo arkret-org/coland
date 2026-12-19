@@ -72,7 +72,11 @@ fn create_poll_with_limit(state: &mut ProjectionState, hlc: &ServerHlc, max_sele
 #[test]
 fn poll_reducer_accepts_valid_multi_selection() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("poll-test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(
+        &"ak:did_core:web:poll-test.example".parse().unwrap(),
+        &[1; 32],
+    )
+    .unwrap();
     create_poll_with_limit(&mut state, &hlc, 2);
     assert!(matches!(
         response(&mut state, &hlc, REALM_A, serde_json::json!(["yes", "no"]),),
@@ -153,7 +157,11 @@ fn at_position(
 #[test]
 fn poll_vote_winner_uses_commit_position_when_delivery_is_reversed() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("poll-order-test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(
+        &"ak:did_core:web:poll-order-test.example".parse().unwrap(),
+        &[1; 32],
+    )
+    .unwrap();
     create_poll(&mut state, &hlc);
     let newer = at_position(response_operation(REALM_A, serde_json::json!(["no"])), 3);
     let older = at_position(response_operation(REALM_A, serde_json::json!(["yes"])), 2);
@@ -174,7 +182,13 @@ fn poll_vote_winner_uses_commit_position_when_delivery_is_reversed() {
 #[test]
 fn poll_response_without_accepting_commit_fails_closed() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("poll-no-commit-test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(
+        &"ak:did_core:web:poll-no-commit-test.example"
+            .parse()
+            .unwrap(),
+        &[1; 32],
+    )
+    .unwrap();
     create_poll(&mut state, &hlc);
     let mut operation = response_operation(REALM_A, serde_json::json!(["yes"]));
     operation.context.committed_ref = None;
@@ -188,7 +202,11 @@ fn poll_response_without_accepting_commit_fails_closed() {
 #[test]
 fn poll_reducer_rejects_signed_scope_of_another_realm() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("poll-test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(
+        &"ak:did_core:web:poll-test.example".parse().unwrap(),
+        &[1; 32],
+    )
+    .unwrap();
     seed_strand(&mut state, STRAND_A);
     seed_strand(&mut state, STRAND_B);
     create_poll(&mut state, &hlc);
@@ -207,7 +225,11 @@ fn poll_reducer_rejects_signed_scope_of_another_realm() {
 #[test]
 fn poll_reducer_accepts_only_exact_scope_known_answers_within_limit() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("poll-test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(
+        &"ak:did_core:web:poll-test.example".parse().unwrap(),
+        &[1; 32],
+    )
+    .unwrap();
     create_poll(&mut state, &hlc);
 
     assert!(matches!(
@@ -240,7 +262,11 @@ fn poll_reducer_accepts_only_exact_scope_known_answers_within_limit() {
 #[test]
 fn poll_reducer_rejects_unknown_poll_instead_of_silently_ignoring() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("poll-test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(
+        &"ak:did_core:web:poll-test.example".parse().unwrap(),
+        &[1; 32],
+    )
+    .unwrap();
     let effect = response(&mut state, &hlc, REALM_A, serde_json::json!(["yes"]));
     assert!(matches!(
         effect,
@@ -251,7 +277,13 @@ fn poll_reducer_rejects_unknown_poll_instead_of_silently_ignoring() {
 #[test]
 fn poll_response_with_reply_does_not_materialize_timeline_or_reply_relation() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("poll-response-reply", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(
+        &"ak:did_core:web:poll-response-reply.example"
+            .parse()
+            .unwrap(),
+        &[1; 32],
+    )
+    .unwrap();
     create_poll(&mut state, &hlc);
     let response = at_position(
         make_operation(

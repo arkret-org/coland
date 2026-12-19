@@ -35,7 +35,7 @@ fn high_assurance_rejects_open_or_omitted_federation_policy() {
     let mut state = state_with_security_class("high_assurance");
     let effect = state.apply(
         &policy_operation(1, "open"),
-        &ServerHlc::new("test", &[1; 32]).unwrap(),
+        &ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap(),
     );
     assert!(matches!(
         effect,
@@ -50,7 +50,10 @@ fn high_assurance_rejects_open_or_omitted_federation_policy() {
         arkret_wire::EventKind::RealmPolicyBundle.as_str(),
         json!({"policy_revision": 1, "content_encryption_floor": "e2ee_required"}),
     );
-    let effect = state.apply(&omitted, &ServerHlc::new("test", &[1; 32]).unwrap());
+    let effect = state.apply(
+        &omitted,
+        &ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap(),
+    );
     assert!(matches!(
         effect,
         ProjectionEffect::Rejected { reason }
@@ -64,7 +67,7 @@ fn high_assurance_accepts_closed_restricted_and_quarantine() {
         let mut state = state_with_security_class("high_assurance");
         let effect = state.apply(
             &policy_operation(1, policy),
-            &ServerHlc::new("test", &[1; 32]).unwrap(),
+            &ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap(),
         );
         assert!(matches!(
             effect,
@@ -82,7 +85,7 @@ fn standard_realm_accepts_open_federation_policy() {
     let mut state = state_with_security_class("standard");
     let effect = state.apply(
         &policy_operation(1, "open"),
-        &ServerHlc::new("test", &[1; 32]).unwrap(),
+        &ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap(),
     );
     assert!(matches!(
         effect,

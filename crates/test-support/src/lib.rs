@@ -395,7 +395,6 @@ fn app_state_with_identity_and_stores(
     let serving_identity = service_identity
         .identity()
         .expect("fixture has a serving identity");
-    let service_id = serving_identity.service_id.to_string();
     let service_resolution_commitment = {
         let prepared = fixture_prepared_service_inception(&config, resolved_signing_seed);
         let method_history_head = if prepared.did == serving_identity.did.as_str() {
@@ -410,7 +409,7 @@ fn app_state_with_identity_and_stores(
             version_id: serving_identity.version_id.clone(),
         }
     };
-    let projections = ProjectionService::new(&service_id, &[1; 32]).unwrap();
+    let projections = ProjectionService::new(&serving_identity.service_id, &[1; 32]).unwrap();
     let projection = Box::leak(Box::new(projections.test_state().clone()));
     let realm_directory = coland_http::state::build_realm_directory(
         &config,

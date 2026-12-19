@@ -222,7 +222,9 @@ pub(super) async fn fixture_archive_inventory(
     let client = arkret_http_client::Client::builder(
         fixture.state.config().public_base_url.parse().unwrap(),
     )
-    .http_client(native_http_client(std::time::Duration::from_secs(30)))
+    .allow_insecure_localhost()
+    .tls_certs_only(native_roots())
+    .timeout(std::time::Duration::from_secs(30))
     .retry(arkret_http_client::RetryConfig::disabled())
     .build()
     .unwrap()
@@ -454,7 +456,9 @@ pub(super) async fn fixture_select_native_series(
     let client = arkret_http_client::Client::builder(
         fixture.state.config().public_base_url.parse().unwrap(),
     )
-    .http_client(native_http_client(std::time::Duration::from_secs(30)))
+    .allow_insecure_localhost()
+    .tls_certs_only(native_roots())
+    .timeout(std::time::Duration::from_secs(30))
     .retry(arkret_http_client::RetryConfig::disabled())
     .build()
     .unwrap()
@@ -947,7 +951,9 @@ async fn fixture_native_backup_transactions(
             backup_id: arkret_wire::BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7()))
                 .unwrap(),
             realm_actor_id: device.actor_id.as_realm_actor_id().unwrap().clone(),
-            created_at: arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
+            created_at: arkret_canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::now(),
+            ),
             author: arkret::crypto::backup::KeyBackupAuthorizationBinding {
                 device_id: device.device_id.clone(),
                 verification_method: original.signature_proof.verification_method.clone(),
@@ -976,7 +982,11 @@ async fn fixture_native_backup_transactions(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&device.actor_id, &device.device_id, arkret_canonical::Timestamp::now())
+        .applet_managed_device_authority(
+            &device.actor_id,
+            &device.device_id,
+            arkret_canonical::Timestamp::now(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -986,7 +996,8 @@ async fn fixture_native_backup_transactions(
             effective_scope: device.effective_scope().clone(),
             service_did_document: applet_service_id_document(&native.package),
         },
-        credential_expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(1),
+        credential_expires_at: arkret_canonical::Timestamp::now()
+            + jiff::SignedDuration::from_mins(1),
         authority: authority.clone(),
         authority_keys: keys,
         origin_resolution: resolution,

@@ -399,20 +399,19 @@ async fn govern(
         governance_generation: authority.generation,
         authoring_request,
     };
-    let (base, transport) = crate::security::validate_http_url_for_egress_with_pinned_client(
+    let mut builder = crate::security::pinned_sdk_builder(
         &record.package.base_url,
         "Applet configuration",
         state.config().development_mode,
         std::time::Duration::from_secs(15),
     )
-    .map_err(unavailable)?;
-    let mut builder = arkret_http_client::Client::builder(base)
-        .http_client(transport)
-        .retry(arkret_http_client::RetryConfig::disabled())
-        .http_message_signer(arkret_http_client::HttpMessageSigner::new(
-            method.to_string(),
-            state.station_signing_key().as_ref().clone(),
-        ));
+    .await
+    .map_err(unavailable)?
+    .retry(arkret_http_client::RetryConfig::disabled())
+    .http_message_signer(arkret_http_client::HttpMessageSigner::new(
+        method.to_string(),
+        state.station_signing_key().as_ref().clone(),
+    ));
     if state.config().development_mode {
         builder = builder.allow_insecure_localhost();
     }

@@ -809,7 +809,10 @@ mod tests {
             )]),
             also_known_as: Vec::new(),
             updated_at: None,
-            raw_properties: BTreeMap::new(),
+            raw_properties: BTreeMap::from([(
+                "assertionMethod".to_owned(),
+                serde_json::json!([verification_method]),
+            )]),
         };
         let old_document = serde_json::to_value(document(&old_signing_key)).unwrap();
         let current_document = serde_json::to_value(document(&current_signing_key)).unwrap();

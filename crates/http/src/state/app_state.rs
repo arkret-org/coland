@@ -526,15 +526,10 @@ mod test_construction {
             resolved_signing_seed: [u8; 32],
         ) -> Self {
             let storage_mode = db.mode();
-            let service_id = service_identity
-                .identity()
-                .expect("fixture has a serving identity")
-                .service_id
-                .to_string();
-            let projections = ProjectionService::new(&service_id, &[1; 32]).unwrap();
             let identity = service_identity
                 .identity()
                 .expect("fixture has a serving identity");
+            let projections = ProjectionService::new(&identity.service_id, &[1; 32]).unwrap();
             let realm_directory = build_realm_directory(
                 &config,
                 &identity.did,
@@ -2055,7 +2050,13 @@ mod committed_event_hydration_tests {
         // the accepted Event log, with the same result on a second reopen.
         for _ in 0..2 {
             let reopened_store = PgPersistenceStore::new(database.pool());
-            let projection = ProjectionService::new("policy-hydration-restart", &[1; 32]).unwrap();
+            let projection = ProjectionService::new(
+                &"ak:did_core:web:policy-hydration-restart.example"
+                    .parse()
+                    .unwrap(),
+                &[1; 32],
+            )
+            .unwrap();
             assert!(
                 projection
                     .snapshot()
@@ -2126,7 +2127,13 @@ mod committed_event_hydration_tests {
         );
         assert!(store.events().snapshot_all().await.unwrap().is_empty());
 
-        let projection = ProjectionService::new("queued-event-hydration-test", &[1; 32]).unwrap();
+        let projection = ProjectionService::new(
+            &"ak:did_core:web:queued-event-hydration-test.example"
+                .parse()
+                .unwrap(),
+            &[1; 32],
+        )
+        .unwrap();
         projection
             .hydrate_from_persistence(
                 &store,

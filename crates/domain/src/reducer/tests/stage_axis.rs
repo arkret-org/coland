@@ -51,7 +51,7 @@ fn strand_stage_set(strand_id: &str, stage: &str) -> Operation {
 #[test]
 fn strand_stage_set_writes_stage_and_reducer_derived_timestamp() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let strand_id = "ak:strand:ARkwFWDTPrObvpqVAL9kBsWkK8GrMr5FDO--3PcMFEwU";
 
     state.apply(&strand_create(strand_id, Some("planned")), &hlc);
@@ -91,7 +91,7 @@ fn strand_stage_set_writes_stage_and_reducer_derived_timestamp() {
 #[test]
 fn strand_create_ignores_wire_supplied_stage_changed_at() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let strand_id = "ak:strand:AUzgWk6FQOO5CNGEhXKtRw7FKYOAXGqzSVCLuwh5qmkk";
 
     let create = make_operation(
@@ -121,7 +121,7 @@ fn strand_create_ignores_wire_supplied_stage_changed_at() {
 #[test]
 fn strand_stage_set_imposes_no_direction_rule() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let strand_id = "ak:strand:AeC6BSRzEkVPtZvqxpxC9cZzx8LzgKlSdyzxddWkHy9a";
 
     state.apply(&strand_create(strand_id, Some("planned")), &hlc);
@@ -155,7 +155,7 @@ fn strand_stage_set_imposes_no_direction_rule() {
 #[test]
 fn strand_stage_set_same_value_leaves_stage_changed_at_untouched() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let strand_id = "ak:strand:AVn2mHTCEEyoAj8Wj-8IWs0zGDuqCoUwT1WrDMOa5MSt";
 
     state.apply(&strand_create(strand_id, Some("draft")), &hlc);
@@ -198,7 +198,7 @@ fn strand_stage_set_same_value_leaves_stage_changed_at_untouched() {
 #[test]
 fn strand_stage_set_is_refused_on_archived_and_terminal_objects() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let strand_id = "ak:strand:AWk3Cy1sxOaFJhOF5oy5vQb7ULTYr3bJyEA1sxRB1w9L";
 
     state.apply(&strand_create(strand_id, Some("planned")), &hlc);
@@ -234,7 +234,7 @@ fn strand_stage_set_is_refused_on_archived_and_terminal_objects() {
 #[test]
 fn strand_stage_set_on_unknown_strand_queues_pending_replay() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let strand_id = "ak:strand:AYRc8fL0uJ6bQeqf3XvXwLyRLROGvBjZL5mCq6Uu3Kdi";
 
     let op = strand_stage_set(strand_id, "blocked");
@@ -250,7 +250,7 @@ fn strand_stage_set_on_unknown_strand_queues_pending_replay() {
 #[test]
 fn strand_update_patch_on_the_stage_axis_is_refused() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let strand_id = "ak:strand:AZAoOSCcHrDG3pmMYFTAOZ6xVFhGeCEXP6WFXeaAy0Ta";
 
     state.apply(&strand_create(strand_id, Some("planned")), &hlc);

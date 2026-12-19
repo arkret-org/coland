@@ -273,6 +273,40 @@ pub fn validate_http_url_for_egress(
     Ok(url)
 }
 
+/// Apply the deployment host policy and pin its validated answer set to
+/// the SDK's guarded transport, without another DNS lookup for this origin.
+pub async fn pinned_sdk_builder(
+    raw_url: &str,
+    purpose: &str,
+    development_mode: bool,
+    request_timeout: Duration,
+) -> Result<arkret_http_client::ClientBuilder, String> {
+    let url = Url::parse(raw_url).map_err(|error| format!("{purpose}: invalid URL: {error}"))?;
+    let guard = egress_guard(private_networks_allowed(development_mode));
+    let target = async {
+        guard
+            .validate_url(&url, purpose)
+            .map_err(|error| error.to_string())?;
+        validate_coland_host_layers(&url, purpose)?;
+        guard
+            .lock_url_async(&url, purpose)
+            .await
+            .map_err(|error| error.to_string())
+    }
+    .await
+    .inspect_err(|error| record_egress_denial(&url, purpose, error))?;
+    let local = development_mode && url.scheme() == "https" && url.host_str() == Some("127.0.0.1");
+    let builder = arkret_http_client::ClientBuilder::new(url)
+        .pinned_target(target)
+        .connect_timeout(DEFAULT_CONNECT_TIMEOUT.min(request_timeout))
+        .timeout(request_timeout);
+    Ok(if local {
+        builder.allow_insecure_localhost()
+    } else {
+        builder
+    })
+}
+
 pub fn validate_http_url_for_egress_with_pinned_client(
     raw_url: &str,
     purpose: &str,

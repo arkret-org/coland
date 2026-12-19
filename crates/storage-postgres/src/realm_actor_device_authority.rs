@@ -443,6 +443,139 @@ async fn recheck_with_gate(
     .map_err(PgTransactionError::into_persistence)
 }
 
+fn exact_ref(commit: StreamCommit) -> CommittedEventRef {
+    CommittedEventRef {
+        event_id: commit.event_ref,
+        commit_id: commit.commit_id,
+        stream_ref: commit.stream_ref,
+        stream_position: commit.stream_position,
+    }
+}
+
+async fn managed_evidence(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    authority: &AppletManagedDeviceAuthority,
+) -> Result<
+    (
+        Option<arkret_wire::AppletAdmission>,
+        Option<arkret_wire::GhostBinding>,
+    ),
+    PgTransactionError,
+> {
+    use arkret_wire::{
+        AppletAdmission, AppletAdmissionRole, CurrentSelector, GhostBinding, GrantId,
+        RealmActorStatusGate,
+    };
+
+    use crate::realm_actor_control::current_source;
+    let Some(applet) = &event.applet_id else {
+        return Ok((None, None));
+    };
+    let realm = &authority.realm_id;
+    let actor = &authority.actor_id;
+    if applet != &authority.applet_id {
+        return Err(denied("Applet differs from managed Device"));
+    }
+    let grant_id = |source: &Event| -> Result<GrantId, PgTransactionError> {
+        source
+            .authorization_ref
+            .as_ref()
+            .ok_or_else(|| denied("managed grant missing"))?
+            .as_str()
+            .parse()
+            .map_err(invalid)
+    };
+    let (terminal, _) =
+        crate::applet_current_states::original_grant(conn, &grant_id(event)?, realm).await?;
+    let (parent_id, child_grant_commit_ref) =
+        if terminal.event.actor_id == ActorId::service(authority.source_service_id.clone()) {
+            (grant_id(&terminal.event)?, Some(exact_ref(terminal.commit)))
+        } else {
+            (grant_id(event)?, None)
+        };
+    let (parent, _) = crate::applet_current_states::original_grant(conn, &parent_id, realm).await?;
+    let row = sql_query("SELECT jsonb_build_object('instance',r.instance_event_ref,'registration',c.commit_json,'creation',a.commit_json) AS value
+        FROM applet_grant_registration_sources s
+        JOIN applet_registration_instances i ON i.realm_id=s.realm_id AND i.applet_id=s.applet_id AND i.registration_event_ref=s.registration_event_ref
+        JOIN applet_registration_current_states r ON r.realm_id=s.realm_id AND r.applet_id=s.applet_id AND r.service_id=s.service_id AND r.instance_event_ref=i.instance_event_ref
+        JOIN stream_commits c ON c.commit_id=r.current_commit_id
+        JOIN realm_actor_creations b ON b.realm_id=s.realm_id AND b.actor_id=$5
+        JOIN stream_commits a ON a.commit_id=b.commit_id
+        WHERE s.realm_id=$1 AND s.grant_id=$2 AND s.applet_id=$3 AND s.service_id=$4")
+        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(parent_id.as_str()).bind::<Text,_>(applet.as_str())
+        .bind::<Text,_>(authority.source_service_id.as_str()).bind::<Jsonb,_>(json!(actor))
+        .get_result::<JsonRow>(&mut *conn).await.optional()?.ok_or_else(||denied("public installation source unavailable"))?.value;
+    let (_, manager_commit_ref) = current_source(
+        conn,
+        actor,
+        json!(CurrentSelector::RealmActorManager {
+            actor_id: actor.clone()
+        }),
+    )
+    .await?;
+    let mut actor_status_commit_ref = None;
+    for gate in [
+        RealmActorStatusGate::Owner,
+        RealmActorStatusGate::Governance,
+    ] {
+        let (_, status) = current_source(
+            conn,
+            actor,
+            json!(CurrentSelector::RealmActorStatus {
+                actor_id: actor.clone(),
+                gate
+            }),
+        )
+        .await?;
+        if actor_status_commit_ref
+            .as_ref()
+            .is_none_or(|previous: &CommittedEventRef| {
+                status.stream_position > previous.stream_position
+            })
+        {
+            actor_status_commit_ref = Some(status);
+        }
+    }
+    let ghost_binding = if let Some(ghost) = event.actor_id.as_realm_ghost_id() {
+        let row = sql_query("SELECT jsonb_build_object('creation',a.commit_json,'status',b.commit_json,'protocol',g.protocol,'instance_id',g.instance_id) AS value
+           FROM realm_ghost_current_states g JOIN stream_commits b ON b.commit_id=g.current_commit_id
+           JOIN canonical_events e ON e.envelope->>'event_id'=$3 AND e.state='committed' AND e.kind='ak.realm.ghost.create'
+           JOIN stream_commits a ON a.event_pk=e.pk AND a.realm_id=g.realm_id
+           WHERE g.realm_id=$1 AND g.ghost_id=$2 AND g.value->>'status'='active'")
+            .bind::<Text,_>(realm.as_str()).bind::<Text,_>(ghost.ghost_id.as_str()).bind::<Text,_>(ghost.ghost_id.event_id().as_str())
+            .get_result::<JsonRow>(&mut *conn).await.optional()?.ok_or_else(||denied("active Ghost source unavailable"))?.value;
+        Some(GhostBinding {
+            realm_ghost_id: ghost.clone(),
+            ghost_create_commit_ref: exact_ref(decode(row["creation"].clone())?),
+            ghost_status_commit_ref: exact_ref(decode(row["status"].clone())?),
+            protocol: decode(row["protocol"].clone())?,
+            instance_id: decode(row["instance_id"].clone())?,
+        })
+    } else {
+        None
+    };
+    Ok((
+        Some(AppletAdmission {
+            applet_id: applet.clone(),
+            service_id: authority.source_service_id.clone(),
+            registration_instance_event_ref: decode(row["instance"].clone())?,
+            registration_commit_ref: exact_ref(decode(row["registration"].clone())?),
+            parent_grant_commit_ref: exact_ref(parent.commit),
+            child_grant_commit_ref,
+            actor_role: AppletAdmissionRole::Bot,
+            actor_create_commit_ref: exact_ref(decode(row["creation"].clone())?),
+            manager_commit_ref,
+            actor_status_commit_ref: actor_status_commit_ref
+                .ok_or_else(|| denied("actor status missing"))?,
+            device_authorize_commit_ref: authority.authorization_ref.clone(),
+            // Business admission independently proves uniqueness before commitment.
+            unique_scope_gateway: ghost_binding.is_some(),
+        }),
+        ghost_binding,
+    ))
+}
+
 /// Freeze the actual accepted Device key and generation for this original Event.
 pub(crate) async fn signer_fact(
     conn: &mut AsyncPgConnection,
@@ -459,7 +592,10 @@ pub(crate) async fn signer_fact(
     let authority = for_event_in_connection(conn, event, at)
         .await?
         .ok_or_else(|| denied("Realm Device producer is unavailable"))?;
+    let (applet_admission, ghost_binding) = managed_evidence(conn, event, &authority).await?;
     let fact = RealmDeviceHistoricalSignerFact {
+        applet_admission,
+        ghost_binding,
         kind: RealmDeviceHistoricalSignerFactKind::RealmDevice,
         event_id: event.event_id.clone(),
         actor_id: authority.actor_id,

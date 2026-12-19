@@ -37,8 +37,6 @@ use crate::state::AppState;
 
 const HEADER_SOURCE_SERVICE_ID: &str = "source-service-id";
 const HEADER_DESTINATION_SERVICE_ID: &str = "destination-service-id";
-const ACCOUNT_STATUS_IDEMPOTENCY_RESERVED_STATUS: i32 = 102;
-const ACCOUNT_STATUS_IDEMPOTENCY_RESERVED_STATE: &str = "account_status_submission_pending";
 
 pub(super) fn router() -> Router {
     Router::new()
@@ -205,7 +203,7 @@ async fn peer_account_status_submit(
     let state = depot.get_typed::<AppState>().expect("state injected");
     validate_peer_request(state, req, true).await?;
     let source_id = source_id_from_request(req)?;
-    let idempotency_key = required_header(req, "idempotency-key")?;
+    required_header(req, "idempotency-key")?;
     let request = parse_json_body::<AccountStatusPublicationRequestBody>(
         req,
         "invalid ak.peer.account_status.command.submit.v1 request body",
@@ -216,52 +214,7 @@ async fn peer_account_status_submit(
         .map_err(|error| schema_violation(error.to_string()))?;
     let record = request.record();
     validate_account_status_publication(state, &source_id, &request).await?;
-    let request_hash = arkret_canonical::canonical_sha256(&request).map_err(|error| {
-        AppError::internal(format!("account-status request digest failed: {error}"))
-    })?;
-    let idempotency_principal_id = arkret_wire::DidCoreId::new(source_id.clone())
-        .map_err(|error| AppError::param_invalid(format!("Source-Service-ID invalid: {error}")))?;
-    let idempotency_actor = arkret_wire::ActorId::service(idempotency_principal_id);
-    let stored_at = arkret_canonical::Timestamp::now();
-    let reservation = coland_services::jobs::IdempotencyState {
-        authenticated_actor: idempotency_actor.clone(),
-        operation_id: arkret_wire::ServiceOperationId::PEER_ACCOUNT_STATUS_COMMAND_SUBMIT_V1
-            .to_owned(),
-        idempotency_key: idempotency_key.clone(),
-        request_hash: request_hash.clone(),
-        response_status: ACCOUNT_STATUS_IDEMPOTENCY_RESERVED_STATUS,
-        response_body: json!({"state": ACCOUNT_STATUS_IDEMPOTENCY_RESERVED_STATE}),
-        created_at: stored_at,
-        expires_at: stored_at + jiff::SignedDuration::from_hours((3650) * 24),
-    };
-    state
-        .persistence()
-        .record_idempotency(&reservation)
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    let reservation = state
-        .persistence()
-        .scoped_idempotency_record(
-            &idempotency_actor,
-            arkret_wire::ServiceOperationId::PEER_ACCOUNT_STATUS_COMMAND_SUBMIT_V1,
-            &idempotency_key,
-        )
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?
-        .ok_or_else(|| AppError::internal("account-status idempotency reservation disappeared"))?;
-    if reservation.request_hash != request_hash {
-        return Err(AppError::conflict(
-            "Idempotency-Key reused with another account-status publication",
-        )
-        .with_wire_code("duplicate_conflict"));
-    }
-    if !account_status_idempotency_is_pending(&reservation) {
-        let outcome = serde_json::from_value(reservation.response_body).map_err(|error| {
-            AppError::internal(format!("stored account-status outcome invalid: {error}"))
-        })?;
-        return json_ok(outcome);
-    }
-
+    // The durable replica head decides every replay, including stale submissions.
     let append = append_validated_account_status_record(state, record).await?;
     let (status, current, required_status_sequence, receipt) = match append {
         coland_storage::AccountStatusReplicaAppend::Accepted(receipt) => (
@@ -325,9 +278,7 @@ async fn peer_account_status_submit(
             });
         }
     };
-    if status == AccountStatusPublicationStatus::Accepted
-        && record.status
-            == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
+    if record.status == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
     {
         crate::account_erasure_worker::ensure_intent(
             state,
@@ -355,40 +306,10 @@ async fn peer_account_status_submit(
         pending_destination_count,
         receipt: Some(receipt),
     };
-    let completed = coland_services::jobs::IdempotencyState {
-        response_status: StatusCode::OK.as_u16() as i32,
-        response_body: serde_json::to_value(&outcome)
-            .map_err(|error| AppError::internal(error.to_string()))?,
-        ..reservation.clone()
-    };
-    let completed_here = state
-        .persistence()
-        .complete_idempotency_reservation(&reservation, &completed)
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    if completed_here {
-        return json_ok(outcome);
-    }
-    let landed = state
-        .persistence()
-        .scoped_idempotency_record(
-            &idempotency_actor,
-            arkret_wire::ServiceOperationId::PEER_ACCOUNT_STATUS_COMMAND_SUBMIT_V1,
-            &idempotency_key,
-        )
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?
-        .ok_or_else(|| AppError::internal("account-status idempotency completion disappeared"))?;
-    if landed.request_hash != request_hash || account_status_idempotency_is_pending(&landed) {
-        return Err(AppError::internal(
-            "account-status idempotency completion did not converge",
-        ));
-    }
-    serde_json::from_value(landed.response_body)
-        .map_err(|error| {
-            AppError::internal(format!("stored account-status outcome invalid: {error}"))
-        })
-        .and_then(json_ok)
+    outcome
+        .validate_for_request(&request)
+        .map_err(|e| AppError::internal(e.to_string()))?;
+    json_ok(outcome)
 }
 
 // Both publication ingress and authenticated issuer refresh use this original
@@ -532,20 +453,17 @@ async fn refresh_current_account_status_inner(
                     AppError::capability_denied("foreign Account Authority proof is invalid")
                 })?;
             }
-            let (_receipt, accepted) = match append_validated_account_status_record(state, record)
-                .await?
-            {
-                coland_storage::AccountStatusReplicaAppend::Accepted(receipt) => (receipt, true),
-                coland_storage::AccountStatusReplicaAppend::Duplicate(receipt) => (receipt, false),
+            match append_validated_account_status_record(state, record).await? {
+                coland_storage::AccountStatusReplicaAppend::Accepted(_)
+                | coland_storage::AccountStatusReplicaAppend::Duplicate(_) => {}
                 _ => {
                     return Err(AppError::capability_denied(
                         "Account lifecycle refresh did not converge",
                     ));
                 }
             };
-            if accepted
-                && record.status
-                    == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
+            if record.status
+                == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
             {
                 crate::account_erasure_worker::ensure_intent(
                     state,
@@ -582,12 +500,6 @@ async fn refresh_current_account_status_inner(
             coland_storage::AccountStatusCurrentObservation::after_authenticated_resolve(current),
         );
     }
-}
-
-fn account_status_idempotency_is_pending(record: &coland_services::jobs::IdempotencyState) -> bool {
-    record.response_status == ACCOUNT_STATUS_IDEMPOTENCY_RESERVED_STATUS
-        && record.response_body.get("state").and_then(Value::as_str)
-            == Some(ACCOUNT_STATUS_IDEMPOTENCY_RESERVED_STATE)
 }
 
 #[cfg_attr(
@@ -855,7 +767,7 @@ fn sign_account_status_receipt(
             .map_err(|error| AppError::internal(error.to_string()))?,
         account_status_record_id: record.account_status_record_id.clone(),
         record_digest: record
-            .payload_digest()
+            .signed_record_digest()
             .map_err(|error| AppError::internal(error.to_string()))?,
         account_authority_id: record.account_authority_id.clone(),
         account_id: record.account_id.clone(),
@@ -2107,30 +2019,6 @@ mod account_status_resolution_tests {
             &account_id,
             &affected,
         ));
-    }
-
-    #[test]
-    fn account_status_reservation_is_operation_scoped_and_explicit() {
-        let now = arkret_canonical::Timestamp::now();
-        let authority = DidCoreId::new("ak:did_core:web:authority.example").unwrap();
-        let mut record = coland_services::jobs::IdempotencyState {
-            authenticated_actor: arkret_wire::ActorId::service(authority),
-            operation_id: arkret_wire::ServiceOperationId::PEER_ACCOUNT_STATUS_COMMAND_SUBMIT_V1
-                .to_owned(),
-            idempotency_key: "status-7".to_owned(),
-            request_hash: "sha256:fixture".to_owned(),
-            response_status: ACCOUNT_STATUS_IDEMPOTENCY_RESERVED_STATUS,
-            response_body: json!({"state": ACCOUNT_STATUS_IDEMPOTENCY_RESERVED_STATE}),
-            created_at: now,
-            expires_at: now + jiff::SignedDuration::from_hours((1) * 24),
-        };
-        assert!(account_status_idempotency_is_pending(&record));
-        assert_eq!(
-            record.operation_id,
-            "ak.peer.account_status.command.submit.v1"
-        );
-        record.response_status = StatusCode::OK.as_u16() as i32;
-        assert!(!account_status_idempotency_is_pending(&record));
     }
 }
 

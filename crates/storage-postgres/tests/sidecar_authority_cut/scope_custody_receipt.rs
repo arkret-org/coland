@@ -37,7 +37,12 @@ async fn scope_custody_original_pairing_transaction_rolls_back_and_concurrent_ca
         .await
         .unwrap();
     assert_eq!(
-        Some(&restored.legacy().expect("legacy custody fixture").custody_ref),
+        Some(
+            &restored
+                .legacy()
+                .expect("legacy custody fixture")
+                .custody_ref
+        ),
         original.scope_custody_ref.as_ref()
     );
     let retained = store
@@ -116,7 +121,7 @@ fn signed_receipt(
                 .parse()
                 .unwrap(),
             account_status_record_id: record.account_status_record_id.clone(),
-            record_digest: record.payload_digest().unwrap(),
+            record_digest: record.signed_record_digest().unwrap(),
             account_authority_id: record.account_authority_id.clone(),
             account_id: record.account_id.clone(),
             status_sequence: record.status_sequence,
@@ -306,7 +311,10 @@ async fn scope_custody_completion_rollback_preserves_body_then_cold_replay_keeps
         pairing_request_id: original.pairing_request_id.clone(),
         request_digest: original.request_digest.clone(),
         authorize_event_id: original.authorize_event_ref.clone(),
-        key_authorization_event: (&evidence.legacy().expect("legacy custody fixture").command).authorize_event.event.clone(),
+        key_authorization_event: (&evidence.legacy().expect("legacy custody fixture").command)
+            .authorize_event
+            .event
+            .clone(),
         scope_custody_ref: original.scope_custody_ref.clone(),
         prepared_scope_custody: None,
     };

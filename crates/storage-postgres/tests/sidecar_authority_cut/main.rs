@@ -6094,7 +6094,11 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
     );
     input.qualified_agent_scope_evidence = Some(evidence.clone());
     let mut wrong_custody = input.clone();
-    let mut different_ref = (&evidence.legacy().expect("legacy custody fixture").custody_ref).clone();
+    let mut different_ref = (&evidence
+        .legacy()
+        .expect("legacy custody fixture")
+        .custody_ref)
+        .clone();
     different_ref.content_digest =
         arkret_wire::Hash::new(format!("sha256:{}", "f".repeat(64))).unwrap();
     wrong_custody.qualified_agent_scope_evidence = Some(
@@ -6102,8 +6106,16 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
             different_ref,
             (&evidence.legacy().expect("legacy custody fixture").command).clone(),
             evidence.accepted_binding().clone(),
-            (&evidence.legacy().expect("legacy custody fixture").runtime_key_binding_digest).to_owned(),
-            (&evidence.legacy().expect("legacy custody fixture").request_digest).to_owned(),
+            (&evidence
+                .legacy()
+                .expect("legacy custody fixture")
+                .runtime_key_binding_digest)
+                .to_owned(),
+            (&evidence
+                .legacy()
+                .expect("legacy custody fixture")
+                .request_digest)
+                .to_owned(),
             evidence.accepted_authorization_ref().clone(),
         ),
     );
@@ -6927,7 +6939,7 @@ async fn management_append_status(
                 .parse()
                 .unwrap(),
             account_status_record_id: record.account_status_record_id.clone(),
-            record_digest: record.payload_digest().unwrap(),
+            record_digest: record.signed_record_digest().unwrap(),
             account_authority_id: station.core.clone(),
             account_id: record.account_id.clone(),
             status_sequence: record.status_sequence,
@@ -7195,9 +7207,15 @@ async fn management_review_atomic_join_scenario(
             let http = http.as_ref().unwrap();
             http.aa_records.lock().unwrap().clear();
             let unavailable = coland_http::test_review_current(
-                &http.state, [controller.clone()].into(), &body.target,
-            ).await;
-            assert!(unavailable.is_err_and(|e| e.to_string().contains("management Account Authority current observation is unavailable")));
+                &http.state,
+                [controller.clone()].into(),
+                &body.target,
+            )
+            .await;
+            assert!(unavailable.is_err_and(|e| {
+                e.to_string()
+                    .contains("management Account Authority current observation is unavailable")
+            }));
             assert_eq!(management_review_ledger_count(&pool).await, 0);
             assert_eq!(agent_mode_footprint(&pool, realm).await, before);
             // The actual authenticated AA now returns its original signed seq1.
@@ -7212,24 +7230,45 @@ async fn management_review_atomic_join_scenario(
     }
     if let Some(http) = &http {
         current = coland_http::test_review_current(
-            &http.state, [controller.clone(), approver.history.account.clone()].into(), &body.target,
-        ).await.unwrap();
+            &http.state,
+            [controller.clone(), approver.history.account.clone()].into(),
+            &body.target,
+        )
+        .await
+        .unwrap();
         if aa_case == Some(ManagementAaCase::EmptyAuthorityHead) {
             current = Box::pin(management_current_from_receiver(
-                &pool, &station, &[controller.clone(), approver.history.account.clone()],
-            )).await;
+                &pool,
+                &station,
+                &[controller.clone(), approver.history.account.clone()],
+            ))
+            .await;
         }
     }
-    let pending = reviews.management_review_request(
-        &body.requester_actor_id, &body, Some(&producer), &current, arkret_canonical::Timestamp::now(),
-    ).await.unwrap();
+    let pending = reviews
+        .management_review_request(
+            &body.requester_actor_id,
+            &body,
+            Some(&producer),
+            &current,
+            arkret_canonical::Timestamp::now(),
+        )
+        .await
+        .unwrap();
     assert_eq!(pending.status, ManagementReviewStatus::Pending);
     if use_http {
         for actor in [&body.requester_actor_id, &administrator] {
-            let status = reviews.management_review_status(
-                actor, &ManagementReviewLookupRequestBody { request_id: body.request_id.clone() },
-                &current, arkret_canonical::Timestamp::now(),
-            ).await.unwrap();
+            let status = reviews
+                .management_review_status(
+                    actor,
+                    &ManagementReviewLookupRequestBody {
+                        request_id: body.request_id.clone(),
+                    },
+                    &current,
+                    arkret_canonical::Timestamp::now(),
+                )
+                .await
+                .unwrap();
             assert_eq!(serde_json::json!(status), serde_json::json!(pending));
         }
     }
@@ -7411,13 +7450,15 @@ async fn management_review_atomic_join_scenario(
     let at = arkret_canonical::Timestamp::now();
     let methods = if let Some(http) = &http {
         coland_http::test_review_methods(&http.state, std::slice::from_ref(&vote.signature), at)
-            .await.unwrap()
+            .await
+            .unwrap()
     } else {
         vec![vote.clone()]
     };
-    let approved = reviews.management_review_decide(
-        &administrator, &decision(&vote), &methods, &current, at,
-    ).await.unwrap();
+    let approved = reviews
+        .management_review_decide(&administrator, &decision(&vote), &methods, &current, at)
+        .await
+        .unwrap();
     assert_eq!(approved.status, ManagementReviewStatus::Approved);
     assert_eq!(agent_mode_footprint(&pool, realm).await, before);
     if aa_case == Some(ManagementAaCase::PolicyRevision) {
@@ -7855,9 +7896,15 @@ async fn management_review_atomic_join_scenario(
     fixture_commit_batch_step(&pool, batch).await.unwrap();
     assert_eq!(agent_mode_footprint(&pool, realm).await, accepted);
     assert_eq!(management_review_consumed_vote_count(&pool, realm).await, 1);
-    let consumed = reviews.management_review_status(
-        &body.requester_actor_id, &lookup, &current, arkret_canonical::Timestamp::now(),
-    ).await.unwrap();
+    let consumed = reviews
+        .management_review_status(
+            &body.requester_actor_id,
+            &lookup,
+            &current,
+            arkret_canonical::Timestamp::now(),
+        )
+        .await
+        .unwrap();
     assert_eq!(consumed.status, ManagementReviewStatus::Consumed);
     let consumed_retry = reviews
         .management_review_request(
@@ -7870,7 +7917,10 @@ async fn management_review_atomic_join_scenario(
         .await
         .unwrap();
     assert_eq!(consumed_retry.status, ManagementReviewStatus::Consumed);
-    assert_eq!(serde_json::json!(consumed_retry), serde_json::json!(consumed));
+    assert_eq!(
+        serde_json::json!(consumed_retry),
+        serde_json::json!(consumed)
+    );
     assert_eq!(agent_mode_footprint(&pool, realm).await, accepted);
 
     // Publish is a separate, original controller intent. A cancelled review
@@ -8262,7 +8312,11 @@ async fn management_review_http_fixture(
 fn management_review_has_no_standalone_http_routes() {
     for action in ["requests", "decisions", "status"] {
         let path = format!("/_arkret/self/management-reviews/{action}");
-        assert!(!arkret_wire::ServiceOperationId::ALL.iter().any(|op| op.matches_http_request("POST", &path)));
+        assert!(
+            !arkret_wire::ServiceOperationId::ALL
+                .iter()
+                .any(|op| op.matches_http_request("POST", &path))
+        );
     }
 }
 

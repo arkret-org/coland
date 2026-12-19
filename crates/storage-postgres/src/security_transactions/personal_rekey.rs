@@ -102,7 +102,7 @@ pub(crate) async fn finish_root(
     };
     if backup.encryption.recipient_method
         != arkret_models_crypto::KeyBackupRecipientMethod::RecoveryPublicKey
-        || backup.expires_at.flatten().is_some()
+        || backup.expires_at.is_some()
     {
         return Ok(());
     }

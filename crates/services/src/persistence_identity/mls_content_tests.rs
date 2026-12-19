@@ -640,7 +640,7 @@ fn sealed_root_package(
         backup_id: package.backup_id.clone(),
         actor_id: package.actor_id.clone(),
         created_at: package.created_at,
-        expires_at: package.expires_at.flatten(),
+        expires_at: package.expires_at,
         author: arkret_crypto::content_history::ContentRootBackupAuthor::Device {
             binding: arkret_crypto::backup::KeyBackupAuthorizationBinding {
                 device_id: package.signature_proof.device_id.clone().unwrap(),
@@ -1247,7 +1247,7 @@ async fn encrypted_original_requires_real_root_backup_and_binds_one_immutable_ke
     let package_expires =
         arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
             + jiff::SignedDuration::from_secs(90);
-    fixture.package.expires_at = Some(Some(package_expires));
+    fixture.package.expires_at = Some(package_expires);
     let package = sealed_root_package(&fixture, &context, &root);
     let salt = arkret_crypto::content_history::fresh_content_key_salt().unwrap();
     let event = encrypted_message(

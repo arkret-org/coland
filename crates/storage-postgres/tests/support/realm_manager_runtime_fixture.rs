@@ -348,7 +348,7 @@ async fn run_manager_runtime_transfer(
     boxed_step(|| author.maintain_backup_series(actor, &candidate.creation_scope))
         .await
         .unwrap();
-    let archived_location = json!({"protocol":"fixture","network_id":"bridge-native","location_id":"before-private-manager-handover"});
+    let archived_location = json!({"protocol":"fixture","instance_id":"bridge-native","location_id":"before-private-manager-handover"});
     let archived_portal = boxed_step(|| {
         previous_runtime.submit_portal_strand(
             actor,
@@ -748,7 +748,7 @@ async fn run_manager_runtime_transfer(
     })
     .await
     .unwrap();
-    let location = json!({"protocol":"fixture","network_id":"bridge-native","location_id":"other-service-continues"});
+    let location = json!({"protocol":"fixture","instance_id":"bridge-native","location_id":"other-service-continues"});
     boxed_step(|| {
         author.maintain_backup_series(&other_candidate.actor_id, &candidate.creation_scope)
     })
@@ -861,7 +861,7 @@ async fn run_manager_runtime_transfer(
     })
     .await
     .unwrap();
-    let receiving_location = json!({"protocol":"fixture","network_id":"bridge-native","location_id":"receiving-companion"});
+    let receiving_location = json!({"protocol":"fixture","instance_id":"bridge-native","location_id":"receiving-companion"});
     boxed_step(|| {
         receiving_manager
             .maintain_backup_series(&receiving_candidate.actor_id, &candidate.creation_scope)
@@ -1087,7 +1087,7 @@ async fn run_manager_runtime_transfer(
         runtime.installed_mls_epoch(previous_device).await.unwrap(),
         Some(1)
     );
-    let location = json!({"protocol":"fixture","network_id":"bridge-native","location_id":"receiving-service-resumes"});
+    let location = json!({"protocol":"fixture","instance_id":"bridge-native","location_id":"receiving-service-resumes"});
     boxed_step(|| {
         runtime.submit_portal_strand(
             actor,

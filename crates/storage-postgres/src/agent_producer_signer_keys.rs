@@ -768,7 +768,6 @@ pub(crate) async fn native_current_human_device_source_in_connection(
     if admitted_at < payload.not_before
         || payload
             .expires_at
-            .flatten()
             .is_some_and(|expiry| admitted_at >= expiry)
     {
         return Err(reject(
@@ -846,10 +845,7 @@ pub(crate) async fn prepare_account_device_source_in_connection(
         .into_iter()
         .any(|instant| {
             instant < payload.not_before
-                || payload
-                    .expires_at
-                    .flatten()
-                    .is_some_and(|expiry| instant >= expiry)
+                || payload.expires_at.is_some_and(|expiry| instant >= expiry)
         })
     {
         return Err(reject(
@@ -1122,6 +1118,10 @@ fn producer_fact_outcome(
             accepted_at: fact.accepted_at,
         }),
         Fact::RealmDevice(fact) => Ok(SignerKeyResolution::HistoricalRealmDeviceResolved {
+            authorization_event_id: fact.authorization_event_id.clone(),
+            authorized_device_generation: fact.authorized_generation_ref,
+            applet_admission: fact.applet_admission.clone().map(Box::new),
+            ghost_binding: fact.ghost_binding.clone().map(Box::new),
             selector: SignerKeyQuerySelector::HistoricalRealmDevice {
                 sender_kind: arkret_models_identity::RealmDeviceSignerKind::RealmDevice,
                 actor_id: fact.actor_id.clone(),
@@ -1158,7 +1158,14 @@ pub(crate) fn validate_producer_fact_binding(
     fact: Option<&arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
 ) -> PersistenceResult<()> {
     if event.actor_id.as_realm_ghost_id().is_some()
-        && !matches!(fact, Some(arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmDevice(_)))
+        && !matches!(
+            fact,
+            Some(
+                arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmDevice(
+                    _
+                )
+            )
+        )
     {
         return Err(PersistenceError::Conflict(
             "Ghost original requires its Commit-bound gateway Device fact".into(),

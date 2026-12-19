@@ -503,7 +503,6 @@ async fn covered_root(
             || backup.recovery_policy_ref.as_ref() != Some(&cut.policy_ref)
             || backup
                 .expires_at
-                .flatten()
                 .is_some_and(|t| t <= arkret_canonical::Timestamp::now())
         {
             continue;
@@ -704,7 +703,7 @@ pub(crate) async fn put(
         || backup.created_at < cut.valid_from
         || backup.created_at > now
         || now >= cut.valid_until
-        || backup.expires_at.flatten().is_some_and(|at| at <= now)
+        || backup.expires_at.is_some_and(|at| at <= now)
         || !cut.private
         || backup.actor_id != cut.custodian
         || backup.series_id != cut.series_id

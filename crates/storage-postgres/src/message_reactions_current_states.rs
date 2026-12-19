@@ -144,6 +144,13 @@ async fn admit_reaction_in_connection(
     )
     .await?;
     require_visible_target(conn, event, commit, &target.current_commit_id).await?;
+    crate::message_revision_current_states::require_active_discussion_strand(
+        conn,
+        &event_realm_id,
+        &target.strand_id,
+        &event.scope_ref,
+    )
+    .await?;
     // The scope's MLS send gate is decided by the unit of work for every
     // accepted application carrier, reactions included, in this transaction.
     Ok(())

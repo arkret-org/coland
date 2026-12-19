@@ -214,7 +214,7 @@ fn possession_with_authority(
         authorized_by: spec.authorized_by,
         scopes: None,
         not_before: spec.not_before,
-        expires_at: expires_at.map(Some),
+        expires_at,
         authorization_binding_kind: spec.binding,
         authorized_generation_ref: spec.authorized_generation_ref,
         // The possession transcript excludes this field, so the placeholder is

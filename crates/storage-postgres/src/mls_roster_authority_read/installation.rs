@@ -123,12 +123,62 @@ pub(crate) async fn projection(
     .map_err(PgTransactionError::into_persistence)
 }
 
+pub(crate) async fn accepted_public_leaves(
+    conn: &mut AsyncPgConnection,
+    target: &arkret_wire::Event,
+    epoch: u64,
+) -> PersistenceResult<Option<(arkret_wire::BlobRef, Vec<arkret_mls::MlsPublicEndpointLeaf>)>> {
+    use arkret_event_draft::EventPayloadExt as _;
+    let (info_ref, tree_ref) = match target.kind {
+        EventKind::MlsGenesis if epoch == 0 => {
+            let Ok(genesis) = target.as_mls_genesis() else {
+                return Ok(None);
+            };
+            (genesis.group_info_ref, genesis.ratchet_tree_ref)
+        }
+        EventKind::MlsCommit => {
+            let Ok(payload) = target.as_mls_commit() else {
+                return Ok(None);
+            };
+            if payload.next_epoch() != epoch {
+                return Ok(None);
+            }
+            (
+                payload.group_info_ref().clone(),
+                payload.ratchet_tree_ref().clone(),
+            )
+        }
+        _ => return Ok(None),
+    };
+    let Some(bytes)=sql_query("SELECT a.mls_public_bytes AS info,b.mls_public_bytes AS tree FROM blobs a,blobs b WHERE a.id=$1 AND b.id=$2 AND NOT a.redacted AND NOT b.redacted AND a.mls_public_bytes IS NOT NULL AND b.mls_public_bytes IS NOT NULL")
+            .bind::<Text,_>(info_ref.as_str()).bind::<Text,_>(tree_ref.as_str())
+            .get_result::<Material>(&mut *conn).await.optional().map_err(PersistenceError::database)? else{return Ok(None)};
+    if !info_ref.matches_bytes(&bytes.info) || !tree_ref.matches_bytes(&bytes.tree) {
+        return Ok(None);
+    }
+    let Ok(tracker) = arkret_mls::MlsPublicGroupTracker::from_accepted_external(
+        &bytes.info,
+        &bytes.tree,
+        target
+            .scope_ref
+            .canonical_mls_group_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
+        epoch,
+    ) else {
+        return Ok(None);
+    };
+    let Ok(leaves) = tracker.leaves() else {
+        return Ok(None);
+    };
+    Ok(Some((tree_ref, leaves)))
+}
+
 async fn derive(
     conn: &mut AsyncPgConnection,
     request: &MlsRosterAuthorityReadRequestBody,
     records: &[MlsRosterRecord],
 ) -> PersistenceResult<Option<MlsRosterProjection>> {
-    use arkret_event_draft::EventPayloadExt as _;
     let Some(realm) = request.effective_scope.as_realm_scope() else {
         return Ok(None);
     };
@@ -144,46 +194,9 @@ async fn derive(
     if target.scope_ref != request.effective_scope || commit.event_ref != target.event_id {
         return Ok(None);
     }
-    let (info_ref, tree_ref) = match target.kind {
-        EventKind::MlsGenesis if request.target_epoch == 0 => {
-            let Ok(genesis) = target.as_mls_genesis() else {
-                return Ok(None);
-            };
-            (genesis.group_info_ref, genesis.ratchet_tree_ref)
-        }
-        EventKind::MlsCommit => {
-            let Ok(payload) = target.as_mls_commit() else {
-                return Ok(None);
-            };
-            if payload.next_epoch() != request.target_epoch {
-                return Ok(None);
-            }
-            (
-                payload.group_info_ref().clone(),
-                payload.ratchet_tree_ref().clone(),
-            )
-        }
-        _ => return Ok(None),
-    };
-    let Some(bytes)=sql_query("SELECT a.mls_public_bytes AS info,b.mls_public_bytes AS tree FROM blobs a,blobs b WHERE a.id=$1 AND b.id=$2 AND a.mls_public_bytes IS NOT NULL AND b.mls_public_bytes IS NOT NULL")
-            .bind::<Text,_>(info_ref.as_str()).bind::<Text,_>(tree_ref.as_str())
-            .get_result::<Material>(&mut *conn).await.optional().map_err(PersistenceError::database)? else{return Ok(None)};
-    if !info_ref.matches_bytes(&bytes.info) || !tree_ref.matches_bytes(&bytes.tree) {
-        return Ok(None);
-    }
-    let Ok(tracker) = arkret_mls::MlsPublicGroupTracker::from_accepted_external(
-        &bytes.info,
-        &bytes.tree,
-        request
-            .effective_scope
-            .canonical_mls_group_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?
-            .as_str(),
-        request.target_epoch,
-    ) else {
-        return Ok(None);
-    };
-    let Ok(leaves) = tracker.leaves() else {
+    let Some((tree_ref, leaves)) =
+        accepted_public_leaves(conn, &target, request.target_epoch).await?
+    else {
         return Ok(None);
     };
     let key = crate::mls_group_current_states::scope_key(&request.effective_scope)?;

@@ -141,11 +141,7 @@ pub(crate) fn device_authorization_is_effective_at(
     authorization: &DeviceAuthorizePayload,
     at: arkret_canonical::Timestamp,
 ) -> bool {
-    authorization.not_before <= at
-        && authorization
-            .expires_at
-            .flatten()
-            .is_none_or(|expiry| at < expiry)
+    authorization.not_before <= at && authorization.expires_at.is_none_or(|expiry| at < expiry)
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -434,10 +430,8 @@ mod tests {
             &authorization,
             start + jiff::SignedDuration::from_hours((1) * 24)
         ));
-        authorization.expires_at = Some(None);
-        assert!(device_authorization_is_effective_at(&authorization, start));
         let expiry = start + jiff::SignedDuration::from_secs(1);
-        authorization.expires_at = Some(Some(expiry));
+        authorization.expires_at = Some(expiry);
         assert!(device_authorization_is_effective_at(
             &authorization,
             expiry - jiff::SignedDuration::from_millis(1)

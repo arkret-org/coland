@@ -416,7 +416,7 @@ async fn accepted_terminal_record_before_h_account_exists_blocks_late_g_install_
                 .parse()
                 .unwrap(),
             account_status_record_id: record.account_status_record_id.clone(),
-            record_digest: record.payload_digest().unwrap(),
+            record_digest: record.signed_record_digest().unwrap(),
             account_authority_id: record.account_authority_id.clone(),
             account_id: holder.clone(),
             status_sequence: 1,
@@ -1053,7 +1053,7 @@ impl DeviceFixture {
                     .parse()
                     .unwrap(),
                 account_status_record_id: record.account_status_record_id.clone(),
-                record_digest: record.payload_digest().unwrap(),
+                record_digest: record.signed_record_digest().unwrap(),
                 account_authority_id: record.account_authority_id.clone(),
                 account_id: account.clone(),
                 status_sequence: 1,

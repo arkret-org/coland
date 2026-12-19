@@ -204,7 +204,7 @@ pub(crate) async fn require_author_current(
                 "root controller native source changed before final acceptance",
             ));
         }
-        Ok((authorization.not_before, authorization.expires_at.flatten()))
+        Ok((authorization.not_before, authorization.expires_at))
     } else {
         let forwarded = forwarded.ok_or_else(|| {
             unavailable("foreign root controller has no complete original forward source")
@@ -287,7 +287,6 @@ pub(crate) async fn require_creator(
     if final_now < authorization.not_before
         || authorization
             .expires_at
-            .flatten()
             .is_some_and(|expiry| final_now >= expiry)
     {
         return Err(unavailable(
@@ -376,8 +375,7 @@ pub(crate) async fn require_source(
                             != core.device_signing_key_did.as_str()
                         || authorization.payload.hpke_key != core.hpke_key
                         || authorization.payload.not_before != core.authorization_window.not_before
-                        || authorization.payload.expires_at.flatten()
-                            != core.authorization_window.expires_at
+                        || authorization.payload.expires_at != core.authorization_window.expires_at
                 })
         {
             return Err(denied("local successor Device source is no longer current"));

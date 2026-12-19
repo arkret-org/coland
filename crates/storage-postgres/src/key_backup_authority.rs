@@ -376,7 +376,6 @@ pub(crate) async fn verify_human_backup_signature(
             || authorization
                 .payload
                 .expires_at
-                .flatten()
                 .is_some_and(|expires| at >= expires)
     }) {
         return Err(rejected(

@@ -5896,7 +5896,10 @@ mod realm_native_fixture {
             .send()
             .await
             .expect("native HTTPS Station must be reachable through its run-scoped certificate");
-        assert!(response.status().is_success(), "native HTTPS Station DID log");
+        assert!(
+            response.status().is_success(),
+            "native HTTPS Station DID log"
+        );
         (fixture, station)
     }
 
@@ -7906,7 +7909,10 @@ mod realm_native_fixture {
         let native_backup_ack_armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let make_edge_with_port = |additional_port: Option<u16>| {
             let client = match additional_port {
-                Some(port) => client.clone().with_additional_loopback_discovery_port(port).unwrap(),
+                Some(port) => client
+                    .clone()
+                    .with_additional_loopback_discovery_port(port)
+                    .unwrap(),
                 None => client.clone(),
             };
             Arc::new(
@@ -8333,7 +8339,12 @@ mod realm_native_fixture {
         }
         if governance_handoff {
             boxed_step(|| {
-                resume_runtime_after_handoff(&factory.fixture, &device, &actor, &make_edge_with_port)
+                resume_runtime_after_handoff(
+                    &factory.fixture,
+                    &device,
+                    &actor,
+                    &make_edge_with_port,
+                )
             })
             .await;
             return;
@@ -8383,7 +8394,7 @@ mod realm_native_fixture {
         assert!(progress.acknowledged);
         assert_eq!(devices.installed_mls_epoch(&device).await.unwrap(), Some(1));
         let location = json!({
-            "protocol":"fixture", "network_id":"bridge-native", "location_id":"portal-1"
+            "protocol":"fixture", "instance_id":"bridge-native", "location_id":"portal-1"
         });
         assert!(
             boxed_step(|| devices.find_portal_strand(
@@ -9102,8 +9113,7 @@ mod realm_native_fixture {
 
         let mut outbound = plaintext;
         outbound.content.as_mut().unwrap().body = "Native Bot to human".into();
-        let external =
-            json!({"protocol":"fixture","instance_id":"bridge-native","location_id":"native","event_id":"reply-1"});
+        let external = json!({"protocol":"fixture","instance_id":"bridge-native","location_id":"native","event_id":"reply-1"});
         let mut foreign_target = outbound.clone();
         foreign_target
             .content
@@ -9167,22 +9177,14 @@ mod realm_native_fixture {
         };
         let external_delete = json!({"protocol":"fixture","instance_id":"bridge-native","location_id":"native","event_id":"delete-reply-1"});
         let redaction_id = boxed_step(|| {
-            devices.redact_bot_message(
-                &device,
-                redaction.clone(),
-                external_delete.clone(),
-            )
+            devices.redact_bot_message(&device, redaction.clone(), external_delete.clone())
         })
         .await
         .unwrap();
         assert_eq!(
-            boxed_step(|| devices.redact_bot_message(
-                &device,
-                redaction,
-                external_delete,
-            ))
-            .await
-            .unwrap(),
+            boxed_step(|| devices.redact_bot_message(&device, redaction, external_delete,))
+                .await
+                .unwrap(),
             redaction_id
         );
         let progress = boxed_step(|| devices.poll_content_stream(&device, &reader))

@@ -30,7 +30,7 @@ pub(crate) async fn require_unique_gateway(
     conn: &mut AsyncPgConnection,
     event: &Event,
     registration: &AppletRegistrationPayload,
-    install_id: &str,
+    parent_grant_id: &GrantId,
     grants: &BTreeMap<GrantId, CapabilityGrant>,
     root: &RealmAuthorityRootCurrent,
     at: Timestamp,
@@ -85,7 +85,7 @@ pub(crate) async fn require_unique_gateway(
         let frozen = finite_source_for_event(conn, &original.event, grants)
             .await?
             .ok_or_else(|| denied("Gateway lacks an accepted installation source"))?;
-        if frozen.install_id != install_id
+        if &frozen.parent_grant_id != parent_grant_id
             || frozen.scope != event.scope_ref
             || frozen.registration_epoch != registration.registration_epoch
         {

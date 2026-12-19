@@ -87,7 +87,6 @@ async fn replacement(
         || backup.contents.as_slice() != std::slice::from_ref(item)
         || backup
             .expires_at
-            .flatten()
             .is_some_and(|t| t <= arkret_canonical::Timestamp::now())
     {
         return Ok(None);

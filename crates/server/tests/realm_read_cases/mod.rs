@@ -166,7 +166,7 @@ async fn publish_fixture_status(session: &GrantSession, fixture: &PcrGenesisFixt
             receipt_id: arkret_wire::ReceiptId::new(format!("ak:receipt:{}", uuid::Uuid::now_v7()))
                 .unwrap(),
             account_status_record_id: record.account_status_record_id.clone(),
-            record_digest: record.payload_digest().unwrap(),
+            record_digest: record.signed_record_digest().unwrap(),
             account_authority_id: record.account_authority_id.clone(),
             account_id: record.account_id.clone(),
             status_sequence: 1,

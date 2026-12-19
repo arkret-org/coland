@@ -42,7 +42,6 @@ pub(crate) fn fold_confirmed_device_status(
     if authorization
         .expires_at
         .as_ref()
-        .and_then(Option::as_ref)
         .is_some_and(|expiry| &now >= expiry)
     {
         return PcrDeviceLifecycle::Expired;

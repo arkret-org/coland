@@ -288,7 +288,7 @@ pub(crate) async fn qualify(
     }
     let until = expires
         .min(recipient(conn, &backup).await?)
-        .min(backup.expires_at.flatten().unwrap_or(expires));
+        .min(backup.expires_at.unwrap_or(expires));
     if until <= arkret_canonical::Timestamp::now() {
         return Err(denied("history packet expired"));
     }
@@ -417,7 +417,7 @@ pub(crate) async fn qualify_request(
     let expires = recipient(conn, &backup)
         .await?
         .min(until)
-        .min(backup.expires_at.flatten().unwrap_or(until));
+        .min(backup.expires_at.unwrap_or(until));
     if expires <= arkret_canonical::Timestamp::now() {
         return Err(denied("private deposit expired"));
     }

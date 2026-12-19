@@ -316,11 +316,7 @@ pub(crate) async fn require_owned_controller_source(
     ]
     .into_iter()
     .any(|at| {
-        at < authorization.not_before
-            || authorization
-                .expires_at
-                .flatten()
-                .is_some_and(|expiry| at >= expiry)
+        at < authorization.not_before || authorization.expires_at.is_some_and(|expiry| at >= expiry)
     }) {
         return Err(denied(
             "owned current original device authorization window differs",

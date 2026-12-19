@@ -177,6 +177,7 @@ pub(crate) fn arm_subscribe_reconnect(
 }
 
 fn render_subscribe_rate_limited(res: &mut Response, retry_after_ms: u64) {
+    let retry_after_ms = retry_after_ms.clamp(1, 9_007_199_254_740_991);
     let retry_after_seconds = retry_after_ms.div_ceil(1000).max(1);
     res.status_code(StatusCode::TOO_MANY_REQUESTS);
     res.headers_mut()

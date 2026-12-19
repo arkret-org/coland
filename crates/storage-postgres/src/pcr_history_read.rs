@@ -164,7 +164,6 @@ pub(crate) async fn qualify(
     let mut expiry = authorization
         .payload
         .expires_at
-        .flatten()
         .map_or(reader.credential_expires_at, |expiry| {
             expiry.min(reader.credential_expires_at)
         });
@@ -213,10 +212,16 @@ async fn qualify_archive(
     archive: &ArchiveReader,
     realm: &arkret_wire::RealmId,
     station: &arkret_wire::DidCoreId,
-) -> PersistenceResult<(arkret_canonical::Timestamp, Option<arkret_wire::CommittedEventRef>)> {
+) -> PersistenceResult<(
+    arkret_canonical::Timestamp,
+    Option<arkret_wire::CommittedEventRef>,
+)> {
     let expiry = qualify(conn, reader, &archive.owner_pcr, station).await?;
     let provision = match &archive.agent {
-        Some(agent) => Some(agent_control::qualify(conn, &reader.account_id, &archive.owner_pcr, realm, agent).await?),
+        Some(agent) => Some(
+            agent_control::qualify(conn, &reader.account_id, &archive.owner_pcr, realm, agent)
+                .await?,
+        ),
         None => None,
     };
     Ok((expiry, provision))
@@ -290,11 +295,15 @@ pub(crate) async fn page(
                 return Err(unavailable("Agent control original unavailable"));
             };
             agent_control::validate_original(
-                held.connection(), &archive.owner_pcr, provision, original,
+                held.connection(),
+                &archive.owner_pcr,
+                provision,
+                original,
                 &reader.account_id,
                 agent,
                 &request_realm_id,
-            ).await?;
+            )
+            .await?;
         }
     }
     held.probe().await?;
@@ -343,7 +352,8 @@ pub(crate) async fn event(
         held.finish().await?;
         return Ok(HumanPcrHistoryRead::CurrentStatusRequired);
     }
-    let (expires_at, provision) = qualify_archive(held.connection(), reader, &archive, realm, station).await?;
+    let (expires_at, provision) =
+        qualify_archive(held.connection(), reader, &archive, realm, station).await?;
     let original =
         crate::committed_disclosure::accepted_full_event_in_connection(held.connection(), event_id)
             .await?
@@ -367,7 +377,16 @@ pub(crate) async fn event(
         ));
     }
     if let (Some(agent), Some(provision)) = (&archive.agent, &provision) {
-        agent_control::validate_original(held.connection(), &archive.owner_pcr, provision, &original, &reader.account_id, agent, realm).await?;
+        agent_control::validate_original(
+            held.connection(),
+            &archive.owner_pcr,
+            provision,
+            &original,
+            &reader.account_id,
+            agent,
+            realm,
+        )
+        .await?;
     }
     held.probe().await?;
     Ok(HumanPcrHistoryRead::Ready {

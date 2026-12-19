@@ -12,7 +12,7 @@ use arkret_models_kernel::governance::grant_constraint::{
 use arkret_wire::{ActorId, CommittedEventFullView, Event, EventId, EventKind, GrantId, ScopeRef};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
-use diesel::sql_types::{Nullable, Text};
+use diesel::sql_types::Text;
 use diesel_async::AsyncPgConnection;
 use horme::{OptionalExtension as _, RunQueryDsl};
 
@@ -22,7 +22,27 @@ use horme::{OptionalExtension as _, RunQueryDsl};
 pub(crate) struct FiniteAppletSource {
     pub scope: ScopeRef,
     pub registration_epoch: arkret_wire::Hash,
-    pub install_id: String,
+    pub registration_instance_event_ref: EventId,
+    pub parent_grant_id: GrantId,
+}
+
+impl FiniteAppletSource {
+    pub(crate) fn matches_public_parent(&self, installation: &serde_json::Value) -> bool {
+        installation
+            .get("capability_grant_events")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|events| {
+                events.iter().any(|original| {
+                    original
+                        .get("event_id")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|s| s.parse::<EventId>().ok())
+                        .is_some_and(|event_id| {
+                            GrantId::from_event_id(&event_id) == self.parent_grant_id
+                        })
+                })
+            })
+    }
 }
 fn refused(detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Conflict(format!("failed_precondition: {detail}"))
@@ -197,8 +217,8 @@ async fn finite_source_for_event_inner(
     struct Frozen {
         #[diesel(sql_type=Text)]
         registration_event_ref: String,
-        #[diesel(sql_type=Nullable<Text>)]
-        install_id: Option<String>,
+        #[diesel(sql_type=Text)]
+        instance_event_ref: String,
     }
     for reference in &child.issuer_authority_refs {
         let IssuerAuthorityRef::Grant { grant_id } = reference else {
@@ -240,12 +260,13 @@ async fn finite_source_for_event_inner(
             .registration_epoch
             .as_ref()
             .ok_or_else(|| refused("finite parent epoch absent"))?;
-        let frozen=sql_query("SELECT registration_event_ref,install_id FROM applet_grant_registration_sources WHERE realm_id=$1 AND grant_id=$2 AND applet_id=$3 AND service_id=$4")
+        let frozen=sql_query("SELECT s.registration_event_ref,i.instance_event_ref FROM applet_grant_registration_sources s JOIN applet_registration_instances i ON i.realm_id=s.realm_id AND i.applet_id=s.applet_id AND i.registration_event_ref=s.registration_event_ref WHERE s.realm_id=$1 AND s.grant_id=$2 AND s.applet_id=$3 AND s.service_id=$4")
             .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(grant_id.as_str()).bind::<Text,_>(applet.as_str()).bind::<Text,_>(service_id.as_str())
             .get_result::<Frozen>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(||refused("finite parent frozen source absent"))?;
-        let install_id = frozen.install_id.filter(|s| !s.is_empty()).ok_or_else(|| {
-            refused("registration-only parent is not a finite installation source")
-        })?;
+        let registration_instance_event_ref = frozen
+            .instance_event_ref
+            .parse::<EventId>()
+            .map_err(PersistenceError::database)?;
         let registration_id = frozen
             .registration_event_ref
             .parse::<EventId>()
@@ -276,7 +297,8 @@ async fn finite_source_for_event_inner(
         }
         if let Some(old) = &selected {
             if old.scope != scope
-                || old.install_id != install_id
+                || old.registration_instance_event_ref != registration_instance_event_ref
+                || old.parent_grant_id != *grant_id
                 || old.registration_epoch != payload.registration_epoch
             {
                 return Err(refused(
@@ -287,7 +309,8 @@ async fn finite_source_for_event_inner(
             selected = Some(FiniteAppletSource {
                 scope,
                 registration_epoch: payload.registration_epoch,
-                install_id,
+                registration_instance_event_ref,
+                parent_grant_id: grant_id.clone(),
             });
         }
         anchor_seen |= *grant_id == anchor;

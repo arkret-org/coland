@@ -289,7 +289,9 @@ pub fn classify_account_status_replica_append(
     };
     // binding_version_rollback is evaluated before every sequence row so a
     // rolled-back binding can never be written by the advance branch.
-    if record.binding_version < head_record.binding_version {
+    if record.status_sequence >= head_record.status_sequence
+        && record.binding_version < head_record.binding_version
+    {
         return Some(conflict(
             head_record,
             AccountStatusReplicaConflictKind::BindingRollback,

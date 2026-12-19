@@ -54,6 +54,26 @@ fn strand_lifecycle_conflict(code: coland_storage::ConflictCode, detail: &str) -
     PersistenceError::Conflict(format!("{}: {detail}", code.as_str()))
 }
 
+fn require_discussion_write(strand: &Value) -> PersistenceResult<()> {
+    if strand["state"] != "active" {
+        return Err(strand_lifecycle_conflict(
+            coland_storage::ConflictCode::StrandNotActive,
+            "Message target Strand is not active",
+        ));
+    }
+    if !strand
+        .pointer("/tracks/discussion")
+        .and_then(Value::as_object)
+        .is_some_and(|track| track.get("enabled").is_none_or(|v| v == true))
+    {
+        return Err(PersistenceError::Conflict(format!(
+            "{}: Message target discussion track is absent or disabled",
+            arkret_wire::ErrorCode::DISCUSSION_TRACK_DISABLED,
+        )));
+    }
+    Ok(())
+}
+
 /// The bounded text Message body this Station admits: plain or Markdown
 /// source without parts or extension members. Mentions use the separate
 /// create carrier gate below.
@@ -493,16 +513,6 @@ pub(crate) async fn require_active_discussion_strand(
     strand_id: &arkret_wire::StrandId,
     scope: &arkret_wire::ScopeRef,
 ) -> PersistenceResult<()> {
-    require_active_strand_track(conn, realm_id, strand_id, scope, "discussion").await
-}
-
-async fn require_active_strand_track(
-    conn: &mut AsyncPgConnection,
-    realm_id: &arkret_wire::RealmId,
-    strand_id: &arkret_wire::StrandId,
-    scope: &arkret_wire::ScopeRef,
-    track_name: &str,
-) -> PersistenceResult<()> {
     // Strand identities preserve the creating Event's token. Resolve that
     // immutable source separately from the current value's covering Commit.
     let creating_event =
@@ -544,21 +554,6 @@ async fn require_active_strand_track(
             "Message target Strand identity has no creating Event",
         ));
     }
-    match strand.value.get("state").and_then(Value::as_str) {
-        Some("active") => {}
-        Some("redacted") => {
-            return Err(strand_lifecycle_conflict(
-                coland_storage::ConflictCode::StrandAlreadyTerminal,
-                "Message target Strand is redacted",
-            ));
-        }
-        _ => {
-            return Err(strand_lifecycle_conflict(
-                coland_storage::ConflictCode::StrandNotActive,
-                "Message target Strand is not active",
-            ));
-        }
-    }
     if strand
         .value
         .get("scope_circle_id")
@@ -566,21 +561,7 @@ async fn require_active_strand_track(
     {
         return Err(conflict("Message target Strand is outside the Realm scope"));
     }
-    let track = strand
-        .value
-        .get("tracks")
-        .and_then(|tracks| tracks.get(track_name))
-        .and_then(Value::as_object)
-        .ok_or_else(|| conflict("Message target track is unavailable"))?;
-    if track.get("enabled") == Some(&Value::Bool(false)) {
-        if track_name == "discussion" {
-            return Err(PersistenceError::Conflict(format!(
-                "{}: Message target discussion track is disabled",
-                arkret_wire::ErrorCode::DISCUSSION_TRACK_DISABLED,
-            )));
-        }
-        return Err(conflict("Message target track is disabled"));
-    }
+    require_discussion_write(&strand.value)?;
     // Unsupported structural or terminal writes still invalidate the proof.
     // Already materialized kinds, including watches on other Strands, do not.
     let changed = diesel::sql_query(
@@ -938,4 +919,54 @@ async fn commit_message_revise_current_state_in_connection_inner(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod discussion_tests {
+    use serde_json::json;
+
+    use super::*;
+    #[test]
+    fn unregistered_message_tracks_never_reach_discussion_admission() {
+        for name in ["synthesis", "primary", "external-topic"] {
+            let content = json!({"kind":"ak.content.text", "body":"hello"});
+            assert!(!supported_plain_text(&json!({
+                "strand_id":"fixture", "track_name":name, "content":content
+            })));
+            assert!(!supported_mls_carrier(&json!({
+                "strand_id":"fixture", "track_name":name, "encrypted_content":{}
+            })));
+            assert!(!supported_plain_text_revision(&json!({
+                "message_id":"fixture", "track_name":name, "content":content
+            })));
+        }
+    }
+
+    #[test]
+    fn discussion_write_conflicts_prioritize_lifecycle() {
+        for (strand, reason) in [
+            (
+                json!({"state":"active","tracks":{"synthesis":{}}}),
+                "discussion_track_disabled",
+            ),
+            (
+                json!({"state":"active","tracks":{"discussion":{"enabled":false}}}),
+                "discussion_track_disabled",
+            ),
+            (
+                json!({"state":"archived","tracks":{"discussion":{"enabled":false}}}),
+                "strand_not_active",
+            ),
+        ] {
+            assert!(
+                matches!(require_discussion_write(&strand), Err(PersistenceError::Conflict(message)) if message.split(':').next()==Some(reason))
+            );
+        }
+        for track in [json!({}), json!({"enabled":true})] {
+            assert!(
+                require_discussion_write(&json!({"state":"active","tracks":{"discussion":track}}))
+                    .is_ok()
+            );
+        }
+    }
 }

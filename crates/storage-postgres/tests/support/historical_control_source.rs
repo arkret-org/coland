@@ -281,7 +281,7 @@ impl HistoricalControlStation {
                         device_status: arkret_models_crypto::DeviceStatus::Active,
                         authorization_window: arkret_models_crypto::DeviceAuthorizationWindow {
                             not_before: payload.not_before,
-                            expires_at: payload.expires_at.flatten(),
+                            expires_at: payload.expires_at,
                         },
                         attested_at: at,
                         expires_at: at + SignedDuration::from_mins(5),

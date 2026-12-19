@@ -70,13 +70,12 @@ pub(crate) async fn prepare_core(
         device_status: DeviceStatus::Active,
         authorization_window: DeviceAuthorizationWindow {
             not_before: payload.not_before,
-            expires_at: payload.expires_at.flatten(),
+            expires_at: payload.expires_at,
         },
         attested_at: at,
         expires_at: (at + jiff::SignedDuration::from_mins(5)).min(
             payload
                 .expires_at
-                .flatten()
                 .unwrap_or(arkret_canonical::Timestamp::MAX),
         ),
 
@@ -159,7 +158,7 @@ pub(crate) async fn retain(
         || source.hpke_key != core.hpke_key
         || source.authorized_generation_ref != core.authorized_generation_ref
         || source.not_before != core.authorization_window.not_before
-        || source.expires_at.flatten() != core.authorization_window.expires_at
+        || source.expires_at != core.authorization_window.expires_at
     {
         return Err(rejected(
             "original root differs from accepted Device authorization",

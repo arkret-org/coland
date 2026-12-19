@@ -209,7 +209,7 @@ pub(crate) async fn accepted_relationships_in_connection(
             control_scopes: value.control_scopes,
             issued_at: value.issued_at,
             not_before: value.not_before,
-            expires_at: value.expires_at.map(Some),
+            expires_at: value.expires_at,
             supersedes_statement_id: value.supersedes_statement_id,
             revokes_statement_id: value.revokes_statement_id,
             stream_commit_ref: value.stream_commit_ref,

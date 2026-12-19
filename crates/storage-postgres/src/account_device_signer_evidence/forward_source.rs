@@ -128,7 +128,6 @@ pub(crate) async fn prepare_context_in_connection(
     let expires_at = (attested_at + jiff::SignedDuration::from_mins(5)).min(
         payload
             .expires_at
-            .flatten()
             .unwrap_or(arkret_canonical::Timestamp::MAX),
     );
     if expires_at <= arkret_canonical::Timestamp::now() {
@@ -169,7 +168,7 @@ impl PreparedForwardDeviceSource {
             expires_at: self.expires_at,
             authorization_window: DeviceAuthorizationWindow {
                 not_before: payload.not_before,
-                expires_at: payload.expires_at.flatten(),
+                expires_at: payload.expires_at,
             },
             event_authorization: AccountDeviceEventAuthorization {
                 event_id: fact.event_id.clone(),

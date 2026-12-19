@@ -1553,10 +1553,7 @@ async fn require_deposit(
             || backup.encryption.recipient_key_ref.as_deref()
                 != Some(recipient.backup_hpke.key_agreement_ref.as_str())
             || json!(backup.contents) != json!([index])
-            || backup
-                .expires_at
-                .flatten()
-                .is_some_and(|t| t <= commit.committed_at)
+            || backup.expires_at.is_some_and(|t| t <= commit.committed_at)
         {
             continue;
         }

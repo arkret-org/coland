@@ -3724,7 +3724,9 @@ fn account_status_receipt(record: &AccountStatusRecord, suffix: u32) -> AccountS
         receipt_id: ReceiptId::new(format!("ak:receipt:01904100-0000-7000-8000-{suffix:012}"))
             .expect("account-status receipt id"),
         account_status_record_id: record.account_status_record_id.clone(),
-        record_digest: record.payload_digest().expect("record payload digest"),
+        record_digest: record
+            .signed_record_digest()
+            .expect("record payload digest"),
         account_authority_id: record.account_authority_id.clone(),
         account_id: record.account_id.clone(),
         status_sequence: record.status_sequence,
@@ -4048,7 +4050,7 @@ pub async fn assert_account_status_replica_decision_table_contract(
         }
     );
 
-    // binding_version_rollback still precedes the sequence rows below the head.
+    // Below the head even a rolled back binding is stale.
     let rollback_below_head = account_status_record(
         &account_label,
         2,
@@ -4065,9 +4067,8 @@ pub async fn assert_account_status_replica_decision_table_contract(
             )
             .await
             .expect("classify a rolled back binding below the head"),
-        AccountStatusReplicaAppend::Conflict {
-            current_material: Some(third.clone()),
-            kind: AccountStatusReplicaConflictKind::BindingRollback,
+        AccountStatusReplicaAppend::Stale {
+            current_material: third.clone(),
         }
     );
     assert_eq!(

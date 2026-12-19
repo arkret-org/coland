@@ -88,7 +88,7 @@ pub(crate) async fn read_in_connection(
     Ok(RootPacket {
         actor: backup.actor_id.clone(),
         recipient_subject: backup.actor_id.clone(),
-        expires_at: backup.expires_at.flatten(),
+        expires_at: backup.expires_at,
         roots,
         backup,
     })

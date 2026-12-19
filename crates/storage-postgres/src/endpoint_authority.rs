@@ -291,7 +291,7 @@ mod tests {
         final_payload.authorized_by = DeviceOrPrincipalRef::DeviceId(device(3));
         final_payload.authorized_generation_ref = 2;
         final_payload.not_before = later;
-        final_payload.expires_at = Some(Some(cert.expires_at));
+        final_payload.expires_at = Some(cert.expires_at);
         final_payload.device_signature =
             serde_json::from_value(serde_json::to_value(pop).unwrap()).unwrap();
         final_payload.endpoint_capability_cert = Some(cert);
@@ -876,7 +876,7 @@ pub(crate) async fn authorize_device(
                 || cert.device_generation != p.authorized_generation_ref
                 || ledger.generation()? != p.authorized_generation_ref
                 || cert.not_before != p.not_before
-                || p.expires_at.flatten() != Some(cert.expires_at)
+                || p.expires_at != Some(cert.expires_at)
             {
                 return Err(invalid("device window differs"));
             }
@@ -891,7 +891,7 @@ pub(crate) async fn authorize_device(
         subject,
         path,
         valid_from: p.not_before,
-        valid_until: p.expires_at.flatten(),
+        valid_until: p.expires_at,
         suspended_at: None,
     };
     let renewing = ledger.replace_device(&grant, at)?;
@@ -1497,7 +1497,10 @@ pub(crate) async fn verify_replica_endpoint(
     bundle: Option<&EndpointAuthBundleEntry>,
     at: Timestamp,
 ) -> Result<(), crate::PgTransactionError> {
-    use arkret_models_kernel::authority_commit::{HistoricalProducerSignerFact as Fact, CompensationExecutorSignerFact, MembershipCompensationSignerFact};
+    use arkret_models_kernel::authority_commit::{
+        CompensationExecutorSignerFact, HistoricalProducerSignerFact as Fact,
+        MembershipCompensationSignerFact,
+    };
     let Some((fact, id)) = fact.and_then(|f| Some((f, f.user_bundle_id()?))) else {
         if bundle.is_some() {
             return Err(invalid("unrelated replica endpoint evidence").into());
@@ -1535,7 +1538,11 @@ pub(crate) async fn verify_replica_endpoint(
     let authorization =
         match (fact, &subject) {
             (
-                Fact::AccountDevice(f) | Fact::MembershipCompensation(MembershipCompensationSignerFact { executor_signer_fact: CompensationExecutorSignerFact::AccountDevice(f), .. }),
+                Fact::AccountDevice(f)
+                | Fact::MembershipCompensation(MembershipCompensationSignerFact {
+                    executor_signer_fact: CompensationExecutorSignerFact::AccountDevice(f),
+                    ..
+                }),
                 EndpointSubject::HumanDevice {
                     device_id,
                     signing_key,

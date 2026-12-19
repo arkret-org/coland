@@ -922,32 +922,34 @@ fn lease_covers_request(expiry: Option<i64>, now: i64) -> bool {
 /// `Retry-After` wins; the canonical `retry_after_ms` Problem extension is
 /// the fallback when the header is absent (`federation.md` §8.1 / §8.5).
 fn peer_requested_retry_at(
+    status: u16,
     headers: &reqwest::header::HeaderMap,
     body: &str,
     received: arkret_canonical::Timestamp,
-) -> Option<i64> {
-    let now = received.as_second();
-    let nanos = u64::from(received.subsec_nanosecond());
-    if let Some(value) = headers
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-    {
-        let value = value.trim();
-        if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
-            let seconds = value.parse::<i64>().unwrap_or(i64::MAX);
-            return Some(
-                now.saturating_add(seconds)
-                    .saturating_add(i64::from(nanos != 0)),
-            );
-        }
-        if let Ok(date) = jiff::fmt::rfc2822::parse(value) {
-            return Some(date.timestamp().as_second().max(now));
+) -> Result<Option<i64>, ()> {
+    use arkret_wire::problem_details::{Problem, RetryHint};
+    let problem = serde_json::from_str::<Problem>(body).ok();
+    match RetryHint::from_http(
+        status,
+        headers
+            .get_all(reqwest::header::RETRY_AFTER)
+            .iter()
+            .map(|h| h.as_bytes()),
+        problem.as_ref(),
+        received,
+    ) {
+        RetryHint::MalformedOrOverflow => Err(()),
+        RetryHint::Absent => Ok(None),
+        RetryHint::FloorMs(ms) => {
+            let nanos = u64::from(received.subsec_nanosecond());
+            let extra = (nanos + ms % 1000 * 1_000_000).div_ceil(1_000_000_000);
+            Ok(Some(
+                received
+                    .as_second()
+                    .saturating_add((ms / 1000 + extra) as i64),
+            ))
         }
     }
-    let problem: arkret_wire::problem_details::Problem = serde_json::from_str(body).ok()?;
-    let retry_after_ms = problem.extensions.get("retry_after_ms")?.as_u64()?;
-    let extra = (nanos + retry_after_ms % 1000 * 1_000_000).div_ceil(1_000_000_000);
-    Some(now.saturating_add((retry_after_ms / 1000 + extra) as i64))
 }
 
 /// Whether a received response asks the sender to re-evaluate and resubmit
@@ -2084,6 +2086,22 @@ impl FederationDispatcher {
     ) -> RecordFederationAttemptCommand {
         let now = received.as_second();
         let response_excerpt = excerpt(body_text);
+        let peer_retry_at =
+            match peer_requested_retry_at(status as u16, headers, body_text, received) {
+                Ok(floor) => floor,
+                Err(()) if matches!(status, 429 | 503) => {
+                    return self.dead_letter(
+                        row,
+                        lease_token,
+                        attempts,
+                        Some(status),
+                        error_code::RETRYABLE_HTTP_STATUS,
+                        response_excerpt,
+                        now,
+                    );
+                }
+                Err(()) => None,
+            };
         let transport_succeeded = (200..300).contains(&status);
         // The typed outcome only classifies a *successful* transport. On a
         // non-2xx the status is the verdict: an error envelope that happens not
@@ -2131,7 +2149,7 @@ impl FederationDispatcher {
                 Some(status),
                 application_failure.unwrap_or(error_code::RETRYABLE_HTTP_STATUS),
                 response_excerpt,
-                peer_requested_retry_at(headers, body_text, received),
+                peer_retry_at,
                 now,
             );
         }
@@ -2192,7 +2210,7 @@ impl FederationDispatcher {
                     now,
                 );
             }
-            let next_attempt_at = peer_requested_retry_at(headers, body_text, received)
+            let next_attempt_at = peer_retry_at
                 .unwrap_or(0)
                 .max(semantic_backoff_unix_secs(semantic_attempts, now));
             crate::metrics::record_federation_retry_state("semantic_resubmission");
@@ -2259,7 +2277,7 @@ impl FederationDispatcher {
                 Some(status),
                 error_code::RETRYABLE_HTTP_STATUS,
                 response_excerpt,
-                peer_requested_retry_at(headers, body_text, received),
+                peer_retry_at,
                 now,
             );
         }
@@ -2560,7 +2578,7 @@ mod tests {
             reqwest::header::HeaderValue::from_static("120"),
         );
         assert_eq!(
-            peer_requested_retry_at(&headers, "", received),
+            peer_requested_retry_at(429, &headers, "", received).unwrap(),
             Some(now + 120)
         );
 
@@ -2570,7 +2588,10 @@ mod tests {
             reqwest::header::HeaderValue::from_static("Sun, 06 Nov 1994 08:49:37 GMT"),
         );
         // Past dates clamp to `now` — a peer can delay us, never rush us.
-        assert_eq!(peer_requested_retry_at(&dated, "", received), Some(now));
+        assert_eq!(
+            peer_requested_retry_at(429, &dated, "", received).unwrap(),
+            Some(now)
+        );
 
         // Header absent: the canonical `retry_after_ms` Problem extension.
         let body = serde_json::to_string(
@@ -2579,18 +2600,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            peer_requested_retry_at(&reqwest::header::HeaderMap::new(), &body, received),
+            peer_requested_retry_at(429, &reqwest::header::HeaderMap::new(), &body, received)
+                .unwrap(),
             Some(now + 5)
         );
         let late = received + jiff::SignedDuration::from_millis(999);
         assert_eq!(
-            peer_requested_retry_at(&headers, &body, late),
+            peer_requested_retry_at(429, &headers, &body, late).unwrap(),
             Some(now + 121)
         );
         for (ms, secs) in [(999, 2), (1001, 2), (4500, 6)] {
             let hint = body.replace("4500", &ms.to_string());
             assert_eq!(
-                peer_requested_retry_at(&Default::default(), &hint, late),
+                peer_requested_retry_at(429, &Default::default(), &hint, late).unwrap(),
                 Some(now + secs)
             );
         }
@@ -2599,13 +2621,30 @@ mod tests {
             r#"{"retry_after_ms":4500}"#,
         ] {
             assert_eq!(
-                peer_requested_retry_at(&reqwest::header::HeaderMap::new(), invalid, received),
+                peer_requested_retry_at(503, &reqwest::header::HeaderMap::new(), invalid, received)
+                    .unwrap(),
                 None
             );
         }
         assert_eq!(
-            peer_requested_retry_at(&reqwest::header::HeaderMap::new(), "not json", received),
+            peer_requested_retry_at(
+                503,
+                &reqwest::header::HeaderMap::new(),
+                "not json",
+                received
+            )
+            .unwrap(),
             None
+        );
+        headers.append(
+            reqwest::header::RETRY_AFTER,
+            reqwest::header::HeaderValue::from_static("5"),
+        );
+        assert!(peer_requested_retry_at(503, &headers, &body, received).is_err());
+        assert!(peer_requested_retry_at(429, &Default::default(), "not json", received).is_err());
+        assert_eq!(
+            peer_requested_retry_at(503, &Default::default(), &body, received),
+            Ok(None)
         );
     }
 

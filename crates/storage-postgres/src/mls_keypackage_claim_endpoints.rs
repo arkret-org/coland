@@ -322,7 +322,7 @@ pub(crate) async fn device(
         },
         window: EndpointWindow {
             not_before: Some(payload.not_before),
-            expires_at: payload.expires_at.flatten(),
+            expires_at: payload.expires_at,
         },
     })
 }

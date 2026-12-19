@@ -408,7 +408,10 @@ impl Handler for RateLimiterMiddleware {
             self.limiter
                 .check_with_ceiling_window(&key, ceiling, effective.window)
         {
-            let retry_after_ms = retry_after.as_millis().try_into().unwrap_or(u64::MAX);
+            let retry_after_ms = retry_after
+                .as_nanos()
+                .div_ceil(1_000_000)
+                .clamp(1, 9_007_199_254_740_991) as u64;
             let retry_after_seconds = retry_after_ms.div_ceil(1000).max(1);
             let request_id = arkret_identifiers::new_prefixed_uuid7("ak:request:");
             res.status_code(StatusCode::TOO_MANY_REQUESTS);

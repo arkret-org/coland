@@ -338,7 +338,7 @@ impl Fixture {
                         device_status: arkret_models_crypto::DeviceStatus::Active,
                         authorization_window: arkret_models_crypto::DeviceAuthorizationWindow {
                             not_before: p.not_before,
-                            expires_at: p.expires_at.flatten(),
+                            expires_at: p.expires_at,
                         },
                         attested_at: tx.commit.committed_at,
                         expires_at: tx.commit.committed_at + SignedDuration::from_mins(5),

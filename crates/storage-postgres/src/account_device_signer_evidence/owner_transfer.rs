@@ -168,7 +168,6 @@ async fn source(
     if component.acceptance.created_at < payload.not_before
         || payload
             .expires_at
-            .flatten()
             .is_some_and(|expiry| component.acceptance.created_at >= expiry)
     {
         return Err(denied(
@@ -191,7 +190,6 @@ async fn source(
         .min(
             payload
                 .expires_at
-                .flatten()
                 .unwrap_or(arkret_canonical::Timestamp::MAX),
         )
         .min(lifecycle_deadline.unwrap_or(arkret_canonical::Timestamp::MAX));
@@ -221,7 +219,7 @@ async fn source(
             expires_at,
             authorization_window: DeviceAuthorizationWindow {
                 not_before: payload.not_before,
-                expires_at: payload.expires_at.flatten(),
+                expires_at: payload.expires_at,
             },
             owner_transfer_acceptance_intent_digest: Some(
                 component.intent.digest().map_err(unavailable)?,

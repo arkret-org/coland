@@ -80,7 +80,8 @@ async fn disabled_discussion_refuses_message_without_a_commit() {
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id().unwrap();
+        .signing_principal_id()
+        .unwrap();
     let at = discussion.committed_at();
     let first = Box::pin(ordinary_realm::source_request(
         &pool,
@@ -92,10 +93,23 @@ async fn disabled_discussion_refuses_message_without_a_commit() {
     ))
     .await;
     Box::pin(uow.commit_event(first.clone())).await.unwrap();
-    let disable = Box::pin(ordinary_realm::source_request(
+    let message_id = arkret_wire::MessageId::from_event_id(&first.authority_commit.event.event_id);
+    let add = Box::pin(ordinary_realm::source_request(
         &pool,
         next_request(
             &first.authority_commit,
+            arkret_wire::EventKind::ReactionAdd,
+            author,
+            json!({"target_ref":message_id,"key":"+1"}),
+            at,
+        ),
+    ))
+    .await;
+    Box::pin(uow.commit_event(add.clone())).await.unwrap();
+    let disable = Box::pin(ordinary_realm::source_request(
+        &pool,
+        next_request(
+            &add.authority_commit,
             arkret_wire::EventKind::StrandTracksUpdate,
             author,
             json!({"strand_id":discussion.strand_id,"patch":{
@@ -127,6 +141,56 @@ async fn disabled_discussion_refuses_message_without_a_commit() {
                 == Some(arkret_wire::ErrorCode::DISCUSSION_TRACK_DISABLED)),
         "{error}"
     );
+    for (kind, payload) in [
+        (
+            arkret_wire::EventKind::MessageRevise,
+            json!({
+                "message_id":message_id,"content":{"kind":"ak.content.text","body":"edit","format":"plain"}
+            }),
+        ),
+        (
+            arkret_wire::EventKind::MessageRedact,
+            json!({"message_id":message_id}),
+        ),
+        (
+            arkret_wire::EventKind::ReactionAdd,
+            json!({"target_ref":message_id,"key":"another"}),
+        ),
+        (
+            arkret_wire::EventKind::ReactionRemove,
+            json!({"target_ref":message_id,"key":"+1"}),
+        ),
+    ] {
+        let request = Box::pin(ordinary_realm::source_request(
+            &pool,
+            next_request(&disable.authority_commit, kind, author, payload, at),
+        ))
+        .await;
+        let error = Box::pin(uow.commit_event(request)).await.unwrap_err();
+        assert!(
+            matches!(&error, coland_storage::PersistenceError::Conflict(detail)
+                if detail.split_once(": ").map(|(code, _)| code)
+                    == Some(arkret_wire::ErrorCode::DISCUSSION_TRACK_DISABLED)),
+            "{error}"
+        );
+    }
+    let mut conn = pool.get().await.unwrap();
+    let stored: Current = diesel::sql_query(
+        "SELECT current_commit_id,current_stream_position,value FROM message_reactions_current_states WHERE target_ref=$1",
+    )
+    .bind::<Text, _>(message_id.as_str())
+    .get_result(&mut conn)
+    .await
+    .unwrap();
+    drop(conn);
+    assert_eq!(
+        stored.current_commit_id,
+        add.authority_commit.commit.commit_id.as_str()
+    );
+    assert_eq!(
+        stored.value["entries"][0]["source"]["event_id"],
+        json!(add.authority_commit.event.event_id)
+    );
     assert_eq!(current(&pool, &discussion.strand_id).await, baseline);
     assert_eq!(realm_counts(&pool, &realm).await, counts);
 }
@@ -156,7 +220,8 @@ async fn synthesis_content_update_preserves_track_controls_and_refuses_inactive_
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id().unwrap()
+                .signing_principal_id()
+                .unwrap()
                 .clone(),
             json!({"strand_id": discussion.strand_id, "expected_synthesis_commit_id": basis, "patch": {
                 "tracks.synthesis.content": {"$op":"set", "value": {
@@ -193,7 +258,8 @@ async fn synthesis_content_update_preserves_track_controls_and_refuses_inactive_
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id().unwrap()
+                .signing_principal_id()
+                .unwrap()
                 .clone(),
             json!({"strand_id": discussion.strand_id, "patch": {
                 "tracks.synthesis.enabled": {"$op":"set", "value":true},
@@ -226,7 +292,8 @@ async fn synthesis_content_update_preserves_track_controls_and_refuses_inactive_
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id().unwrap()
+                .signing_principal_id()
+                .unwrap()
                 .clone(),
             json!({"strand_id": discussion.strand_id, "patch": {
                 "tracks.synthesis.enabled": {"$op":"set", "value":false}
@@ -276,7 +343,8 @@ async fn synthesis_slot_cas_survives_metadata_writes_and_clearing_without_aba() 
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id().unwrap()
+        .signing_principal_id()
+        .unwrap()
         .clone();
     let at = discussion.head.authority_commit.commit.committed_at;
     let enable = Box::pin(ordinary_realm::source_request(
@@ -449,7 +517,8 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
                     .authority_commit
                     .event
                     .actor_id
-                    .signing_principal_id().unwrap()
+                    .signing_principal_id()
+                    .unwrap()
                     .clone(),
                 json!({
                     "strand_id": discussion.strand_id,
@@ -472,7 +541,8 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
             .authority_commit
             .event
             .actor_id
-            .signing_principal_id().unwrap()
+            .signing_principal_id()
+            .unwrap()
             .clone(),
         ordinary_realm::station(),
     ));
@@ -546,7 +616,8 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
             .authority_commit
             .event
             .actor_id
-            .signing_principal_id().unwrap()
+            .signing_principal_id()
+            .unwrap()
             .clone(),
         ordinary_realm::station(),
     );
@@ -583,7 +654,8 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
                     .authority_commit
                     .event
                     .actor_id
-                    .signing_principal_id().unwrap()
+                    .signing_principal_id()
+                    .unwrap()
                     .clone(),
                 json!({
                     "strand_id": discussion.strand_id,
@@ -622,7 +694,8 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
                     .authority_commit
                     .event
                     .actor_id
-                    .signing_principal_id().unwrap()
+                    .signing_principal_id()
+                    .unwrap()
                     .clone(),
                 json!({
                     "strand_id": discussion.strand_id,
@@ -727,7 +800,8 @@ async fn strand_update_calendar_profile_requires_ref_and_subtree_together() {
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id().unwrap()
+        .signing_principal_id()
+        .unwrap()
         .clone();
     let realm_id = discussion
         .head

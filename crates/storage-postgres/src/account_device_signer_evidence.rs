@@ -633,7 +633,7 @@ impl PgAccountDeviceSignerEvidenceArchive {
                 || authorized.device_public_key_did.as_str() != core.device_signing_key_did.as_str()
                 || authorized.hpke_key != core.hpke_key
                 || authorized.not_before != core.authorization_window.not_before
-                || authorized.expires_at.flatten() != core.authorization_window.expires_at
+                || authorized.expires_at != core.authorization_window.expires_at
             {
                 return Err(PersistenceError::SchemaViolation(
                     "account-device attestation differs from accepted authorization payload".into(),

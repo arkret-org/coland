@@ -184,7 +184,6 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
     let expires_at = (attested_at + jiff::SignedDuration::from_mins(5)).min(
         authorization
             .expires_at
-            .flatten()
             .unwrap_or(arkret_canonical::Timestamp::MAX),
     );
     if expires_at <= attested_at {
@@ -243,7 +242,7 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
             device_status: DeviceStatus::Active,
             authorization_window: DeviceAuthorizationWindow {
                 not_before: authorization.not_before,
-                expires_at: authorization.expires_at.flatten(),
+                expires_at: authorization.expires_at,
             },
             attested_at,
             expires_at,

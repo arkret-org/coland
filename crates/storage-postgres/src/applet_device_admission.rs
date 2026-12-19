@@ -136,7 +136,9 @@ pub(crate) async fn installation(
                   WHERE e.state='committed' AND e.kind='ak.mls.genesis'
                     AND c.realm_id=$2 AND e.envelope->'scope_ref'=$3)) AS enabled",
         )
-        .bind::<Text, _>(crate::mls_group_current_states::scope_key(&event.scope_ref)?)
+        .bind::<Text, _>(crate::mls_group_current_states::scope_key(
+            &event.scope_ref,
+        )?)
         .bind::<Text, _>(authority.realm_id.as_str())
         .bind::<Jsonb, _>(json!(event.scope_ref))
         .get_result::<Encryption>(&mut *conn)
@@ -688,12 +690,13 @@ async fn business_basis_source(
         .bind::<Text,_>(event_realm_id.as_str()).get_result::<crate::capability_grant_current_states::RealmAuthorityRootReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let root = crate::capability_grant_current_states::decode_authority_root(root)?;
     if event.ghost_gateway().is_some() {
-        let install_id = installation["install_id"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| denied("Gateway installation instance absent"))?;
+        let [parent] = parents.as_slice() else {
+            return Err(denied(
+                "Gateway requires exactly one public installation parent",
+            ));
+        };
         crate::boxed_future(|| {
-            require_unique_gateway(conn, event, &registration, install_id, &grants, &root, at)
+            require_unique_gateway(conn, event, &registration, &parent.id, &grants, &root, at)
         })
         .await?;
     }

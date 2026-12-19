@@ -1584,12 +1584,10 @@ async fn ensure_applet_admission_in_transaction(
     let (identity, install) =
         crate::applet_current_states::lock_existing_installation(conn, applet_id, &service, &scope)
             .await?;
-    if finite.as_ref().is_some_and(|source| {
-        install
-            .get("install_id")
-            .and_then(serde_json::Value::as_str)
-            != Some(source.install_id.as_str())
-    }) {
+    if finite
+        .as_ref()
+        .is_some_and(|source| !source.matches_public_parent(&install))
+    {
         return Err(fail());
     }
     if identity

@@ -321,7 +321,7 @@ async fn prepare(
                 .authority
                 .authorization
                 .as_ref()
-                .and_then(|grant| grant.payload.expires_at.flatten());
+                .and_then(|grant| grant.payload.expires_at);
             let realm_id = current.authority.realm_id.clone();
             let completion = super::content_recovery_source::native_completion(
                 conn, account, device_id, current,

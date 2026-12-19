@@ -100,7 +100,90 @@ const LOCAL_DID_SNAPSHOT_CAPACITY: usize = 4_096;
 #[derive(Clone)]
 struct CachedDidDocument {
     sequence: u64,
+    witness_pair: Option<ObservedWebvhPair>,
     document: W3cDidDocument,
+}
+
+#[derive(Clone)]
+struct ObservedWebvhPair {
+    observed_at: arkret_canonical::Timestamp,
+    history: Arc<arkret_identity::VerifiedDidWebvhWitnessLog>,
+}
+
+impl ObservedWebvhPair {
+    fn from_record(
+        did: &Did,
+        record: &coland_services::identity::DidDocumentState,
+    ) -> Result<Option<Self>, IdentityError> {
+        let evidence = &record.method_evidence;
+        let records = evidence
+            .get("witness_records")
+            .or_else(|| evidence.get("did_witness_json"));
+        if did.method() != "webvh"
+            || (evidence.get("log_entries").is_none()
+                && records.is_none_or(|r| r.as_array().is_some_and(Vec::is_empty)))
+        {
+            return Ok(None);
+        }
+        let entries = evidence
+            .get("log_entries")
+            .and_then(Value::as_array)
+            .ok_or_else(|| IdentityError::Protocol("missing witnessed log".into()))?;
+        let records = match records {
+            None => &[][..],
+            Some(Value::Array(records)) => records.as_slice(),
+            _ => {
+                return Err(IdentityError::Protocol(
+                    "webvh_witness_proof_invalid".into(),
+                ));
+            }
+        };
+        let pair =
+            arkret_identity::verify_did_webvh_v1_chain_and_witness_records(did, entries, records)
+                .map_err(|e| IdentityError::Protocol(e.to_string()))?;
+        if pair.witness_sets.is_empty() {
+            return Ok(None);
+        }
+        let head = entries
+            .last()
+            .ok_or_else(|| IdentityError::Protocol("empty witnessed log".into()))?;
+        let digest = arkret_canonical::canonical_sha256(head)
+            .map_err(|e| IdentityError::Protocol(e.to_string()))?;
+        if pair.log.head_state != record.did_document
+            || record.sequence != entries.len() as u64
+            || record.key_log_head.as_deref() != Some(digest.as_str())
+        {
+            return Err(IdentityError::Protocol(
+                "mismatched witnessed document".into(),
+            ));
+        }
+        let observed = Self {
+            observed_at: record.fetched_at,
+            history: Arc::new(pair),
+        };
+        if !observed.fresh_at(arkret_canonical::Timestamp::now()) {
+            return Err(IdentityError::Protocol(
+                "webvh_witness_evidence_stale".into(),
+            ));
+        }
+        Ok(Some(observed))
+    }
+
+    fn fresh_at(&self, now: arkret_canonical::Timestamp) -> bool {
+        now.duration_since(self.observed_at)
+            <= jiff::SignedDuration::from_secs(
+                coland_services::identity::DID_DOCUMENT_HIGH_RISK_TTL_SECS,
+            )
+    }
+}
+
+impl CachedDidDocument {
+    fn fresh(&self) -> bool {
+        self.witness_pair.as_ref().is_none_or(|pair| {
+            pair.history.log.entries.len() as u64 == self.sequence
+                && pair.fresh_at(arkret_canonical::Timestamp::now())
+        })
+    }
 }
 
 impl ColandDidResolver {
@@ -157,6 +240,7 @@ impl ColandDidResolver {
         self.local_snapshot
             .read()
             .get(did)
+            .filter(|cached| cached.fresh())
             .map(|cached| cached.document.clone())
     }
 
@@ -165,6 +249,7 @@ impl ColandDidResolver {
         did: &Did,
         did_document: Value,
         sequence: u64,
+        witness_pair: Option<ObservedWebvhPair>,
     ) -> Result<W3cDidDocument, IdentityError> {
         let document: W3cDidDocument = serde_json::from_value(did_document).map_err(|e| {
             IdentityError::Protocol(format!("local DID document decode failed: {e}"))
@@ -185,6 +270,11 @@ impl ColandDidResolver {
         if let Some(cached) = snapshot.get(did)
             && cached.sequence > sequence
         {
+            if !cached.fresh() {
+                return Err(IdentityError::Protocol(
+                    "webvh_witness_evidence_stale".into(),
+                ));
+            }
             return Ok(cached.document.clone());
         }
         if !snapshot.contains_key(did) && snapshot.len() >= LOCAL_DID_SNAPSHOT_CAPACITY {
@@ -199,6 +289,7 @@ impl ColandDidResolver {
             document.id.clone(),
             CachedDidDocument {
                 sequence,
+                witness_pair,
                 document: document.clone(),
             },
         );
@@ -209,8 +300,11 @@ impl ColandDidResolver {
         &self,
         record: coland_services::identity::DidDocumentState,
     ) -> Result<W3cDidDocument, IdentityError> {
-        let did = Did::new(record.did).map_err(IdentityError::from)?;
-        self.document_from_parts(&did, record.did_document, record.sequence)
+        let did = Did::new(record.did.clone()).map_err(IdentityError::from)?;
+        let pair = ObservedWebvhPair::from_record(&did, &record).inspect_err(|_| {
+            self.local_snapshot.write().remove(&did);
+        })?;
+        self.document_from_parts(&did, record.did_document, record.sequence, pair)
     }
 
     pub async fn resolve_did_async(&self, did: &Did) -> Result<W3cDidDocument, IdentityError> {
@@ -259,6 +353,14 @@ impl ColandDidResolver {
         &self,
         did: &Did,
     ) -> Result<(arkret_identity::VerifiedDidWebvhLog, Vec<Value>), String> {
+        self.fetch_webvh_pair(did, false).await
+    }
+
+    async fn fetch_webvh_pair(
+        &self,
+        did: &Did,
+        historical: bool,
+    ) -> Result<(arkret_identity::VerifiedDidWebvhLog, Vec<Value>), String> {
         if !self.method_allowed("webvh") {
             return Err("did:webvh method is disabled by resolver policy".to_owned());
         }
@@ -282,37 +384,33 @@ impl ColandDidResolver {
                 "did:webvh pinned history",
             )
             .await?;
-        let witness_declared = log_body
-            .split(|byte| *byte == b'\n')
-            .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
-            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-            .any(|entry| entry.pointer("/parameters/witness").is_some());
-        let witness_body = if witness_declared {
-            let witness_url = self.webvh_url_for_environment(
-                DidWebvhResolver::witness_url(did).map_err(|error| error.to_string())?,
-            )?;
-            Some(
-                self.fetch_webvh_bytes(
-                    &witness_url,
-                    arkret_identity::DID_WEB_MAX_DOCUMENT_BYTES.saturating_mul(32),
-                    false,
-                    "did:webvh pinned witness history",
-                )
-                .await?,
-            )
-        } else {
-            None
+        let verify = |proofs: Option<&[u8]>| {
+            if historical {
+                arkret_identity::verify_did_webvh_v1_online_history_bytes(did, &log_body, proofs)
+            } else {
+                verify_did_webvh_v1_chain_and_witness_bytes(did, &log_body, proofs)
+            }
         };
-        let verified =
-            verify_did_webvh_v1_chain_and_witness_bytes(did, &log_body, witness_body.as_deref())
-                .map_err(|error| format!("did:webvh history verification failed: {error}"))?;
-        let witness_records = witness_body
-            .as_deref()
-            .map(serde_json::from_slice::<Vec<Value>>)
-            .transpose()
-            .map_err(|error| format!("did:webvh witness records are invalid: {error}"))?
-            .unwrap_or_default();
-        Ok((verified.log, witness_records))
+        let verified = match verify(None) {
+            Err(arkret_identity::DidWebvhWitnessValidationError::ProofsUnavailable { .. }) => {
+                let witness_url = self.webvh_url_for_environment(
+                    DidWebvhResolver::witness_url(did).map_err(|error| error.to_string())?,
+                )?;
+                let witness = self
+                    .fetch_webvh_bytes(
+                        &witness_url,
+                        arkret_identity::DID_WEB_MAX_DOCUMENT_BYTES.saturating_mul(32),
+                        false,
+                        "did:webvh pinned witness history",
+                    )
+                    .await
+                    .map_err(|error| format!("webvh_witness_proofs_unavailable: {error}"))?;
+                verify(Some(&witness))
+            }
+            result => result,
+        }
+        .map_err(|error| format!("did:webvh history verification failed: {error}"))?;
+        Ok((verified.log, verified.matched_witness_records))
     }
 
     fn webvh_url_for_environment(&self, raw_url: String) -> Result<String, String> {
@@ -574,8 +672,8 @@ impl coland_services::identity::DidResolverPort for ColandDidResolver {
         if !self.method_allowed("webvh") {
             return Err(PinnedDidResolutionError::MethodNotAllowed);
         }
-        let history = self
-            .fetch_verified_webvh_history(did)
+        let (history, _) = self
+            .fetch_webvh_pair(did, true)
             .await
             .map_err(PinnedDidResolutionError::HistoryUnverifiable)?;
         select_pinned_did_webvh_state(did, &history, version_id, log_head_digest)
@@ -596,8 +694,8 @@ impl coland_services::identity::DidResolverPort for ColandDidResolver {
         if !self.method_allowed("webvh") {
             return Err(PinnedDidResolutionError::MethodNotAllowed);
         }
-        let history = self
-            .fetch_verified_webvh_history(did)
+        let (history, _) = self
+            .fetch_webvh_pair(did, true)
             .await
             .map_err(PinnedDidResolutionError::HistoryUnverifiable)?;
         select_did_webvh_state_at(did, &history, at)
@@ -730,6 +828,43 @@ mod tests {
 
     use super::*;
     use crate::config::ObjectStorageConfig;
+
+    #[test]
+    fn webvh_witness_cache_binds_the_original_pair_and_observation() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/did-webvh-witness-official.json"
+        ))
+        .unwrap();
+        let did = Did::new(fixture["did"].as_str().unwrap()).unwrap();
+        let entry = &fixture["did_log_entries"][0];
+        let now = arkret_canonical::Timestamp::now();
+        let ttl = jiff::SignedDuration::from_secs(
+            coland_services::identity::DID_DOCUMENT_HIGH_RISK_TTL_SECS,
+        );
+        let mut record = DidDocumentState {
+            did: did.to_string(),
+            did_document: entry["state"].clone(),
+            key_log_head: Some(arkret_canonical::canonical_sha256(entry).unwrap()),
+            sequence: 1,
+            method_evidence: json!({"log_entries": fixture["did_log_entries"], "witness_records": fixture["did_witness_json"]}),
+            fetched_at: now,
+            expires_at: now + ttl,
+            updated_at: now,
+        };
+        let pair = ObservedWebvhPair::from_record(&did, &record)
+            .unwrap()
+            .unwrap();
+        assert!(pair.fresh_at(now + ttl));
+        assert!(!pair.fresh_at(now + ttl + jiff::SignedDuration::from_secs(1)));
+        record.fetched_at = now - ttl - jiff::SignedDuration::from_secs(1);
+        assert!(ObservedWebvhPair::from_record(&did, &record).is_err());
+        record.fetched_at = now;
+        record.sequence = 2;
+        assert!(ObservedWebvhPair::from_record(&did, &record).is_err());
+        record.sequence = 1;
+        record.method_evidence["witness_records"] = json!([]);
+        assert!(ObservedWebvhPair::from_record(&did, &record).is_err());
+    }
 
     fn base_config() -> AppConfig {
         AppConfig {

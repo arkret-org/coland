@@ -231,17 +231,10 @@ pub(crate) async fn admit_in_connection(
         .bind::<Text, _>(current.account_id.principal_id.as_str())
         .execute(&mut *conn)
         .await?;
-    let mut bytes = Vec::new();
-    for entry in &write.log_entries {
-        bytes.extend(arkret_canonical::canonical_json_bytes(entry).map_err(corrupt)?);
-        bytes.push(b'\n');
-    }
-    let witnesses =
-        arkret_canonical::canonical_json_bytes(&write.witness_records).map_err(corrupt)?;
-    let verified = arkret_identity::verify_did_webvh_v1_chain_and_witness_bytes(
+    let verified = arkret_identity::verify_did_webvh_v1_chain_and_witness_records(
         &payload.next.did,
-        &bytes,
-        Some(&witnesses),
+        &write.log_entries,
+        &write.witness_records,
     )
     .map_err(|e| {
         rejected(

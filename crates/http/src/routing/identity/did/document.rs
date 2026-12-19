@@ -42,11 +42,28 @@ pub(super) async fn run_webvh_resolution_checks(
     let genesis = &log[0];
     verify_scid_against_did(did, genesis)?;
     verify_log_subject(&document.did, &log)?;
-    let witness_bytes = state.dids().witness_bytes(did).await.map_err(|error| {
-        tracing::error!(%error, %did, "failed to read webvh witness bytes during resolution checks");
-        AppError::internal("failed to read did:webvh witness evidence")
-    })?;
-    validate_witness_policy_for_log_with_bytes(&log, witness_bytes.as_deref())?;
+    let witness_bytes = document
+        .method_evidence
+        .get("witness_records")
+        .or_else(|| document.method_evidence.get("did_witness_json"))
+        .map(serde_json::to_vec)
+        .transpose()
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    let matched = verified_witness_records_for_log(&log, witness_bytes.as_deref())?;
+    if !matched.is_empty() {
+        let age = arkret_canonical::Timestamp::now().duration_since(document.fetched_at);
+        let max_secs = coland_services::identity::DID_DOCUMENT_HIGH_RISK_TTL_SECS;
+        if age > jiff::SignedDuration::from_secs(max_secs) {
+            return Err(
+                super::super::webvh_validation::WebvhValidationError::WitnessEvidenceExpired {
+                    at_index: log.len() - 1,
+                    age_secs: age.as_secs(),
+                    max_secs,
+                }
+                .into(),
+            );
+        }
+    }
     // Rotation control authorisation (identity-did.md §7 controller proof,
     // §8.1–§8.2 governance quorum, key-management.md §3.3 recovery key). Kept
     // distinct from witness quorum above: witnesses prove history visibility,

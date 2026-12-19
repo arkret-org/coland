@@ -232,16 +232,10 @@ pub(crate) async fn document(
         at,
     )
     .map_err(invalid)?;
-    let mut bytes = Vec::new();
-    for entry in log_entries {
-        bytes.extend(arkret_canonical::canonical_json_bytes(entry).map_err(invalid)?);
-        bytes.push(b'\n');
-    }
-    let witnesses = arkret_canonical::canonical_json_bytes(witness_records).map_err(invalid)?;
-    arkret_identity::verify_did_webvh_v1_chain_and_witness_bytes(
+    arkret_identity::verify_did_webvh_v1_chain_and_witness_records(
         &projection.did,
-        &bytes,
-        Some(&witnesses),
+        log_entries,
+        witness_records,
     )
     .map_err(invalid)?;
     if receipt.document_digest

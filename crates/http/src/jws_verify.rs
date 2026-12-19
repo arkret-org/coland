@@ -1169,6 +1169,16 @@ pub async fn enforce_high_risk_did_freshness(state: &AppState, did: &Did) -> Res
             Ok(())
         }
         DidDocumentFreshness::Stale => {
+            // Replaying locally retained proofs cannot renew a witness observation.
+            if record
+                .method_evidence
+                .get("witness_records")
+                .or_else(|| record.method_evidence.get("did_witness_json"))
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|records| !records.is_empty())
+            {
+                return Err("webvh_witness_evidence_stale".into());
+            }
             let stale_error = format!(
                 "DID document is stale for high-risk verification (exceeded {HIGH_RISK_DID_FRESHNESS_MAX_SECS}s freshness window): {did}"
             );
@@ -1232,13 +1242,7 @@ async fn refresh_embedded_webvh_document_for_high_risk(
         .collect();
     validate_log_chain(&log).map_err(|error| error.to_string())?;
     verify_scid_against_did(did.as_str(), &log[0]).map_err(|error| error.to_string())?;
-    let witness_bytes = state
-        .dids()
-        .witness_bytes(did.as_str())
-        .await
-        .map_err(|error| format!("DID witness bytes lookup failed: {error}"))?;
-    validate_witness_policy_for_log_with_bytes(&log, witness_bytes.as_deref())
-        .map_err(|error| error.to_string())?;
+    validate_witness_policy_for_log_with_bytes(&log, None).map_err(|error| error.to_string())?;
 
     state
         .dids()

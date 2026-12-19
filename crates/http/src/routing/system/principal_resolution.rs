@@ -1,6 +1,5 @@
 use arkret_models_identity::{
-    DidBindingEvidenceKind, DidBindingEvidenceReceipt, DidBindingMethodProof,
-    DidBindingMethodProofKind, PrincipalResolutionProjection,
+    DidBindingEvidenceKind, DidBindingEvidenceReceipt, PrincipalResolutionProjection,
     PrincipalResolutionProjectionAttestationCore, PublicPrincipalResolution,
     ResolutionMethodEvidenceBoundary, ResolutionMethodHistoryEvidence, W3cDidDocument,
 };
@@ -157,7 +156,6 @@ pub(crate) async fn principal_method_history_evidence(
                         "resolved principal DID document is invalid: {error}"
                     ))
                 })?;
-            let document_digest = canonical_document_digest(&document)?;
             let mut events = state
                 .dids()
                 .log_events(did.as_str())
@@ -188,53 +186,48 @@ pub(crate) async fn principal_method_history_evidence(
                         "durable principal WebVH history does not contain the projected head",
                     )
                 })?;
-            let log_entries = events
+            let mut log_entries = events
                 .into_iter()
-                .take(terminal + 1)
                 .map(|event| event.operation)
                 .collect::<Vec<_>>();
-            for entry in &log_entries {
-                let parameters = entry.get("parameters").ok_or_else(|| {
-                    crate::app_error!(
-                        TemporarilyUnavailable,
-                        "durable principal WebVH history has invalid parameters",
-                    )
-                })?;
-                if arkret_identity::parse_did_webvh_witness_policy(parameters)
-                    .map_err(|error| {
-                        crate::app_error!(
-                            TemporarilyUnavailable,
-                            format!("principal WebVH witness policy is invalid: {error}"),
-                        )
-                    })?
-                    .is_some()
-                {
-                    return Err(crate::app_error!(
-                        TemporarilyUnavailable,
-                        "principal WebVH witness records are unavailable",
-                    ));
-                }
+            let invalid = |message: String| crate::app_error!(TemporarilyUnavailable, message);
+            if require_current && terminal + 1 != log_entries.len() {
+                return Err(invalid(
+                    "principal WebVH head changed during resolution".into(),
+                ));
             }
-            let witness_proofs_digest = canonical_digest(&Vec::<serde_json::Value>::new())?;
-            Ok((
-                ResolutionMethodHistoryEvidence::WebvhLog {
-                    boundary,
-                    evidence: DidBindingEvidenceReceipt {
-                        kind: DidBindingEvidenceKind::AkDidBindingEvidenceV1,
-                        method: "webvh".to_owned(),
-                        document_digest,
-                        method_proofs: vec![DidBindingMethodProof {
-                            kind: DidBindingMethodProofKind::WebvhLog,
-                            history_head: projection.method_history_head.clone(),
-                            witnesses: Vec::new(),
-                            witness_proofs_digest,
-                        }],
-                    },
-                    log_entries,
-                    witness_records: Vec::new(),
-                },
-                document,
-            ))
+            let witnesses = state
+                .dids()
+                .local_webvh_witness_bytes(
+                    &did,
+                    &log_entries,
+                    require_current.then(arkret_canonical::Timestamp::now),
+                )
+                .await
+                .map_err(|e| invalid(e.to_string()))?;
+            let records: Vec<serde_json::Value> =
+                serde_json::from_slice(witnesses.as_deref().unwrap_or(b"[]"))
+                    .map_err(|e| invalid(e.to_string()))?;
+            // The portable result stops at the projected version. Later signatures
+            // cannot be copied into it, or substituted for pruned earlier ones.
+            log_entries.truncate(terminal + 1);
+            let matched = arkret_identity::verify_did_webvh_v1_online_witness_records(
+                &did,
+                &log_entries,
+                &records,
+            )
+            .map_err(|e| invalid(e.to_string()))?
+            .matched_witness_records;
+            let mut history = arkret_identity::build_webvh_method_history_evidence(
+                &document,
+                log_entries,
+                matched,
+            )
+            .map_err(|e| invalid(e.to_string()))?;
+            if let ResolutionMethodHistoryEvidence::WebvhLog { boundary: cut, .. } = &mut history {
+                *cut = boundary;
+            }
+            Ok((history, document))
         }
         "web" | "key" => {
             let resolved = state.dids().resolve_did(&did).await.map_err(|error| {
@@ -283,12 +276,6 @@ pub(crate) async fn principal_method_history_evidence(
 fn canonical_document_digest(document: &W3cDidDocument) -> Result<Hash, AppError> {
     arkret_identity::document_canonical_digest(document)
         .map_err(|error| AppError::internal(format!("DID document digest failed: {error}")))
-}
-
-fn canonical_digest(value: &impl serde::Serialize) -> Result<Hash, AppError> {
-    let digest = crate::util::canonical_digest(value)?;
-    Hash::new(digest)
-        .map_err(|error| AppError::internal(format!("canonical digest is invalid: {error}")))
 }
 
 fn validate_did_web_coordinates(

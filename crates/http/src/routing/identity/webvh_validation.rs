@@ -38,6 +38,9 @@ pub enum WebvhValidationError {
         in_did: String,
         derived: String,
     },
+    WitnessProofsUnavailable {
+        version_id: String,
+    },
     WitnessSignatureInvalid {
         reason: String,
     },
@@ -81,6 +84,7 @@ impl WebvhValidationError {
             Self::SdkRejection { code, .. } => code.as_str(),
             Self::ChainBreak { .. } => "webvh_chain_break",
             Self::ScidMismatch { .. } => "webvh_scid_mismatch",
+            Self::WitnessProofsUnavailable { .. } => "webvh_witness_proofs_unavailable",
             Self::WitnessSignatureInvalid { .. } => "webvh_witness_proof_invalid",
             Self::WitnessQuorumNotMet { .. } => "webvh_witness_threshold_not_met",
             Self::WitnessEvidenceExpired { .. } => "webvh_witness_evidence_stale",
@@ -106,6 +110,9 @@ impl WebvhValidationError {
     pub fn message(&self) -> String {
         match self {
             Self::SdkRejection { reason, .. } => reason.clone(),
+            Self::WitnessProofsUnavailable { version_id } => {
+                format!("no published witness proof covering {version_id}")
+            }
             Self::ChainBreak {
                 at_index,
                 expected,
@@ -233,12 +240,8 @@ pub fn verify_log_and_witness_bytes(
                 reason,
             }
         }
-        arkret_identity::DidWebvhWitnessValidationError::ProofsUnavailable { .. } => {
-            WebvhValidationError::WitnessQuorumNotMet {
-                at_index: 0,
-                required: 1,
-                valid: 0,
-            }
+        arkret_identity::DidWebvhWitnessValidationError::ProofsUnavailable { version_id } => {
+            WebvhValidationError::WitnessProofsUnavailable { version_id }
         }
         arkret_identity::DidWebvhWitnessValidationError::ThresholdNotMet {
             required,
@@ -327,53 +330,31 @@ pub fn verify_log_subject(did: &str, log: &[WebvhLogEntry]) -> Result<(), WebvhV
 
 /// Verify any declared witness policy on `log` against supplied `did-witness.json` bytes.
 ///
-/// When `witness_bytes` is `Some`, verifies the complete log and witness proofs via
-/// `arkret_identity::verify_did_webvh_v1_chain_and_witness_bytes`. When absent, any
-/// log entry declaring a positive witness threshold fails closed with `WitnessQuorumNotMet`.
+/// Validate the complete policy timeline, including delayed activation and disablement.
 pub fn validate_witness_policy_for_log_with_bytes(
     log: &[WebvhLogEntry],
     witness_bytes: Option<&[u8]>,
 ) -> Result<(), WebvhValidationError> {
-    if let Some(bytes) = witness_bytes {
-        let did = did_from_log(log)?;
-        let mut jsonl = Vec::new();
-        for (at_index, entry) in log.iter().enumerate() {
-            let line = serde_json::to_vec(&entry.payload).map_err(|error| {
-                WebvhValidationError::MalformedEntry {
-                    at_index,
-                    reason: error.to_string(),
-                }
-            })?;
-            jsonl.extend_from_slice(&line);
-            jsonl.push(b'\n');
-        }
-        return verify_log_and_witness_bytes(&did, &jsonl, bytes).map(|_| ());
-    }
+    verified_witness_records_for_log(log, witness_bytes).map(|_| ())
+}
+
+pub fn verified_witness_records_for_log(
+    log: &[WebvhLogEntry],
+    witness_bytes: Option<&[u8]>,
+) -> Result<Vec<serde_json::Value>, WebvhValidationError> {
+    let did = did_from_log(log)?;
+    let mut jsonl = Vec::new();
     for (at_index, entry) in log.iter().enumerate() {
-        let parameters = entry.payload.get("parameters").ok_or_else(|| {
+        serde_json::to_writer(&mut jsonl, &entry.payload).map_err(|error| {
             WebvhValidationError::MalformedEntry {
                 at_index,
-                reason: "parameters is required".to_owned(),
+                reason: error.to_string(),
             }
         })?;
-        match arkret_identity::parse_did_webvh_witness_policy(parameters) {
-            Ok(None) => {}
-            Ok(Some(policy)) => {
-                return Err(WebvhValidationError::WitnessQuorumNotMet {
-                    at_index,
-                    required: policy.threshold,
-                    valid: 0,
-                });
-            }
-            Err(error) => {
-                return Err(WebvhValidationError::MalformedEntry {
-                    at_index,
-                    reason: error.to_string(),
-                });
-            }
-        }
+        jsonl.push(b'\n');
     }
-    Ok(())
+    verify_log_and_witness_bytes(&did, &jsonl, witness_bytes.unwrap_or(b"[]"))
+        .map(|verified| verified.matched_witness_records)
 }
 
 pub fn validate_witness_policy_for_log(log: &[WebvhLogEntry]) -> Result<(), WebvhValidationError> {
@@ -449,6 +430,27 @@ mod tests {
         let verified = verify_log_and_witness_bytes(&did, did_jsonl.as_bytes(), &did_witness_json)
             .expect("Coland must consume the SDK verifier for standard witness documents");
 
+        let mut published = fixture["did_witness_json"].as_array().unwrap().clone();
+        let mut candidate = published[0].clone();
+        candidate["versionId"] = json!("2-unpublished");
+        published.insert(0, candidate.clone());
+        let observed = verify_log_and_witness_bytes(
+            &did,
+            did_jsonl.as_bytes(),
+            &serde_json::to_vec(&published).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            observed.matched_witness_records,
+            verified.matched_witness_records
+        );
+        let missing = verify_log_and_witness_bytes(
+            &did,
+            did_jsonl.as_bytes(),
+            &serde_json::to_vec(&[candidate]).unwrap(),
+        )
+        .unwrap_err();
+        assert_eq!(missing.code(), "webvh_witness_proofs_unavailable");
         assert_eq!(verified.log.entries.len(), 1);
         assert_eq!(verified.witness_sets[0].threshold, 1);
         assert_eq!(verified.witness_sets[0].verified_witnesses.len(), 1);
@@ -462,7 +464,7 @@ mod tests {
             .expect("validate_witness_policy_for_log_with_bytes must accept valid witness bytes");
         assert!(matches!(
             validate_witness_policy_for_log(&entries),
-            Err(WebvhValidationError::WitnessQuorumNotMet { .. })
+            Err(WebvhValidationError::WitnessProofsUnavailable { .. })
         ));
     }
 
@@ -498,8 +500,7 @@ mod tests {
                 .expect_err("Arkret observation cannot replace did-witness.json proofs");
         assert!(matches!(
             error,
-            super::WebvhValidationError::WitnessQuorumNotMet { .. }
-                | super::WebvhValidationError::WitnessSignatureInvalid { .. }
+            super::WebvhValidationError::WitnessSignatureInvalid { .. }
         ));
     }
 }

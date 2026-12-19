@@ -799,8 +799,7 @@ pub struct StoreAgentRuntimeApprovalCommand {
     pub runtime_key_binding_digest: String,
     pub runtime_public_key_digest: String,
     pub runtime_attestation_digest: String,
-    pub runtime_key_request:
-        coland_storage::legacy_agent_pairing::AgentRuntimeApprovalRequestBody,
+    pub runtime_key_request: coland_storage::legacy_agent_pairing::AgentRuntimeApprovalRequestBody,
 }
 
 #[async_trait]
@@ -2634,6 +2633,7 @@ fn verify_local_service_history(
     did: &Did,
     entries: &[Value],
     witness_bytes: Option<&[u8]>,
+    historical: bool,
 ) -> std::result::Result<arkret_identity::VerifiedDidWebvhLog, String> {
     let current = entries
         .last()
@@ -2646,12 +2646,17 @@ fn verify_local_service_history(
     {
         return Err("native history changed identity core".to_owned());
     }
+    let verify = if historical {
+        arkret_identity::verify_did_webvh_v1_online_history_bytes
+    } else {
+        arkret_identity::verify_did_webvh_v1_chain_and_witness_bytes
+    };
     let mut bytes = Vec::new();
     for entry in entries {
         bytes.extend(serde_json::to_vec(entry).map_err(|e| e.to_string())?);
         bytes.push(b'\n');
     }
-    arkret_identity::verify_did_webvh_v1_chain_and_witness_bytes(&current, &bytes, witness_bytes)
+    verify(&current, &bytes, witness_bytes)
         .map(|verified| verified.log)
         .map_err(|error| error.to_string())
 }
@@ -2761,13 +2766,23 @@ impl DidService {
                         .ok_or_else(|| invalid("local service history has no head".to_owned()))?;
                     let document =
                         serde_json::from_value(head.clone()).map_err(|e| invalid(e.to_string()))?;
+                    let proof_bytes = self
+                        .local_webvh_witness_bytes(did, &entries, Some(at))
+                        .await?;
+                    let records: Vec<Value> =
+                        serde_json::from_slice(proof_bytes.as_deref().unwrap_or(b"[]"))
+                            .map_err(|e| invalid(e.to_string()))?;
+                    let pair = arkret_identity::verify_did_webvh_v1_online_witness_records(
+                        did, &entries, &records,
+                    )
+                    .map_err(|e| invalid(e.to_string()))?;
                     Some(
                         arkret_identity::build_authenticated_webvh_service_resolution(
                             service,
                             service_kind.as_str().to_owned(),
                             document,
                             entries,
-                            Vec::new(),
+                            pair.matched_witness_records,
                             at,
                         )
                         .map_err(|e| invalid(e.to_string()))?,
@@ -2801,15 +2816,9 @@ impl DidService {
                 .await;
         }
         let witness_bytes = self
-            .documents
-            .witness_bytes(did.as_str())
-            .await
-            .map_err(|error| {
-                PinnedDidResolutionError::HistoryUnverifiable(format!(
-                    "local did:webvh witness lookup failed: {error}"
-                ))
-            })?;
-        verify_local_service_history(did, &local_events, witness_bytes.as_deref())
+            .local_webvh_witness_bytes(did, &local_events, None)
+            .await?;
+        verify_local_service_history(did, &local_events, witness_bytes.as_deref(), false)
             .map_err(PinnedDidResolutionError::HistoryUnverifiable)
     }
 
@@ -2834,6 +2843,19 @@ impl DidService {
         version_id: &str,
         log_head_digest: &Hash,
     ) -> Result<PinnedDidDocumentState, PinnedDidResolutionError> {
+        self.resolve_pinned_webvh_state_with_freshness(did, version_id, log_head_digest, None)
+            .await
+    }
+
+    /// Current authority uses the same verified terminal status, with a
+    /// freshness requirement on the original witness observation.
+    pub(crate) async fn resolve_pinned_webvh_state_with_freshness(
+        &self,
+        did: &Did,
+        version_id: &str,
+        log_head_digest: &Hash,
+        current_at: Option<Timestamp>,
+    ) -> Result<PinnedDidDocumentState, PinnedDidResolutionError> {
         if did.method() != "webvh" {
             return Err(PinnedDidResolutionError::UnsupportedMethod);
         }
@@ -2845,16 +2867,11 @@ impl DidService {
                 .await;
         }
         let witness_bytes = self
-            .documents
-            .witness_bytes(did.as_str())
-            .await
-            .map_err(|error| {
-                PinnedDidResolutionError::HistoryUnverifiable(format!(
-                    "local did:webvh witness lookup failed: {error}"
-                ))
-            })?;
-        let history = verify_local_service_history(did, &local_events, witness_bytes.as_deref())
-            .map_err(PinnedDidResolutionError::HistoryUnverifiable)?;
+            .local_webvh_witness_bytes(did, &local_events, current_at)
+            .await?;
+        let history =
+            verify_local_service_history(did, &local_events, witness_bytes.as_deref(), true)
+                .map_err(PinnedDidResolutionError::HistoryUnverifiable)?;
         select_pinned_did_webvh_state(did, &history, version_id, log_head_digest)
     }
 
@@ -2874,16 +2891,11 @@ impl DidService {
             return self.resolver.resolve_external_webvh_state_at(did, at).await;
         }
         let witness_bytes = self
-            .documents
-            .witness_bytes(did.as_str())
-            .await
-            .map_err(|error| {
-                PinnedDidResolutionError::HistoryUnverifiable(format!(
-                    "local did:webvh witness lookup failed: {error}"
-                ))
-            })?;
-        let history = verify_local_service_history(did, &local_events, witness_bytes.as_deref())
-            .map_err(PinnedDidResolutionError::HistoryUnverifiable)?;
+            .local_webvh_witness_bytes(did, &local_events, None)
+            .await?;
+        let history =
+            verify_local_service_history(did, &local_events, witness_bytes.as_deref(), true)
+                .map_err(PinnedDidResolutionError::HistoryUnverifiable)?;
         select_did_webvh_state_at(did, &history, at)
     }
 
@@ -2924,16 +2936,11 @@ impl DidService {
                 .await;
         }
         let witness_bytes = self
-            .documents
-            .witness_bytes(did.as_str())
-            .await
-            .map_err(|error| {
-                PinnedDidResolutionError::HistoryUnverifiable(format!(
-                    "local did:webvh witness lookup failed: {error}"
-                ))
-            })?;
-        let history = verify_local_service_history(did, &local_events, witness_bytes.as_deref())
-            .map_err(PinnedDidResolutionError::HistoryUnverifiable)?;
+            .local_webvh_witness_bytes(did, &local_events, Some(Timestamp::now()))
+            .await?;
+        let history =
+            verify_local_service_history(did, &local_events, witness_bytes.as_deref(), false)
+                .map_err(PinnedDidResolutionError::HistoryUnverifiable)?;
         let head = history.raw_entries.last().ok_or_else(|| {
             PinnedDidResolutionError::HistoryUnverifiable(
                 "verified did:webvh history has no head".to_owned(),
@@ -2946,6 +2953,58 @@ impl DidService {
         })?)
         .map_err(|error| PinnedDidResolutionError::HistoryUnverifiable(error.to_string()))?;
         select_pinned_did_webvh_state(did, &history, &history.head_version_id, &digest)
+    }
+
+    // The immutable log head identifies the exact local snapshot. Never reuse
+    // witness material from a different version after rotation or relocation.
+    pub async fn local_webvh_witness_bytes(
+        &self,
+        did: &Did,
+        entries: &[Value],
+        current_at: Option<Timestamp>,
+    ) -> Result<Option<Vec<u8>>, PinnedDidResolutionError> {
+        let invalid = PinnedDidResolutionError::HistoryUnverifiable;
+        let Some(record) = self
+            .documents
+            .document(did.as_str())
+            .await
+            .map_err(|e| invalid(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let Some(records) = record
+            .method_evidence
+            .get("witness_records")
+            .or_else(|| record.method_evidence.get("did_witness_json"))
+        else {
+            return Ok(None);
+        };
+        let head = entries
+            .last()
+            .ok_or_else(|| invalid("missing local WebVH head".into()))?;
+        let digest =
+            arkret_canonical::canonical_sha256(head).map_err(|e| invalid(e.to_string()))?;
+        if record.sequence != entries.len() as u64
+            || record.key_log_head.as_deref() != Some(digest.as_str())
+        {
+            return Err(invalid(
+                "WebVH log and witnesses belong to different snapshots".into(),
+            ));
+        }
+        if records.as_array().is_some_and(|values| !values.is_empty())
+            && current_at.is_some_and(|now| {
+                evaluate_did_document_freshness(
+                    &record,
+                    now,
+                    jiff::SignedDuration::from_secs(DID_DOCUMENT_HIGH_RISK_TTL_SECS),
+                ) == DidDocumentFreshness::Stale
+            })
+        {
+            return Err(invalid("webvh_witness_evidence_stale".into()));
+        }
+        serde_json::to_vec(records)
+            .map(Some)
+            .map_err(|e| invalid(e.to_string()))
     }
 
     async fn verified_local_webvh_history(

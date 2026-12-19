@@ -107,9 +107,15 @@ impl OrganizationDidResolutionPort for DidService {
         version_id: &str,
         log_head_digest: &Hash,
     ) -> Result<PinnedDidDocumentState, String> {
-        DidService::resolve_pinned_webvh_state(self, did, version_id, log_head_digest)
-            .await
-            .map_err(|error| error.to_string())
+        DidService::resolve_pinned_webvh_state_with_freshness(
+            self,
+            did,
+            version_id,
+            log_head_digest,
+            Some(Timestamp::now()),
+        )
+        .await
+        .map_err(|error| error.to_string())
     }
 }
 

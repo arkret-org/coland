@@ -92,6 +92,26 @@ pub(crate) async fn embedded_webvh_document(
 }
 }
 
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.identity.webvh.witness.get", tags("identity")];
+#[tracing::instrument(skip_all, fields(op = "org.arkret.coland.identity.webvh.witness.get"))]
+pub(crate) async fn embedded_webvh_witness(depot: &mut Depot, req: &mut Request, res: &mut Response) {
+    let state = depot.get_typed::<AppState>().expect("state injected");
+    let Some(record) = embedded_webvh_record_for_request(state, req, res).await else {
+        return;
+    };
+    // Publish the proof originals from the same durable record as the document.
+    let empty = json!([]);
+    let records = record.method_evidence.get("witness_records")
+        .or_else(|| record.method_evidence.get("did_witness_json"))
+        .unwrap_or(&empty);
+    if !records.is_array() {
+        render_error(res, StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "invalid WebVH witness records");
+        return;
+    }
+    render_json_bytes(res, "application/json; charset=utf-8", records);
+}
+}
+
 crate::extension_operations::extension_endpoint! { ["org.arkret.coland.identity.webvh.log.get", tags("identity")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.identity.webvh.log.get"))]
 pub(crate) async fn embedded_webvh_log(depot: &mut Depot, req: &mut Request, res: &mut Response) {
@@ -165,19 +185,7 @@ async fn resolve_identity(
         .contains(&IdentityMethodEvidenceKind::DidWebvh);
     let did = body.did.as_str();
     if let Ok(Some(record)) = state.dids().document(did).await {
-        // G3.S3: every did:webvh resolution MUST first re-validate the
-        // log chain, SCID derivation, configured witness quorum, and
-        // rotation control authorisation. Rotation entries fail closed
-        // when witness quorum is missing.
-        // `degraded_no_witness` is a spec-defined health state
-        // (identity-did.md health-status section): hosting stays reachable
-        // but witness evidence is missing or expired. No coland code path
-        // currently enters that state because witness verification and the
-        // degradation window remain unimplemented.
-        // Rotation control authorisation accepts a previous-controller
-        // proof, a genesis-declared recovery key (key-management.md §3.3),
-        // or an organization governance quorum (identity-did.md §8.1–§8.2).
-        // Spec: identity-did.md §3.4 + §4.2.1 + §7 + §8.
+        // Verify the complete local chain and the same observed witness snapshot.
         let method_evidence = if did.starts_with("did:webvh:") {
             run_webvh_resolution_checks(state, did, &record).await?
         } else {
@@ -597,22 +605,29 @@ pub(crate) async fn identity_submit_did_operation(
     validate_log_chain(&candidate)?;
     verify_scid_against_did(&did, &candidate[0])?;
     verify_log_subject(&did, &candidate)?;
-    let witness_bytes = state
-        .dids()
-        .witness_bytes(predecessor_did)
-        .await
+    let witness_bytes = existing
+        .as_ref()
+        .and_then(|record| {
+            record
+                .method_evidence
+                .get("witness_records")
+                .or_else(|| record.method_evidence.get("did_witness_json"))
+        })
+        .map(serde_json::to_vec)
+        .transpose()
         .map_err(|error| AppError::internal(error.to_string()))?;
-    validate_witness_policy_for_log_with_bytes(&candidate, witness_bytes.as_deref())?;
+    let witness_records = verified_witness_records_for_log(&candidate, witness_bytes.as_deref())?;
     validate_rotation_authorization_for_log(&candidate)?;
 
     let submitted_at = now();
-    let document_record = WebvhDocumentRecord {
+    let mut document_record = WebvhDocumentRecord {
         did: did.clone(),
         did_document: document.clone(),
         key_log_head: Some(event_digest.clone()),
         sequence: next_seq,
         method_evidence: json!({
             "mode": "submitted_operation",
+            "witness_records": witness_records,
             "source": arkret_wire::ServiceOperationId::ROOT_IDENTITY_DID_OPERATION_COMMAND_SUBMIT_V1,
             "version_id": version_id,
         }),
@@ -622,6 +637,14 @@ pub(crate) async fn identity_submit_did_operation(
         expires_at: submitted_at,
         updated_at: submitted_at,
     };
+    if !witness_records.is_empty() {
+        document_record.method_evidence["log_entries"] = json!(
+            candidate
+                .iter()
+                .map(|entry| &entry.payload)
+                .collect::<Vec<_>>()
+        );
+    }
     let admitted_document: arkret_identity::W3cDidDocument = serde_json::from_value(document)
         .map_err(|error| {
             crate::app_error!(SchemaViolation, format!("DID document is invalid: {error}"),)

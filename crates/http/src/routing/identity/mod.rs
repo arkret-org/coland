@@ -130,4 +130,5 @@ pub(super) fn embedded_webvh_public_router() -> Router {
     Router::with_path("webvh")
         .push(Router::with_path("{local_id}/did.json").get(did::embedded_webvh_document))
         .push(Router::with_path("{local_id}/did.jsonl").get(did::embedded_webvh_log))
+        .push(Router::with_path("{local_id}/did-witness.json").get(did::embedded_webvh_witness))
 }

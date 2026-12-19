@@ -36,6 +36,7 @@ pub(super) async fn native_history(
         witness_records.clone(),
     )
     .map_err(invalid)?;
+    let method_evidence = serde_json::to_value(method_evidence).map_err(invalid)?;
     let current = state.dids().document(did.as_str()).await?;
     let head = arkret_canonical::canonical_sha256(
         history
@@ -48,6 +49,8 @@ pub(super) async fn native_history(
         record.key_log_head.as_deref() == Some(head.as_str())
             && record.sequence == history.raw_entries.len() as u64
             && record.did_document == history.head_state
+            && record.method_evidence.get("witness_records")
+                == method_evidence.get("witness_records")
     }) {
         // A real fresh origin read may confirm an unchanged durable head.
         // Do not manufacture a new freshness/witness timestamp by rewriting it.
@@ -68,7 +71,7 @@ pub(super) async fn native_history(
             .map_err(invalid)?,
         ),
         sequence: history.raw_entries.len() as u64,
-        method_evidence: serde_json::to_value(method_evidence).map_err(invalid)?,
+        method_evidence,
         // These are existing storage freshness hints, not witness observations
         // or proof that no unknown remote suffix exists.
         fetched_at: at,

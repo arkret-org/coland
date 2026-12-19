@@ -86,6 +86,14 @@ async fn assert_alias(app: &salvo::Service, did: &str, head: &str, entries: &[Va
         })
         .collect::<Vec<_>>();
     assert_eq!(bytes.as_ref(), expected);
+    let mut response = TestClient::get("https://a.example/webvh/alice/did-witness.json")
+        .send(app)
+        .await;
+    assert_eq!(response.status_code, Some(StatusCode::OK));
+    assert_eq!(
+        response.take_json::<Value>().await.unwrap(),
+        serde_json::json!([])
+    );
 }
 
 fn history_document(did: &str, entries: &[Value]) -> WebvhDocumentRecord {
@@ -246,6 +254,24 @@ async fn root_relocation_serves_current_and_historical_aliases_after_reopen_and_
     )));
     let first = history_document(&inception.did, &entries[..1]);
     let first_head = first.key_log_head.clone();
+    let mut forged = first.clone();
+    forged.method_evidence["evidence"]["method_proofs"][0]["witness_proofs_digest"] =
+        serde_json::json!(arkret_canonical::canonical_sha256(&entries[0]).unwrap());
+    assert!(
+        destination
+            .webvh()
+            .ingest_verified_history(None, forged)
+            .await
+            .is_err()
+    );
+    assert!(
+        destination
+            .webvh()
+            .get_document(&inception.did)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         destination
             .webvh()
@@ -276,6 +302,18 @@ async fn root_relocation_serves_current_and_historical_aliases_after_reopen_and_
         [&inception.did, &b, &c]
     );
     let current_head = events.last().unwrap().event_digest.clone();
+    let observed = destination.webvh().get_document(&c).await.unwrap().unwrap();
+    assert_eq!(
+        destination
+            .webvh()
+            .ingest_verified_history(Some(current_head.clone()), history_document(&c, &entries))
+            .await
+            .unwrap(),
+        WebvhLogCommitOutcome::Duplicate
+    );
+    let replayed = destination.webvh().get_document(&c).await.unwrap().unwrap();
+    assert_eq!(replayed.fetched_at, observed.fetched_at);
+    assert_eq!(replayed.expires_at, observed.expires_at);
     assert_eq!(
         destination
             .webvh()
@@ -331,7 +369,7 @@ async fn root_relocation_serves_current_and_historical_aliases_after_reopen_and_
         )
         .await,
     );
-    for path in ["did.json", "did.jsonl"] {
+    for path in ["did.json", "did.jsonl", "did-witness.json"] {
         let response = TestClient::get(format!("https://unknown.example/webvh/alice/{path}"))
             .send(&poisoned_app)
             .await;
@@ -409,7 +447,7 @@ async fn root_relocation_serves_current_and_historical_aliases_after_reopen_and_
             .await,
     );
     assert_alias(&split_host_app, &c, &same_url_alias, &entries).await;
-    for path in ["did.json", "did.jsonl"] {
+    for path in ["did.json", "did.jsonl", "did-witness.json"] {
         let response = TestClient::get(format!(
             "https://not-an-accepted-host.example/webvh/alice/{path}"
         ))

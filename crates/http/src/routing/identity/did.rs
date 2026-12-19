@@ -7,6 +7,7 @@
 //! - `GET  /_arkret/root/identity/logs`          — return the local key log for a DID
 //! - `GET  /webvh/{local_id}/did.json` — embedded webvh DID document
 //! - `GET  /webvh/{local_id}/did.jsonl` — embedded webvh log
+//! - `GET  /webvh/{local_id}/did-witness.json` — original witness records in log order
 //! - `POST /_arkret/root/identity/did-operations` — submit a DID operation
 //! - `GET  /_arkret/root/identity/receipts`     — issuer receipts for the local key log
 //!
@@ -32,7 +33,7 @@ use serde_json::{Value, json};
 
 use super::webvh_validation::{
     WebvhLogEntry, validate_log_chain, validate_rotation_authorization_for_log,
-    validate_witness_policy_for_log_with_bytes, verify_log_subject, verify_scid_against_did,
+    verified_witness_records_for_log, verify_log_subject, verify_scid_against_did,
     verify_webvh_log_proof,
 };
 use super::{append_audit_log, bearer_token, now, render_error, sha256_hex, validate_did};
@@ -49,7 +50,8 @@ mod webvh;
 use document::{render_json_bytes, run_webvh_resolution_checks};
 // Endpoint handlers referenced by identity/mod.rs router().
 pub(super) use endpoints::{
-    embedded_webvh_document, embedded_webvh_log, identity_describe, identity_document,
-    identity_log, identity_receipts, identity_resolve, identity_submit_did_operation,
+    embedded_webvh_document, embedded_webvh_log, embedded_webvh_witness, identity_describe,
+    identity_document, identity_log, identity_receipts, identity_resolve,
+    identity_submit_did_operation,
 };
 pub(in crate::routing::identity) use webvh::*;

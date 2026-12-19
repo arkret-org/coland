@@ -392,10 +392,17 @@ service DID resolved from the durable service identity record.
 `GET /_arkret/root/identity/describe` exposes `did_webvh.providers[]` for coauth.
 When the embedded provider is enabled, coauth can register through
 `POST /_coland/root/identity/webvh/register` with `Authorization: Bearer
-<COLAND_EMBEDDED_WEBVH_REGISTRATION_BEARER>`; coland then serves the DID
-document and webvh log from `/webvh/{local_id}/did.json` and `.jsonl`. The
-embedded DID uses the public `did:webvh:<scid>:<host>:webvh:<local_id>` path
-rather than the internal registration API path.
+<COLAND_EMBEDDED_WEBVH_REGISTRATION_BEARER>`. Coland serves the DID
+document, log, and witness records under `/webvh/{local_id}/` as `did.json`,
+`did.jsonl`, and `did-witness.json`. The witness file contains an empty array
+when the published history has no witness proofs. The embedded DID uses the
+public `did:webvh:<scid>:<host>:webvh:<local_id>` path.
+
+Coland verifies the native witness threshold for every version with an
+effective policy. It has no deployment configuration for independently
+verified witness organization bindings. A successful method check cannot
+establish that distinct organizations control the witnesses. Deployments
+requiring that assurance must not rely on this check alone.
 
 Production authentication presents the coauth-issued `ak.session.grant`
 directly to coland as `Authorization: DPoP <ak.session.grant>` plus a matching

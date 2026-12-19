@@ -157,7 +157,10 @@ fn requested_webvh_log_url(req: &Request, configured_base: &str, local_id: &str)
         return None;
     }
     let path = req.uri().path();
-    let log_path = if let Some(prefix) = path.strip_suffix("/did.json") {
+    let log_path = if let Some(prefix) = path
+        .strip_suffix("/did.json")
+        .or_else(|| path.strip_suffix("/did-witness.json"))
+    {
         format!("{prefix}/did.jsonl")
     } else if path.ends_with("/did.jsonl") {
         path.to_owned()

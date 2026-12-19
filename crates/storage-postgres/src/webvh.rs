@@ -236,7 +236,7 @@ impl WebvhStore for PgWebvhStore {
         sql_query(
             "SELECT witness_bytes FROM webvh_documents \
              WHERE id = $1 OR (id LIKE 'did:webvh:%' AND $1 LIKE 'did:webvh:%' AND split_part(id, ':', 3) = split_part($1, ':', 3)) \
-             ORDER BY (witness_bytes IS NOT NULL) DESC, sequence DESC LIMIT 1",
+             ORDER BY sequence DESC LIMIT 1",
         )
         .bind::<Text, _>(did)
         .get_result::<WitnessBytesRow>(&mut conn)
@@ -336,7 +336,7 @@ impl WebvhStore for PgWebvhStore {
                 fetched_at = EXCLUDED.fetched_at, \
                 expires_at = EXCLUDED.expires_at, \
                 updated_at = EXCLUDED.updated_at, \
-                witness_bytes = COALESCE(EXCLUDED.witness_bytes, webvh_documents.witness_bytes)",
+                witness_bytes = EXCLUDED.witness_bytes",
         )
         .bind::<Text, _>(&record.did)
         .bind::<Jsonb, _>(&record.did_document)
@@ -608,7 +608,7 @@ impl WebvhStore for PgWebvhStore {
                         fetched_at = EXCLUDED.fetched_at, \
                         expires_at = EXCLUDED.expires_at, \
                         updated_at = EXCLUDED.updated_at, \
-                        witness_bytes = COALESCE(EXCLUDED.witness_bytes, webvh_documents.witness_bytes)",
+                        witness_bytes = EXCLUDED.witness_bytes",
                 )
                 .bind::<Text, _>(&document.did)
                 .bind::<Jsonb, _>(&document.did_document)
@@ -848,34 +848,50 @@ impl PgWebvhStore {
                 "native history ingestion requires WebVH log evidence".into(),
             ));
         };
-        let mut bytes = Vec::new();
-        for entry in &log_entries {
-            bytes.extend(
-                arkret_canonical::canonical_json_bytes(entry)
-                    .map_err(|e| invalid(e.to_string()))?,
-            );
-            bytes.push(b'\n');
+        let normalized: arkret_identity::W3cDidDocument =
+            serde_json::from_value(document.did_document.clone())
+                .map_err(|e| invalid(e.to_string()))?;
+        if normalized.id != did
+            || log_entries.last().and_then(|entry| entry.get("state"))
+                != Some(&document.did_document)
+        {
+            return Err(invalid(
+                "native history does not terminate at the supplied document".into(),
+            ));
         }
+        // The SDK verifies the frozen originals and derives the boundary, document
+        // digest, terminal approvals and digest of the exact sparse proof records.
+        let rebuilt = arkret_identity::build_webvh_method_history_evidence(
+            &normalized,
+            log_entries,
+            witness_records,
+        )
+        .map_err(|e| invalid(e.to_string()))?;
+        if serde_json::to_value(&rebuilt).map_err(|e| invalid(e.to_string()))?
+            != document.method_evidence
+        {
+            return Err(invalid(
+                "native evidence receipt differs from verified history".into(),
+            ));
+        }
+        let arkret_models_identity::ResolutionMethodHistoryEvidence::WebvhLog {
+            log_entries,
+            witness_records,
+            ..
+        } = rebuilt
+        else {
+            return Err(invalid("expected verified WebVH history".into()));
+        };
         let witness_bytes_vec = (!witness_records.is_empty())
             .then(|| serde_json::to_vec(&witness_records))
             .transpose()
             .map_err(|e| invalid(e.to_string()))?;
-        let verified = arkret_identity::verify_did_webvh_v1_chain_and_witness_bytes(
-            &did,
-            &bytes,
-            witness_bytes_vec.as_deref(),
-        )
-        .map_err(|e| invalid(e.to_string()))?;
-        let mut events = Vec::new();
-        for (index, (raw, entry)) in verified
-            .log
-            .raw_entries
-            .iter()
-            .zip(&verified.log.entries)
-            .enumerate()
-        {
+        let mut events = Vec::with_capacity(log_entries.len());
+        for (index, raw) in log_entries.into_iter().enumerate() {
+            let entry: arkret_identity::DidWebvhLogEntry =
+                serde_json::from_value(raw.clone()).map_err(|e| invalid(e.to_string()))?;
             events.push(WebvhLogRecord {
-                event_digest: arkret_canonical::canonical_sha256(raw)
+                event_digest: arkret_canonical::canonical_sha256(&raw)
                     .map_err(|e| invalid(e.to_string()))?,
                 did: entry
                     .state
@@ -884,14 +900,13 @@ impl PgWebvhStore {
                     .ok_or_else(|| invalid("native entry omits its original DID".into()))?
                     .to_owned(),
                 sequence: index as u64 + 1,
-                operation: raw.clone(),
+                operation: raw,
                 created_at: entry.version_created_at,
             });
         }
         if events.is_empty()
             || document.sequence != events.len() as u64
             || document.key_log_head.as_deref() != events.last().map(|e| e.event_digest.as_str())
-            || document.did_document != verified.log.head_state
         {
             return Err(invalid(
                 "native ingestion document differs from verified complete history".into(),
@@ -918,6 +933,15 @@ impl PgWebvhStore {
             if existing.len() > events.len() || existing.iter().zip(&events).any(|(old,new)|old.sequence != new.sequence as i64 || old.event_digest != new.event_digest || old.operation != new.operation) {
                 return Ok(WebvhLogCommitOutcome::Conflict);
             }
+            // Replaying the same pair cannot manufacture a new observation,
+            // even when an envelope has been reissued around it.
+            if existing.len() == events.len() && current.as_ref().is_some_and(|row| {
+                row.sequence == document.sequence as i64
+                    && row.key_log_head == document.key_log_head
+                    && row.method_evidence.get("witness_records") == document.method_evidence.get("witness_records")
+            }) {
+                return Ok(WebvhLogCommitOutcome::Duplicate);
+            }
             for event in events.iter().skip(existing.len()) {
                 let count = sql_query("INSERT INTO webvh_log_events(id,did,sequence,operation,created_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO UPDATE SET id=EXCLUDED.id WHERE webvh_log_events.did=EXCLUDED.did AND webvh_log_events.sequence=EXCLUDED.sequence AND webvh_log_events.operation=EXCLUDED.operation")
                     .bind::<Text,_>(&event.event_digest).bind::<Text,_>(&event.did).bind::<BigInt,_>(event.sequence as i64).bind::<Jsonb,_>(&event.operation).bind::<Timestamptz,_>(event.created_at)
@@ -925,7 +949,7 @@ impl PgWebvhStore {
                 if count != 1 { return Err(PersistenceError::Conflict("native history ingestion collided with another original".into()).into()); }
             }
             let (fetched_at,expires_at) = webvh_freshness_on_put();
-            sql_query("INSERT INTO webvh_documents(id,did_document,key_log_head,sequence,method_evidence,fetched_at,expires_at,updated_at,witness_bytes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO UPDATE SET did_document=EXCLUDED.did_document,key_log_head=EXCLUDED.key_log_head,sequence=EXCLUDED.sequence,method_evidence=EXCLUDED.method_evidence,fetched_at=EXCLUDED.fetched_at,expires_at=EXCLUDED.expires_at,updated_at=EXCLUDED.updated_at,witness_bytes=COALESCE(EXCLUDED.witness_bytes,webvh_documents.witness_bytes)")
+            sql_query("INSERT INTO webvh_documents(id,did_document,key_log_head,sequence,method_evidence,fetched_at,expires_at,updated_at,witness_bytes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO UPDATE SET did_document=EXCLUDED.did_document,key_log_head=EXCLUDED.key_log_head,sequence=EXCLUDED.sequence,method_evidence=EXCLUDED.method_evidence,fetched_at=EXCLUDED.fetched_at,expires_at=EXCLUDED.expires_at,updated_at=EXCLUDED.updated_at,witness_bytes=EXCLUDED.witness_bytes")
                 .bind::<Text,_>(&document.did).bind::<Jsonb,_>(&document.did_document).bind::<Nullable<Text>,_>(&document.key_log_head).bind::<BigInt,_>(document.sequence as i64).bind::<Jsonb,_>(&document.method_evidence).bind::<Timestamptz,_>(fetched_at).bind::<Timestamptz,_>(expires_at).bind::<Timestamptz,_>(fetched_at).bind::<Nullable<Binary>,_>(witness_bytes_vec)
                 .execute(&mut *conn).await.map_err(PersistenceError::database)?;
             Ok(WebvhLogCommitOutcome::Accepted)

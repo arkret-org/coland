@@ -1724,9 +1724,10 @@ async fn committed_replication_persists_exact_source_bytes_and_remote_authority(
             .unwrap_err(),
         ConflictCode::ForkQuarantine,
     );
-    // Quarantine is durable. No later delivery can resume the frozen stream.
+    // Reject the gap replay, but no competing commit is held at this
+    // coordinate. A permanent freeze requires evidence of equivocation.
     assert!(
-        store
+        !store
             .is_stream_quarantined(&after_rejoin.authority_commit.commit.stream_ref)
             .await
             .unwrap()
@@ -1766,16 +1767,34 @@ async fn replica_fork_at_join_freezes_the_held_stream() {
         last.commit.committed_at,
     ));
     // A different Commit at the held position is a fork, not a successor.
-    let mut fork = next.clone();
-    fork.authority_commit.commit.stream_position = join.authority_commit.commit.stream_position;
-    fork.authority_commit.commit.previous_commit_ref = last.commit.previous_commit_ref.clone();
+    let fork = sourced(next_request(
+        last,
+        arkret_wire::EventKind::RealmProfile,
+        &founder(),
+        serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Competing commit"}),
+        last.commit.committed_at,
+    ));
+    assert_eq!(
+        fork.authority_commit.commit.stream_position,
+        join.authority_commit.commit.stream_position
+    );
+    assert_ne!(
+        fork.authority_commit.commit.commit_id,
+        join.authority_commit.commit.commit_id
+    );
     let error = store
-        .install_committed_replica(&replica(&unit, &fork, false))
+        .install_committed_replica(&with_origin_bundle(&pool, replica(&unit, &fork, false)).await)
         .await
         .unwrap_err();
     assert_code(&error, ConflictCode::ForkQuarantine);
+    assert!(
+        store
+            .is_stream_quarantined(&join.authority_commit.commit.stream_ref)
+            .await
+            .unwrap()
+    );
     let blocked = store
-        .install_committed_replica(&replica(&unit, &next, false))
+        .install_committed_replica(&with_origin_bundle(&pool, replica(&unit, &next, false)).await)
         .await
         .unwrap_err();
     assert_code(&blocked, ConflictCode::ForkQuarantine);
@@ -2988,7 +3007,7 @@ async fn joined_realm(pool: &PgPool, seed: &str) -> Box<JoinedRealm> {
         arkret_wire::EventKind::MessageCreate,
         bob.clone(),
         message_payload(&strand_id, "hello after joining"),
-        at,
+        grant.authority_commit.commit.committed_at,
     ));
     let bob_message = heap_future(|| ordinary_realm::source_request(pool, bob_message)).await;
     heap_future(|| uow.commit_event(bob_message.clone()))

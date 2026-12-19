@@ -624,7 +624,7 @@ pub(crate) fn restore_invite_acceptance_membership(
     state: &mut ProjectionState,
     realm_id: &str,
     member: &str,
-    invite_created_at: Timestamp,
+    invite_created_at: Option<Timestamp>,
     operation: &Operation,
 ) {
     let membership_event_ref = Some(projection_event_ref(operation));
@@ -646,7 +646,7 @@ pub(crate) fn restore_invite_acceptance_membership(
             invited_at: previous
                 .as_ref()
                 .and_then(|membership| membership.invited_at)
-                .or(Some(invite_created_at)),
+                .or(invite_created_at),
             joined_at,
             updated_at: operation.created_at,
             reason: None,

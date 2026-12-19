@@ -1327,6 +1327,19 @@ pub enum MlsMemberRosterSelectorRead {
     },
 }
 
+/// A current authorization decision and the selected governor head, without
+/// loading historical Add originals. A subsequent signed read rechecks the
+/// authorization and independently verifies the full frozen source.
+#[derive(Clone, Debug)]
+pub enum MlsRosterAuthorityPreflight {
+    NotFound,
+    RevisionUnavailable,
+    ForwardRequired,
+    Authorized {
+        authority_head_commit_event_ref: EventId,
+    },
+}
+
 #[derive(Clone, Debug)]
 pub enum MlsRosterAuthorityRead {
     NotFound,
@@ -2673,6 +2686,33 @@ pub trait AuthorityCommitStore: Send + Sync {
     ) -> PersistenceResult<Option<arkret_models_identity::SignerKeyResolution>> {
         let _ = (realm_id, selector, recipient);
         Ok(None)
+    }
+
+    async fn mls_roster_authority_preflight(
+        &self,
+        request: &arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
+        issuer: &arkret_wire::DidCoreId,
+        source_peer: Option<&arkret_wire::DidCoreId>,
+    ) -> PersistenceResult<MlsRosterAuthorityPreflight> {
+        Ok(
+            match self
+                .mls_roster_authority_read(request, issuer, source_peer)
+                .await?
+            {
+                MlsRosterAuthorityRead::NotFound => MlsRosterAuthorityPreflight::NotFound,
+                MlsRosterAuthorityRead::RevisionUnavailable => {
+                    MlsRosterAuthorityPreflight::RevisionUnavailable
+                }
+                MlsRosterAuthorityRead::Authorized { facts: None } => {
+                    MlsRosterAuthorityPreflight::ForwardRequired
+                }
+                MlsRosterAuthorityRead::Authorized { facts: Some(facts) } => {
+                    MlsRosterAuthorityPreflight::Authorized {
+                        authority_head_commit_event_ref: facts.authority_head_commit_event_ref,
+                    }
+                }
+            },
+        )
     }
 
     /// Recheck current and target-cut disclosure, history, membership and

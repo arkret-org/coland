@@ -36,17 +36,7 @@ pub enum MlsRosterAuthorityApplicationRead {
     Page(MlsRosterAuthorityReadResponseBody),
 }
 
-#[derive(Clone, Debug)]
-pub enum MlsRosterAuthorityPreflight {
-    NotFound,
-    RevisionUnavailable,
-    ForwardRequired,
-    /// The signing read repeats authorization and verifies every frozen
-    /// historical resolution before disclosing a page.
-    Authorized {
-        authority_head_commit_event_ref: EventId,
-    },
-}
+pub use coland_storage::MlsRosterAuthorityPreflight;
 
 /// Private page marker retained behind the Station's public cursor handle.
 /// Every page reruns database authorization and checks its frozen history cut.
@@ -144,28 +134,10 @@ impl AuthorityCommitApplication {
         request
             .validate()
             .map_err(|error| invalid(error.to_string()))?;
-        Ok(
-            match self
-                .store()
-                .mls_roster_authority_read(request, issuer, source_peer)
-                .await?
-            {
-                MlsRosterAuthorityRead::NotFound => MlsRosterAuthorityPreflight::NotFound,
-                MlsRosterAuthorityRead::RevisionUnavailable => {
-                    MlsRosterAuthorityPreflight::RevisionUnavailable
-                }
-                MlsRosterAuthorityRead::Authorized { facts: None } => {
-                    MlsRosterAuthorityPreflight::ForwardRequired
-                }
-                MlsRosterAuthorityRead::Authorized { facts: Some(facts) } => {
-                    // Only the head leaves this internal preflight. The signing
-                    // read reopens the facts and verifies every original at that head.
-                    MlsRosterAuthorityPreflight::Authorized {
-                        authority_head_commit_event_ref: facts.authority_head_commit_event_ref,
-                    }
-                }
-            },
-        )
+        Ok(self
+            .store()
+            .mls_roster_authority_preflight(request, issuer, source_peer)
+            .await?)
     }
 
     /// Build one signed page from a freshly reauthorized and fully verified
@@ -209,17 +181,24 @@ impl AuthorityCommitApplication {
             }
             MlsRosterAuthorityRead::Authorized { facts: Some(facts) } => facts,
         };
-        if !facts_match_preflight(&facts, preflight_head_commit_event_ref) {
+        if &facts.authority_head_commit_event_ref != preflight_head_commit_event_ref
+            || !self.roster_read_cache.verifies(&facts)?
+        {
             return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
         }
         if request.full_manifest_digest.is_none() && request.installation_nonce.is_none() {
-            return sign_page(
+            return sign_selected_with_cache(
                 request,
                 issuer,
                 verification_method,
                 signing_key,
                 now,
                 facts,
+                Selection {
+                    frozen: None,
+                    projection: None,
+                },
+                Some(&self.roster_read_cache),
             );
         }
         let frozen = self
@@ -246,7 +225,7 @@ impl AuthorityCommitApplication {
             None
         };
         let first = frozen.is_none();
-        let result = sign_selected(
+        let result = sign_selected_with_cache(
             request,
             issuer,
             verification_method,
@@ -254,6 +233,7 @@ impl AuthorityCommitApplication {
             now,
             facts,
             Selection { frozen, projection },
+            Some(&self.roster_read_cache),
         )?;
         if first && let MlsRosterAuthorityApplicationRead::Page(page) = &result {
             let issued = self
@@ -315,7 +295,13 @@ impl AuthorityCommitApplication {
             .iter()
             .flat_map(|page| page.roster.endpoint_auth_bundles.clone())
             .collect::<Vec<_>>();
-        let Some(spans) = partition_pages(&bundles, &expected, manifest, &digest, Some(&plan))?
+        let Some(spans) = self.roster_read_cache.partition(
+            &bundles,
+            &expected,
+            manifest,
+            &digest,
+            Some(&plan),
+        )?
         else {
             return Ok(false);
         };
@@ -353,6 +339,94 @@ fn project_records(
         .iter()
         .map(|s| full.get(usize::try_from(s.record_index).ok()?).cloned())
         .collect()
+}
+
+/// Reuse only deterministic verification of immutable original bytes. The
+/// storage read and current/cut authorization always run before this lookup.
+/// Bound the retained keys; the cache contains neither user records nor a
+/// decision to allow a particular caller to read them.
+#[derive(Default)]
+pub(super) struct RosterReadCache {
+    recent: std::sync::Mutex<std::collections::VecDeque<VerifiedHistoryKey>>,
+    page_plans: std::sync::Mutex<std::collections::VecDeque<(String, PageSpans)>>,
+}
+
+type VerifiedHistoryKey = (String, std::sync::Arc<std::sync::OnceLock<bool>>);
+type PageSpans = Vec<(usize, usize)>;
+
+impl RosterReadCache {
+    fn verifies(&self, facts: &MlsRosterAuthorityFacts) -> ServiceResult<bool> {
+        let digest =
+            arkret_canonical::canonical_sha256(&(&facts.records, &facts.endpoint_auth_bundles))
+                .map_err(|error| internal(error.to_string()))?;
+        let cell = {
+            let mut recent = self
+                .recent
+                .lock()
+                .map_err(|_| internal("roster verification cache unavailable"))?;
+            if let Some(position) = recent.iter().position(|(key, _)| key == &digest) {
+                let entry = recent.remove(position).expect("located cache entry");
+                let cell = entry.1.clone();
+                recent.push_back(entry);
+                cell
+            } else {
+                let cell = std::sync::Arc::new(std::sync::OnceLock::new());
+                if recent.len() >= 64 {
+                    recent.pop_front();
+                }
+                recent.push_back((digest, cell.clone()));
+                cell
+            }
+        };
+        Ok(*cell.get_or_init(|| verify_historical_proofs(facts)))
+    }
+
+    fn partition(
+        &self,
+        bundles: &[arkret_wire::EndpointAuthBundleEntry],
+        records: &[MlsRosterRecord],
+        manifest: &MlsRosterAuthorityManifest,
+        request_digest: &Hash,
+        selection: Option<&MlsRosterInstallation>,
+    ) -> ServiceResult<Option<PageSpans>> {
+        // Include original bytes, manifest signature/issuance, selector and
+        // projection. This is a byte-budget plan, never a cached grant.
+        let digest = arkret_canonical::canonical_sha256(&(
+            bundles,
+            records,
+            manifest,
+            request_digest,
+            selection,
+        ))
+        .map_err(|error| internal(error.to_string()))?;
+        {
+            let mut plans = self
+                .page_plans
+                .lock()
+                .map_err(|_| internal("roster page plan cache unavailable"))?;
+            if let Some(position) = plans.iter().position(|(key, _)| key == &digest) {
+                let entry = plans.remove(position).expect("located page plan");
+                let spans = entry.1.clone();
+                plans.push_back(entry);
+                return Ok(Some(spans));
+            }
+        }
+        let Some(spans) = partition_pages(bundles, records, manifest, request_digest, selection)?
+        else {
+            return Ok(None);
+        };
+        let mut plans = self
+            .page_plans
+            .lock()
+            .map_err(|_| internal("roster page plan cache unavailable"))?;
+        if !plans.iter().any(|(key, _)| key == &digest) {
+            if plans.len() >= 64 {
+                plans.pop_front();
+            }
+            plans.push_back((digest, spans.clone()));
+        }
+        Ok(Some(spans))
+    }
 }
 
 fn verify_historical_proofs(facts: &MlsRosterAuthorityFacts) -> bool {
@@ -398,6 +472,7 @@ fn verify_historical_proofs(facts: &MlsRosterAuthorityFacts) -> bool {
     true
 }
 
+#[cfg(test)]
 fn facts_match_preflight(
     facts: &MlsRosterAuthorityFacts,
     preflight_head_commit_event_ref: &EventId,
@@ -564,6 +639,7 @@ fn partition_pages(
     Ok(Some(pages))
 }
 
+#[cfg(test)]
 fn sign_page(
     request: &MlsRosterAuthorityReadRequestBody,
     issuer: &DidCoreId,
@@ -586,6 +662,7 @@ fn sign_page(
     )
 }
 
+#[cfg(test)]
 fn sign_selected(
     request: &MlsRosterAuthorityReadRequestBody,
     issuer: &DidCoreId,
@@ -595,6 +672,40 @@ fn sign_selected(
     facts: MlsRosterAuthorityFacts,
     selection: Selection,
 ) -> ServiceResult<MlsRosterAuthorityApplicationRead> {
+    sign_selected_with_cache(
+        request,
+        issuer,
+        verification_method,
+        signing_key,
+        now,
+        facts,
+        selection,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sign_selected_with_cache(
+    request: &MlsRosterAuthorityReadRequestBody,
+    issuer: &DidCoreId,
+    verification_method: &DidUrl,
+    signing_key: &SigningKey,
+    now: Timestamp,
+    facts: MlsRosterAuthorityFacts,
+    selection: Selection,
+    cache: Option<&RosterReadCache>,
+) -> ServiceResult<MlsRosterAuthorityApplicationRead> {
+    let partition = |bundles: &[arkret_wire::EndpointAuthBundleEntry],
+                     records: &[MlsRosterRecord],
+                     manifest: &MlsRosterAuthorityManifest,
+                     request_digest: &Hash,
+                     installation: Option<&MlsRosterInstallation>| {
+        if let Some(cache) = cache {
+            cache.partition(bundles, records, manifest, request_digest, installation)
+        } else {
+            partition_pages(bundles, records, manifest, request_digest, installation)
+        }
+    };
     if facts.records.is_empty() {
         return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
     }
@@ -682,7 +793,7 @@ fn sign_selected(
             return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
         }
         manifest = saved;
-        let Some(pages) = partition_pages(
+        let Some(pages) = partition(
             &facts.endpoint_auth_bundles,
             &facts.records,
             &manifest,
@@ -699,7 +810,7 @@ fn sign_selected(
     } else {
         loop {
             signed_manifest(&mut manifest, request, verification_method, signing_key)?;
-            let Some(pages) = partition_pages(
+            let Some(pages) = partition(
                 &facts.endpoint_auth_bundles,
                 &facts.records,
                 &manifest,
@@ -745,7 +856,7 @@ fn sign_selected(
             sources: projection.sources,
         };
         let spans = loop {
-            let Some(spans) = partition_pages(
+            let Some(spans) = partition(
                 &facts.endpoint_auth_bundles,
                 &records,
                 &manifest,
@@ -900,32 +1011,50 @@ mod tests {
             realm_id: realm_id.clone(),
         };
         let group = scope.canonical_mls_group_id().unwrap();
-        let actor = ActorId::account(AccountId::new(
-            DidCoreId::new("ak:did_core:web:member.example".to_owned()).unwrap(),
-            station.clone(),
-        ));
-        let at: Timestamp = "2026-09-29T00:00:00Z".parse().unwrap();
+        let at = Timestamp::now();
+        let fixture = arkret_test_kit::pcr_genesis::HumanPcrOriginalsFixture::webvh(
+            arkret_test_kit::pcr_genesis::HumanPcrFixtureInput {
+                station_id: &station,
+                endpoint: &"https://member.example/".parse().unwrap(),
+                root_seed: [7; 32],
+                next_root_seed: [8; 32],
+                device_seed: seed,
+                device_hpke_private_key: [51; 32],
+                device_id: "ak:device:01904100-0000-7000-8000-000000000001"
+                    .parse()
+                    .unwrap(),
+                genesis_salt: arkret_wire::GenesisSalt::new(arkret_canonical::base64url_encode(
+                    [61; 32],
+                ))
+                .unwrap(),
+                created_at: at - jiff::SignedDuration::from_hours(1),
+            },
+        )
+        .unwrap();
+        let actor = ActorId::account(fixture.account.clone());
         let claim_id = arkret_wire::KeypackageClaimId::new(
             "ak:keypackage_claim:01904100-0000-7000-8000-000000000073".to_owned(),
         )
         .unwrap();
-        let agent_method = DidUrl::new("did:web:member.example#runtime").unwrap();
-        let endpoint = EndpointId::AgentRuntime {
-            verification_method: agent_method.clone(),
+        let endpoint = EndpointId::Device {
+            device_id: fixture.device_id.clone(),
         };
-        let authorization = event(14);
-        let identity = arkret_mls::ArkretMlsIdentity::new_agent(
+        let authorization = fixture.unit.founding_authorize().event_id.clone();
+        let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
             actor.clone(),
-            agent_method.clone(),
-            authorization.clone(),
+            fixture.device_id.clone(),
             arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(signer.clone()),
         )
+        .unwrap()
+        .with_endpoint_auth_bundle(fixture.endpoint_auth_bundle.clone())
         .unwrap();
         let package = identity.key_package_record().unwrap();
         let mut wire = vec![0, 1];
         wire.extend(arkret_canonical::base64url_decode(&package.keypackage).unwrap());
         let mut attestation = arkret_wire::KeyPackageClaimAttestation {
-            endpoint_auth_bundle_id: None,
+            endpoint_auth_bundle_id: Some(
+                fixture.endpoint_auth_bundle.endpoint_auth_bundle_id.clone(),
+            ),
             issuer_station_id: station.clone(),
             source_station_id: station.clone(),
             claim_request_id: Base64UrlString::new("0123456789012345678901").unwrap(),
@@ -938,7 +1067,7 @@ mod tests {
             requester_actor_id: actor.clone(),
             actor_id: actor.clone(),
             endpoint: endpoint.clone(),
-            authorization_event_ref: authorization,
+            authorization_event_ref: authorization.clone(),
             keypackage_ref: NonEmptyString::new(package.keypackage_ref.as_str()).unwrap(),
             leaf_signature_key_base64url: Base64UrlString::new(arkret_canonical::base64url_encode(
                 signer.verifying_key().to_bytes(),
@@ -962,7 +1091,7 @@ mod tests {
         .unwrap();
 
         MlsRosterAuthorityFacts {
-            endpoint_auth_bundles: Vec::new(),
+            endpoint_auth_bundles: vec![fixture.endpoint_auth_bundle],
             group_info_ref: BlobRef::new(format!("ak:blob:sha256:{}", "3".repeat(64))).unwrap(),
             ratchet_tree_ref: BlobRef::new(format!("ak:blob:sha256:{}", "4".repeat(64))).unwrap(),
             authority_head_commit_event_ref: commit.clone(),
@@ -975,10 +1104,8 @@ mod tests {
                         arkret_canonical::base64url_encode([5; 32]),
                     )
                     .unwrap(),
-                    endpoint: EndpointId::AgentRuntime {
-                        verification_method: agent_method,
-                    },
-                    authorization_event_ref: event(15),
+                    endpoint,
+                    authorization_event_ref: authorization.clone(),
                 },
                 MlsRosterRecord::Add {
                     committed_at: at,
@@ -1001,6 +1128,10 @@ mod tests {
     #[test]
     fn roster_signing_requires_original_historical_signatures_and_resolutions() {
         let facts = signed_add_facts();
+        let cache = RosterReadCache::default();
+        assert!(cache.verifies(&facts).unwrap());
+        assert!(cache.verifies(&facts).unwrap());
+        assert_eq!(cache.recent.lock().unwrap().len(), 1);
         assert!(verify_historical_proofs(&facts));
         assert!(facts_match_preflight(
             &facts,
@@ -1024,6 +1155,8 @@ mod tests {
             claim_attestation.signature.signature = Base64UrlString::new("AQ").unwrap();
         }
         assert!(!verify_historical_proofs(&altered));
+        assert!(!cache.verifies(&altered).unwrap());
+        assert_eq!(cache.recent.lock().unwrap().len(), 2);
         let mut wrong_package = facts.clone();
         if let MlsRosterRecord::Add {
             proposal_wire_base64url,
@@ -1085,6 +1218,37 @@ mod tests {
             .parse::<arkret_canonical::Timestamp>()
             .unwrap();
         let first = page(sign_page(&request, &issuer, &method, &key, now, facts.clone()).unwrap());
+        let cache = RosterReadCache::default();
+        let signed_with_cache = || {
+            page(
+                sign_selected_with_cache(
+                    &request,
+                    &issuer,
+                    &method,
+                    &key,
+                    now,
+                    facts.clone(),
+                    Selection {
+                        frozen: None,
+                        projection: None,
+                    },
+                    Some(&cache),
+                )
+                .unwrap(),
+            )
+        };
+        assert_eq!(
+            arkret_canonical::canonical_json_bytes(&first).unwrap(),
+            arkret_canonical::canonical_json_bytes(&signed_with_cache()).unwrap()
+        );
+        let cached_plans = cache.page_plans.lock().unwrap().len();
+        assert!(cached_plans > 0);
+        assert_eq!(
+            arkret_canonical::canonical_json_bytes(&first).unwrap(),
+            arkret_canonical::canonical_json_bytes(&signed_with_cache()).unwrap()
+        );
+        assert_eq!(cache.page_plans.lock().unwrap().len(), cached_plans);
+
         assert_eq!((first.page_index, first.records.len()), (0, 256));
         assert_eq!(
             (first.manifest.total_record_count, first.manifest.page_count),

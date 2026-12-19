@@ -13,7 +13,8 @@ use arkret_wire::{
     ActorId, Base64UrlString, DidCoreId, EventId, EventKind, MlsGroupValue, StreamRef,
 };
 use coland_storage::{
-    MlsMemberGroupStateMaterialRead, MlsRosterAuthorityFacts, MlsRosterAuthorityRead,
+    MlsMemberGroupStateMaterialRead, MlsRosterAuthorityFacts, MlsRosterAuthorityPreflight,
+    MlsRosterAuthorityRead,
 };
 use diesel::sql_types::{BigInt, Binary, Integer, Jsonb, Text};
 
@@ -262,7 +263,28 @@ pub(crate) async fn read_in_connection(
     issuer: &DidCoreId,
     source_peer: Option<&DidCoreId>,
 ) -> PersistenceResult<MlsRosterAuthorityRead> {
-    use crate::mls_group_state_material_read::{MemberMlsTargetSelector, read_in_connection};
+    let genesis = match authorize_genesis(conn, request, issuer, source_peer).await? {
+        MlsMemberGroupStateMaterialRead::NotFound => return Ok(MlsRosterAuthorityRead::NotFound),
+        MlsMemberGroupStateMaterialRead::RevisionUnavailable => return Ok(unavailable()),
+        MlsMemberGroupStateMaterialRead::Authorized {
+            group_state_event: None,
+        } => {
+            return Ok(MlsRosterAuthorityRead::Authorized { facts: None });
+        }
+        MlsMemberGroupStateMaterialRead::Authorized {
+            group_state_event: Some(full),
+        } => full,
+    };
+    original_facts(conn, request, &genesis.event).await
+}
+
+async fn authorize_genesis(
+    conn: &mut AsyncPgConnection,
+    request: &MlsRosterAuthorityReadRequestBody,
+    issuer: &DidCoreId,
+    source_peer: Option<&DidCoreId>,
+) -> PersistenceResult<MlsMemberGroupStateMaterialRead> {
+    use crate::mls_group_state_material_read::MemberMlsTargetSelector;
 
     let selector = MemberMlsTargetSelector {
         effective_scope: request.effective_scope.clone(),
@@ -276,19 +298,81 @@ pub(crate) async fn read_in_connection(
         target_commit_event_ref: request.target_commit_event_ref.clone(),
         target_epoch: request.target_epoch,
     };
-    let genesis = match read_in_connection(conn, &selector, issuer, source_peer).await? {
-        MlsMemberGroupStateMaterialRead::NotFound => return Ok(MlsRosterAuthorityRead::NotFound),
-        MlsMemberGroupStateMaterialRead::RevisionUnavailable => return Ok(unavailable()),
-        MlsMemberGroupStateMaterialRead::Authorized {
-            group_state_event: None,
-        } => {
-            return Ok(MlsRosterAuthorityRead::Authorized { facts: None });
+    crate::mls_group_state_material_read::read_in_connection(conn, &selector, issuer, source_peer)
+        .await
+}
+
+/// Authorize the live scope and select the governor head before resolving an
+/// opaque continuation. The signed read repeats authorization and loads the
+/// original facts, so this preflight does not need to materialize every Add.
+pub(crate) async fn preflight(
+    pool: &PgPool,
+    request: &MlsRosterAuthorityReadRequestBody,
+    issuer: &DidCoreId,
+    source_peer: Option<&DidCoreId>,
+) -> PersistenceResult<MlsRosterAuthorityPreflight> {
+    use MlsRosterAuthorityPreflight as Preflight;
+    request
+        .validate()
+        .map_err(PersistenceError::wire_validation)?;
+    let mut conn = pg_conn(pool).await?;
+    conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+        sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *conn)
+            .await?;
+        match authorize_genesis(conn, request, issuer, source_peer).await? {
+            MlsMemberGroupStateMaterialRead::NotFound => return Ok(Preflight::NotFound),
+            MlsMemberGroupStateMaterialRead::RevisionUnavailable => {
+                return Ok(Preflight::RevisionUnavailable);
+            }
+            MlsMemberGroupStateMaterialRead::Authorized {
+                group_state_event: None,
+            } => return Ok(Preflight::ForwardRequired),
+            MlsMemberGroupStateMaterialRead::Authorized {
+                group_state_event: Some(genesis),
+            } => {
+                if genesis.event.kind != EventKind::MlsGenesis
+                    || genesis.event.event_id != request.genesis_event_ref
+                    || genesis.event.scope_ref != request.effective_scope
+                {
+                    return Ok(Preflight::RevisionUnavailable);
+                }
+            }
         }
-        MlsMemberGroupStateMaterialRead::Authorized {
-            group_state_event: Some(full),
-        } => full,
-    };
-    original_facts(conn, request, &genesis.event).await
+        let key = String::from_utf8(
+            arkret_canonical::canonical_json_bytes(&request.effective_scope)
+                .map_err(PersistenceError::database)?,
+        )
+        .map_err(PersistenceError::database)?;
+        let Some(group) =
+            sql_query("SELECT mls_group_id,value FROM mls_group_current_states WHERE scope_key=$1")
+                .bind::<Text, _>(&key)
+                .get_result::<GroupRow>(&mut *conn)
+                .await
+                .optional()?
+        else {
+            return Ok(Preflight::RevisionUnavailable);
+        };
+        let current: MlsGroupValue =
+            serde_json::from_value(group.value).map_err(PersistenceError::database)?;
+        if group.mls_group_id
+            != request
+                .effective_scope
+                .canonical_mls_group_id()
+                .map_err(PersistenceError::wire_validation)?
+                .as_str()
+            || current.genesis_event_ref != request.genesis_event_ref
+            || current.effective_scope != request.effective_scope
+            || current.epoch < request.target_epoch
+        {
+            return Ok(Preflight::RevisionUnavailable);
+        }
+        Ok(Preflight::Authorized {
+            authority_head_commit_event_ref: current.current_mls_commit_event_ref,
+        })
+    })
+    .await
+    .map_err(PgTransactionError::into_persistence)
 }
 
 /// The caller has independently authorized its operation and selected the
@@ -576,7 +660,9 @@ pub(crate) async fn original_facts(
                 _ => None,
             },
         };
-        if let Some(id) = id {
+        if let Some(id) = id
+            && !bundles.contains_key(id)
+        {
             bundles.insert(
                 id.clone(),
                 crate::endpoint_authority::by_id_in_connection(conn, id).await?,

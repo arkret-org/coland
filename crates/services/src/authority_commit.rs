@@ -430,6 +430,7 @@ pub fn sign_native_consent_commit(
 pub struct AuthorityCommitApplication {
     persistence: PersistenceHandle,
     recipient_queue_capacity: usize,
+    roster_read_cache: std::sync::Arc<mls_roster::RosterReadCache>,
 }
 
 impl AuthorityCommitApplication {
@@ -664,6 +665,7 @@ impl AuthorityCommitApplication {
         Self {
             persistence,
             recipient_queue_capacity,
+            roster_read_cache: std::sync::Arc::new(Default::default()),
         }
     }
 

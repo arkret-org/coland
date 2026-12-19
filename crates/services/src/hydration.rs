@@ -959,21 +959,66 @@ pub async fn hydrate_canonical_realm_memberships(
                     record.event_id
                 )));
             }
-            let invited_at = invite_times
-                .get(&(
-                    operation
-                        .require_realm_id()
-                        .map_err(coland_storage::PersistenceError::database)?
-                        .to_string(),
-                    accepted.invite_id.to_string(),
-                ))
-                .filter(|(_, target)| Some(target) == operation.context.sender.as_account_id())
-                .map(|(at, _)| *at)
-                .ok_or_else(|| {
-                    coland_storage::PersistenceError::Internal(
+            let realm_id = operation
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::database)?;
+            let invited_at = match invite_times
+                .get(&(realm_id.to_string(), accepted.invite_id.to_string()))
+            {
+                Some((at, target)) if Some(target) == operation.context.sender.as_account_id() => {
+                    Some(*at)
+                }
+                Some(_) => {
+                    return Err(coland_storage::PersistenceError::Internal(
                         "accepted invite must bind the original Invite target".into(),
-                    )
-                })?;
+                    ));
+                }
+                None => {
+                    // A member Station can hold the authenticated accepted
+                    // membership Commit without receiving the private Invite
+                    // original. Only a verified replica anchor permits this;
+                    // an absence in the governing Station is corruption.
+                    let accepted_id = arkret_wire::EventId::new(record.event_id.clone())
+                        .map_err(coland_storage::PersistenceError::database)?;
+                    let accepted_commit = persistence
+                        .authority_commits()
+                        .committed_event(&accepted_id)
+                        .await?
+                        .ok_or_else(|| {
+                            coland_storage::PersistenceError::Internal(
+                                "missing accepted Invite Commit".into(),
+                            )
+                        })?
+                        .commit;
+                    let anchor = persistence
+                        .authority_commits()
+                        .replica_stream_anchor(&realm_id)
+                        .await?;
+                    let local = persistence.service_identity().get().await?;
+                    let signer = accepted_commit
+                        .signature
+                        .verification_method
+                        .as_str()
+                        .split_once('#')
+                        .and_then(|(did, _)| arkret_wire::Did::new(did.to_owned()).ok())
+                        .and_then(|did| arkret_wire::project_did_to_core_id(&did).ok());
+                    let authenticated_replica = anchor.is_some_and(|anchor| {
+                        anchor.anchored_head.is_some()
+                            && ((anchor.join_commit == accepted_commit
+                                && Some(&anchor.member_account_id)
+                                    == operation.context.sender.as_account_id())
+                                || local.as_ref().zip(signer.as_ref()).is_some_and(
+                                    |(local, signer)| &local.identity.service_id != signer,
+                                ))
+                    });
+                    if !authenticated_replica {
+                        return Err(coland_storage::PersistenceError::Internal(
+                            "accepted invite is missing its original Invite target".into(),
+                        ));
+                    }
+                    None
+                }
+            };
             crate::projection::restore_invite_acceptance_membership(
                 proj,
                 operation
@@ -1008,7 +1053,7 @@ pub async fn hydrate_canonical_realm_memberships(
                     .map_err(coland_storage::PersistenceError::database)?
                     .as_str(),
                 &operation.context.sender.to_string(),
-                operation.created_at,
+                Some(operation.created_at),
                 &operation,
             );
             continue;
@@ -1711,7 +1756,9 @@ pub fn hydrate_realm_member_state_event(
     };
     // Directory entries are a principal-only discovery index, never the
     // authority used for membership or delivery admission.
-    let Some(member) = member.signing_principal_id().cloned() else { return; };
+    let Some(member) = member.signing_principal_id().cloned() else {
+        return;
+    };
     let Some(entry) = realms.get_mut(&realm_id) else {
         // No directory entry yet (create event not seen / pruned) â€” nothing to
         // attach the membership to.
@@ -1848,7 +1895,9 @@ pub async fn hydrate_realm_create_event(
         .and_then(Value::as_str)
         == Some("direct_conversation");
     if create_seeds_membership {
-        if let Some(principal) = actor.signing_principal_id() { entry.members.insert(principal.clone()); }
+        if let Some(principal) = actor.signing_principal_id() {
+            entry.members.insert(principal.clone());
+        }
     }
     entry.evaluated_at = record.received_at;
     entry.policy_revision = preview_policy_digest

@@ -35,7 +35,14 @@ async fn query_managed_actor(
     service: &NativeService,
     actor: &ActorId,
 ) -> arkret_http_client::Result<arkret_models_applet::AppletActorView> {
-    let client = arkret_http_client::Client::builder(service.package.base_url.parse().unwrap())
+    let base: url::Url = service.package.base_url.parse().unwrap();
+    assert_eq!(
+        base.host_str(),
+        Some("127.0.0.1"),
+        "the fixture must own the loopback endpoint"
+    );
+    let client = arkret_http_client::Client::builder(base)
+        .allow_insecure_localhost()
         .http_client(native_http_client(std::time::Duration::from_secs(30)))
         .retry(arkret_http_client::RetryConfig::disabled())
         .http_message_signer(arkret_http_client::HttpMessageSigner::new(

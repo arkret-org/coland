@@ -188,24 +188,37 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
         .unwrap();
     let package: AppletPackage = serde_json::from_value(record["package"].clone()).unwrap();
     let scope = install.effective_scope.clone();
-    let (mut recording_group, mut recording_key_ref) =
+    let visible = factory.fixture.admin_event(
+        EventKind::RealmPlaintextVisibleServices, scope.clone(),
+        json!({"services":[{"service_id":package.service_id,"service_kind":"media",
+            "purposes":["recording"],"data_classes":[arkret_wire::PlaintextDataClassKind::MediaPlaintext],
+            "visibility":"private_plaintext"}]}));
+    realm_native_fixture::boxed_step(|| accepted_admin_domain_event(&factory.fixture, visible))
+        .await;
+    let mut bundle = {
+        let mut conn = pool.get().await.unwrap();
+        diesel::sql_query("SELECT value FROM realm_policy_bundle_current_states WHERE realm_id=$1")
+            .bind::<Text, _>(factory.fixture.realm.as_str())
+            .get_result::<Current>(&mut *conn)
+            .await
+            .unwrap()
+            .value
+    };
+    bundle["policy_revision"] = json!(bundle["policy_revision"].as_u64().unwrap() + 1);
+    bundle["media_service_decryption_allowed"] = json!(true);
+    let policy = factory
+        .fixture
+        .admin_event(EventKind::RealmPolicyBundle, scope.clone(), bundle);
+    realm_native_fixture::boxed_step(|| accepted_admin_domain_event(&factory.fixture, policy))
+        .await;
+    let (_, parent_key) =
         realm_native_fixture::boxed_step(|| key_source_cases::genesis(&factory.fixture, &scope))
             .await;
-    if matches!(scenario, CaptureScenario::Standard) {
-        recording_key_ref.group_state_ref =
-            arkret_models_crypto::EncryptedAttachmentGroupStateRef::Digest(
-                recording_key_ref
-                    .group_state_ref
-                    .event_id()
-                    .unwrap()
-                    .event_digest(),
-            );
-    }
     let actor = ActorId::account(factory.fixture.pcr.history.account.clone());
     let permission = factory.fixture.admin_event(EventKind::CapabilityGrant, scope.clone(), json!({"grant":{
         "schema":"ak.schema.capability.v1","realm_id":factory.fixture.realm,"issuer_actor_id":actor,"subject":actor,
         "actions":["ak.call.record"],"resources":[{"kind":"realm","realm_id":factory.fixture.realm}],
-        "constraints":[{"constraint_kind":"quota","constraint_subkind":"rate","effect":"allow","max_operation_count":1,"period":"PT1H","constraint_scope":"per_actor"}],
+        "constraints":[{"constraint_kind":"quota","constraint_subkind":"rate","effect":"allow","max_operation_count":1,"period_ms":3600000,"constraint_scope":"per_actor"}],
         "issuer_authority_refs":[{"kind":"realm_root","realm_id":factory.fixture.realm,"authority_event_id":factory.fixture.authority_event_ref,"authority_generation":"0"}],
         "issued_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())}}));
     let initiator = arkret_wire::GrantId::from_event_id(&permission.event_id);
@@ -223,19 +236,60 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
     let call = arkret_wire::CallId::from_event_id(&create.event_id);
     realm_native_fixture::boxed_step(|| accepted_admin_domain_event(&factory.fixture, create))
         .await;
+    let join = factory.fixture.admin_event(EventKind::CallState,scope.clone(),
+        json!({"call_id":call,"roster_delta":{"operation":"join","participant":{
+            "actor_id":actor,"endpoint":{"kind":"device","device_id":factory.fixture.pcr.history.founding_device_id}}}}));
+    if matches!(scenario, CaptureScenario::KeySources) {
+        realm_native_fixture::boxed_step(|| {
+            key_source_cases::race_join(&factory.fixture, &join, &package.service_id)
+        })
+        .await;
+    } else {
+        realm_native_fixture::boxed_step(|| accepted_admin_domain_event(&factory.fixture, join))
+            .await;
+    }
+    let call_scope = ScopeRef::Call {
+        parent_scope: Box::new(scope.clone()),
+        call_id: call.clone(),
+    };
+    let (mut recording_group, mut recording_key_ref) = realm_native_fixture::boxed_step(|| {
+        key_source_cases::genesis(&factory.fixture, &call_scope)
+    })
+    .await;
+    if matches!(scenario, CaptureScenario::Standard) {
+        recording_key_ref.group_state_ref =
+            arkret_models_crypto::EncryptedAttachmentGroupStateRef::Digest(
+                recording_key_ref
+                    .group_state_ref
+                    .event_id()
+                    .unwrap()
+                    .event_digest(),
+            );
+    }
     let active = factory.fixture.admin_event(EventKind::CallState, scope.clone(), json!({"call_id":call,
         "state_transition":{"from":"ringing","to":"active"},"focus":{"call_topology_kind":"sfu","session_focus":"capture-focus"}}));
     realm_native_fixture::boxed_step(|| {
         accepted_admin_domain_event(&factory.fixture, active.clone())
     })
     .await;
+    if matches!(scenario, CaptureScenario::KeySources) {
+        realm_native_fixture::boxed_step(|| {
+            key_source_cases::check_removal_projection(
+                &factory.fixture,
+                &call_scope,
+                &package.service_id,
+                None,
+            )
+        })
+        .await;
+    }
     let retention = json!({"consent_confirmed":true,"retention_expires_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_hours(1))});
     let mut start = active.clone();
     start.kind = EventKind::CallRecordingStart;
     start.created_at =
         arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     start.payload = serde_json::from_value(json!({"call_id":call,"recording_id":"segment-1",
-        "capture_producer":{"kind":"media_service","service_id":package.service_id},"capture_kind":"recording","mode":"audio","visible_notice":true,"capture_metadata":{"key_ref":recording_key_ref,"retention":retention}})).unwrap();
+        "capture_producer":{"kind":"media_service","service_id":package.service_id},"capture_kind":"recording","recording_media_kind":"audio","visible_notice":true,"capture_metadata":{"key_ref":recording_key_ref,"retention":retention}})).unwrap();
     start.authorization_ref =
         Some(arkret_wire::AuthorizationRef::new(initiator.to_string()).unwrap());
     start = factory.fixture.sign_admin(start);
@@ -243,6 +297,34 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
         realm_native_fixture::boxed_step(|| {
             key_source_cases::before_start(&factory.fixture, &start)
         })
+        .await;
+    }
+    if matches!(scenario, CaptureScenario::KeySources) {
+        let sibling = realm_native_fixture::boxed_step(|| {
+            key_source_cases::sibling_key(&factory.fixture, &start)
+        })
+        .await;
+        key_source_cases::reject_start(
+            &factory.fixture,
+            &start,
+            Some(json!(sibling)),
+            arkret_wire::ErrorCode::FailedPrecondition,
+            "another call in the same Realm",
+        )
+        .await;
+        for axis in [&scope, &call_scope] {
+            realm_native_fixture::boxed_step(|| {
+                key_source_cases::stale_axis(&factory.fixture, axis, &start, &recording_key_ref)
+            })
+            .await;
+        }
+        key_source_cases::reject_start(
+            &factory.fixture,
+            &start,
+            Some(json!(parent_key)),
+            arkret_wire::ErrorCode::FailedPrecondition,
+            "parent Realm key cannot authorize Call capture",
+        )
         .await;
     }
     let start_submission =
@@ -299,7 +381,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
 
     let next_recording_key = if matches!(scenario, CaptureScenario::KeySources) {
         let next = realm_native_fixture::boxed_step(|| {
-            key_source_cases::advance(&factory.fixture, &scope, &mut recording_group)
+            key_source_cases::advance(&factory.fixture, &call_scope, &mut recording_group)
         })
         .await;
         realm_native_fixture::boxed_step(|| {
@@ -1040,4 +1122,31 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
         json!({"status":"ready","details":{"artifact":artifact}})
     );
     assert_eq!(consumption_count(&pool, &initiator).await, 1);
+}
+
+pub async fn call_removal_after_handoff(pool: PgPool) {
+    use realm_native_fixture::{boxed_step, network_fixture};
+    let database = boxed_step(coland_storage_postgres::test_database::TestDatabase::lease).await;
+    let (home, _home_server) = boxed_step(|| network_fixture(pool)).await;
+    let (next, _next_server) = boxed_step(|| network_fixture(database.pool())).await;
+    let parent = ScopeRef::realm(home.realm.clone());
+    let create = home.admin_event(
+        EventKind::CallCreate,
+        parent.clone(),
+        json!({"initial_state":"ringing"}),
+    );
+    let call = arkret_wire::CallId::from_event_id(&create.event_id);
+    boxed_step(|| accepted_admin_domain_event(&home, create)).await;
+    let join=home.admin_event(EventKind::CallState,parent.clone(),json!({"call_id":call,
+        "roster_delta":{"operation":"join","participant":{"actor_id":ActorId::account(home.pcr.history.account.clone()),
+        "endpoint":{"kind":"device","device_id":home.pcr.history.founding_device_id}}}}));
+    boxed_step(|| accepted_admin_domain_event(&home, join)).await;
+    let scope = ScopeRef::Call {
+        parent_scope: Box::new(parent),
+        call_id: call,
+    };
+    let _group = boxed_step(|| key_source_cases::genesis(&home, &scope)).await;
+    let next_id = next.state.service_core_id();
+    boxed_step(|| key_source_cases::check_removal_projection(&home, &scope, &next_id, Some(&next)))
+        .await;
 }

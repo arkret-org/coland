@@ -778,8 +778,7 @@ pub(crate) async fn recording_lease(
         let opening: CallRecordingStartPayload =
             serde_json::from_value(json!(start.payload)).map_err(PersistenceError::database)?;
         let call = &opening.call_id;
-        if opening.capture_kind != RecordingCaptureKind::Recording
-            || opening.mode != RecordingMode::AudioOnly
+        if opening.mode != RecordingMode::AudioOnly
             || !matches!(&opening.capture_producer,CaptureProducer::MediaService{service_id} if service_id==service)
         {
             return Err(denied().into());
@@ -832,7 +831,12 @@ pub(crate) async fn recording_lease(
         )
         .await?
         .ok_or_else(denied)?;
-        if axis.current_commit_id != cut.as_str() || axis.value != json!("recording") {
+        let active = match opening.capture_kind {
+            RecordingCaptureKind::Recording if media.recording_supported == Some(true) => "recording",
+            RecordingCaptureKind::Transcript if media.transcription_supported == Some(true) => "transcribing",
+            _ => return Err(denied().into()),
+        };
+        if axis.current_commit_id != cut.as_str() || axis.value != json!(active) {
             return Err(denied().into());
         }
         let cited = GrantId::new(

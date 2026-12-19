@@ -1193,16 +1193,39 @@ async fn commit_state(
         // transitions() rechecks the signed Service fact, upload, deadline,
         // grant, retention and current policy in this same transaction.
         cut.require_open_lifecycle(event)?;
-        let ready = payload
-            .recording_transition
-            .as_ref()
-            .filter(|transition| {
-                transition.to == CallRecordingState::Ready
-                    && transition.from == CallRecordingState::Stopped
-                    && transition.timeout_basis.is_none()
-            })
-            .ok_or_else(|| conflict("Service requires a recording Ready"))?;
-        if actions.as_slice() != [arkret_wire::CapabilityActionId::CALL_RECORD]
+        let (segment, kind, action) = match (
+            &payload.recording_transition,
+            &payload.transcript_transition,
+        ) {
+            (Some(t), None)
+                if t.to == CallRecordingState::Ready
+                    && t.from == CallRecordingState::Stopped
+                    && t.timeout_basis.is_none() =>
+            {
+                (
+                    &t.recording_id,
+                    RecordingCaptureKind::Recording,
+                    arkret_wire::CapabilityActionId::CALL_RECORD,
+                )
+            }
+            (None, Some(t))
+                if t.to == CallTranscriptState::Ready
+                    && t.from == CallTranscriptState::Stopped
+                    && t.timeout_basis.is_none() =>
+            {
+                (
+                    &t.recording_id,
+                    RecordingCaptureKind::Transcript,
+                    arkret_wire::CapabilityActionId::CALL_TRANSCRIBE,
+                )
+            }
+            _ => {
+                return Err(conflict(
+                    "Service requires exactly one stopped capture Ready",
+                ));
+            }
+        };
+        if actions.as_slice() != [action]
             || payload.focus.is_some()
             || event.executed_by.is_some()
             || event.authorization_ref.is_some()
@@ -1212,13 +1235,13 @@ async fn commit_state(
         let (start, opening) = Box::pin(capture::original_start(
             conn,
             &payload.call_id,
-            &ready.recording_id,
+            segment,
             &commit.stream_ref,
         ))
         .await?;
         if !matches!(opening.capture_producer, CaptureProducer::MediaService { service_id }
             if event.actor_id == arkret_wire::ActorId::service(service_id.clone()))
-            || opening.capture_kind != RecordingCaptureKind::Recording
+            || opening.capture_kind != kind
             || start.scope_ref != event.scope_ref
             || start.authorization_ref.is_none()
         {

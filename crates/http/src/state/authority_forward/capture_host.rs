@@ -146,7 +146,11 @@ async fn forward(
     };
     let event: Event = serde_json::from_slice(bytes)?;
     anyhow::ensure!(
-        binding.allows(&event) && event.payload["recording_transition"]["to"] == "ready",
+        binding.allows(&event)
+            && matches!(
+                (event.payload.get("recording_transition"), event.payload.get("transcript_transition")),
+                (Some(t), None) | (None, Some(t)) if t["to"] == "ready"
+            ),
         "host assignment mismatch"
     );
     let (_, key) = resolve_service_producer(state, &event)

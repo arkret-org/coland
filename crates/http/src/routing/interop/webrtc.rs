@@ -306,12 +306,22 @@ pub fn spawn_livekit_control_worker(state: AppState) -> tokio::task::JoinHandle<
     })
 }
 
+// Private LiveKit node callback. Its keys are defined by arkretPublishMedia
+// in deploy/livekit, independently of the invitation wire contract.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LiveKitPublishMedia {
+    audio: bool,
+    screen: bool,
+    video: bool,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LiveKitAdmissionRequest {
     room: String,
     identity: String,
-    media: arkret_models_collaboration::call_invitation::CallInvitationMedia,
+    media: LiveKitPublishMedia,
     #[serde(rename = "operation")]
     _operation: LiveKitAdmissionOperation,
 }
@@ -350,7 +360,11 @@ async fn livekit_admission(depot: &mut Depot, req: &mut Request, res: &mut Respo
         .check_livekit_admission(
             &body.room,
             &body.identity,
-            &body.media,
+            &arkret_models_collaboration::call_invitation::CallInvitationMedia {
+                audio: body.media.audio,
+                screen: body.media.screen,
+                video: body.media.video,
+            },
             &state.service_core_id(),
         )
         .await;

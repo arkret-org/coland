@@ -38,7 +38,11 @@ async fn two_initial_states_derive_call_ids_and_exact_replay_preserves_current()
             ordinary_realm::next_request(
                 &head.authority_commit,
                 EventKind::CallCreate,
-                head.authority_commit.event.actor_id.signing_principal_id().unwrap(),
+                head.authority_commit
+                    .event
+                    .actor_id
+                    .signing_principal_id()
+                    .unwrap(),
                 json!({"initial_state":state}),
                 head.authority_commit.commit.committed_at + jiff::SignedDuration::from_secs(1),
             ),
@@ -275,7 +279,7 @@ async fn unverified_track_control_never_becomes_an_accepted_stop_projection() {
     let stop = Box::pin(ordinary_realm::source_request(&pool, ordinary_realm::next_request_for_actor(
         &create.authority_commit, EventKind::CallState, actor.clone(),
         json!({"call_id":arkret_wire::CallId::from_event_id(&create.authority_commit.event.event_id),
-            "moderation_delta":{"operation":"stop_track","actor_id":actor,"device_id":device,
+            "moderation_delta":{"operation":"stop_track","actor_id":actor,"endpoint":{"kind":"device","device_id":device},
                 "track_id":"unverified-track","media":"audio"}}), at,
     ))).await;
     let before = footprint(&pool).await;
@@ -387,7 +391,7 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
         EventKind::InviteAccept,
         ActorId::account(member.clone()),
         json!({
-        "invite_id":arkret_wire::InviteId::from_event_id(&invite.authority_commit.event.event_id),"expected_state":"pending","invitee_account_id":member}),
+        "invite_id":arkret_wire::InviteId::from_event_id(&invite.authority_commit.event.event_id),"expected_state":"pending"}),
         at,
     );
     uow.commit_event(join.clone()).await.unwrap();
@@ -431,7 +435,7 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
         EventKind::CapabilityGrant,
         founder.clone(),
         json!({"grant":{
-        "schema":"ak.schema.capability.v1","realm_id":realm,"issuer_id":discussion.unit.transactions[0].event.actor_id,
+        "schema":"ak.schema.capability.v1","realm_id":realm,"issuer_actor_id":discussion.unit.transactions[0].event.actor_id,
         "subject":ActorId::account(member.clone()),"actions":["ak.call.join"],"resources":[{"kind":"realm","realm_id":realm}],
         "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_id":root,"authority_generation":"0"}],
         "issued_at":arkret_canonical::format_timestamp_canonical(at)}}),
@@ -654,7 +658,7 @@ async fn moderation_entries_retain_bans_kicks_and_guard_the_whole_axis() {
         EventKind::CallState,
         founder.clone(),
         json!({"call_id":call_id,"moderation_delta":{"operation":"remove_participant","removal":{
-            "actor_id":founder,"device_id":"ak:device:01904100-0000-7000-8000-00000000000a",
+            "actor_id":founder,"endpoint":{"kind":"device","device_id":"ak:device:01904100-0000-7000-8000-00000000000a"},
             "action":"kick","removed_by":founder.signing_principal_id().unwrap(),
             "removed_at":arkret_canonical::format_timestamp_canonical(at)
         }}}),
@@ -791,6 +795,15 @@ async fn moderation_entries_retain_bans_kicks_and_guard_the_whole_axis() {
 
 #[tokio::test]
 async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave() {
+    exercise_actor_roster(false).await;
+}
+
+#[tokio::test]
+async fn bound_livekit_leg_cannot_release_before_call_genesis() {
+    exercise_actor_roster(true).await;
+}
+
+async fn exercise_actor_roster(plaintext: bool) {
     use std::sync::Arc;
 
     use arkret_models_collaboration::call_invitation::{
@@ -917,6 +930,38 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
     );
     uow.commit_event(service.clone()).await.unwrap();
     let realm_id = discussion.realm_id();
+    let service = if plaintext {
+        let visible = ordinary_realm::next_request_for_actor(
+            &service.authority_commit,
+            EventKind::RealmPlaintextVisibleServices,
+            founder.clone(),
+            json!({"services":[{"service_id":issuer,"service_kind":"media","purposes":["recording"],
+            "data_classes":[arkret_wire::PlaintextDataClassKind::MediaPlaintext],"visibility":"private_plaintext"}]}),
+            at,
+        );
+        uow.commit_event(visible.clone()).await.unwrap();
+        let mut bundle = diesel::sql_query(
+            "SELECT value FROM realm_policy_bundle_current_states WHERE realm_id=$1",
+        )
+        .bind::<Text, _>(realm_id.as_str())
+        .get_result::<ValueRow>(&mut *pool.get().await.unwrap())
+        .await
+        .unwrap()
+        .value;
+        bundle["policy_revision"] = json!(bundle["policy_revision"].as_u64().unwrap() + 1);
+        bundle["media_service_decryption_allowed"] = json!(true);
+        let policy = ordinary_realm::next_request_for_actor(
+            &visible.authority_commit,
+            EventKind::RealmPolicyBundle,
+            founder.clone(),
+            bundle,
+            at,
+        );
+        uow.commit_event(policy.clone()).await.unwrap();
+        policy
+    } else {
+        service
+    };
     let join = async |previous: &coland_storage::AuthorityCommitTransaction,
                       index: u32,
                       identity_index: u32| {
@@ -958,8 +1003,8 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
             founder.clone(),
             json!({"call_id":call_id,"focus":{"call_topology_kind":"sfu","session_focus":"direct-actor"},
             "roster_delta":{"operation":"join","participant":{
-                "actor_id":founder,"device_id":device,"focus_id":"direct-actor",
-                "participant_id":participant,"media":{"audio":true,"video":false,"screen":false},
+                "actor_id":founder,"endpoint":{"kind":"device","device_id":device},"focus_id":"direct-actor",
+                "participant_id":participant,"media":{"audio_enabled":true,"video_enabled":false,"screen_share_enabled":false},
                 "participant_binding":{"expires_at":arkret_canonical::format_timestamp_canonical(expires_at),
                     "issuer_kid":issuer_kid,"signature":signature}
             }}}),
@@ -1018,10 +1063,24 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         video: false,
         screen: false,
     };
+    if plaintext {
+        let before = footprint(&pool).await;
+        let err = store
+            .check_livekit_admission(&room, &original_identity, &publish, &issuer)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("live media release requires an established Call-dedicated MLS group"),
+            "{err}"
+        );
+        assert_eq!(before, footprint(&pool).await);
+        return;
+    }
     let callback = async |identity: &str, operation: &str, secret: &str| {
         TestClient::post("http://server.test/_coland/media/livekit/admission")
             .add_header("authorization", format!("Bearer {secret}"), true)
-            .json(&json!({"room":room,"identity":identity,"media":publish,"operation":operation}))
+            .json(&json!({"room":room,"identity":identity,"media":{"audio":true,"screen":false,"video":false},"operation":operation}))
             .send(&rtc_service)
             .await
     };
@@ -1031,12 +1090,6 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
             .status_code,
         Some(StatusCode::UNAUTHORIZED),
     );
-    let mut authorized = callback(&original_identity, "join", callback_secret).await;
-    assert_eq!(authorized.status_code, Some(StatusCode::OK));
-    assert_eq!(
-        authorized.take_json::<Value>().await.unwrap(),
-        json!({"retired_cids":[]})
-    );
     assert!(
         store
             .check_livekit_admission(&room, &original_identity, &publish, &issuer)
@@ -1044,6 +1097,13 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
             .unwrap()
             .is_some()
     );
+    let mut authorized = callback(&original_identity, "join", callback_secret).await;
+    assert_eq!(authorized.status_code, Some(StatusCode::OK));
+    assert_eq!(
+        authorized.take_json::<Value>().await.unwrap(),
+        json!({"retired_cids":[]})
+    );
+
     assert!(
         !store
             .check_livekit_admission(
@@ -1141,7 +1201,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         EventKind::CallState,
         founder.clone(),
         json!({"call_id":call_id,"moderation_delta":{"operation":"remove_participant","removal":{
-            "actor_id":founder,"device_id":device,"action":"kick",
+            "actor_id":founder,"endpoint":{"kind":"device","device_id":device},"action":"kick",
             "removed_by":founder.signing_principal_id().unwrap(),"removed_at":arkret_canonical::format_timestamp_canonical(at)
         }}}),
         at + jiff::SignedDuration::from_secs(2),
@@ -1168,7 +1228,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         let log = std::fs::File::create(signal_dir.join("browser.log")).unwrap();
         let mut child = std::process::Command::new(inkson_test)
             .args([
-                "receiver_recomputes_remote_sender_frame_key_cross_member",
+                "removing_one_device_preserves_its_siblings_new_epoch_audio",
                 "--nocapture",
             ])
             .env(
@@ -1320,7 +1380,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         EventKind::CallState,
         founder.clone(),
         json!({"call_id":call_id,"moderation_delta":{"operation":"stop_track",
-            "actor_id":founder,"device_id":device,"track_id":"TR_exact","media":"audio"}}),
+            "actor_id":founder,"endpoint":{"kind":"device","device_id":device},"track_id":"TR_exact","media":"audio"}}),
         at + jiff::SignedDuration::from_secs(36),
     );
     let (target, admitted) = &latest_cut.participants[0];
@@ -1483,7 +1543,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         EventKind::CallState,
         founder.clone(),
         json!({"call_id":call_id,"roster_delta":{"operation":"leave","actor_id":founder,
-            "device_id":device,"expected_commit_id":latest_cut.roster_revision.unwrap().commit_id}}),
+            "endpoint":{"kind":"device","device_id":device},"expected_commit_id":latest_cut.roster_revision.unwrap().commit_id}}),
         at + jiff::SignedDuration::from_secs(38),
     );
     uow.commit_event(left.clone()).await.unwrap();

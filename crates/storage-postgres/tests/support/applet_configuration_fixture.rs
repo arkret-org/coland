@@ -1000,7 +1000,7 @@ async fn activate_fixture_handoff(
         _ => panic!("multiple frozen MLS admission clocks for one Realm"),
     };
     let mut handoff = RealmAuthorityHandoff {
-        handoff_id: RealmAuthorityHandoffId::from_digest(rand::random()),
+        handoff_id: RealmAuthorityHandoffId::from_digest([0; 32]),
         realm_id: previous.realm.clone(),
         from_generation: material.governance_generation,
         to_generation: material.governance_generation + 1,
@@ -1016,6 +1016,13 @@ async fn activate_fixture_handoff(
         old_authority_signature: snapshot.signature.clone(),
         new_authority_acceptance_signature: snapshot.signature.clone(),
     };
+    let core = arkret_canonical::unsigned_value(
+        &handoff,
+        &["handoff_id", "old_authority_signature", "new_authority_acceptance_signature"],
+    ).unwrap();
+    handoff.handoff_id = RealmAuthorityHandoffId::from_digest(
+        arkret_canonical::sha256_bytes(&arkret_canonical::canonical_json_bytes(&core).unwrap()),
+    );
     let unsigned = arkret_canonical::unsigned_value(
         &handoff,
         &[

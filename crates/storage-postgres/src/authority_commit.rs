@@ -3489,9 +3489,9 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     ) -> PersistenceResult<Option<Vec<String>>> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            // One accepted MVCC snapshot orders the admission decision with
-            // every contributing write, without locking the Realm per heartbeat.
-            sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            // Use one MVCC snapshot. The media gate also takes FOR SHARE
+            // on policy rows, which PostgreSQL forbids in READ ONLY mode.
+            sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 .execute(&mut *conn)
                 .await?;
             crate::call_state_current_states::livekit_admission_in_connection(

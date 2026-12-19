@@ -18,8 +18,19 @@ mod recovery_scope;
 
 // Personal Sidecars stay at their controller. Their embedded Realm id alone
 // never makes their private admission records eligible for a project handoff.
-const REALM_MLS_SCOPE: &str =
-    "t.scope_key::jsonb=jsonb_build_object('kind','realm','realm_id',$1::text)";
+// Dedicated Call groups have their own scope keys. Require the exact public
+// group installed by the ordinary transfer, not just a matching nested ID.
+const REALM_MLS_SCOPE: &str = "(
+    t.scope_key::jsonb=jsonb_build_object('kind','realm','realm_id',$1::text)
+    OR EXISTS (
+        SELECT 1 FROM mls_group_current_states g
+        WHERE g.scope_key=t.scope_key AND g.realm_id=$1
+          AND g.value->'effective_scope'=t.scope_key::jsonb
+          AND g.value#>>'{effective_scope,kind}'='call'
+          AND g.value#>'{effective_scope,parent_scope}'=jsonb_build_object('kind','realm','realm_id',$1::text)
+          AND NOT EXISTS (SELECT 1 FROM sidecar_current_states sc WHERE sc.sidecar_id=$1)
+    )
+)";
 
 // Predicates are static SQL. Every exported row must survive the same scoped
 // query after import; unknown tables, columns and out-of-scope rows are rejected.

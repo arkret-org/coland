@@ -256,6 +256,8 @@ async fn require_complete_policy_stream(
     head: Option<&CurrentRevision>,
 ) -> PersistenceResult<()> {
     let source_json = serde_json::to_value(source).map_err(schema)?;
+    // A dedicated Call MLS group is committed to its exact parent stream
+    // (StreamRef::from_scope). It has no independent stream or policy.
     let complete = sql_query(
         "WITH nodes AS (SELECT c.*,e.state,e.kind AS event_kind,e.realm_id AS event_realm,e.envelope, \
          ROW_NUMBER() OVER (ORDER BY c.stream_position)-1 AS expected_position, \
@@ -273,7 +275,11 @@ async fn require_complete_policy_stream(
          AND ((stream_ref=jsonb_build_object('kind','realm','realm_id',$1) AND stream_position=0 \
                AND event_kind='ak.realm.create' \
                AND envelope->'scope_ref'=jsonb_build_object('kind','realm_genesis')) \
-              OR (envelope->'scope_ref'=stream_ref AND NOT \
+              OR ((envelope->'scope_ref'=stream_ref OR \
+                   (event_kind IN ('ak.mls.genesis','ak.mls.commit') AND stream_ref->>'kind'='realm' \
+                    AND envelope#>>'{scope_ref,call_id}' LIKE 'ak:call:_%' \
+                    AND envelope->'scope_ref'=jsonb_build_object('kind','call','parent_scope',stream_ref, \
+                        'call_id',envelope#>'{scope_ref,call_id}'))) AND NOT \
                   (stream_ref=jsonb_build_object('kind','realm','realm_id',$1) AND stream_position=0))),false)) \
          AND MIN(stream_position)=0 AND ($3 IS NULL OR \
              (MAX(stream_position)=$3 AND BOOL_OR(stream_position=$3 AND commit_id=$4))),false) \

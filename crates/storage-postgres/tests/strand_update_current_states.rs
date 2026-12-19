@@ -64,10 +64,6 @@ async fn realm_counts(
     (events.count, commits.count)
 }
 
-fn digest(value: &Value) -> String {
-    arkret_canonical::sha256_digest(arkret_canonical::canonical_json_bytes(value).unwrap())
-}
-
 #[tokio::test]
 async fn disabled_discussion_refuses_message_without_a_commit() {
     let database = TestDatabase::lease().await;
@@ -114,9 +110,9 @@ async fn disabled_discussion_refuses_message_without_a_commit() {
             author,
             json!({"strand_id":discussion.strand_id,"patch":{
                 "tracks.discussion.enabled":{"$op":"set","value":false},
-                "tracks.discussion.is_primary":{"$op":"set","value":false},
+                "tracks.discussion.primary":{"$op":"set","value":false},
                 "tracks.synthesis.enabled":{"$op":"set","value":true},
-                "tracks.synthesis.is_primary":{"$op":"set","value":true}
+                "tracks.synthesis.primary":{"$op":"set","value":true}
             }}),
             at,
         ),
@@ -263,7 +259,7 @@ async fn synthesis_content_update_preserves_track_controls_and_refuses_inactive_
                 .clone(),
             json!({"strand_id": discussion.strand_id, "patch": {
                 "tracks.synthesis.enabled": {"$op":"set", "value":true},
-                "tracks.synthesis.is_primary": {"$op":"set", "value":false}
+                "tracks.synthesis.primary": {"$op":"set", "value":false}
             }}),
             at,
         ),
@@ -354,7 +350,7 @@ async fn synthesis_slot_cas_survives_metadata_writes_and_clearing_without_aba() 
             arkret_wire::EventKind::StrandTracksUpdate,
             &actor,
             json!({"strand_id":discussion.strand_id,"patch":{
-                "tracks.synthesis.enabled":true,"tracks.synthesis.is_primary":false
+                "tracks.synthesis.enabled":true,"tracks.synthesis.primary":false
             }}),
             at + jiff::SignedDuration::from_secs(1),
         ),
@@ -504,6 +500,11 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
         .expect("Realm fixture");
     let at = discussion.head.authority_commit.commit.committed_at;
     let before = current(&pool, &discussion.strand_id).await;
+    let before_digest = arkret_wire::CurrentSelector::Strand {
+        strand_id: discussion.strand_id.clone(),
+    }
+    .state_digest(&realm_id, &before.value)
+    .unwrap();
     let baseline = realm_counts(&pool, &realm_id).await;
 
     let accepted = Box::new(
@@ -522,7 +523,7 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
                     .clone(),
                 json!({
                     "strand_id": discussion.strand_id,
-                    "expected_state_digest": digest(&before.value),
+                    "expected_state_digest": before_digest,
                     "patch": {"metadata.title": {"$op":"set", "value":"Accepted title"}},
                 }),
                 at,
@@ -659,7 +660,7 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
                     .clone(),
                 json!({
                     "strand_id": discussion.strand_id,
-                    "expected_state_digest": digest(&before.value),
+                    "expected_state_digest": before_digest,
                     "patch": {"metadata.title": {"$op":"set", "value":"Stale title"}},
                 }),
                 at,

@@ -750,9 +750,9 @@ fn strand_tracks_update_projects_discussion_enabled_state() {
             // patch, so this disables `discussion` while promoting `synthesis`.
             "patch": {
                 "tracks.discussion.enabled": {"$op": "set", "value": false},
-                "tracks.discussion.is_primary": {"$op": "set", "value": false},
+                "tracks.discussion.primary": {"$op": "set", "value": false},
                 "tracks.synthesis.enabled": {"$op": "set", "value": true},
-                "tracks.synthesis.is_primary": {"$op": "set", "value": true}
+                "tracks.synthesis.primary": {"$op": "set", "value": true}
             },
             "sender": "ak:did_core:web:alice.example",
         }),

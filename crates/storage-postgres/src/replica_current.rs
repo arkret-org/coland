@@ -3498,8 +3498,8 @@ mod tests {
                 &active_id,
                 json!({
                     "tracks.discussion.enabled": {"$op":"set","value":true},
-                    "tracks.discussion.is_primary": {"$op":"set","value":true},
-                    "tracks.synthesis.is_primary": {"$op":"set","value":false}
+                    "tracks.discussion.primary": {"$op":"set","value":true},
+                    "tracks.synthesis.primary": {"$op":"set","value":false}
                 }),
                 None,
             ),

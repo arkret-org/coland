@@ -624,14 +624,13 @@ fn event_payload_validator_enforces_patch_family_schema() {
     }
 
     // ak.profile.realm_override carries a Realm-scoped override and uses the
-    // dedicated profile_realm_override_payload (actor_profile_id + target_realm_id
-    // + patch), not the generic object_patch_payload.
+    // dedicated profile_realm_override_payload (actor_profile_id + patch).
+    // The envelope scope_ref supplies the Realm.
     catalog
         .validate_payload(
             "ak.profile.realm_override",
             &json!({
                 "actor_profile_id": "ak:actor_profile:AR3ud0srmtpodQ47XfsVC4uD75mQDAGaKLEww6VGMZZC",
-                "target_realm_id": "ak:realm:AQqDnmYP2y5kt6ZLD--QatyqmmeXf3WAeSGGrAGZoR-6",
                 "patch": { "title": { "$op": "set", "value": "Roadmap" } }
             }),
         )
@@ -646,7 +645,7 @@ fn event_payload_validator_enforces_patch_family_schema() {
                 "strand_id": "ak:strand:AR3ud0srmtpodQ47XfsVC4uD75mQDAGaKLEww6VGMZZC",
                 "patch": {
                     "tracks.discussion.enabled": {"$op": "set", "value": true},
-                    "tracks.discussion.is_primary": {"$op": "set", "value": true}
+                    "tracks.discussion.primary": {"$op": "set", "value": true}
                 }
             }),
         )

@@ -231,6 +231,23 @@ fn fixture(station: &DidCoreId) -> DeviceHistoryFixture {
     DeviceHistoryFixture::new_with(device_history_fixture::did_web_station(station), options)
 }
 
+/// Rotation creation has a live approval and a bounded TTL; give its Events a
+/// recent, deterministic-within-the-test authority cut.
+fn rotation_fixture(station: &DidCoreId) -> DeviceHistoryFixture {
+    let at = arkret_canonical::normalize_timestamp_canonical(
+        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_mins(10),
+    );
+    DeviceHistoryFixture::new_with(
+        device_history_fixture::did_web_station(station),
+        DeviceHistoryFixtureOptions {
+            local_id: format!("pcr-{}", uuid::Uuid::now_v7().simple()),
+            founding_not_before: at,
+            created_at: at,
+            ..Default::default()
+        },
+    )
+}
+
 fn unit(station: DidCoreId) -> PcrGenesisCommitUnit {
     let fixture = fixture(&station);
     assemble(station, fixture)
@@ -769,7 +786,7 @@ async fn founding_authorize_generation_other_than_one_is_rejected_with_no_durabl
         let unit = assemble(station.clone(), claimed);
         let reason = unit.validate().unwrap_err().to_string();
         assert!(
-            reason.contains("device_authorize_registration_generation_ref_must_be_one"),
+            reason.contains("device_authorize_endpoint_authority_mismatch"),
             "generation {generation}: {reason}"
         );
         let at = unit.transactions[0].commit.committed_at;
@@ -778,7 +795,7 @@ async fn founding_authorize_generation_other_than_one_is_rejected_with_no_durabl
             matches!(
                 &rejected,
                 Err(PersistenceError::SchemaViolation(reason))
-                    if reason.contains("device_authorize_registration_generation_ref_must_be_one")
+                    if reason.contains("device_authorize_endpoint_authority_mismatch")
             ),
             "generation {generation}: {rejected:?}"
         );
@@ -1010,12 +1027,10 @@ async fn current_principal_survives_index_eviction_and_refuses_missing_typed_cur
 #[tokio::test]
 async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
     use arkret_models_kernel::events_payloads::device_identity::DeviceRevokePayload;
-    use arkret_wire::StreamCommit;
-
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
     let pool = database.pool();
     let station = contract_station(&pool).await;
-    let fixture = fixture(&station);
+    let fixture = rotation_fixture(&station);
     let account = fixture.account.clone();
     register_rotation_account(&pool, &account).await;
     let authorizer = fixture.founding_device_id.clone();
@@ -1098,6 +1113,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
     );
 
     let author = PointerAuthor {
+        issued_at: at + jiff::SignedDuration::from_mins(1),
         account: account.clone(),
         realm_id: realm_id.clone(),
         method: device_method.clone(),
@@ -1197,33 +1213,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         device_method.clone(),
         device_seed,
     );
-    let mut covering: StreamCommit = genesis.transactions[1].commit.clone();
-    covering.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
-        format!("{}:revoke", revoke.event_id).as_bytes(),
-    ));
-    covering.stream_position += 1;
-    covering.previous_commit_ref = Some(genesis.transactions[1].commit.commit_id.clone());
-    covering.event_ref = revoke.event_id.clone();
-    covering.committed_at += jiff::SignedDuration::from_secs(1);
-    let station_key = SigningKey::from_bytes(&[83; 32]);
-    let unsigned = arkret_canonical::canonical::unsigned_value(&covering, &["signature"]).unwrap();
-    covering.signature = arkret_signatures::detached_object::sign_detached_object(
-        &unsigned,
-        DetachedSignatureContext::StreamCommit,
-        DidUrl::new(format!("{}#authority", station_did)).unwrap(),
-        covering.committed_at,
-        &station_key,
-    )
-    .unwrap();
-    arkret_signatures::detached_object::verify_detached_object_signature(
-        &covering.signature,
-        &unsigned,
-        DetachedSignatureContext::StreamCommit,
-        &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
-            bytes: station_key.verifying_key().to_bytes().to_vec(),
-        },
-    )
-    .unwrap();
+    let covering = station_successor(&genesis.transactions[1].commit, &revoke, &station_did, 1);
 
     let revoke_unit = PreparedEventUnit::new(
         arkret_canonical::DigestSuite::Sha256,
@@ -1583,24 +1573,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         device_method.clone(),
         device_seed,
     );
-    let mut reject_commit = covering.clone();
-    reject_commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
-        format!("{}:rejected", reject_event.event_id).as_bytes(),
-    ));
-    reject_commit.stream_position += 1;
-    reject_commit.previous_commit_ref = Some(covering.commit_id.clone());
-    reject_commit.event_ref = reject_event.event_id.clone();
-    reject_commit.committed_at += jiff::SignedDuration::from_secs(1);
-    let unsigned =
-        arkret_canonical::canonical::unsigned_value(&reject_commit, &["signature"]).unwrap();
-    reject_commit.signature = arkret_signatures::detached_object::sign_detached_object(
-        &unsigned,
-        DetachedSignatureContext::StreamCommit,
-        DidUrl::new(format!("{}#authority", station_did)).unwrap(),
-        reject_commit.committed_at,
-        &station_key,
-    )
-    .unwrap();
+    let reject_commit = station_successor(&covering, &reject_event, &station_did, 1);
     let reject_request = SecurityRotationTransactionCreateRequestBody::from_prepared_rotations(
         TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap(),
         account.clone(),
@@ -1812,6 +1785,7 @@ fn station_successor(
 }
 
 struct PointerAuthor {
+    issued_at: arkret_canonical::Timestamp,
     account: arkret_wire::AccountId,
     realm_id: RealmId,
     method: DidUrl,
@@ -1840,9 +1814,7 @@ impl PointerAuthor {
             version,
             previous,
             source.clone(),
-            "2026-09-24T00:00:00Z"
-                .parse::<arkret_canonical::Timestamp>()
-                .unwrap(),
+            self.issued_at,
             self.method.clone(),
             ControllerBackupTrustAnchor {
                 authorize_event_id: authorize_event_id.clone(),
@@ -1867,7 +1839,9 @@ impl PointerAuthor {
     }
 
     fn event(&self, payload: serde_json::Value, nonce: u32) -> arkret_wire::Event {
-        let mut event = arkret_wire::test_support::raw_event(
+        let issued_at: arkret_canonical::Timestamp =
+            payload["issued_at"].as_str().unwrap().parse().unwrap();
+        let event = arkret_wire::test_support::raw_event_at(
             EventKind::KeyBackupActiveSeries.as_str(),
             arkret_wire::ScopeRef::Realm {
                 realm_id: self.realm_id.clone(),
@@ -1875,9 +1849,9 @@ impl PointerAuthor {
             self.account.principal_id.clone(),
             self.account.station_id.clone(),
             payload,
+            issued_at + jiff::SignedDuration::from_millis(i64::from(nonce)),
         )
         .unwrap();
-        event.created_at += jiff::SignedDuration::from_millis(i64::from(nonce));
         device_history_fixture::sign_event(event, self.method.clone(), self.seed)
     }
 }
@@ -1914,6 +1888,7 @@ async fn key_backup_active_series_pointer_unit_commits_only_at_the_active_device
     let (pool, station) = contract_store().await;
     let fixture = fixture(&station);
     let author = PointerAuthor {
+        issued_at: fixture.commits[0].committed_at + jiff::SignedDuration::from_hours(12 * 24),
         account: fixture.account.clone(),
         realm_id: RealmId::new(
             fixture.events[0]
@@ -2362,6 +2337,7 @@ async fn key_backup_active_series_pointer_unit_commits_only_at_the_active_device
 
 fn author_with_method(author: &PointerAuthor, method: DidUrl) -> PointerAuthor {
     PointerAuthor {
+        issued_at: author.issued_at,
         account: author.account.clone(),
         realm_id: author.realm_id.clone(),
         method,
@@ -2713,7 +2689,7 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
     use coland_storage::{KeyBackupActiveSeriesCommitOutcome, KeyBackupActiveSeriesCommitWrite};
 
     let (pool, station) = contract_store().await;
-    let fixture = fixture(&station);
+    let fixture = rotation_fixture(&station);
     let account = fixture.account.clone();
     register_rotation_account(&pool, &account).await;
     let realm_id = RealmId::new(
@@ -2727,6 +2703,7 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
     let station_did = fixture.station_did.clone();
     let device_a = fixture.founding_device_id.clone();
     let author_a = PointerAuthor {
+        issued_at: fixture.commits[0].committed_at + jiff::SignedDuration::from_mins(1),
         account: account.clone(),
         realm_id: realm_id.clone(),
         method: fixture.device_verification_method.clone(),
@@ -2823,6 +2800,7 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
             == arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
     );
     let author_b = PointerAuthor {
+        issued_at: author_a.issued_at,
         account: account.clone(),
         realm_id: realm_id.clone(),
         method: DidUrl::new(format!("{did}#{device_b}")).unwrap(),
@@ -3378,7 +3356,7 @@ async fn security_rotation_worker_units_and_erase_completion_are_atomic() {
     };
 
     let (pool, station) = contract_store().await;
-    let fixture = fixture(&station);
+    let fixture = rotation_fixture(&station);
     let account = fixture.account.clone();
     register_rotation_account(&pool, &account).await;
     let realm_id = RealmId::new(
@@ -3391,6 +3369,7 @@ async fn security_rotation_worker_units_and_erase_completion_are_atomic() {
     let station_did = fixture.station_did.clone();
     let device_a = fixture.founding_device_id.clone();
     let author_a = PointerAuthor {
+        issued_at: fixture.commits[0].committed_at + jiff::SignedDuration::from_mins(1),
         account: account.clone(),
         realm_id: realm_id.clone(),
         method: fixture.device_verification_method.clone(),
@@ -4384,6 +4363,13 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
     let device_a = fixture.founding_device_id.clone();
     let method_a = fixture.device_verification_method.clone();
     let seed_a = fixture.founding_device_signing_seed;
+    let initial_policy = fixture.initial_policy.clone();
+    let founding_authorize: DeviceAuthorizePayload =
+        serde_json::from_value(serde_json::to_value(&fixture.events[1].payload).unwrap()).unwrap();
+    let initial_core = founding_authorize
+        .account_generation_cert
+        .unwrap()
+        .initial_recovery_policy;
     let genesis = assemble(station.clone(), fixture);
     let at = genesis.transactions[1].commit.committed_at;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
@@ -4431,7 +4417,7 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
         );
         error.conflict_code()
     };
-    let genesis_id = format!("ak:policy:{}", uuid::Uuid::now_v7());
+    let genesis_id = initial_policy.policy_id.to_string();
     let members = [&device_a, &device_d];
 
     // Only the founding device may sign the genesis policy.
@@ -4500,16 +4486,31 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
         Some(ConflictCode::SignatureInvalid)
     );
     // The generic Event path cannot commit recovery policy control state.
-    let v1 = recovery_policy_event(
-        &account,
-        &realm_id,
-        &method_a,
-        seed_a,
-        &genesis_id,
-        1,
-        None,
-        &members,
-    );
+    let author_policy = |policy: &arkret_models_crypto::RecoveryPolicy,
+                         cert: Option<&arkret_wire::RecoveryPolicyCert>,
+                         method: &DidUrl,
+                         seed| {
+        let mut payload = serde_json::json!({"policy_id": policy.policy_id, "value": policy});
+        if let Some(cert) = cert {
+            payload["recovery_policy_cert"] = serde_json::to_value(cert).unwrap();
+        }
+        device_history_fixture::sign_event(
+            arkret_wire::test_support::raw_event_at(
+                EventKind::PolicySet.as_str(),
+                arkret_wire::ScopeRef::Realm {
+                    realm_id: realm_id.clone(),
+                },
+                account.principal_id.clone(),
+                account.station_id.clone(),
+                payload,
+                policy.issued_at,
+            )
+            .unwrap(),
+            method.clone(),
+            seed,
+        )
+    };
+    let v1 = author_policy(&initial_policy, None, &method_a, seed_a);
     let commit_v1 = station_successor(&head, &v1, &station_did, 1);
     assert!(
         store
@@ -4598,16 +4599,75 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
         Some(ConflictCode::RecoveryPolicySupersedesInvalid)
     );
     // A current-generation device other than the founder may rotate it.
-    let v2 = recovery_policy_event(
-        &account,
-        &realm_id,
-        &method_d,
-        seed_d,
-        &v2_id,
-        2,
-        Some(&genesis_id),
-        &members,
+    let mut next = initial_policy.clone();
+    next.policy_id = arkret_wire::PolicyId::new(v2_id.clone()).unwrap();
+    next.policy_revision = 2;
+    next.supersedes_id = Some(initial_policy.policy_id.clone());
+    next.issued_at = commit_v1.committed_at;
+    next.signature_proof.verification_method = method_d.clone();
+    next.signature_proof.signature = arkret_signatures::endpoint_auth::sign_endpoint_input(
+        &arkret_models_crypto::recovery_policy_signature_transcript_bytes(&next).unwrap(),
+        &seed_d,
+    )
+    .unwrap();
+    let missing = author_policy(&next, None, &method_d, seed_d);
+    assert_eq!(
+        publish(
+            &missing,
+            station_successor(&commit_v1, &missing, &station_did, 1)
+        )
+        .await
+        .unwrap_err()
+        .conflict_code(),
+        Some(ConflictCode::FailedPrecondition)
     );
+    assert_eq!(policy_footprint(&pool, &realm_id, &account).await, after_v1);
+    let material =
+        arkret_crypto::identity_root::derive_identity_recovery_key_material(&[149; 32], 0).unwrap();
+    let kid = initial_policy
+        .methods
+        .iter()
+        .find_map(|method| {
+            if let arkret_models_crypto::RecoveryMethod::RecoveryUnlock { keys } = method {
+                Some(keys[0].verification_method.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    let mut next_core = initial_core.clone();
+    next_core.policy_revision = next.policy_revision;
+    next_core.policy_digest =
+        Hash::new(arkret_canonical::canonical_sha256(&next).unwrap()).unwrap();
+    next_core.not_before = next.issued_at;
+    let mut cert = arkret_wire::RecoveryPolicyCert {
+        account_id: account.clone(),
+        device_generation: 1,
+        previous_policy_digest: Hash::new(
+            arkret_canonical::canonical_sha256(&initial_core).unwrap(),
+        )
+        .unwrap(),
+        policy: next_core,
+        authority_proof: arkret_wire::EndpointAuthorityProof {
+            method: arkret_wire::EndpointAuthorityMethod::RecoveryUnlock,
+            signer_kids: vec![kid],
+            device_witnesses: vec![],
+            recovery_service_audience: None,
+            signatures: vec![],
+        },
+        republication_device_approval: None,
+    };
+    use arkret_signatures::endpoint_auth::{
+        recovery_policy_certificate_input, sign_endpoint_input,
+    };
+    cert.authority_proof.signatures = vec![
+        sign_endpoint_input(
+            &recovery_policy_certificate_input(&cert).unwrap(),
+            &material.recovery_proof_seed,
+        )
+        .unwrap(),
+    ];
+    let v2 = author_policy(&next, Some(&cert), &method_d, seed_d);
     let commit_v2 = station_successor(&commit_v1, &v2, &station_did, 1);
     assert!(matches!(
         publish(&v2, commit_v2.clone()).await.unwrap(),
@@ -6175,6 +6235,8 @@ async fn agent_pcr_genesis_requires_its_provision_declaration() {
 fn agent_key_authorization(
     agent_did: &arkret_wire::Did,
     controller: &arkret_wire::AccountId,
+    issuer_device_id: &DeviceId,
+    issuer_seed: [u8; 32],
     fragment: &str,
     runtime_seed: [u8; 32],
     supersedes: Vec<(String, arkret_wire::EventId)>,
@@ -6191,7 +6253,52 @@ fn agent_key_authorization(
     );
     payload["audience"] = serde_json::json!([controller.station_id]);
     payload["expected_control_commit_id"] = serde_json::json!(expected_control.commit_id);
-    payload
+    use arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload;
+    use arkret_signatures::endpoint_auth::{
+        candidate::EndpointCapabilityProposal, sign_endpoint_input,
+    };
+    let mut payload: AgentKeyAuthorizePayload = serde_json::from_value(payload).unwrap();
+    let proposal = EndpointCapabilityProposal {
+        account_id: controller.clone(),
+        device_generation: 1,
+        delegation_depth: 1,
+        issuer_device_id: issuer_device_id.clone(),
+        endpoint_subject: arkret_wire::EndpointSubject::OwnedAgentRuntime {
+            agent_id: payload.agent_id.clone(),
+            key_id: arkret_wire::AgentKeyId::new(payload.key_id.as_str()).unwrap(),
+            verification_method: payload.verification_method.clone(),
+            signing_key: payload.public_key.key.clone(),
+            agent_key_scope_digest: Hash::new(
+                arkret_canonical::canonical_sha256(&payload.agent_key_scope).unwrap(),
+            )
+            .unwrap(),
+        },
+        not_before: at,
+        expires_at: at + jiff::SignedDuration::from_hours(24),
+    };
+    let proof = proposal
+        .clone()
+        .with_candidate_pop(
+            sign_endpoint_input(&proposal.signing_input().unwrap(), &runtime_seed).unwrap(),
+        )
+        .unwrap();
+    let issuer_signature = sign_endpoint_input(
+        &proof.issuer_signing_input(&proposal, at).unwrap(),
+        &issuer_seed,
+    )
+    .unwrap();
+    let issuer_key = arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+        SigningKey::from_bytes(&issuer_seed)
+            .verifying_key()
+            .to_bytes(),
+    ))
+    .unwrap();
+    let cert = proof
+        .finish(&proposal, at, &issuer_key, issuer_signature)
+        .unwrap();
+    payload.expires_at = Some(cert.expires_at);
+    payload.endpoint_capability_cert = Some(cert);
+    serde_json::to_value(payload).unwrap()
 }
 
 #[derive(Debug, PartialEq, Eq, diesel::QueryableByName)]
@@ -6288,6 +6395,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     let stranger = stranger_fixture.account.clone();
     let stranger_method = stranger_fixture.device_verification_method.clone();
     let stranger_seed = stranger_fixture.founding_device_signing_seed;
+    let stranger_device = stranger_fixture.founding_device_id.clone();
     admit_genesis(stranger_fixture).await;
     let head = controller_genesis.transactions[1].commit.clone();
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
@@ -6686,6 +6794,8 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         agent_key_authorization(
             &agent_did,
             &controller,
+            &controller_device,
+            seed,
             "runtime-1",
             [0x61; 32],
             Vec::new(),
@@ -6724,6 +6834,8 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         agent_key_authorization(
             &agent_did,
             &controller,
+            &controller_device,
+            seed,
             "runtime-2",
             [0x62; 32],
             Vec::new(),
@@ -6746,6 +6858,8 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         agent_key_authorization(
             &agent_did,
             &controller,
+            &controller_device,
+            seed,
             "runtime-2",
             [0x62; 32],
             vec![(format!("{agent_did}#runtime-1"), first.event_id.clone())],
@@ -6768,6 +6882,8 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         agent_key_authorization(
             &agent_did,
             &stranger,
+            &stranger_device,
+            stranger_seed,
             "runtime-2",
             [0x62; 32],
             vec![(format!("{agent_did}#runtime-1"), first.event_id.clone())],
@@ -6793,6 +6909,8 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         agent_key_authorization(
             &agent_did,
             &controller,
+            &controller_device,
+            seed,
             "runtime-2",
             [0x62; 32],
             vec![(format!("{agent_did}#runtime-1"), first.event_id.clone())],
@@ -6892,6 +7010,8 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         agent_key_authorization(
             &agent_did,
             &controller,
+            &controller_device,
+            seed,
             "runtime-3",
             [0x63; 32],
             Vec::new(),

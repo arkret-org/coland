@@ -760,7 +760,7 @@ pub fn classify_security_transaction_first_write(
             Ok(SecurityTransactionFirstWriteDecision::ExactRetry)
         }
         Some(_) => Err(PersistenceError::Conflict(
-            "security transaction first canonical request bytes changed".to_owned(),
+            "duplicate_conflict: security transaction first canonical request bytes changed".to_owned(),
         )),
     }
 }
@@ -940,6 +940,11 @@ mod tests {
             classify_security_transaction_first_write(Some(b"request"), b"request").unwrap(),
             SecurityTransactionFirstWriteDecision::ExactRetry
         );
-        assert!(classify_security_transaction_first_write(Some(b"request"), b"changed").is_err());
+        assert_eq!(
+            classify_security_transaction_first_write(Some(b"request"), b"changed")
+                .unwrap_err()
+                .conflict_code(),
+            Some(super::super::ConflictCode::DuplicateConflict)
+        );
     }
 }

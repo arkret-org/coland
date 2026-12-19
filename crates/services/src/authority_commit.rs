@@ -2568,7 +2568,7 @@ impl AuthorityCommitApplication {
     ) -> ServiceResult<
         Option<arkret_models_collaboration::sidecar_operations::SidecarEnsureResponseBody>,
     > {
-        let [create_guard, attach_guard] = guards;
+        let [create_guard, main_guard] = guards;
         let authority = arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
             request.create_event.event_id.clone(),
         );
@@ -2607,10 +2607,10 @@ impl AuthorityCommitApplication {
             stream_position: create.commit.stream_position,
             commit_id: create.commit.commit_id.clone(),
         };
-        let attach = prepare(&request.main_strand_event, attach_guard, Some(&head)).await?;
+        let main = prepare(&request.main_strand_event, main_guard, Some(&head)).await?;
         Ok(self
             .store()
-            .commit_sidecar_ensure(request, &[create, attach])
+            .commit_sidecar_ensure(request, &[create, main])
             .await?)
     }
 

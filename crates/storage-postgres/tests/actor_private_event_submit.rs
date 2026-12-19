@@ -153,7 +153,7 @@ async fn participation_replays_the_signed_events_own_revision() {
     .execute(&mut *pool.get().await.unwrap())
     .await
     .unwrap();
-    let change = |revision, selection| {
+    let change = |revision, selection, offset_ms| {
         let payload = AgentParticipationSetPayload {
             agent_id: agent_id.clone(),
             target_scope: ParticipationScope::Realm {
@@ -169,7 +169,7 @@ async fn participation_replays_the_signed_events_own_revision() {
             EventKind::AgentParticipationSet,
             &holder(),
             json!(payload),
-            revision as i64 + 1,
+            offset_ms,
         );
         submission(
             event,
@@ -177,8 +177,8 @@ async fn participation_replays_the_signed_events_own_revision() {
             ActorPrivateEventEffect::AgentParticipationSet(payload),
         )
     };
-    let first = change(0, ParticipationBits::ALL);
-    let second = change(1, ParticipationBits::NONE);
+    let first = change(0, ParticipationBits::ALL, 1);
+    let second = change(1, ParticipationBits::NONE, 2);
     for (input, expected, replay) in [(&first, 1, false), (&second, 2, false), (&first, 1, true)] {
         let request = ActorPrivateEventSubmitRequestBody::new(input.event.clone());
         request.validate().unwrap();
@@ -207,6 +207,43 @@ async fn participation_replays_the_signed_events_own_revision() {
         "2"
     );
     assert_eq!(count(&pool, "actor_private_events").await, 2);
+
+    // Seed the last writable revision directly. Timestamps are independent
+    // of the revision so the fixture also works beyond JS safe integers.
+    let last = i64::MAX - 1;
+    diesel::sql_query("UPDATE agent_participation SET version=$1 WHERE agent_id=$2")
+        .bind::<diesel::sql_types::BigInt, _>(last)
+        .bind::<Text, _>(agent_id.as_str())
+        .execute(&mut *pool.get().await.unwrap())
+        .await
+        .unwrap();
+    let left = change(last as u64, ParticipationBits::ALL, 3);
+    let right = change(last as u64, ParticipationBits::NONE, 4);
+    let (a, b) = tokio::join!(store.submit(&left), store.submit(&right));
+    let (winner, receipt, loser) = match (a.unwrap(), b.unwrap()) {
+        (ActorPrivateEventSubmitResult::Accepted(receipt), loser) => (&left, receipt, loser),
+        (loser, ActorPrivateEventSubmitResult::Accepted(receipt)) => (&right, receipt, loser),
+        other => panic!("expected one last write: {other:?}"),
+    };
+    assert_eq!(refused(loser), ActorPrivateEventRefusal::CasConflict);
+    let request = ActorPrivateEventSubmitRequestBody::new(winner.event.clone());
+    request.validate().unwrap();
+    receipt.validate_for_request(&request).unwrap();
+    assert_eq!(json!(receipt)["revision"], i64::MAX.to_string());
+    let ActorPrivateEventSubmitResult::Replayed(replay) = store.submit(winner).await.unwrap()
+    else {
+        panic!("last successful event must remain replayable after exhaustion")
+    };
+    assert_eq!(json!(replay), json!(receipt));
+    assert_eq!(
+        text(
+            &pool,
+            "SELECT version::text AS value FROM agent_participation"
+        )
+        .await,
+        i64::MAX.to_string()
+    );
+    assert_eq!(count(&pool, "actor_private_events").await, 3);
 }
 
 #[tokio::test]

@@ -68,6 +68,12 @@ struct ContextRow {
     value: serde_json::Value,
 }
 
+#[derive(diesel::QueryableByName)]
+struct DiscussionRow {
+    #[diesel(sql_type = diesel::sql_types::Bool)]
+    present: bool,
+}
+
 async fn contexts(pool: &coland_storage_postgres::PgPool) -> Vec<ContextRow> {
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
@@ -113,7 +119,7 @@ async fn sidecar_genesis_reserves_exact_controller_and_current_in_one_commit() {
 
     let create = private_create(&pool, &project_strand.authority_commit, &controller).await;
     let create = ordinary_realm::source_pcr_request(&pool, create).await;
-    let initial_attach = Box::pin(ordinary_realm::ensure_private(
+    let main = Box::pin(ordinary_realm::ensure_private(
         &pool,
         &create,
         &source_strand,
@@ -165,20 +171,46 @@ async fn sidecar_genesis_reserves_exact_controller_and_current_in_one_commit() {
     assert_eq!(row.value["state"], "active");
     assert_eq!(row.value["created_at"], row.value["updated_at"]);
 
+    assert!(contexts(&pool).await.is_empty());
     assert_eq!(
-        contexts(&pool).await[0].attach_event_id,
-        initial_attach.authority_commit.event.event_id.as_str()
+        main.authority_commit.event.kind,
+        arkret_wire::EventKind::StrandCreate
     );
-    let existing = heap_future(|| ordinary_realm::submit_ensure(&pool, &create, &initial_attach))
+    assert_eq!(main.authority_commit.commit.stream_position, 1);
+    assert_eq!(
+        PgAuthorityCommitStore { pool: pool.clone() }
+            .committed_event(&main.authority_commit.event.event_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .event,
+        main.authority_commit.event
+    );
+    let main_id = arkret_wire::StrandId::from_event_id(&main.authority_commit.event.event_id);
+    let discussion = diesel::sql_query(
+        r#"SELECT EXISTS(SELECT 1 FROM strand_current_states
+          WHERE realm_id=$1 AND strand_id=$2 AND current_commit_id=$3
+          AND current_stream_position=1 AND value->>'state'='active'
+          AND value->'tracks'='{"discussion":{"primary":true}}'::jsonb
+          AND NOT (value ? 'metadata')) AS present"#,
+    )
+    .bind::<Text, _>(&row.sidecar_id)
+    .bind::<Text, _>(main_id.as_str())
+    .bind::<Text, _>(main.authority_commit.commit.commit_id.as_str())
+    .get_result::<DiscussionRow>(&mut *pool.get().await.unwrap())
+    .await
+    .unwrap();
+    assert!(discussion.present);
+    let existing = heap_future(|| ordinary_realm::submit_ensure(&pool, &create, &main))
         .await
         .unwrap();
     assert!(existing.is_none());
     assert_eq!(rows(&pool).await.len(), 1);
-    assert_eq!(contexts(&pool).await.len(), 1);
+    assert!(contexts(&pool).await.is_empty());
 }
 
 #[tokio::test]
-async fn sidecar_create_and_context_attach_commit_atomically_or_write_nothing() {
+async fn sidecar_founding_pair_precedes_independent_context_attachment() {
     heap_future(sidecar_create_and_context_attach_case).await;
 }
 
@@ -197,9 +229,22 @@ async fn sidecar_create_and_context_attach_case() {
     let create = heap_future(|| ordinary_realm::source_pcr_request(&pool, create)).await;
     let sidecar_id = arkret_wire::RealmId::from_event_id(&create.authority_commit.event.event_id);
     let source = serde_json::json!({"kind":"strand","strand_id":discussion.strand_id});
-    let attach =
+    let main =
         heap_future(|| ordinary_realm::ensure_private(&pool, &create, &discussion.strand_id)).await;
     assert_eq!(rows(&pool).await.len(), 1);
+    assert!(contexts(&pool).await.is_empty());
+    let attach = attach_request(
+        &main,
+        &sidecar_id,
+        source.clone(),
+        1,
+        None,
+        &create.authority_commit.event.event_id,
+    );
+    let attach = heap_future(|| ordinary_realm::source_pcr_request(&pool, attach)).await;
+    heap_future(|| ordinary_realm::submit_private(&pool, &attach))
+        .await
+        .unwrap();
     let current = contexts(&pool).await;
     assert_eq!(current.len(), 1);
     assert_eq!(current[0].sidecar_id, sidecar_id.as_str());
@@ -213,7 +258,7 @@ async fn sidecar_create_and_context_attach_case() {
         current[0].current_commit_id,
         attach.authority_commit.commit.commit_id.as_str()
     );
-    assert_eq!(current[0].value["sidecar_id"], sidecar_id.as_str());
+    assert_eq!(current[0].value["source_context_ref"], source);
     assert_eq!(current[0].value["version"], 1);
 
     let successor = attach_request(
@@ -288,20 +333,58 @@ async fn sidecar_create_and_context_attach_case() {
 
     let invalid_attach =
         heap_future(|| ordinary_realm::source_pcr_request(&other_pool, invalid_attach)).await;
-    let error =
-        heap_future(|| ordinary_realm::submit_ensure(&other_pool, &other_create, &invalid_attach))
-            .await
-            .unwrap_err();
-    assert_eq!(error.conflict_code(), Some(ConflictCode::CapabilityDenied));
-    assert!(rows(&other_pool).await.is_empty());
-    assert!(contexts(&other_pool).await.is_empty());
+    let rejected = arkret_models_collaboration::sidecar_operations::SidecarEnsureJournalEntry {
+        create_event: other_create.authority_commit.event.clone(),
+        main_strand_event: invalid_attach.authority_commit.event.clone(),
+        idempotency_key: arkret_wire::IdempotencyKey::new(uuid::Uuid::now_v7().to_string())
+            .unwrap(),
+    };
+    assert!(rejected.validate_shape().is_err());
     let store = PgAuthorityCommitStore {
         pool: other_pool.clone(),
     };
+    let positions = [
+        ordinary_realm::private_position(&other_create),
+        ordinary_realm::private_position(&invalid_attach),
+    ];
+    assert!(
+        store
+            .commit_sidecar_ensure(&rejected, &positions)
+            .await
+            .is_err()
+    );
+    assert!(rows(&other_pool).await.is_empty());
+    assert!(contexts(&other_pool).await.is_empty());
     for event_id in [
         &other_create.authority_commit.event.event_id,
         &invalid_attach.authority_commit.event.event_id,
     ] {
         assert!(store.committed_event(event_id).await.unwrap().is_none());
     }
+    let other_main = heap_future(|| {
+        ordinary_realm::ensure_private(&other_pool, &other_create, &other_discussion.strand_id)
+    })
+    .await;
+    let absent = attach_request(
+        &other_main,
+        &other_id,
+        serde_json::json!({"kind":"strand","strand_id":absent_strand}),
+        1,
+        None,
+        &other_create.authority_commit.event.event_id,
+    );
+    let absent = heap_future(|| ordinary_realm::source_pcr_request(&other_pool, absent)).await;
+    let error = heap_future(|| ordinary_realm::submit_private(&other_pool, &absent))
+        .await
+        .unwrap_err();
+    assert_eq!(error.conflict_code(), Some(ConflictCode::CapabilityDenied));
+    assert!(
+        store
+            .committed_event(&absent.authority_commit.event.event_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(rows(&other_pool).await.len(), 1);
+    assert!(contexts(&other_pool).await.is_empty());
 }

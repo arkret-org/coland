@@ -215,6 +215,33 @@ pub(crate) async fn commit_strand_create_current_state_in_connection(
     .await
 }
 
+/// Only called inside the two-original home Station transaction. The private
+/// Realm has no earlier ordinary capability grant. Bind the exception to its
+/// owner, exact creation Commit and immutable main discussion.
+pub(crate) async fn commit_sidecar_main_strand_in_connection(
+    conn: &mut AsyncPgConnection,
+    request: &arkret_models_collaboration::sidecar_operations::SidecarEnsureJournalEntry,
+    create: &arkret_wire::StreamCommit,
+    main: &arkret_wire::StreamCommit,
+) -> PersistenceResult<()> {
+    request
+        .validate_shape()
+        .map_err(PersistenceError::wire_validation)?;
+    if create.stream_position != 0 || create.event_ref != request.create_event.event_id {
+        return Err(reject("Sidecar main discussion lacks its exact creation"));
+    }
+    main.validate_successor_of(create)
+        .map_err(PersistenceError::wire_validation)?;
+    commit_strand_create_current_state_with_authority_in_connection(
+        conn,
+        &request.main_strand_event,
+        main,
+        false,
+        None,
+    )
+    .await
+}
+
 /// Only the validated four-Event Direct Conversation founding transaction may
 /// write its main Strand without an earlier capability basis. The fourth
 /// Event shares one atomic acceptance cut with the two founding joins.

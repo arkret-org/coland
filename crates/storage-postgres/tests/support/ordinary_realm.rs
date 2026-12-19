@@ -625,7 +625,8 @@ impl Discussion {
             self.unit.transactions[0]
                 .event
                 .actor_id
-                .signing_principal_id().unwrap(),
+                .signing_principal_id()
+                .unwrap(),
             message_payload(&self.strand_id, body),
             at,
         )
@@ -1054,7 +1055,7 @@ pub fn private_position(request: &EventCommitRequest) -> coland_storage::Private
     }
 }
 
-/// Submit both originals to the native atomic ensure and return its first head.
+/// Submit both originals to the native atomic ensure and return its committed main Strand.
 pub async fn ensure_private(
     pool: &PgPool,
     create: &EventCommitRequest,
@@ -1070,17 +1071,14 @@ pub async fn ensure_private(
             realm_id: realm_id.clone(),
         },
         event.actor_id.clone(),
-        serde_json::json!({"object":{
-            "schema":"ak.schema.strand.v1","realm_id":realm_id,
-            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
-            "metadata":{"title":"Main"},"state":"active","created_by":event.actor_id,
-            "created_at":arkret_canonical::format_timestamp_canonical(at)
-        }}),
+        serde_json::json!({"object":arkret_models_collaboration::sidecar_operations::main_strand(
+            realm_id, event.actor_id.clone(), at
+        )}),
         at,
     );
-    let attach = request_for_event(&create.authority_commit, main, at);
-    let attach = Box::pin(source_pcr_request(pool, attach)).await;
-    let outcome = Box::pin(submit_ensure(pool, create, &attach))
+    let main = request_for_event(&create.authority_commit, main, at);
+    let main = Box::pin(source_pcr_request(pool, main)).await;
+    let outcome = Box::pin(submit_ensure(pool, create, &main))
         .await
         .unwrap()
         .unwrap();
@@ -1088,7 +1086,7 @@ pub async fn ensure_private(
         outcome,
         SidecarEnsureResponseBody::Committed { .. }
     ));
-    attach
+    main
 }
 
 pub async fn submit_private(
@@ -1104,7 +1102,7 @@ pub async fn submit_private(
 pub async fn submit_ensure(
     pool: &PgPool,
     create: &EventCommitRequest,
-    attach: &EventCommitRequest,
+    main: &EventCommitRequest,
 ) -> coland_storage::PersistenceResult<
     Option<arkret_models_collaboration::sidecar_operations::SidecarEnsureResponseBody>,
 > {
@@ -1113,10 +1111,10 @@ pub async fn submit_ensure(
         idempotency_key: arkret_wire::IdempotencyKey::new(uuid::Uuid::now_v7().to_string())
             .unwrap(),
         create_event: create.authority_commit.event.clone(),
-        main_strand_event: attach.authority_commit.event.clone(),
+        main_strand_event: main.authority_commit.event.clone(),
     };
     body.validate_shape().unwrap();
-    let positions = [private_position(create), private_position(attach)];
+    let positions = [private_position(create), private_position(main)];
     let outcome = PgAuthorityCommitStore { pool: pool.clone() }
         .commit_sidecar_ensure(&body, &positions)
         .await?;

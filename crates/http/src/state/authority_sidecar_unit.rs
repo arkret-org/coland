@@ -20,13 +20,13 @@ pub(crate) async fn commit_sidecar_ensure_unit(
     )
     .map_err(|error| ServiceError::Internal(error.to_string()))?;
     let create = super::verify_self_event_producer(state, session, &request.create_event).await?;
-    let attach =
+    let main =
         super::verify_self_event_producer(state, session, &request.main_strand_event).await?;
     state
         .authority_commits()
         .commit_sidecar_ensure(
             request,
-            [create, attach],
+            [create, main],
             method,
             state.station_signing_key().as_ref(),
             arkret_canonical::Timestamp::now(),

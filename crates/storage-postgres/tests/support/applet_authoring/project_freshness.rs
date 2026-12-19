@@ -102,11 +102,25 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
             "initial_encryption_backup_policy":"ak.encryption_backup.epoch_content_roots.v1","encryption_mode":"plaintext_allowed"}}),
     );
     let id = arkret_wire::RealmId::from_event_id(&create.event_id);
-    let realm_id = id.clone();
-    let main = h.admin_event(
-        EventKind::StrandCreate, ScopeRef::Realm {realm_id:realm_id.clone()},
-        json!({"object":arkret_models_collaboration::objects::strand::Strand::new_create(realm_id,"Main",create.actor_id.clone())}),
+    let at = arkret_canonical::Timestamp::now();
+    let discussion = arkret_models_collaboration::sidecar_operations::main_strand(
+        id.clone(),
+        create.actor_id.clone(),
+        at,
     );
+    let main = h.sign_admin(
+        arkret_wire::test_support::raw_event_for_actor_at(
+            EventKind::StrandCreate.as_str(),
+            ScopeRef::Realm {
+                realm_id: id.clone(),
+            },
+            create.actor_id.clone(),
+            json!({"object":discussion}),
+            at,
+        )
+        .unwrap(),
+    );
+    let main_id = arkret_wire::StrandId::from_event_id(&main.event_id);
     let (status, response) = h
         .admin_post(
             "/_arkret/self/sidecars/ensure",
@@ -114,9 +128,8 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
             &json!({
                 "create_event":create,
                 "main_strand_event":main,
-                "idempotency_key":uuid::Uuid::now_v7().to_string()
             }),
-            None,
+            Some(&uuid::Uuid::now_v7().to_string()),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{response}");
@@ -137,6 +150,7 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
         .pop()
         .unwrap();
     assert_eq!(view.sidecar.id, id);
+    assert_eq!(view.main_strand_id, main_id);
     assert_eq!(
         view.access_readiness,
         arkret_models_collaboration::sidecar::SidecarAccessReadiness::Ready
@@ -151,6 +165,7 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
                 EventKind::MessageCreate,
                 private.clone(),
                 json!({
+                    "strand_id": main_id, "track_name":"discussion",
                     "participant_authority_digest":audience.participant_authority_digest,
                     "audience_revision":audience.audience_revision.to_string(),
                     "content":{"kind":"ak.content.text","body":body,"format":"plain"}
@@ -180,7 +195,9 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
     let governor = &g.state.service_core_id();
     let home = &h.state.service_core_id();
     // Use the signed lifetime and charge the whole round trip, just like H.
-    let deadline = started + std::time::Duration::try_from(last.expires_at - arkret_canonical::Timestamp::now()).unwrap();
+    let deadline = started
+        + std::time::Duration::try_from(last.expires_at - arkret_canonical::Timestamp::now())
+            .unwrap();
     store
         .observe_project_heads(governor, &last, deadline)
         .await

@@ -458,7 +458,7 @@ pub(crate) async fn ensure(
 ) -> Result<Option<SidecarEnsureResponseBody>, PgTransactionError> {
     use arkret_event_draft::EventPayloadExt as _;
     let create = &request.create_event;
-    let attach = &request.main_strand_event;
+    let main = &request.main_strand_event;
     let owner = create
         .actor_id
         .as_account_id()
@@ -472,9 +472,9 @@ pub(crate) async fn ensure(
         .map_err(PersistenceError::wire_validation)?;
     if !create.is_sidecar_genesis()
         || create.scope_ref != ScopeRef::RealmGenesis
-        || attach.kind != EventKind::StrandCreate
-        || attach.scope_ref != stream.scope_ref()
-        || attach.actor_id != create.actor_id
+        || main.kind != EventKind::StrandCreate
+        || main.scope_ref != stream.scope_ref()
+        || main.actor_id != create.actor_id
         || positions[0].commit.stream_position != 0
     {
         return Err(
@@ -490,7 +490,7 @@ pub(crate) async fn ensure(
     let home = crate::human_account_identity::human_realm_in_connection(conn, owner).await?;
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &home).await?;
     crate::pcr_private_authority::require_active_human_account(conn, owner).await?;
-    let originals = [create, attach];
+    let originals = [create, main];
     for (event, candidate) in originals.into_iter().zip(positions) {
         let c = &candidate.commit;
         c.validate_content_address()
@@ -549,7 +549,7 @@ pub(crate) async fn ensure(
             Ok(committed_ref(&c))
         };
         return Ok(Some(SidecarEnsureResponseBody::Duplicate {
-            committed_event_refs: [original(first, create)?, original(second, attach)?],
+            committed_event_refs: [original(first, create)?, original(second, main)?],
         }));
     }
     let source = create
@@ -589,7 +589,14 @@ pub(crate) async fn ensure(
         require_unencrypted_source(conn, &source).await?;
     }
     append(conn, create, &positions[0]).await?;
-    append(conn, attach, &positions[1]).await?;
+    append(conn, main, &positions[1]).await?;
+    crate::strand_current_states::commit_sidecar_main_strand_in_connection(
+        conn,
+        request,
+        &positions[0].commit,
+        &positions[1].commit,
+    )
+    .await?;
     sql_query("INSERT INTO sidecar_ensure_receipts(controller_account_id,idempotency_key,sidecar_id) VALUES($1,$2,$3)")
         .bind::<Jsonb,_>(json!(owner)).bind::<Text,_>(request.idempotency_key.as_str()).bind::<Text,_>(sidecar_id.as_str()).execute(conn).await?;
     Ok(Some(SidecarEnsureResponseBody::Committed {
@@ -745,6 +752,13 @@ pub(crate) async fn control(
             let control = event
                 .as_sidecar_exchange_control()
                 .map_err(PersistenceError::wire_validation)?;
+            crate::message_revision_current_states::require_active_discussion_strand(
+                conn,
+                sidecar_id,
+                &control.strand_id,
+                &event.scope_ref,
+            )
+            .await?;
             encrypted_content = control.encrypted_payload.is_some();
             if let Some(group) = crate::mls_group_current_states::locked_group(conn, &key).await? {
                 let current = &group.value;
@@ -1370,9 +1384,14 @@ async fn validate_plain_exchange(
         if track.realm_id != cut.source_realm_id {
             return Err(denied("private request targets an unavailable project"));
         }
-        let attached=sql_query("SELECT EXISTS(SELECT 1 FROM sidecar_context_current_states WHERE sidecar_id=$1 AND context_ref=$2) AS present")
+        let attached=sql_query("SELECT EXISTS(SELECT 1 FROM sidecar_context_current_states WHERE sidecar_id=$1 AND context_ref=$2)
+            AND EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events m ON m.pk=c.event_pk
+            WHERE c.stream_ref=$3 AND c.stream_position=1 AND m.state='committed'
+              AND m.kind='ak.strand.create' AND m.id=$4) AS present")
             .bind::<Text,_>(cut.realm_id.as_str())
             .bind::<Jsonb,_>(json!(SidecarContextRef::Strand{strand_id:track.strand_id.clone()}))
+            .bind::<Jsonb,_>(json!(event.scope_ref))
+            .bind::<Binary,_>(arkret_wire::EventIdentityKey::new(payload.strand_id.digest_suite_code(), payload.strand_id.digest_bytes()).event_id().token_bytes().to_vec())
             .get_result::<crate::query_rows::ExistsRow>(conn).await.map_err(PersistenceError::database)?.present;
         if !attached {
             return Err(denied("private request requires an attached source"));
@@ -1396,6 +1415,7 @@ async fn validate_plain_exchange(
         FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
         WHERE c.stream_ref=$1 AND c.stream_position >= $2 AND e.id=$3 AND e.state='committed'
         AND e.kind='ak.message.create' AND e.envelope->'actor_id'=$4
+        AND e.envelope->'payload'->>'strand_id'=$5
         AND e.envelope->'payload'->'metadata'->'sidecar_exchange_binding' IS NOT NULL
         AND NOT EXISTS(SELECT 1 FROM stream_commits n JOIN canonical_events a ON a.pk=n.event_pk
             WHERE n.stream_ref=c.stream_ref AND n.stream_position>c.stream_position
@@ -1413,6 +1433,7 @@ async fn validate_plain_exchange(
     .bind::<Jsonb, _>(json!(arkret_wire::ActorId::account(
         cut.controller_account_id.clone()
     )))
+    .bind::<Text, _>(payload.strand_id.as_str())
     .get_result::<SourceValue>(conn)
     .await
     .optional()

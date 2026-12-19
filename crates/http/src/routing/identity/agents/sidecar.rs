@@ -83,9 +83,9 @@ pub(super) async fn ensure_sidecar(
         .into_submission(key)
         .map_err(|e| AppError::param_invalid(e.to_string()))?;
     let create = &body.create_event;
-    let attach = &body.main_strand_event;
+    let main = &body.main_strand_event;
     if create.actor_id.as_account_id() != Some(&owner)
-        || attach.actor_id != create.actor_id
+        || main.actor_id != create.actor_id
         || owner.station_id != state.service_core_id()
     {
         return Err(AppError::capability_denied(
@@ -94,7 +94,7 @@ pub(super) async fn ensure_sidecar(
     }
     body.validate_shape()
         .map_err(|error| AppError::schema_violation(error.to_string()))?;
-    for event in [create, attach] {
+    for event in [create, main] {
         arkret_event_draft::validate_event_for_submit(event)
             .map_err(|error| AppError::schema_violation(error.to_string()))?;
     }

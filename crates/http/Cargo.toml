@@ -101,6 +101,7 @@ zeroize = { workspace = true, features = ["derive"] }
 chacha20poly1305.workspace = true
 
 [dev-dependencies]
+arkret-bridge-runtime.workspace = true
 # The shared storage integration fixtures exercise the SDK facade.
 arkret = { workspace = true, features = ["mls", "server", "extension-realm-actor"] }
 arkret-wire = { workspace = true, features = ["test-support"] }

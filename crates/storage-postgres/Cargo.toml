@@ -74,7 +74,7 @@ webpki-roots = "1"
 [dev-dependencies]
 tempfile = "3"
 arkret-http-client.workspace = true
-arkret-bridge-runtime = { version = "0.3.0", path = "../../../bridges/crates/runtime", default-features = false, features = ["full", "postgres"] }
+arkret-bridge-runtime.workspace = true
 arkret = { workspace = true, features = ["mls", "server", "extension-realm-actor"] }
 reqwest = { workspace = true, features = ["json", "rustls"] }
 tracing-subscriber.workspace = true

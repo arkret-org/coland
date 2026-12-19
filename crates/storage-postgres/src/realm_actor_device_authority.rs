@@ -61,10 +61,10 @@ pub(crate) async fn for_event_in_connection(
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    if event.actor_id.as_realm_actor_id().is_none() {
+    if event.actual_signer().as_realm_actor_id().is_none() {
         return Ok(None);
     }
-    if event.executed_by.is_some() {
+    if event.executed_by.is_some() && event.ghost_gateway().is_none() {
         return Err(denied("Realm Device cannot have a proxy signer"));
     }
     event.validate_for_submit_structural().map_err(invalid)?;
@@ -86,7 +86,7 @@ pub(crate) async fn for_event_in_connection(
         return Ok(None);
     }
     let device = DeviceId::new(fragment.to_owned()).map_err(invalid)?;
-    let authority = current_in_connection(conn, &event.actor_id, &device, now)
+    let authority = current_in_connection(conn, event.actual_signer(), &device, now)
         .await?
         .ok_or_else(|| denied("Realm Device authorization unavailable"))?;
     if proof.verification_method.as_str() != format!("{}#{}", authority.native_did, device)
@@ -101,13 +101,8 @@ pub(crate) async fn for_event_in_connection(
             "Realm Device method, Applet, Realm or signature time differs",
         ));
     }
-    let bytes = arkret_signatures::EventProofBuilder::new()
-        .envelope_bytes(event)
-        .map_err(denied)?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
-        proof,
-        &bytes,
-        &event.actor_id,
+    arkret_signatures::verify_event_producer_proof(
+        event,
         &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
             bytes: authority.public_key.to_vec(),
         },

@@ -80,8 +80,8 @@ async fn submit_inner(
         || authority.governance_service_id != state.service_core_id()
         || proof.verification_method.as_str()
             != format!("{}#{}", authority.native_did, authority.device_id)
-        || event.actor_id != authority.actor_id
-        || event.executed_by.is_some()
+        || event.actual_signer() != &authority.actor_id
+        || (event.executed_by.is_some() && event.ghost_gateway().is_none())
         || event.applet_id.as_ref() != Some(&authority.applet_id)
     {
         return Err(denied(

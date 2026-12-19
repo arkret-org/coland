@@ -16,7 +16,10 @@ fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, PgTransacti
 pub(crate) fn is_command(event: &Event) -> bool {
     matches!(
         event.kind,
-        EventKind::RealmActorStatusSet | EventKind::RealmActorRecoverySet
+        EventKind::RealmActorStatusSet
+            | EventKind::RealmActorRecoverySet
+            | EventKind::RealmGhostStatusSet
+            | EventKind::RealmGhostProfileUpdate
     ) && event.actor_id.as_account_id().is_some()
 }
 /// Called only after the ordinary unit verified the local or forwarded real Device.
@@ -53,6 +56,12 @@ async fn commit_inner(
             "governance requires a direct Account Device and private scope",
         ));
     }
+    if matches!(
+        event.kind,
+        EventKind::RealmGhostStatusSet | EventKind::RealmGhostProfileUpdate
+    ) {
+        return crate::realm_ghost::commit_update(conn, event, commit, prepared).await;
+    }
     let actor: ActorId = decode(
         event
             .payload
@@ -69,8 +78,14 @@ async fn commit_inner(
     crate::realm_actor_control::creation_source(conn, &actor).await?;
     let cut =
         crate::realm_authorization_cut::RealmAuthorizationCut::read_for_event(conn, event).await?;
-    cut.require_realm_actor_management(conn, event, commit, prepared, &actor)
-        .await?;
+    cut.require_private_management(
+        conn,
+        event,
+        commit,
+        prepared,
+        arkret_wire::WireResourceSelector::realm_actor(actor.clone()).map_err(invalid)?,
+    )
+    .await?;
     let recovery_selector = json!({"kind":"realm_actor_recovery","actor_id":actor});
     let (recovery, recovery_ref) = current_source(conn, &actor, recovery_selector.clone()).await?;
     let mut recovery: RealmActorRecoveryValue = decode(recovery)?;

@@ -824,6 +824,7 @@ pub(crate) struct RealmAuthorizationCut {
     selected_grant: Option<GrantId>,
     forwarded_message_source: Option<IssuerAuthorityRef>,
     native_operation: Option<(CapabilityActionId, WireResourceSelector)>,
+    ghost_channel: Option<arkret_models_kernel::governance::grant_constraint::GhostChannelBinding>,
 }
 
 impl RealmAuthorizationCut {
@@ -1037,6 +1038,7 @@ impl RealmAuthorizationCut {
             lifecycle,
             direct_conversation: None,
             selected_grant: None,
+            ghost_channel: None,
             native_operation: None,
             forwarded_message_source: None,
         })
@@ -1054,9 +1056,12 @@ impl RealmAuthorizationCut {
             &event
                 .require_realm_id()
                 .map_err(coland_storage::PersistenceError::wire_validation)?,
-            &event.actor_id,
+            event.ghost_gateway().unwrap_or(&event.actor_id),
         )
         .await?;
+        if event.ghost_gateway().is_some() {
+            cut.ghost_channel = Some(crate::realm_ghost::channel(conn, event).await?);
+        }
         if event.kind == EventKind::CallRecordingStart {
             let payload: arkret_models_collaboration::events_payloads::call::CallRecordingStartPayload = serde_json::from_value(serde_json::json!(event.payload)).map_err(PersistenceError::database)?;
             let action = match payload.capture_kind {
@@ -1085,6 +1090,7 @@ impl RealmAuthorizationCut {
         ) && event.applet_id.is_some()
             && event.actor_id.as_realm_actor_id().is_some()
             && event.executed_by.is_none()
+            || cut.ghost_channel.is_some()
         {
             cut.native_operation = Some((
                 crate::applet_device_admission::business_action(event)?,
@@ -3222,18 +3228,24 @@ impl RealmAuthorizationCut {
     /// Carry detached evidence through the ordinary writer's accepting cut.
     /// Special root and owned-Agent operations retain their exact authority
     /// rules; ordinary actions reuse the grant and governance admission.
-    pub(crate) async fn require_realm_actor_management(
+    pub(crate) async fn require_private_management(
         &self,
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
         commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
-        actor: &ActorId,
+        target: WireResourceSelector,
     ) -> PersistenceResult<()> {
         self.require_open_lifecycle(event)?;
         self.require_governed_member(&event.kind)?;
-        let target = WireResourceSelector::realm_actor(actor.clone())
-            .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+        let action = match event.kind {
+            EventKind::RealmGhostStatusSet => CapabilityActionId::RealmGhostStatusSet,
+            EventKind::RealmGhostProfileUpdate => CapabilityActionId::RealmGhostProfileUpdate,
+            EventKind::RealmActorStatusSet | EventKind::RealmActorRecoverySet => {
+                CapabilityActionId::RealmActorManage
+            }
+            _ => return Err(capability_denied("unknown private governance action")),
+        };
         let (_, mut facts) = self.event_operation(event);
         self.complete_event_facts_in_connection(conn, event, &mut facts)
             .await?;
@@ -3243,10 +3255,10 @@ impl RealmAuthorizationCut {
                 event,
                 commit,
                 prepared,
-                CapabilityActionId::RealmActorManage,
+                action,
                 &target,
                 &facts,
-                &[CapabilityActionId::REALM_ACTOR_MANAGE],
+                &[action.as_str()],
             )
             .await?;
         crate::approval_admission::consume_and_audit(
@@ -4018,7 +4030,7 @@ impl RealmAuthorizationCut {
             crate::managed_forward_admission::VerifiedSessionlessBusiness::action(event)
         {
             let (target, _) = self.event_operation(event);
-            facts.sessionless_operation = Some((event.actor_id.clone(), action, target));
+            facts.sessionless_operation = Some((self.actor.clone(), action, target));
         }
         facts.session_budget =
             coland_storage::session_budget::SessionBudgetAdmission::for_event(event)
@@ -4096,11 +4108,16 @@ impl RealmAuthorizationCut {
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned);
         }
+        if let Some(channel) = &self.ghost_channel {
+            facts.ghost_channel = Some(channel.clone());
+        }
         if event.applet_id.is_some() {
             let registration = crate::managed_message_actor::registration(conn, event).await?;
             facts.applet_id = Some(registration.applet_id.to_string());
             facts.executed_by = Some(
-                if event.executed_by.is_none() && event.actor_id.as_realm_actor_id().is_some() {
+                if (event.executed_by.is_none() && event.actor_id.as_realm_actor_id().is_some())
+                    || self.ghost_channel.is_some()
+                {
                     let authority = crate::realm_actor_device_authority::for_event_in_connection(
                         conn,
                         event,
@@ -4119,7 +4136,7 @@ impl RealmAuthorizationCut {
                         ));
                     }
 
-                    event.actor_id.clone()
+                    authority.actor_id
                 } else {
                     crate::managed_message_actor::registered_executor(event, &registration)?
                 },
@@ -4530,6 +4547,11 @@ impl RealmAuthorizationCut {
                 facts,
             );
         }
+        if let Some(channel) = &self.ghost_channel {
+            facts.strand_id = Some(channel.strand_id.to_string());
+            facts.track = Some(DISCUSSION_TRACK.to_owned());
+            return (self.timeline_target(channel.strand_id.clone()), facts);
+        }
         if event.kind == EventKind::MessageCreate {
             facts.track = Some(DISCUSSION_TRACK.to_owned());
             if let Some(strand_id) = facts
@@ -4899,6 +4921,7 @@ mod operation_fact_tests {
             lifecycle: RealmLifecycleGates::default(),
             direct_conversation: None,
             selected_grant: Some(child_id),
+            ghost_channel: None,
             native_operation: Some((CapabilityActionId::MessageCreate, target.clone())),
             forwarded_message_source: None,
         };
@@ -5136,6 +5159,7 @@ mod operation_fact_tests {
             lifecycle: RealmLifecycleGates::default(),
             direct_conversation: None,
             selected_grant: None,
+            ghost_channel: None,
             native_operation: None,
             forwarded_message_source: None,
         };
@@ -5198,6 +5222,7 @@ mod operation_fact_tests {
             lifecycle: RealmLifecycleGates::default(),
             direct_conversation: None,
             selected_grant: None,
+            ghost_channel: None,
             native_operation: None,
             forwarded_message_source: None,
         };
@@ -5292,6 +5317,7 @@ mod operation_fact_tests {
             lifecycle: RealmLifecycleGates::default(),
             direct_conversation: None,
             selected_grant: None,
+            ghost_channel: None,
             native_operation: None,
             forwarded_message_source: None,
         };
@@ -5364,6 +5390,7 @@ mod operation_fact_tests {
             lifecycle: RealmLifecycleGates::default(),
             direct_conversation: None,
             selected_grant: None,
+            ghost_channel: None,
             native_operation: None,
             forwarded_message_source: None,
         };

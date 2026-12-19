@@ -908,7 +908,9 @@ pub(crate) async fn validate_prepared_local_account_device_in_connection(
     {
         return Ok(None);
     }
-    if transaction.event.actor_id.as_realm_actor_id().is_some() {
+    if transaction.event.actor_id.as_realm_actor_id().is_some()
+        || transaction.event.ghost_gateway().is_some()
+    {
         let fact = crate::realm_actor_device_authority::signer_fact(
             conn,
             &transaction.event,
@@ -1426,6 +1428,7 @@ pub(crate) async fn read_original_in_connection(
         serde_json::from_value(row.commit_json).map_err(PersistenceError::database)?;
     if (arkret_models_kernel::authority_commit::uses_compensation_delegation(&event)
         || event.actor_id.as_realm_actor_id().is_some()
+        || event.ghost_gateway().is_some()
         || event
             .account_device_producer()
             .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?

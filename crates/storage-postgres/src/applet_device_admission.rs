@@ -39,6 +39,13 @@ pub(crate) fn action(event: &Event) -> PersistenceResult<CapabilityActionId> {
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
+    if event.ghost_gateway().is_some() {
+        return match event.kind {
+            EventKind::MessageCreate => Ok(CapabilityActionId::MessageCreate),
+            EventKind::MessageRedact => Ok(CapabilityActionId::MessageRedact),
+            _ => Err(denied("unsupported Ghost operation")),
+        };
+    }
     if event.executed_by.is_none() {
         match event.kind {
             EventKind::MlsGenesis => return Ok(CapabilityActionId::MlsGenesis),
@@ -101,7 +108,7 @@ pub(crate) async fn installation(
         && actual_action == CapabilityActionId::AppletJoin
         && encrypted.value.as_bool() != Some(false);
 
-    if event.actor_id != authority.actor_id
+    if event.actual_signer() != &authority.actor_id
         || event.applet_id.as_ref() != Some(&authority.applet_id)
         || event.scope_ref != guard.effective_scope
     {
@@ -118,7 +125,12 @@ pub(crate) async fn installation(
         true,
     )
     .await?;
-    if mls_join || matches!(event.kind, EventKind::MlsGenesis | EventKind::MlsCommit) {
+    let encrypted_gateway =
+        event.ghost_gateway().is_some() && encrypted.value.as_bool() != Some(false);
+    if encrypted_gateway
+        || mls_join
+        || matches!(event.kind, EventKind::MlsGenesis | EventKind::MlsCommit)
+    {
         crate::boxed_future(|| {
             crate::applet_e2ee::require_current_consent(
                 conn,
@@ -129,6 +141,42 @@ pub(crate) async fn installation(
             )
         })
         .await?;
+    }
+    if encrypted_gateway {
+        // Redactions carry no ciphertext, so they also need an explicit
+        // winning-roster check for the real gateway Device.
+        let current = crate::content_dependencies::current_group_in_connection(conn, event)
+            .await
+            .map_err(crate::PgTransactionError::into_persistence)?;
+        crate::content_endpoint_bindings::current_endpoint_in_connection(
+            conn,
+            event,
+            &current.group,
+            authority.actor_id.clone(),
+            arkret_wire::EndpointId::Device {
+                device_id: authority.device_id.clone(),
+            },
+            authority.authorization_ref.event_id.clone(),
+        )
+        .await?;
+        let leaf = sql_query(
+            "SELECT to_jsonb(count(*) = 1) AS value FROM mls_endpoint_current_bindings
+            WHERE scope_key=$1 AND epoch=$2 AND current_event_ref=$3 AND actor_id=$4",
+        )
+        .bind::<Text, _>(crate::mls_group_current_states::scope_key(
+            &event.scope_ref,
+        )?)
+        .bind::<diesel::sql_types::BigInt, _>(
+            i64::try_from(current.group.epoch).map_err(PersistenceError::database)?,
+        )
+        .bind::<Text, _>(current.group.current_mls_commit_event_ref.as_str())
+        .bind::<Jsonb, _>(json!(authority.actor_id))
+        .get_result::<JsonRow>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        if leaf.value != true {
+            return Err(denied("Gateway must have exactly one active MLS leaf"));
+        }
     }
     Ok(installed)
 }
@@ -482,6 +530,42 @@ struct BusinessBasis {
     sources: Vec<arkret_models_kernel::governance::grant_constraint::CapabilityGrant>,
 }
 
+fn gateway_authority<'a>(
+    grant: &'a arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
+    actor: &ActorId,
+    registration: &arkret_models_applet::AppletRegistrationPayload,
+    action: CapabilityActionId,
+    binding: &arkret_models_kernel::governance::grant_constraint::GhostChannelBinding,
+) -> PersistenceResult<&'a arkret_models_kernel::governance::grant_constraint::GrantConstraint> {
+    let mut authorities = grant
+        .constraints
+        .iter()
+        .filter(|c| c.constraint_subkind == Some(GrantConstraintSubkind::AppletAuthority));
+    let rule = authorities
+        .next()
+        .ok_or_else(|| denied("Gateway grant has no Applet authority"))?;
+    if authorities.next().is_some()
+        || !matches!(&grant.subject, CapabilitySubject::Actor(subject) if subject == actor)
+        || !grant.actions.iter().any(|a| a == action.as_str())
+        || rule.constraint_kind != GrantConstraintKind::AuthorityControl
+        || rule.effect != GrantConstraintEffect::Allow
+        || rule.applet_id.as_ref() != Some(&registration.applet_id)
+        || rule.registration_epoch.as_ref() != Some(&registration.registration_epoch)
+        || rule.executed_by.as_ref() != Some(actor)
+        || !(rule.applies_to_actions.is_empty()
+            || rule.applies_to_actions.iter().any(|a| a == action.as_str()))
+        || !rule
+            .allowed_channel_bindings
+            .as_ref()
+            .is_some_and(|channels| channels.contains(binding))
+    {
+        return Err(denied(
+            "Gateway grant does not authorize this exact channel",
+        ));
+    }
+    Ok(rule)
+}
+
 async fn business_basis_source(
     conn: &mut AsyncPgConnection,
     event: &Event,
@@ -499,7 +583,7 @@ async fn business_basis_source(
         IssuerAuthorityRef, ManagedActorRole,
     };
     let action = business_action(event)?;
-    let (registration, _) = installation_source(conn, event, source, at).await?;
+    let (registration, installation) = installation_source(conn, event, source, at).await?;
     let service = ActorId::service(registration.service_id.clone());
     let cut = crate::boxed_future(|| {
         crate::realm_authorization_cut::RealmAuthorizationCut::read_for_event(conn, event)
@@ -535,7 +619,7 @@ async fn business_basis_source(
         .get(&id)
         .ok_or_else(|| denied("native terminal grant has no current"))?;
     if child.issuer_id != service
-        || !matches!(&child.subject,CapabilitySubject::Actor(actor) if actor==&event.actor_id)
+        || !matches!(&child.subject,CapabilitySubject::Actor(actor) if actor==source.actor())
         || child.status
             != arkret_models_kernel::governance::grant_constraint::CapabilityGrantStatus::Active
     {
@@ -555,8 +639,36 @@ async fn business_basis_source(
             )),
         })
         .collect::<PersistenceResult<Vec<_>>>()?;
-    let provision = crate::realm_actor_control::creation_source(conn, &event.actor_id).await?;
-    if provision.actor_id != event.actor_id || provision.applet_id != registration.applet_id {
+    if let Some(binding) = &facts.ghost_channel {
+        let child_constraint =
+            gateway_authority(child, source.actor(), &registration, action, binding)?;
+        let installed = installation
+            .get("capability_grant_events")
+            .and_then(Value::as_array)
+            .ok_or_else(|| denied("Gateway installation has no accepted Service grants"))?;
+        if parents.is_empty() {
+            return Err(denied("Gateway has no Service parent"));
+        }
+        for parent in &parents {
+            let parent_constraint =
+                gateway_authority(parent, &service, &registration, action, binding)?;
+            if !parent_constraint.permits_gateway_child(child_constraint)
+                || !installed.iter().any(|original| {
+                    original
+                        .get("event_id")
+                        .and_then(Value::as_str)
+                        .and_then(|id| id.parse::<arkret_wire::EventId>().ok())
+                        .is_some_and(|id| GrantId::from_event_id(&id) == parent.id)
+                })
+            {
+                return Err(denied(
+                    "Gateway channel exceeds its installed Service parent",
+                ));
+            }
+        }
+    }
+    let provision = crate::realm_actor_control::creation_source(conn, source.actor()).await?;
+    if &provision.actor_id != source.actor() || provision.applet_id != registration.applet_id {
         return Err(denied("native business role source differs"));
     }
     let role = match provision.actor_role {
@@ -580,7 +692,7 @@ async fn business_basis_source(
     // A selected positive child cannot erase an unproved independent Account
     // lineage from the global refusal set. Only known closed sources may drop.
     arkret_policy::grant_authority::current_subject_grants(
-        &event.actor_id, action.as_str(), &target, &grants, at,
+        source.actor(), action.as_str(), &target, &grants, at,
         |source| matches!(source, IssuerAuthorityRef::RealmRoot { realm_id, authority_event_ref, authority_generation }
             if realm_id==&resolved_event_realm_id && authority_event_ref==&root.authority_event_ref
                 && authority_generation==&root.authority_generation),

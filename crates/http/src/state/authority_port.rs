@@ -77,6 +77,8 @@ fn self_event_route(kind: &arkret_wire::EventKind) -> ServiceResult<SelfEventRou
         | EventKind::MlsHistoryRecovery
         | EventKind::RealmActorStatusSet
         | EventKind::RealmActorRecoverySet
+        | EventKind::RealmGhostProfileUpdate
+        | EventKind::RealmGhostStatusSet
         | EventKind::AppletBridgeError
         | EventKind::SidecarSoloBegin
         | EventKind::SidecarAudienceConfirm
@@ -257,6 +259,8 @@ pub(super) fn require_guarded_unit_event(request: &EventAdmissionSubmission) -> 
                 event.kind,
                 arkret_wire::EventKind::RealmActorStatusSet
                     | arkret_wire::EventKind::RealmActorRecoverySet
+                    | arkret_wire::EventKind::RealmGhostProfileUpdate
+                    | arkret_wire::EventKind::RealmGhostStatusSet
             ))
     {
         return Err(ServiceError::Conflict(
@@ -1245,6 +1249,8 @@ mod tests {
             EventKind::MlsHistoryRecovery,
             EventKind::RealmActorStatusSet,
             EventKind::RealmActorRecoverySet,
+            EventKind::RealmGhostProfileUpdate,
+            EventKind::RealmGhostStatusSet,
             EventKind::AppletBridgeError,
             EventKind::ConsentReplace,
             EventKind::KeyBackupActiveSeries,

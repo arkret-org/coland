@@ -125,6 +125,8 @@ fn decided_at_commit_cut(kind: &arkret_wire::EventKind) -> bool {
             | arkret_wire::EventKind::MlsHistoryRecovery
             | arkret_wire::EventKind::RealmActorStatusSet
             | arkret_wire::EventKind::RealmActorRecoverySet
+            | arkret_wire::EventKind::RealmGhostProfileUpdate
+            | arkret_wire::EventKind::RealmGhostStatusSet
             | arkret_wire::EventKind::RealmGhostCreate
             | arkret_wire::EventKind::PollClose
             | arkret_wire::EventKind::ProfileCreate
@@ -541,6 +543,8 @@ async fn prepare_self_event_unit(
             event.kind,
             arkret_wire::EventKind::RealmActorStatusSet
                 | arkret_wire::EventKind::RealmActorRecoverySet
+                | arkret_wire::EventKind::RealmGhostProfileUpdate
+                | arkret_wire::EventKind::RealmGhostStatusSet
         ) || event.actor_id.as_account_id().is_none()
             || event.executed_by.is_some())
     {

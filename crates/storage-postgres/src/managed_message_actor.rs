@@ -1170,7 +1170,7 @@ pub(crate) async fn require_managed_actor_in_connection(
 ) -> PersistenceResult<()> {
     let registration = registration(conn, event).await?;
     let service = ActorId::service(registration.service_id.clone());
-    if event.executed_by.is_none() {
+    if event.executed_by.is_none() || event.ghost_gateway().is_some() {
         let authority =
             crate::realm_actor_device_authority::for_event_in_connection(conn, event, at)
                 .await
@@ -1196,7 +1196,13 @@ pub(crate) async fn require_managed_actor_in_connection(
         .as_ref()
         .ok_or_else(|| denied("managed identity has no Applet"))?;
     crate::boxed_future(|| {
-        require_managed_identity_in_connection(conn, &event.actor_id, applet, &registration, at)
+        require_managed_identity_in_connection(
+            conn,
+            event.ghost_gateway().unwrap_or(&event.actor_id),
+            applet,
+            &registration,
+            at,
+        )
     })
     .await
 }
@@ -1255,11 +1261,12 @@ pub(crate) async fn service_for_event(
     if let ActorId::Service { service_id } = event.executed_by.as_ref().unwrap_or(&event.actor_id) {
         return Ok(service_id.clone());
     }
-    if matches!(&event.actor_id, ActorId::Realm { .. }) {
+    let actor = event.ghost_gateway().unwrap_or(&event.actor_id);
+    if matches!(actor, ActorId::Realm { .. }) {
         let (value, _) = crate::realm_actor_control::current_source(
             conn,
-            &event.actor_id,
-            serde_json::json!({"kind":"realm_actor_manager","actor_id":event.actor_id}),
+            actor,
+            serde_json::json!({"kind":"realm_actor_manager","actor_id":actor}),
         )
         .await?;
         let manager: arkret_models_applet::RealmActorManagerValue =

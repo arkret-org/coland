@@ -522,12 +522,6 @@ async fn run_manager_runtime_transfer(
     })
     .await
     .unwrap();
-    assert!(
-        boxed_step(|| runtime.local_actor_for_realm(&fixture.realm))
-            .await
-            .unwrap()
-            .is_none()
-    );
     let receiving_author = fixture_runtime_manager(&receiving, edge.clone());
     let receiving_external = arkret::GhostExternalTuple {
         protocol: "fixture".into(),
@@ -606,12 +600,11 @@ async fn run_manager_runtime_transfer(
         before["realm_actor_manager"]["service_id"],
         json!(previous.package.service_id)
     );
-    assert_eq!(
-        boxed_step(|| runtime.local_actor_for_realm(&fixture.realm))
-            .await
-            .unwrap(),
-        Some(receiving_candidate.actor_id.clone())
-    );
+    let retained_device = boxed_step(|| runtime.device_for_actor(&receiving_candidate.actor_id))
+        .await
+        .unwrap();
+    assert_eq!(retained_device.actor_id, receiving_candidate.actor_id);
+    assert_eq!(retained_device.device_id, receiving_device.device_id);
     *previous.principal_router.lock().unwrap() = Some(Arc::new(salvo::Service::new(
         Arc::new(
             arkret_bridge_runtime::managed_actor_authoring::ManagedActorAuthoringService::new(

@@ -9070,9 +9070,9 @@ mod realm_native_fixture {
         super::delivery_observation::publish(&observation, if bot { "bot" } else { "ghost" });
 
         let mut outbound = plaintext;
-        outbound.content.as_mut().unwrap().body = "Native Ghost to human".into();
+        outbound.content.as_mut().unwrap().body = "Native Bot to human".into();
         let external =
-            json!({"protocol":"fixture","instance_id":"bridge-native","message_id":"reply-1"});
+            json!({"protocol":"fixture","instance_id":"bridge-native","location_id":"native","event_id":"reply-1"});
         let mut foreign_target = outbound.clone();
         foreign_target
             .content
@@ -9134,11 +9134,10 @@ mod realm_native_fixture {
             reason: Some("External author withdrew this message".into()),
             preserve: None,
         };
-        let external_delete = json!({"protocol":"fixture","message_id":"delete-reply-1"});
+        let external_delete = json!({"protocol":"fixture","instance_id":"bridge-native","location_id":"native","event_id":"delete-reply-1"});
         let redaction_id = boxed_step(|| {
-            devices.submit_redaction(
-                &actor,
-                &content_scope,
+            devices.redact_bot_message(
+                &device,
                 redaction.clone(),
                 external_delete.clone(),
             )
@@ -9146,9 +9145,8 @@ mod realm_native_fixture {
         .await
         .unwrap();
         assert_eq!(
-            boxed_step(|| devices.submit_redaction(
-                &actor,
-                &content_scope,
+            boxed_step(|| devices.redact_bot_message(
+                &device,
                 redaction,
                 external_delete,
             ))

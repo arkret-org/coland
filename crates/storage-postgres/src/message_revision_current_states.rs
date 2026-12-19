@@ -286,7 +286,7 @@ async fn commit_message_create_current_state_in_connection_inner(
     if !mls_carrier && !supported_plain_text(&payload) && poll.is_none() {
         return Err(conflict("Message carrier needs a dedicated authority cut"));
     }
-    let admitted_actor = &event.actor_id;
+    let admitted_actor = event.ghost_gateway().unwrap_or(&event.actor_id);
     let root = diesel::sql_query(
         "SELECT r.controller_actor_id,r.authority_event_ref FROM realm_authority_root_current_states r \
          JOIN stream_commits c ON c.commit_id=r.current_commit_id \
@@ -706,6 +706,7 @@ struct RevisionRow {
 pub(crate) struct MessageTarget {
     pub(crate) message_id: arkret_wire::MessageId,
     pub(crate) current_commit_id: String,
+    pub(crate) external_ref: Option<std::collections::BTreeMap<String, Value>>,
     pub(crate) author: arkret_wire::ActorId,
     pub(crate) created_at: arkret_canonical::Timestamp,
     pub(crate) strand_id: arkret_wire::StrandId,
@@ -767,6 +768,7 @@ pub(crate) async fn locked_message_target(
         message_id: message_id.clone(),
         current_commit_id: revision.current_commit_id,
         author: created.actor_id,
+        external_ref: created.external_ref,
         created_at: created.created_at,
         strand_id: payload.strand_id,
         scope_ref: created.scope_ref,
@@ -803,8 +805,9 @@ pub(crate) fn require_message_write_carrier(
     // A Realm actor's own Device retains its Applet marker. Its native
     // producer guard and Service grant chain are checked by the enclosing
     // unit; the marker must not turn a direct author into a Service proxy.
-    if event.executed_by.is_some()
-        || (event.applet_id.is_some() && event.actor_id.as_realm_actor_id().is_none())
+    if event.ghost_gateway().is_none()
+        && (event.executed_by.is_some()
+            || (event.applet_id.is_some() && event.actor_id.as_realm_actor_id().is_none()))
     {
         return Err(PersistenceError::Conflict(format!(
             "{}: a Message revise or redact must be directly authored by its actor",

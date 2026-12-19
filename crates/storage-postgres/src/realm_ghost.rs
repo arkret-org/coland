@@ -6,7 +6,8 @@ use arkret_models_applet::{
     RealmGhostMaterialSignatureInput, ghost_event_subject,
 };
 use arkret_models_kernel::events_payloads::realm::{
-    RealmGhostCreatePayload, RealmGhostStatus, RealmGhostStatusValue,
+    RealmGhostCreatePayload, RealmGhostProfileUpdatePayload, RealmGhostStatus,
+    RealmGhostStatusSetPayload, RealmGhostStatusValue,
 };
 use arkret_wire::{
     AccountId, ActorId, CapabilityActionId, CommitStreamHead, CommittedEventRef, CurrentRevision,
@@ -99,6 +100,99 @@ pub(crate) async fn commit_creation(
     Ok(())
 }
 
+/// A direct Account Device spends the action for this exact Ghost. The
+/// private commit and both fields of the shared current row advance together.
+pub(crate) async fn commit_update(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    commit: &StreamCommit,
+    prepared: Option<&coland_storage::EventApprovalCommit>,
+) -> Result<(), crate::PgTransactionError> {
+    let invalid = |error: serde_json::Error| PersistenceError::SchemaViolation(error.to_string());
+    let ghost = ghost_event_subject(event)
+        .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?
+        .ok_or_else(hidden)?;
+    if commit.event_ref != event.event_id
+        || commit.stream_ref
+            != (StreamRef::RealmControl {
+                realm_id: ghost.realm_id.clone(),
+            })
+    {
+        return Err(hidden().into());
+    }
+    let cut =
+        crate::realm_authorization_cut::RealmAuthorizationCut::read_for_event(conn, event).await?;
+    cut.require_private_management(
+        conn,
+        event,
+        commit,
+        prepared,
+        WireResourceSelector::realm_ghost(ghost.clone()),
+    )
+    .await?;
+    let row = sql_query(
+        "SELECT value FROM realm_ghost_current_states
+        WHERE realm_id=$1 AND ghost_id=$2 FOR UPDATE",
+    )
+    .bind::<Text, _>(ghost.realm_id.as_str())
+    .bind::<Text, _>(ghost.ghost_id.as_str())
+    .get_result::<JsonRow>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?
+    .ok_or_else(hidden)?;
+    let mut current: RealmGhostStatusValue =
+        serde_json::from_value(row.value).map_err(unavailable)?;
+    if current.realm_ghost_id != ghost {
+        return Err(unavailable("Ghost mapping differs from its selector").into());
+    }
+    if current.status == RealmGhostStatus::Retired {
+        return Err(
+            PersistenceError::Conflict("failed_precondition: Ghost is retired".into()).into(),
+        );
+    }
+    match event.kind {
+        EventKind::RealmGhostProfileUpdate => {
+            let profile: RealmGhostProfileUpdatePayload =
+                serde_json::from_value(json!(event.payload)).map_err(invalid)?;
+            current.display_name = profile.display_name;
+            // Explicit null clears the avatar, omission leaves it unchanged.
+            if event.payload.contains_key("avatar_blob_ref") {
+                current.avatar_blob_ref = profile.avatar_blob_ref.flatten();
+            }
+        }
+        EventKind::RealmGhostStatusSet => {
+            let update: RealmGhostStatusSetPayload =
+                serde_json::from_value(json!(event.payload)).map_err(invalid)?;
+            if event.payload.contains_key("reason")
+                && update
+                    .reason
+                    .as_deref()
+                    .is_none_or(|s| !(1..=4096).contains(&s.chars().count()))
+            {
+                return Err(PersistenceError::SchemaViolation(
+                    "invalid Ghost status reason".into(),
+                )
+                .into());
+            }
+            current.status = update.status;
+        }
+        _ => return Err(hidden().into()),
+    }
+    current.updated_at = commit.committed_at;
+    let written = sql_query("UPDATE realm_ghost_current_states SET current_commit_id=$3,value=$4
+        WHERE realm_id=$1 AND ghost_id=$2 AND protocol=$5 AND instance_id=$6 AND external_user_id=$7")
+        .bind::<Text,_>(ghost.realm_id.as_str()).bind::<Text,_>(ghost.ghost_id.as_str())
+        .bind::<Text,_>(commit.commit_id.as_str()).bind::<Jsonb,_>(json!(current))
+        .bind::<Text,_>(&current.external_ref.protocol).bind::<Text,_>(&current.external_ref.instance_id)
+        .bind::<Text,_>(&current.external_ref.external_user_id)
+        .execute(conn).await.map_err(PersistenceError::database)?;
+    if written != 1 {
+        return Err(unavailable("Ghost external mapping differs from its current row").into());
+    }
+    Ok(())
+}
+
 #[derive(diesel::QueryableByName)]
 struct JsonRow {
     #[diesel(sql_type = Jsonb)]
@@ -111,6 +205,89 @@ fn hidden() -> PersistenceError {
 
 fn unavailable(error: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Conflict(format!("temporarily_unavailable: {error}"))
+}
+
+/// Resolve the channel against the immutable identity and, for a redaction,
+/// the accepted original. A Portal or a caller-supplied Strand cannot replace it.
+pub(crate) async fn channel(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+) -> PersistenceResult<arkret_models_kernel::governance::grant_constraint::GhostChannelBinding> {
+    let denied =
+        || PersistenceError::Conflict("capability_denied: Ghost channel evidence differs".into());
+    let ghost = event.actor_id.as_realm_ghost_id().ok_or_else(denied)?;
+    let external = event.external_ref.as_ref().ok_or_else(denied)?;
+    if event.ghost_gateway().is_none()
+        || external.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "protocol" | "instance_id" | "location_id" | "event_id"
+            )
+        })
+    {
+        return Err(denied());
+    }
+    let field = |key: &str| {
+        external
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(denied)
+    };
+    let row = sql_query("SELECT value FROM realm_ghost_current_states WHERE realm_id=$1 AND ghost_id=$2
+        AND protocol=$3 AND instance_id=$4 AND external_user_id=value#>>'{external_ref,external_user_id}' FOR SHARE")
+        .bind::<Text,_>(ghost.realm_id.as_str()).bind::<Text,_>(ghost.ghost_id.as_str())
+        .bind::<Text,_>(field("protocol")?).bind::<Text,_>(field("instance_id")?)
+        .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(denied)?;
+    let current: RealmGhostStatusValue = serde_json::from_value(row.value).map_err(unavailable)?;
+    if &current.realm_ghost_id != ghost
+        || current.status != RealmGhostStatus::Active
+        || current.external_ref.protocol != field("protocol")?
+        || current.external_ref.instance_id != field("instance_id")?
+    {
+        return Err(denied());
+    }
+    let strand_id = match event.kind {
+        EventKind::MessageCreate => event
+            .payload
+            .get("strand_id")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(denied)?,
+        EventKind::MessageRedact => {
+            let message = event
+                .payload
+                .get("message_id")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(denied)?;
+            let target = crate::message_revision_current_states::locked_message_target(
+                conn,
+                &ghost.realm_id,
+                &message,
+            )
+            .await?;
+            let origin = target.external_ref.as_ref().ok_or_else(denied)?;
+            if target.author != event.actor_id
+                || target.scope_ref != event.scope_ref
+                || ["protocol", "instance_id", "location_id"]
+                    .iter()
+                    .any(|k| origin.get(*k) != external.get(*k))
+            {
+                return Err(denied());
+            }
+            target.strand_id
+        }
+        _ => return Err(denied()),
+    };
+    let binding = arkret_models_kernel::governance::grant_constraint::GhostChannelBinding {
+        protocol: current.external_ref.protocol,
+        instance_id: current.external_ref.instance_id,
+        location_id: field("location_id")?,
+        strand_id,
+    };
+    binding.validate().map_err(|_| denied())?;
+    Ok(binding)
 }
 
 pub(crate) async fn resolve(
@@ -270,25 +447,11 @@ pub(crate) async fn resolve(
             {
                 return Err(unavailable("Ghost mapping evidence differs"));
             }
-            let latest = sql_query("SELECT e.envelope->'payload' AS value FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
-                WHERE c.realm_id=$1 AND c.stream_ref=$2 AND e.kind='ak.realm.ghost.status.set' AND e.state='committed'
-                AND e.envelope#>'{payload,realm_ghost_id}'=$3 ORDER BY c.stream_position DESC LIMIT 1")
-                .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(json!(stream)).bind::<Jsonb,_>(json!(current.realm_ghost_id))
-                .get_result::<JsonRow>(&mut *conn).await.optional().map_err(unavailable)?;
-            let status = if let Some(latest) = latest {
-                serde_json::from_value::<
-                    arkret_models_kernel::events_payloads::realm::RealmGhostStatusSetPayload,
-                >(latest.value)
-                .map_err(unavailable)?
-                .status
-            } else {
-                current.status
-            };
             AppletGhostLookupResponseBody {
                 exists: true,
                 actor_id: Some(arkret_wire::GhostActorId::new(current.realm_ghost_id)),
                 external_ref: Some(query.external_ref()),
-                status: Some(status),
+                status: Some(current.status),
             }
         }
         _ => return Err(unavailable("nonunique Ghost mapping")),

@@ -33,12 +33,12 @@ impl<'a> Source<'a> {
             .require_realm_id()
             .map_err(coland_storage::PersistenceError::wire_validation)?;
         let guard = self.guard();
-        if &event.actor_id != self.actor()
+        if event.actual_signer() != self.actor()
             || event
-                .actor_id
+                .actual_signer()
                 .as_realm_actor_id()
                 .is_none_or(|actor| actor.realm_id != event_realm_id)
-            || event.executed_by.is_some()
+            || (event.executed_by.is_some() && event.ghost_gateway().is_none())
             || event.applet_id.as_ref() != Some(self.applet())
             || event.scope_ref != guard.effective_scope
             || !guard.authority.scopes.permits(
@@ -80,8 +80,8 @@ impl VerifiedSessionlessBusiness {
         BUSINESS
             .try_with(|proof| {
                 (proof.event == event.event_id
-                    && proof.actor == event.actor_id
-                    && event.executed_by.is_none())
+                    && &proof.actor == event.actual_signer()
+                    && (event.executed_by.is_none() || event.ghost_gateway().is_some()))
                 .then_some(proof.action)
             })
             .ok()

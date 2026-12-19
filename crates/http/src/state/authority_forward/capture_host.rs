@@ -150,14 +150,29 @@ async fn forward(
         )?,
     );
     let body = arkret_canonical::canonical_json_bytes(&request)?;
-    anyhow::ensure!(binding.allows(&event), "host authorization changed");
-    let response = crate::routing::federation::outbox::submit_authority_forward(
-        state,
-        binding.governor.as_str(),
-        &body,
-    )
-    .await
-    .map_err(anyhow::Error::msg)?;
+    // Keep both the selected governor and the canonical signed submission fixed.
+    // The outbox authenticates each HTTP attempt with fresh transport credentials.
+    let mut attempts = 0;
+    let response = loop {
+        anyhow::ensure!(binding.allows(&event), "host authorization changed");
+        let response = crate::routing::federation::outbox::submit_authority_forward(
+            state,
+            binding.governor.as_str(),
+            &body,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+        if response.status != 503 {
+            break response;
+        }
+        let problem: arkret_wire::Problem = serde_json::from_slice(&response.body)?;
+        let Some(delay) = retry_delay(&problem, attempts) else {
+            break response;
+        };
+        attempts += 1;
+        tracing::info!(attempts, "retrying temporary Ready refusal");
+        tokio::time::sleep(delay).await;
+    };
     let reply = if (200..=299).contains(&response.status) {
         let reply: arkret_models_kernel::authority_commit::PeerAuthorityForwardResponseBody =
             serde_json::from_slice(&response.body)?;
@@ -176,4 +191,34 @@ async fn forward(
         status: response.status,
         response: reply,
     })
+}
+
+fn retry_delay(problem: &arkret_wire::Problem, attempts: u8) -> Option<std::time::Duration> {
+    if attempts >= 2 || problem.status != 503 || problem.code() != "temporarily_unavailable" {
+        return None;
+    }
+    let millis = problem.retry_after_ms().unwrap_or(0).max(100 << attempts);
+    (millis <= 1000).then(|| std::time::Duration::from_millis(millis))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retry_delay;
+    use arkret_wire::Problem;
+    use std::time::Duration;
+
+    #[test]
+    fn ready_retry_is_bounded_and_never_turns_a_denial_into_a_retry() {
+        let transient = Problem::from_code("temporarily_unavailable", "head advanced");
+        assert_eq!(retry_delay(&transient, 0), Some(Duration::from_millis(100)));
+        assert_eq!(retry_delay(&transient, 1), Some(Duration::from_millis(200)));
+        assert_eq!(retry_delay(&transient, 2), None);
+        assert_eq!(
+            retry_delay(&transient.with_retry_after_ms(Some(1500)), 0),
+            None
+        );
+        for code in ["capability_denied", "failed_precondition"] {
+            assert_eq!(retry_delay(&Problem::from_code(code, "denied"), 0), None);
+        }
+    }
 }

@@ -3686,7 +3686,6 @@ async fn provision_owned_agent_binding_phase_at_head(
         controller_seed,
         &agent_id,
         &agent_pcr,
-        genesis.event_id.as_str(),
         controller_head.committed_at,
     );
     let provision = if let Some(scope) = requested_scope {

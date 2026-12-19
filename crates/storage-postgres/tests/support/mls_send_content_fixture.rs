@@ -443,8 +443,8 @@ pub async fn prepare(
             })
             .await
             .unwrap();
-        let (head, custody) = Box::pin(
-            coland_test_support::agent_origin::admit_controller_history_custody(
+        let (head, recipient) = Box::pin(
+            coland_test_support::agent_origin::admit_controller_recovery_policy(
                 pool,
                 principal,
                 &station_method,
@@ -503,8 +503,8 @@ pub async fn prepare(
                     device_generation_ref: authorization.authorized_device_generation,
                 },
             },
-            recipient_key_ref: custody.recipient_key_ref.to_string(),
-            recovery_policy_ref: custody.recovery_policy_ref,
+            recipient_key_ref: recipient.recipient_key_ref.to_string(),
+            recovery_policy_ref: recipient.recovery_policy_ref,
             domain_separation: KeyBackupDomainSeparation {
                 subdomain: "key_backup".into(),
                 aead_aad_extensions: Default::default(),

@@ -405,7 +405,8 @@ async fn publish_human_root(
     use coland_storage::{DeviceRevocationStore as _, KeyBackupStore as _};
     use ed25519_dalek::Signer as _;
 
-    let (head, custody) = super::sidecar_agent::history_custody(pool, principal).await;
+    let (head, recipient) =
+        super::sidecar_agent::controller_recovery_recipient(pool, principal).await;
     let generation = coland_storage_postgres::PgDeviceRevocationStore { pool: pool.clone() }
         .pcr_device_generation(&principal.history.account)
         .await
@@ -453,8 +454,8 @@ async fn publish_human_root(
                 device_generation_ref: generation.current_device_generation,
             },
         },
-        recipient_key_ref: custody.recipient_key_ref.to_string(),
-        recovery_policy_ref: custody.recovery_policy_ref,
+        recipient_key_ref: recipient.recipient_key_ref.to_string(),
+        recovery_policy_ref: recipient.recovery_policy_ref,
         domain_separation: KeyBackupDomainSeparation {
             subdomain: "key_backup".into(),
             aead_aad_extensions: Default::default(),

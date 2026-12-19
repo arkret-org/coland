@@ -112,7 +112,7 @@ impl Fixture {
         pcr.admit_founding_device(&PgPersistenceStore::new(pool.clone()))
             .await
             .unwrap();
-        coland_test_support::agent_origin::admit_controller_history_custody(
+        coland_test_support::agent_origin::admit_controller_recovery_policy(
             &pool,
             &pcr,
             &method,

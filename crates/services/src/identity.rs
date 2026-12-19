@@ -1481,16 +1481,6 @@ pub use coland_storage::{
 
 #[async_trait]
 pub trait KeyBackupPort: Send + Sync {
-    async fn agent_list_page(
-        &self,
-        _reader: coland_storage::AgentBackupListReader<'_>,
-        _agent: &AccountId,
-        _query: &KeyBackupListQuery,
-    ) -> ServiceResult<coland_storage::AgentKeyBackupListPage> {
-        Err(crate::ServiceError::NotFound(
-            "Agent history custody unavailable".into(),
-        ))
-    }
     async fn recovery_list_page(
         &self,
         account_id: &AccountId,
@@ -1777,15 +1767,6 @@ impl KeyBackupService {
         self.backups
             .recovery_list_page(account_id, session_id, query)
             .await
-    }
-
-    pub async fn agent_list_page(
-        &self,
-        reader: coland_storage::AgentBackupListReader<'_>,
-        agent: &AccountId,
-        query: &KeyBackupListQuery,
-    ) -> ServiceResult<coland_storage::AgentKeyBackupListPage> {
-        self.backups.agent_list_page(reader, agent, query).await
     }
 
     pub async fn confirmed_list_page_for_device(

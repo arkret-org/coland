@@ -13,7 +13,6 @@ use crate::account_content_delivery::DeliveryGuard;
 use crate::{AsyncPgConnection, PgPool};
 
 pub(crate) mod agent_control;
-pub(crate) mod custody;
 
 fn unavailable(detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Conflict(format!("revision_unavailable: {detail}"))

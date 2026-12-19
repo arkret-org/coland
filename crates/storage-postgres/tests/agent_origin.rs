@@ -418,7 +418,7 @@ async fn agent_slug_is_reserved_until_accepted_terminal_lifecycle() {
 #[tokio::test]
 async fn concurrent_agent_provisions_cannot_take_one_controller_slug() {
     let f = OriginFixture::new().await;
-    // The fixture has accepted a custody policy after the founding unit.
+    // The fixture has accepted a recovery policy after the founding unit.
     // Both competitors must extend that same real head to reach admission.
     let parent = PgAuthorityCommitStore {
         pool: f.pool.clone(),
@@ -481,12 +481,10 @@ async fn different_controllers_can_reserve_the_same_agent_slug() {
         arkret_canonical::DigestSuite::Sha256,
         arkret_canonical::sha256_bytes(agent.as_str().as_bytes()),
     ));
-    let (parent, custody) =
-        admit_controller_history_custody(&f.pool, &other, &f.method, &f.issuer).await;
+    let (parent, _) = admit_controller_recovery_policy(&f.pool, &other, &f.method, &f.issuer).await;
     let at = parent.committed_at + SignedDuration::from_secs(1);
     let event = agent_provision_event(
         &other.history,
-        &custody,
         &parent.require_realm_id().expect("Realm commit").clone(),
         &agent,
         &pcr,

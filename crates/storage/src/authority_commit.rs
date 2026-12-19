@@ -4248,16 +4248,6 @@ pub trait AuthorityCommitStore: Send + Sync {
         ))
     }
 
-    /// A protected Blob on the exact Agent PCR under current Human custody.
-    async fn agent_history_blob(
-        &self,
-        _reader: &HumanPcrHistoryReader,
-        _realm: Option<&arkret_wire::RealmId>,
-        _reference: &arkret_wire::BlobRef,
-    ) -> PersistenceResult<HumanPcrHistoryRead<()>> {
-        Ok(HumanPcrHistoryRead::NotApplicable)
-    }
-
     async fn prepare_hosted_agent_history(
         &self,
         _account: &arkret_wire::AccountId,

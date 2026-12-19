@@ -179,5 +179,4 @@ pub(super) async fn current(
 mod custody;
 mod reader;
 pub(super) use custody::custodian;
-pub(crate) use reader::runtime_backup_catalog;
 pub(super) use reader::{inventory, preparation, preparation_for_operation, qualify};

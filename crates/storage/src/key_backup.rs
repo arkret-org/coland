@@ -30,18 +30,6 @@ pub struct ConfirmedKeyBackupListPage {
     pub page: KeyBackupListPage,
 }
 
-#[derive(Clone, Copy)]
-pub enum AgentBackupListReader<'a> {
-    Custodian(&'a crate::HumanPcrHistoryReader),
-    Runtime(&'a crate::AccountContentDeliveryInput),
-}
-
-pub struct AgentKeyBackupListPage {
-    pub provision: arkret_wire::EventId,
-    pub confirmed: ConfirmedKeyBackupListPage,
-    pub guard: Box<dyn crate::AccountContentDeliveryGuard>,
-}
-
 /// One self-authored `ak.key_backup.active_series` Event together with the
 /// StreamCommit the governance Station signed for it on the PCR stream. The
 /// storage unit rechecks the signing device, generation, source checkpoint,
@@ -205,16 +193,6 @@ pub enum AgentRootBackupWriter<'a> {
 
 #[async_trait]
 pub trait KeyBackupStore: Send + Sync {
-    async fn agent_list_page(
-        &self,
-        _reader: crate::AgentBackupListReader<'_>,
-        _agent: &arkret_wire::AccountId,
-        _query: &KeyBackupListQuery,
-    ) -> PersistenceResult<AgentKeyBackupListPage> {
-        Err(crate::PersistenceError::Conflict(
-            "Agent history custody unavailable".into(),
-        ))
-    }
     async fn prepare_sidecar_backup(
         &self,
         _input: &crate::AccountContentDeliveryInput,

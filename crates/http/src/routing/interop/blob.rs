@@ -757,33 +757,6 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
                 return;
             }
-            let mut custody_guard = None;
-            if let Some(session) = session.as_ref()
-                && session.human_device_id().is_some()
-                && session.session_grant.as_ref().is_some_and(|g| {
-                    g.credential_class
-                        == arkret_models_identity::SessionGrantCredentialClass::Standard
-                })
-                && native.is_none()
-                && presign_payload.is_none()
-                && !private
-                && blob.realm_id().is_none_or(|realm| {
-                    query_param(req, "realm_id")
-                        .as_deref()
-                        .is_none_or(|requested| requested == realm)
-                })
-            {
-                let requested = query_param(req, "realm_id");
-                let realm = blob.realm_id().or(requested.as_deref());
-                match agent_custody_blob_guard(state, session, realm, &blob_ref).await {
-                    Ok(guard) => custody_guard = guard,
-                    Err(_) => {
-                        render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
-                        return;
-                    }
-                }
-            }
-            let custody_read = custody_guard.is_some();
             let denied = if private {
                 protected != Some(true)
                     || (blob.realm_id().is_some()
@@ -793,8 +766,6 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                             }
                             None => true,
                         })
-            } else if custody_read {
-                false
             } else if let Some(session) = session.as_ref() {
                 !blob_visible_to_session(
                     state,
@@ -810,8 +781,8 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
                 return;
             }
-            let delivery_guard = if custody_read || private && blob.realm_id().is_none() {
-                custody_guard
+            let delivery_guard = if private && blob.realm_id().is_none() {
+                None
             } else if let Some(native) = native {
                 let input = coland_storage::AccountContentDeliveryInput {
                     realms: native
@@ -920,9 +891,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             if let Some(block) = classify_presign_blob_block(&blob_value, actor) {
                 let direct_member_e2ee_download = (session.is_some() || native.is_some())
                     && matches!(block, PresignBlobBlock::E2ee);
-                if !direct_member_e2ee_download
-                    && !(custody_read && matches!(block, PresignBlobBlock::ActorPrivate))
-                {
+                if !direct_member_e2ee_download {
                     // This is a read, including reads using a previously minted
                     // presign. A newly invisible object has the missing response.
                     release_delivery_guard(delivery_guard).await;
@@ -1074,50 +1043,6 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             }
         }
         None => render_error(res, StatusCode::NOT_FOUND, "not_found", "not found"),
-    }
-}
-
-async fn agent_custody_blob_guard(
-    state: &AppState,
-    session: &SessionRecord,
-    realm: Option<&str>,
-    reference: &str,
-) -> Result<Option<Box<dyn coland_storage::AccountContentDeliveryGuard>>, AppError> {
-    use coland_storage::HumanPcrHistoryRead;
-
-    use crate::routing::events::pcr_history;
-    let missing = || AppError::indistinguishable_not_found("not found");
-    let realm = realm.map(RealmId::new).transpose().map_err(|_| missing())?;
-    let reference = BlobRef::new(reference.to_owned()).map_err(|_| missing())?;
-    let mut reader = pcr_history::standard_reader(state, session).await?;
-    let mut read = state
-        .authority_commits()
-        .agent_history_blob(&reader, realm.as_ref(), &reference)
-        .await
-        .map_err(|_| missing())?;
-    if matches!(read, HumanPcrHistoryRead::CurrentStatusRequired) {
-        pcr_history::resolve_current_status(state, session, &mut reader)
-            .await
-            .map_err(|_| missing())?;
-        read = state
-            .authority_commits()
-            .agent_history_blob(&reader, realm.as_ref(), &reference)
-            .await
-            .map_err(|_| missing())?;
-        if matches!(read, HumanPcrHistoryRead::NotApplicable) {
-            return Err(missing());
-        }
-    }
-    match read {
-        HumanPcrHistoryRead::NotApplicable => Ok(None),
-        HumanPcrHistoryRead::Ready { mut guard, .. } => {
-            if guard.prepare_handoff().await {
-                Ok(Some(guard))
-            } else {
-                Err(missing())
-            }
-        }
-        _ => Err(missing()),
     }
 }
 
@@ -2354,10 +2279,8 @@ pub fn classify_presign_blob_block(
     blob: &Value,
     requester_actor: &str,
 ) -> Option<PresignBlobBlock> {
-    // E2EE: any encryption metadata present.
-    if blob.get("encryption").is_some_and(|v| !v.is_null()) {
-        return Some(PresignBlobBlock::E2ee);
-    }
+    // Authenticated downloads may waive only the E2EE presign restriction.
+    // An encrypted Blob must still satisfy the independent visibility checks.
     // Legal hold flag.
     if blob.get("legal_hold").and_then(Value::as_bool) == Some(true) {
         return Some(PresignBlobBlock::LegalHold);
@@ -2378,6 +2301,9 @@ pub fn classify_presign_blob_block(
         }
         Some("device_bound") => return Some(PresignBlobBlock::DeviceBound),
         _ => {}
+    }
+    if blob.get("encryption").is_some_and(|v| !v.is_null()) {
+        return Some(PresignBlobBlock::E2ee);
     }
     None
 }
@@ -2457,6 +2383,24 @@ mod presign_block_tests {
         assert_eq!(
             classify_presign_blob_block(&blob, "ak:did_core:web:alice.example"),
             None
+        );
+    }
+
+    #[test]
+    fn encrypted_actor_private_blob_still_requires_the_issuing_actor() {
+        let owner = "ak:did_core:web:alice.example";
+        let blob = json!({
+            "visibility": "actor_private",
+            "uploaded_by": owner,
+            "encryption": {"encryption_profile": "ak.blob.whole_file_aead.v1"}
+        });
+        assert_eq!(
+            classify_presign_blob_block(&blob, "ak:did_core:web:bob.example"),
+            Some(PresignBlobBlock::ActorPrivate)
+        );
+        assert_eq!(
+            classify_presign_blob_block(&blob, owner),
+            Some(PresignBlobBlock::E2ee)
         );
     }
 

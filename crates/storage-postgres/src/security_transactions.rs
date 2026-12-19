@@ -16,7 +16,6 @@ use super::{
 };
 
 mod agent_recovery_episode;
-pub(crate) use agent_recovery_episode::runtime_backup_catalog;
 mod content_recovery_preparation;
 pub(crate) use agent_recovery_episode::retain_replacement;
 mod content_recovery_source;

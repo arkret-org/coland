@@ -45,8 +45,8 @@ fn root_packet(fixture: &OriginFixture) -> KeyBackup {
                 device_generation_ref: 1,
             },
         },
-        recipient_key_ref: fixture.history_custody.recipient_key_ref.to_string(),
-        recovery_policy_ref: fixture.history_custody.recovery_policy_ref.clone(),
+        recipient_key_ref: fixture.recovery_recipient.recipient_key_ref.to_string(),
+        recovery_policy_ref: fixture.recovery_recipient.recovery_policy_ref.clone(),
         domain_separation: arkret_models_crypto::KeyBackupDomainSeparation {
             subdomain: "key_backup".into(),
             aead_aad_extensions: Default::default(),

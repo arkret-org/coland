@@ -270,55 +270,6 @@ pub(in super::super) async fn qualify(
     Ok(Some((read, runtime.scope)))
 }
 
-pub(crate) async fn runtime_backup_catalog(
-    pool: &crate::PgPool,
-    input: &AccountContentDeliveryInput,
-    agent: &arkret_wire::AccountId,
-    query: &coland_storage::KeyBackupListQuery,
-) -> PersistenceResult<coland_storage::AgentKeyBackupListPage> {
-    let denied = || unavailable("Agent backup catalog unavailable");
-    let endpoint = input.agent_endpoint.as_ref().ok_or_else(denied)?;
-    let binding = input
-        .qualified_agent_scope_evidence
-        .as_ref()
-        .ok_or_else(denied)?
-        .accepted_binding();
-    let owner = &binding.controller_account;
-    if agent.principal_id != endpoint.agent_id || agent.station_id != owner.station_id {
-        return Err(denied());
-    }
-    let mut runtime = qualify_runtime(
-        pool,
-        input,
-        &endpoint.authorization_ref.event_id,
-        ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1,
-    )
-    .await?
-    .ok_or_else(denied)?;
-    let custody = crate::pcr_history_read::custody::resolve(
-        runtime.held.connection(),
-        owner,
-        &endpoint.pcr_realm_id,
-    )
-    .await?
-    .filter(|c| &c.agent == agent && c.provision == binding.provision_ref.event_id)
-    .ok_or_else(denied)?;
-    let mut page = crate::key_backup::agent_catalog_page(
-        runtime.held,
-        agent,
-        &endpoint.pcr_realm_id,
-        &custody.provision,
-        runtime.expires.min(custody.expires),
-        query,
-    )
-    .await?;
-    page.guard = Box::new(RuntimeGuard {
-        guard: page.guard,
-        scope: runtime.scope,
-    });
-    Ok(page)
-}
-
 pub(in super::super) async fn preparation(
     pool: &crate::PgPool,
     input: &AccountContentDeliveryInput,

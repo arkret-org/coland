@@ -962,19 +962,6 @@ impl crate::identity::KeyBackupPort for PersistenceKeyBackups {
             .await?)
     }
 
-    async fn agent_list_page(
-        &self,
-        reader: coland_storage::AgentBackupListReader<'_>,
-        agent: &arkret_wire::AccountId,
-        query: &crate::identity::KeyBackupListQuery,
-    ) -> crate::ServiceResult<coland_storage::AgentKeyBackupListPage> {
-        Ok(self
-            .0
-            .key_backups()
-            .agent_list_page(reader, agent, query)
-            .await?)
-    }
-
     async fn confirmed_list_page_for_device(
         &self,
         account_id: &arkret_wire::AccountId,

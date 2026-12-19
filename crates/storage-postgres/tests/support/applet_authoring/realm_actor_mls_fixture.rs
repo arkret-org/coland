@@ -955,7 +955,7 @@ pub(super) async fn human_message(
 }
 
 /// Initialize this existing Human's actual current epoch root through accepted
-/// policy and the production backup writer. This is fixture custody setup; it
+/// policy and the production backup writer. This is fixture recovery setup; it
 /// does not claim an active-series HTTP lifecycle or use another Actor's packet.
 pub(super) async fn publish_human_root(
     fixture: &Fixture,
@@ -973,8 +973,8 @@ pub(super) async fn publish_human_root(
         .service_verification_method("station-signing")
         .unwrap();
     let station_key = fixture.state.station_signing_key();
-    let (head, custody) = Box::pin(
-        coland_test_support::agent_origin::admit_controller_history_custody(
+    let (head, recipient) = Box::pin(
+        coland_test_support::agent_origin::admit_controller_recovery_policy(
             &fixture.pool,
             &fixture.pcr,
             &station_method,
@@ -986,7 +986,7 @@ pub(super) async fn publish_human_root(
         arkret_crypto::identity_root::derive_identity_recovery_key_material(&[149; 32], 0).unwrap();
     assert!(fixture.pcr.history.initial_policy.methods.iter().any(|method| {
         matches!(method, RecoveryMethod::RecoveryUnlock { keys } if keys.iter().any(|key|
-            key.backup_hpke.key_agreement_ref == custody.recipient_key_ref
+            key.backup_hpke.key_agreement_ref == recipient.recipient_key_ref
                 && key.backup_hpke.public_key_multibase == recovery.backup_hpke_public_key_multikey))
     }));
     let signer = SigningKey::from_bytes(&fixture.pcr.history.founding_device_signing_seed);
@@ -1054,8 +1054,8 @@ pub(super) async fn publish_human_root(
                 device_generation_ref: generation.current_device_generation,
             },
         },
-        recipient_key_ref: custody.recipient_key_ref.to_string(),
-        recovery_policy_ref: custody.recovery_policy_ref,
+        recipient_key_ref: recipient.recipient_key_ref.to_string(),
+        recovery_policy_ref: recipient.recovery_policy_ref,
         domain_separation: KeyBackupDomainSeparation {
             subdomain: "key_backup".into(),
             aead_aad_extensions: Default::default(),

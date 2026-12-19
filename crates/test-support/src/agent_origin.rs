@@ -1,4 +1,7 @@
 //! PostgreSQL-backed Agent Origin fixtures shared by producer/consumer tests.
+use arkret_models_collaboration::events_payloads::agent::{
+    AgentProvisionAccountabilityScope, AgentProvisionPayload, AgentProvisionSchema,
+};
 use arkret_wire::{
     DetachedSignatureContext, Did, DidCoreId, DidUrl, EventKind, RealmId, StreamCommitId,
 };
@@ -19,20 +22,36 @@ use rand_core::SeedableRng;
 use super::{
     device_authorization_history as device_history_fixture, pcr_genesis as pcr_genesis_fixture,
 };
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The fixture independently varies envelope time, payload time and accepted custody."
-)]
 #[derive(Clone, Debug)]
-pub struct AgentHistoryCustody {
-    pub custodian_actor_id: arkret_wire::ActorId,
+pub struct ControllerRecoveryRecipient {
     pub recovery_policy_ref: arkret_models_crypto::RecoveryPolicyRef,
     pub recipient_key_ref: DidUrl,
 }
 
+pub fn provision_payload(
+    controller: &arkret_wire::AccountId,
+    agent_id: &DidCoreId,
+    agent_pcr_id: &RealmId,
+    slug: &str,
+    created_at: arkret_canonical::Timestamp,
+) -> AgentProvisionPayload {
+    AgentProvisionPayload {
+        schema: AgentProvisionSchema::V1,
+        agent_id: agent_id.clone(),
+        controller_principal_id: controller.principal_id.clone(),
+        principal_control_realm_id: agent_pcr_id.clone(),
+        agent_slug: slug.to_owned(),
+        accountability_scope: AgentProvisionAccountabilityScope::AgentOperator,
+        requested_scope_digest: arkret_wire::Hash::new(format!("sha256:{}", "b".repeat(64)))
+            .unwrap(),
+        selector_visibility: arkret_models_identity::handle::HandleVisibility::Private,
+        selector_audience: None,
+        created_at,
+    }
+}
+
 pub fn agent_provision_event(
     controller: &device_history_fixture::DeviceHistoryFixture,
-    _history_custody: &AgentHistoryCustody,
     realm_id: &RealmId,
     agent_id: &DidCoreId,
     agent_pcr_id: &RealmId,
@@ -47,18 +66,14 @@ pub fn agent_provision_event(
         },
         controller.account.principal_id.clone(),
         controller.account.station_id.clone(),
-        serde_json::to_value(arkret_models_collaboration::events_payloads::agent::AgentProvisionPayload {
-            schema: arkret_models_collaboration::events_payloads::agent::AgentProvisionSchema::V1,
-            agent_id: agent_id.clone(),
-            controller_principal_id: controller.account.principal_id.clone(),
-            principal_control_realm_id: agent_pcr_id.clone(),
-            agent_slug: slug.to_owned(),
-            accountability_scope: arkret_models_collaboration::events_payloads::agent::AgentProvisionAccountabilityScope::AgentOperator,
-            requested_scope_digest: arkret_wire::Hash::new(format!("sha256:{}", "b".repeat(64))).unwrap(),
-            selector_visibility: arkret_models_identity::handle::HandleVisibility::Private,
-            selector_audience: None,
-            created_at: payload_created_at,
-        }).unwrap(),
+        serde_json::to_value(provision_payload(
+            &controller.account,
+            agent_id,
+            agent_pcr_id,
+            slug,
+            payload_created_at,
+        ))
+        .unwrap(),
         created_at,
     )
     .unwrap();
@@ -71,13 +86,12 @@ pub fn agent_provision_event(
 }
 
 /// Publish a real controller recovery recipient before Agent provisioning.
-/// This uses the native policy transaction, not a self-declared custody ref.
-pub async fn admit_controller_history_custody(
+pub async fn admit_controller_recovery_policy(
     pool: &PgPool,
     principal: &pcr_genesis_fixture::PcrGenesisFixture,
     station_method: &DidUrl,
     station_key: &SigningKey,
-) -> (arkret_wire::StreamCommit, AgentHistoryCustody) {
+) -> (arkret_wire::StreamCommit, ControllerRecoveryRecipient) {
     let account = &principal.history.account;
     let realm = &principal.unit.transactions[0]
         .event
@@ -129,25 +143,44 @@ pub async fn admit_controller_history_custody(
         head = commit;
         policy
     };
-    let at = head.committed_at;
-    let recipient = policy.methods.iter().find_map(|method| match method {
-        arkret_models_crypto::RecoveryMethod::RecoveryUnlock { keys } => keys.iter().find(|key| {
-            key.not_before <= at && key.expires_at > at && key.revoked_at.is_none_or(|revoked| revoked > at)
-                && key.backup_hpke.not_before <= at && key.backup_hpke.expires_at > at
-                && key.backup_hpke.revoked_at.is_none_or(|revoked| revoked > at)
-                && key.backup_hpke.hpke_suites.contains(&arkret_models_crypto::RecoveryBackupHpkeSuite::X25519AeadChacha20Poly1305V1)
-        }),
-        _ => None,
-    }).expect("the accepted fixture policy has a live real backup-HPKE recipient");
-    let custody = AgentHistoryCustody {
-        custodian_actor_id: arkret_wire::ActorId::account(account.clone()),
-        recovery_policy_ref: arkret_models_crypto::RecoveryPolicyRef {
-            policy_id: policy.policy_id.clone(),
-            policy_revision: policy.policy_revision,
-        },
-        recipient_key_ref: recipient.backup_hpke.key_agreement_ref.clone(),
-    };
-    (head, custody)
+    let binding = ControllerRecoveryRecipient::from_policy(&policy, head.committed_at);
+    (head, binding)
+}
+
+impl ControllerRecoveryRecipient {
+    pub fn from_policy(
+        policy: &arkret_models_crypto::RecoveryPolicy,
+        at: arkret_canonical::Timestamp,
+    ) -> Self {
+        use arkret_models_crypto::RecoveryBackupHpkeSuite::X25519AeadChacha20Poly1305V1;
+
+        let recipient = policy
+            .methods
+            .iter()
+            .find_map(|method| match method {
+                arkret_models_crypto::RecoveryMethod::RecoveryUnlock { keys } => {
+                    keys.iter().find(|key| {
+                        let hpke = &key.backup_hpke;
+                        key.not_before <= at
+                            && key.expires_at > at
+                            && key.revoked_at.is_none_or(|revoked| revoked > at)
+                            && hpke.not_before <= at
+                            && hpke.expires_at > at
+                            && hpke.revoked_at.is_none_or(|revoked| revoked > at)
+                            && hpke.hpke_suites.contains(&X25519AeadChacha20Poly1305V1)
+                    })
+                }
+                _ => None,
+            })
+            .expect("the accepted fixture policy has a live real backup-HPKE recipient");
+        Self {
+            recovery_policy_ref: arkret_models_crypto::RecoveryPolicyRef {
+                policy_id: policy.policy_id.clone(),
+                policy_revision: policy.policy_revision,
+            },
+            recipient_key_ref: recipient.backup_hpke.key_agreement_ref.clone(),
+        }
+    }
 }
 
 pub fn agent_control_event(
@@ -301,7 +334,7 @@ pub struct OriginFixture {
     pub history: arkret_models_identity::AuthenticatedServiceResolution,
     pub inception_log: serde_json::Value,
     pub directory: arkret_models_identity::AccountDeviceSignerEvidence,
-    pub history_custody: AgentHistoryCustody,
+    pub recovery_recipient: ControllerRecoveryRecipient,
     pub agent: arkret_wire::AccountId,
     pub agent_did: Did,
     pub agent_inception: arkret_signatures::webvh::PreparedPrincipalInception,
@@ -369,7 +402,6 @@ impl OriginFixture {
         let at = parent.committed_at + SignedDuration::from_secs(1);
         let event = agent_provision_event(
             &self.controller.history,
-            &self.history_custody,
             parent.require_realm_id().unwrap(),
             &agent,
             &pcr,
@@ -468,8 +500,8 @@ impl OriginFixture {
             .admit_into(&PgPersistenceStore::new(pool.clone()))
             .await
             .unwrap();
-        let (head, history_custody) =
-            admit_controller_history_custody(&pool, &controller, &method, &issuer).await;
+        let (head, recovery_recipient) =
+            admit_controller_recovery_policy(&pool, &controller, &method, &issuer).await;
         let at = head.committed_at;
         let history = arkret_identity::build_authenticated_webvh_service_resolution(
             station.clone(),
@@ -624,7 +656,6 @@ impl OriginFixture {
         let realm = RealmId::from_event_id(&genesis.event_id);
         let mut provision = agent_provision_event(
             &controller.history,
-            &history_custody,
             &controller.history.events[0].require_realm_id().unwrap(),
             &agent.principal_id,
             &realm,
@@ -658,7 +689,7 @@ impl OriginFixture {
             inception_log: inception.log_entry.clone(),
             history,
             directory,
-            history_custody,
+            recovery_recipient,
             agent,
             agent_did,
             agent_inception,

@@ -3659,18 +3659,6 @@ impl AuthorityCommitApplication {
         Ok(result)
     }
 
-    pub async fn agent_history_blob(
-        &self,
-        reader: &coland_storage::HumanPcrHistoryReader,
-        realm: Option<&arkret_wire::RealmId>,
-        reference: &arkret_wire::BlobRef,
-    ) -> ServiceResult<coland_storage::HumanPcrHistoryRead<()>> {
-        Ok(self
-            .store()
-            .agent_history_blob(reader, realm, reference)
-            .await?)
-    }
-
     /// `ak.peer.committed_event.read.scan.v1`: the authenticated peer's
     /// replication right, interval, and page at one governing read cut. See
     /// [`coland_storage::AuthorityCommitStore::scan_stream_for_peer`].

@@ -4,15 +4,14 @@ use arkret_wire::{AccountId, ActorId, DidCoreId, DidUrl, EventKind, RealmId};
 use super::device_authorization_history;
 
 /// Publish the controller's actual native recipient policy before provisioning.
-pub(super) async fn history_custody(
+pub(super) async fn controller_recovery_recipient(
     pool: &coland_storage_postgres::PgPool,
     principal: &super::pcr_genesis::PcrGenesisFixture,
 ) -> (
     arkret_wire::StreamCommit,
-    coland_test_support::agent_origin::AgentHistoryCustody,
+    coland_test_support::agent_origin::ControllerRecoveryRecipient,
 ) {
     use coland_storage::{AuthorityCommitStore, RecoveryPolicyStore};
-    use ed25519_dalek::Signer as _;
     let account = &principal.history.account;
     let realm = &principal.unit.transactions[0]
         .event
@@ -34,42 +33,9 @@ pub(super) async fn history_custody(
         let at = arkret_canonical::normalize_timestamp_canonical(
             head.committed_at + jiff::SignedDuration::from_secs(1),
         );
-        let timestamp = arkret_canonical::format_timestamp_canonical(at);
-        let expires = arkret_canonical::format_timestamp_canonical(
-            at + jiff::SignedDuration::from_hours((3650) * 24),
-        );
-        let material =
-            arkret_crypto::identity_root::derive_identity_recovery_key_material(&[149; 32], 0)
-                .unwrap();
-        let did = &principal.history.did;
+        let policy = principal.history.initial_policy.clone();
         let method = &principal.history.device_verification_method;
         let seed = principal.history.founding_device_signing_seed;
-        let mut policy: arkret_models_crypto::RecoveryPolicy = serde_json::from_value(serde_json::json!({
-            "schema":"ak.schema.recovery_policy.v1",
-            "policy_id":format!("ak:policy:{}",uuid::Uuid::now_v7()),
-            "account_id":account,"policy_revision":1,"supersedes_id":null,
-            "trust_domain":"ak:trust_domain:station.example","issued_at":timestamp,
-            "signature_proof":{"verification_method":method,"signature_algorithm":"Ed25519","signature":"AA"},
-            "methods":[{"kind":"recovery_unlock","keys":[{
-                "verification_method":format!("{did}#recovery-proof-0"),
-                "public_key_multibase":material.recovery_proof_public_key_multikey,
-                "signature_algorithm":"Ed25519","not_before":timestamp,"expires_at":expires,
-                "backup_hpke":{"key_agreement_ref":format!("{did}#backup-hpke-0"),
-                    "key_agreement_algorithm":"X25519","public_key_multibase":material.backup_hpke_public_key_multikey,
-                    "hpke_suites":["ak.hpke_x25519_aead_chacha20poly1305.v1"],"use":"backup_hpke",
-                    "not_before":timestamp,"expires_at":expires}
-            }]}]
-        })).unwrap();
-        policy.signature_proof.signature =
-            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
-                ed25519_dalek::SigningKey::from_bytes(&seed)
-                    .sign(
-                        &arkret_models_crypto::recovery_policy_signature_transcript_bytes(&policy)
-                            .unwrap(),
-                    )
-                    .to_bytes(),
-            ))
-            .unwrap();
         let event = device_authorization_history::sign_event(
             arkret_wire::test_support::raw_event_at(
                 "ak.policy.set",
@@ -106,23 +72,11 @@ pub(super) async fn history_custody(
         head = commit;
         policy
     };
-    let recipient = policy
-        .methods
-        .iter()
-        .find_map(|method| match method {
-            arkret_models_crypto::RecoveryMethod::RecoveryUnlock { keys } => keys.first(),
-            _ => None,
-        })
-        .unwrap();
-    let custody = coland_test_support::agent_origin::AgentHistoryCustody {
-        custodian_actor_id: ActorId::account(account.clone()),
-        recovery_policy_ref: arkret_models_crypto::RecoveryPolicyRef {
-            policy_id: policy.policy_id,
-            policy_revision: policy.policy_revision,
-        },
-        recipient_key_ref: recipient.backup_hpke.key_agreement_ref.clone(),
-    };
-    (head, custody)
+    let binding = coland_test_support::agent_origin::ControllerRecoveryRecipient::from_policy(
+        &policy,
+        head.committed_at,
+    );
+    (head, binding)
 }
 
 pub(super) fn station_successor(
@@ -194,7 +148,6 @@ pub(super) fn station_genesis_commit(
     commit
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn agent_provision_event(
     controller: &AccountId,
     realm_id: &RealmId,
@@ -202,7 +155,6 @@ pub(super) fn agent_provision_event(
     seed: [u8; 32],
     agent_id: &DidCoreId,
     agent_pcr_id: &RealmId,
-    _legacy_reference: &str,
     created_at: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
     let event = arkret_wire::test_support::raw_event_at(
@@ -212,17 +164,14 @@ pub(super) fn agent_provision_event(
         },
         controller.principal_id.clone(),
         controller.station_id.clone(),
-        serde_json::json!({
-            "schema": "ak.schema.agent_provision.v1",
-            "agent_id": agent_id,
-            "controller_principal_id": controller.principal_id,
-            "principal_control_realm_id": agent_pcr_id,
-            "agent_slug": format!("sidecar-{}",uuid::Uuid::now_v7().simple()),
-            "accountability_scope": "agent_operator",
-            "requested_scope_digest": format!("sha256:{}", "b".repeat(64)),
-            "selector_visibility": "private",
-            "created_at": arkret_canonical::format_timestamp_canonical(created_at)
-        }),
+        serde_json::to_value(coland_test_support::agent_origin::provision_payload(
+            controller,
+            agent_id,
+            agent_pcr_id,
+            &format!("sidecar-{}", uuid::Uuid::now_v7().simple()),
+            created_at,
+        ))
+        .unwrap(),
         created_at,
     )
     .unwrap();

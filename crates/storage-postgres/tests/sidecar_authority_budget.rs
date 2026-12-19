@@ -113,7 +113,17 @@ async fn unjoined_agent_provision_is_not_limited_by_sidecar_decoder_budget() {
     .await;
     let realm = &ordinary_realm::source_realm(&create);
     let sidecar = arkret_wire::RealmId::from_event_id(&create.authority_commit.event.event_id);
-    let (mut head, history_custody) = sidecar_agent::history_custody(&pool, &principal).await;
+    let mut head = store
+        .held_stream_head_commit(&arkret_wire::StreamRef::Realm {
+            realm_id: principal.unit.transactions[0]
+                .event
+                .require_realm_id()
+                .unwrap()
+                .clone(),
+        })
+        .await
+        .unwrap()
+        .unwrap();
     let authority = principal.unit.transactions[1].expected_authority.clone();
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     let initial_cut =
@@ -125,12 +135,10 @@ async fn unjoined_agent_provision_is_not_limited_by_sidecar_decoder_budget() {
     // These Agents have not joined this Realm. Their ownership declarations
     // are valid native writes, independent of any Sidecar decoder collection.
     for ordinal in 0..66 {
-        let did = arkret_wire::Did::new(format!(
-            "did:web:budget-{}-{}.example",
-            ordinal,
-            uuid::Uuid::now_v7().simple()
-        ))
-        .unwrap();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[ordinal + 1; 32]);
+        let multibase =
+            arkret_canonical::ed25519_pubkey_to_did_key_multibase(key.verifying_key().as_bytes());
+        let did = arkret_wire::Did::new(format!("did:key:{multibase}")).unwrap();
         let agent = arkret_wire::project_did_to_core_id(&did).unwrap();
         let future_genesis = arkret_wire::EventId::from_digest(
             arkret_canonical::DigestSuite::Sha256,
@@ -138,28 +146,14 @@ async fn unjoined_agent_provision_is_not_limited_by_sidecar_decoder_budget() {
         );
         let agent_pcr = arkret_wire::RealmId::from_event_id(&future_genesis);
         let at = head.committed_at + jiff::SignedDuration::from_secs(1);
-        let mut event = sidecar_agent::agent_provision_event(
+        let event = sidecar_agent::agent_provision_event(
             controller,
             &head.require_realm_id().expect("Realm commit").clone(),
             &principal.history.device_verification_method,
             principal.history.founding_device_signing_seed,
             &agent,
             &agent_pcr,
-            &format!("{did}#managed-controller"),
             at,
-        );
-        event.payload.insert(
-            "history_custody".into(),
-            serde_json::json!({
-                "custodian_actor_id": history_custody.custodian_actor_id,
-                "recovery_policy_ref": history_custody.recovery_policy_ref,
-                "recipient_key_ref": history_custody.recipient_key_ref,
-            }),
-        );
-        let event = device_authorization_history::sign_event(
-            event,
-            principal.history.device_verification_method.clone(),
-            principal.history.founding_device_signing_seed,
         );
         let commit = sidecar_agent::station_successor(&head, &event, &station_did, 1);
         let write = AgentProvisionAdmissionWrite {

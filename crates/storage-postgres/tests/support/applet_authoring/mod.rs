@@ -6940,7 +6940,7 @@ mod realm_native_fixture {
         fixture: &Fixture,
         device: &arkret_bridge_runtime::managed_device::ManagedDevice,
         actor: &ActorId,
-        make_edge: &impl Fn() -> Arc<arkret_bridge_runtime::ArkretEdge>,
+        make_edge: &impl Fn(Option<u16>) -> Arc<arkret_bridge_runtime::ArkretEdge>,
     ) {
         use arkret_bridge_runtime::managed_device::ManagedDeviceRuntime;
         let database =
@@ -6950,9 +6950,13 @@ mod realm_native_fixture {
             realm_actor_mls_fixture::human_admits_runtime_after_handoff(fixture, device, &next)
         })
         .await;
-        // Restart the real runtime against its own untouched private store.
-        // Only governance state moved; no Applet keys or MLS secrets were imported.
-        let cold = ManagedDeviceRuntime::new(make_edge()).unwrap();
+        // Explicitly allow the second owned HTTPS fixture port while preserving
+        // the old governor's historical DID discovery scope. No Applet keys or
+        // MLS secrets were imported into the successor runtime.
+        let successor_url: url::Url = next.state.config().public_base_url.parse().unwrap();
+        assert_eq!(successor_url.host_str(), Some("127.0.0.1"));
+        let additional_port = successor_url.port().unwrap();
+        let cold = ManagedDeviceRuntime::new(make_edge(Some(additional_port))).unwrap();
         let restored = boxed_step(|| cold.device_for_actor(actor)).await.unwrap();
         assert_eq!(restored.device_id, device.device_id);
         assert_eq!(restored.authorization_commit, device.authorization_commit);
@@ -6965,7 +6969,7 @@ mod realm_native_fixture {
         assert_eq!(progress.durable_welcomes, 1);
         assert!(progress.acknowledged);
         assert_eq!(cold.installed_mls_epoch(&restored).await.unwrap(), Some(1));
-        let reopened = ManagedDeviceRuntime::new(make_edge()).unwrap();
+        let reopened = ManagedDeviceRuntime::new(make_edge(Some(additional_port))).unwrap();
         let restored = boxed_step(|| reopened.device_for_actor(actor))
             .await
             .unwrap();
@@ -7894,11 +7898,15 @@ mod realm_native_fixture {
         let recipient_fault = Arc::new(NativeRecipientStoreFault::default());
         let runtime_fault = Arc::new(NativeRuntimeRecoveryFault::default());
         let native_backup_ack_armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let make_edge = || {
+        let make_edge_with_port = |additional_port: Option<u16>| {
+            let client = match additional_port {
+                Some(port) => client.clone().with_additional_loopback_discovery_port(port).unwrap(),
+                None => client.clone(),
+            };
             Arc::new(
                 ArkretEdge::new_outbound(
                     Arc::new(config.clone()),
-                    client.clone(),
+                    client,
                     Ed25519PayloadSigner::new(
                         SigningKey::from_bytes(&[42; 32]),
                         did.clone(),
@@ -7925,6 +7933,7 @@ mod realm_native_fixture {
                 .unwrap(),
             )
         };
+        let make_edge = || make_edge_with_port(None);
         let edge = make_edge();
         let author = ManagedActorAuthoringService::new(edge.clone()).unwrap();
         let external = arkret::GhostExternalTuple {
@@ -8318,7 +8327,7 @@ mod realm_native_fixture {
         }
         if governance_handoff {
             boxed_step(|| {
-                resume_runtime_after_handoff(&factory.fixture, &device, &actor, &make_edge)
+                resume_runtime_after_handoff(&factory.fixture, &device, &actor, &make_edge_with_port)
             })
             .await;
             return;

@@ -346,8 +346,8 @@ async fn realm_native_read_boundaries(
             boxed_step(|| reader.client().scan_commit_stream(&request))
                 .await
                 .unwrap_err(),
-            403,
-            ErrorCode::CapabilityDenied,
+            404,
+            ErrorCode::NotFound,
         );
     }
     // This is an actual accepted private control original, not a made-up ID.

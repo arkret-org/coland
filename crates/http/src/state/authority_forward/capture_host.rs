@@ -50,7 +50,32 @@ enum CaptureForwardResult {
         event_id: arkret_wire::EventId,
         status: u16,
         response: CaptureForwardReply,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        transient_attempts: Vec<TransientAttempt>,
     },
+}
+
+#[derive(serde::Serialize)]
+struct TransientAttempt {
+    status: u16,
+    code: String,
+    stream_head_advanced: bool,
+    body_sha256: String,
+    delay_ms: u64,
+}
+
+impl TransientAttempt {
+    fn new(problem: &arkret_wire::Problem, body: &[u8], delay: std::time::Duration) -> Self {
+        Self {
+            status: problem.status,
+            code: problem.code().to_owned(),
+            stream_head_advanced: problem
+                .detail
+                .starts_with("stream head advanced to position "),
+            body_sha256: arkret_canonical::sha256_hex(body),
+            delay_ms: delay.as_millis() as u64,
+        }
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -153,6 +178,7 @@ async fn forward(
     // Keep both the selected governor and the canonical signed submission fixed.
     // The outbox authenticates each HTTP attempt with fresh transport credentials.
     let mut attempts = 0;
+    let mut transient_attempts = Vec::new();
     let response = loop {
         anyhow::ensure!(binding.allows(&event), "host authorization changed");
         let response = crate::routing::federation::outbox::submit_authority_forward(
@@ -169,6 +195,7 @@ async fn forward(
         let Some(delay) = retry_delay(&problem, attempts) else {
             break response;
         };
+        transient_attempts.push(TransientAttempt::new(&problem, &body, delay));
         attempts += 1;
         tracing::info!(attempts, "retrying temporary Ready refusal");
         tokio::time::sleep(delay).await;
@@ -190,6 +217,7 @@ async fn forward(
         event_id: event.event_id,
         status: response.status,
         response: reply,
+        transient_attempts,
     })
 }
 

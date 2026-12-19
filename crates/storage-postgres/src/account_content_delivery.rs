@@ -393,7 +393,7 @@ pub(crate) async fn lock_scope_evidence_owner(
     if let (Some(endpoint), Some(evidence)) =
         (&input.agent_endpoint, &input.qualified_agent_scope_evidence)
     {
-        if evidence.command().requested_scope_disclosure.agent_id != endpoint.agent_id {
+        if evidence.agent_id() != &endpoint.agent_id {
             return Err(unavailable(
                 "Agent private scope belongs to another endpoint",
             ));
@@ -456,32 +456,18 @@ pub(crate) async fn authorizing_key_scope_in_connection(
         ));
     }
     let binding = evidence.accepted_binding();
-    let command = evidence.command();
-    let disclosure = &command.requested_scope_disclosure;
     if reference != binding.provision_ref
         || !matches_source(&full, &binding.provision_ref)
         || full.event.actual_signer().as_account_id() != Some(&binding.controller_account)
         || binding.controller_account.principal_id != payload.controller_principal_id
-        || disclosure.agent_id != endpoint.agent_id
-        || disclosure.controller_principal_id != payload.controller_principal_id
-        || disclosure.verifier_id != *station
-        || disclosure.audience.as_str() != "ak.gate.account.command.pair_agent_key.v1"
+        || binding.controller_account.station_id != *station
+        || evidence.agent_id() != &endpoint.agent_id
         || binding.requested_scope_digest != payload.requested_scope_digest
-        || disclosure.validate_at(binding.verified_at).is_err()
-        || disclosure.challenge.as_str() != command.pairing_request_id.as_str()
-        || command
-            .pairing_request_id
-            .as_str()
-            .strip_prefix("agent_pairing_request:")
-            .is_none_or(|uuid| disclosure.request_id.as_str() != format!("ak:request:{uuid}"))
         || binding.initial_resolution != binding.binding_resolution
         || arkret_wire::project_did_to_core_id(&binding.initial_resolution.did)
-            .map_err(PersistenceError::database)?
-            != endpoint.agent_id
+            .map_err(PersistenceError::database)? != endpoint.agent_id
     {
-        return Err(unavailable(
-            "delivery private scope qualification differs from its accepted binding",
-        ));
+        return Err(unavailable("delivery Agent birth differs from its accepted binding"));
     }
     // The presentation window was checked by its fact owner when received.
     // Loading integrity-protected custody is not a new presentation and does
@@ -533,6 +519,39 @@ pub(crate) async fn authorizing_key_scope_in_connection(
             "qualified Agent genesis differs from its exact accepted source",
         ));
     }
+    let Some(legacy) = evidence.legacy() else {
+        crate::authority_commit::check_agent_endpoint_current_in_connection(
+            conn, &endpoint.pcr_realm_id, &endpoint.agent_id, &endpoint.authorization_ref,
+            &endpoint.verification_method, arkret_canonical::Timestamp::now(),
+        ).await?;
+        let current = crate::committed_disclosure::accepted_full_event_in_connection(
+            conn, &endpoint.authorization_ref.event_id,
+        ).await?.ok_or_else(|| unavailable("current Agent direct key original is unavailable"))?;
+        let key = arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(&current.event)
+            .map_err(PersistenceError::database)?;
+        if !matches_source(&current, &endpoint.authorization_ref)
+            || evidence.accepted_authorization_ref() != &endpoint.authorization_ref
+            || &current.event != evidence.authorization_event()
+            || current.event.actual_signer().as_account_id() != Some(&binding.controller_account)
+            || key.agent_id != endpoint.agent_id
+            || key.accountable_principal_id != binding.controller_account.principal_id
+            || key.verification_method != endpoint.verification_method {
+            return Err(unavailable("current Agent direct key differs from its exact endpoint"));
+        }
+        return Ok(key.agent_key_scope);
+    };
+    let command = &legacy.command;
+    let disclosure = &command.requested_scope_disclosure;
+    if disclosure.agent_id != endpoint.agent_id
+        || disclosure.controller_principal_id != payload.controller_principal_id
+        || disclosure.verifier_id != *station
+        || disclosure.audience.as_str() != "ak.gate.account.command.pair_agent_key.v1"
+        || disclosure.validate_at(binding.verified_at).is_err()
+        || disclosure.challenge.as_str() != command.pairing_request_id.as_str()
+        || command.pairing_request_id.as_str().strip_prefix("agent_pairing_request:")
+            .is_none_or(|uuid| disclosure.request_id.as_str() != format!("ak:request:{uuid}")) {
+        return Err(unavailable("delivery private scope qualification differs from its accepted binding"));
+    }
     let accepted_authorization = crate::committed_disclosure::accepted_full_event_in_connection(
         conn,
         &evidence.accepted_authorization_ref().event_id,
@@ -570,12 +589,12 @@ pub(crate) async fn authorizing_key_scope_in_connection(
         || receipt.agent_id != endpoint.agent_id.as_str()
         || receipt.controller_principal_id != payload.controller_principal_id.as_str()
         || receipt.authorize_event_ref != evidence.accepted_authorization_ref().event_id.as_str()
-        || receipt.request_digest != evidence.request_digest()
-        || receipt.scope_custody_ref.as_ref() != Some(evidence.custody_ref())
+        || receipt.request_digest != legacy.request_digest.as_str()
+        || receipt.scope_custody_ref.as_ref() != Some(&legacy.custody_ref)
         || receipt.encrypted_scope_custody.is_none()
         || receipt.pairing_request_id != command.pairing_request_id
         || receipt.approval_request_id != command.approval_request_id
-        || receipt.runtime_key_binding_digest != evidence.runtime_key_binding_digest()
+        || receipt.runtime_key_binding_digest != legacy.runtime_key_binding_digest.as_str()
     {
         return Err(unavailable(
             "private scope custody differs from its durable active receipt",
@@ -597,7 +616,7 @@ pub(crate) async fn authorizing_key_scope_in_connection(
         .map_err(PersistenceError::database)?;
     if paired_key.agent_id != endpoint.agent_id
         || paired_key.accountable_principal_id != payload.controller_principal_id
-        || runtime_binding.as_str() != evidence.runtime_key_binding_digest()
+        || runtime_binding.as_str() != legacy.runtime_key_binding_digest.as_str()
         || disclosure.challenge.as_str() != command.pairing_request_id.as_str()
         || command
             .pairing_request_id

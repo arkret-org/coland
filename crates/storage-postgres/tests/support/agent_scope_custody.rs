@@ -611,10 +611,10 @@ async fn retain_delivery_scope_with_receipt_probe(
     }))
     .await
     .unwrap();
-    assert_eq!(evidence.custody_ref(), &reference);
-    assert_eq!(evidence.command().authorize_event.event, *key_event);
+    assert_eq!((&evidence.legacy().expect("legacy custody fixture").custody_ref), &reference);
+    assert_eq!((&evidence.legacy().expect("legacy custody fixture").command).authorize_event.event, *key_event);
     // A closed presentation window does not erase previously qualified custody.
-    let wait = evidence.command().requested_scope_disclosure.expires_at
+    let wait = (&evidence.legacy().expect("legacy custody fixture").command).requested_scope_disclosure.expires_at
         - arkret_canonical::Timestamp::now();
     if wait > jiff::SignedDuration::ZERO {
         tokio::time::sleep(
@@ -624,7 +624,7 @@ async fn retain_delivery_scope_with_receipt_probe(
     }
     assert!(
         arkret_canonical::Timestamp::now()
-            > evidence.command().requested_scope_disclosure.expires_at
+            > (&evidence.legacy().expect("legacy custody fixture").command).requested_scope_disclosure.expires_at
     );
     let reopened_state = vault.reopen();
     let query_endpoint = endpoint.clone();
@@ -633,7 +633,7 @@ async fn retain_delivery_scope_with_receipt_probe(
     }))
     .await
     .unwrap();
-    assert_eq!(reopened.custody_ref(), evidence.custody_ref());
+    assert_eq!((&reopened.legacy().expect("legacy custody fixture").custody_ref), (&evidence.legacy().expect("legacy custody fixture").custody_ref));
     (vault, reopened)
 }
 

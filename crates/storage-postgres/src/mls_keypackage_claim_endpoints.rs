@@ -732,8 +732,8 @@ pub(crate) fn remote_device_window(
         || evidence
             .generation
             .generation_state
-            .current_device_generation_ref
-            != core.authorized_generation_ref
+            .current_device_generation
+            != core.authorized_device_generation
         || claim.device_authorize_event_id.as_ref() != Some(&core.device_authorize_event_id)
         || evidence.issuer_resolution.service_kind != "station"
     {

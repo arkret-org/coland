@@ -179,7 +179,7 @@ async fn consent_request_quarantine_charges_and_writes_in_one_cut_or_nothing() {
     assert_eq!(count(&pool, "changes").await, 2);
 
     let mut policy = InviteReceivePolicy::spec_default(holder.clone());
-    policy.consent_profile = ConsentProfile::RequireExplicitConsent;
+    policy.consent_profile = Some(ConsentProfile::RequireExplicitConsent);
     PgInviteReceivePolicyStore { pool: pool.clone() }
         .put(&holder, &policy)
         .await

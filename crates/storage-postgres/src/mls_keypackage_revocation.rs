@@ -140,13 +140,13 @@ pub(crate) async fn revoke(
         if deadline.is_some_and(|end| at >= end) {
             return Err(denied("revoke authority expired while waiting for package locks").into());
         }
-        let mut outcome = KeyPackagesRevokeResponseBody { revoked: vec![], failures: vec![] };
+        let mut outcome = KeyPackagesRevokeResponseBody { revoked: vec![], failures: Default::default() };
         let mut records = vec![];
         for reference in &body.keypackage_refs {
             let row = rows.remove(reference)
                 .ok_or_else(|| PersistenceError::Internal("missing preflighted package".into()))?;
             if row.consumed_at.is_some() || row.claimed_by_mls_group_id.as_deref() == Some("retired") {
-                outcome.failures.push(failure(reference, arkret_wire::ErrorCode::KEYPACKAGE_ALREADY_CONSUMED));
+                outcome.failures.make_present().push(failure(reference, arkret_wire::ErrorCode::KEYPACKAGE_ALREADY_CONSUMED));
                 continue;
             }
             // A prior status alone cannot prove this signed batch succeeded.

@@ -164,7 +164,7 @@ pub(crate) async fn admit_in_connection(
             "not a resolution update",
         ));
     }
-    arkret_schema::validate_event_for_submit(event).map_err(corrupt)?;
+    arkret_event_draft::validate_event_for_submit(event).map_err(corrupt)?;
     let confirmed_head =
         match verify_pcr_self_event_before_current_guard(conn, tx, None, "identity resolution")
             .await?

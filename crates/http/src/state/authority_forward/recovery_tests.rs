@@ -235,7 +235,7 @@ async fn authenticated_context(
             grant.metadata.device_binding = Some(SessionGrantDeviceBinding {
                 device_id: device,
                 authorization_event_id: human.guard.authorization_ref.event_id.clone(),
-                model_generation_ref: 1,
+                device_generation: 1,
             });
             grant
         }),

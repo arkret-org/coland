@@ -653,7 +653,7 @@ pub(crate) async fn native_current_human_device_source_in_connection(
         .authorization
         .as_ref()
         .ok_or_else(|| reject("Account Device historical authorization is unavailable"))?;
-    if cut.authority.current_generation != Some(accepted.payload.authorized_generation_ref) {
+    if cut.authority.current_generation != Some(accepted.payload.authorized_device_generation) {
         return Err(reject(
             "Account Device native source generation is not current",
         ));
@@ -1119,7 +1119,7 @@ fn producer_fact_outcome(
         }),
         Fact::RealmDevice(fact) => Ok(SignerKeyResolution::HistoricalRealmDeviceResolved {
             authorization_event_id: fact.authorization_event_id.clone(),
-            authorized_device_generation: fact.authorized_generation_ref,
+            authorized_device_generation: fact.authorized_device_generation,
             applet_admission: fact.applet_admission.clone().map(Box::new),
             ghost_binding: fact.ghost_binding.clone().map(Box::new),
             selector: SignerKeyQuerySelector::HistoricalRealmDevice {

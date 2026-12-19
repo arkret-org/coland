@@ -175,7 +175,7 @@ pub(super) async fn qualify(
                         .is_some_and(|binding| {
                             binding.device_id == reader.device_id
                                 && binding.authorization_event_id == native.event_id
-                                && Some(binding.model_generation_ref)
+                                && Some(binding.device_generation)
                                     == current.authority.current_generation
                         })
             });
@@ -188,8 +188,7 @@ pub(super) async fn qualify(
                 .as_ref()
                 .is_some_and(|binding| {
                     binding.device_id == reader.device_id
-                        && Some(binding.model_generation_ref)
-                            == current.authority.current_generation
+                        && Some(binding.device_generation) == current.authority.current_generation
                         && current
                             .authority
                             .authorization

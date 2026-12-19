@@ -562,7 +562,7 @@ pub(crate) async fn current_device_binding_in_transaction(
         return Ok(None);
     };
     let Some(authorization) = cut.authorization.filter(|authorization| {
-        Some(authorization.payload.authorized_generation_ref) == cut.current_generation
+        Some(authorization.payload.authorized_device_generation) == cut.current_generation
     }) else {
         return Ok(None);
     };

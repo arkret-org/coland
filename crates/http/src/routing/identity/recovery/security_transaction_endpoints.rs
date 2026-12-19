@@ -1726,7 +1726,7 @@ async fn submit_recovery_unit(
                 .receipt_digest()
                 .map_err(|e| AppError::internal(e.to_string()))?,
             replacement_device_id: receipt.new_device_id.clone(),
-            new_model_generation_ref: receipt.new_model_generation_ref,
+            new_device_generation: receipt.new_device_generation,
             completed_at: now,
             reanchor_event_ref: committed_ref(&commits[0]),
             device_authorization_event_ref: committed_ref(&commits[1]),

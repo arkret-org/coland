@@ -560,7 +560,7 @@ mod tests {
                     Some(arkret_models_identity::SessionGrantDeviceBinding {
                         device_id: device_id.clone(),
                         authorization_event_id: authorization_event_id.clone(),
-                        model_generation_ref: 1,
+                        device_generation: 1,
                     });
                 grant
             }),

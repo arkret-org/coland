@@ -948,7 +948,7 @@ async fn assert_space_create_capability_denied(
         previous.commit.committed_at,
     );
     let request = Box::pin(ordinary_realm::source_request(pool, request)).await;
-    arkret_schema::validate_event_for_submit(&request.authority_commit.event).unwrap();
+    arkret_event_draft::validate_event_for_submit(&request.authority_commit.event).unwrap();
     let before = space_write_footprint(
         pool,
         &previous.event.require_realm_id().expect("Realm fixture"),

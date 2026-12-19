@@ -166,12 +166,12 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
     .await?;
     let (Some(facet_event), Some(facet_generation)) = (
         facet.device_authorize_event_id.as_ref(),
-        facet.authorized_generation_ref,
+        facet.authorized_device_generation,
     ) else {
         return Ok(None);
     };
     if &selector.authorization_ref.event_id != facet_event
-        || authorization.authorized_generation_ref != facet_generation
+        || authorization.authorized_device_generation != facet_generation
         || facet.signing_key_did.as_deref() != Some(authorization.device_public_key_did.as_str())
         || facet.hpke_key.as_deref() != Some(authorization.hpke_key.as_str())
     {
@@ -225,7 +225,7 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
             .unwrap_or_default()
             .iter()
             .map(|value| value.as_str()),
-        authorization.authorized_generation_ref,
+        authorization.authorized_device_generation,
     ) {
         return Ok(None);
     }
@@ -238,7 +238,7 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
                 .map_err(|error| ServiceError::internal(error.to_string()))?,
             hpke_key: authorization.hpke_key.clone(),
             device_authorize_event_id: selector.authorization_ref.event_id.clone(),
-            authorized_generation_ref: authorization.authorized_generation_ref,
+            authorized_device_generation: authorization.authorized_device_generation,
             device_status: DeviceStatus::Active,
             authorization_window: DeviceAuthorizationWindow {
                 not_before: authorization.not_before,
@@ -272,8 +272,8 @@ fn attested_row_is_current(
 ) -> bool {
     let attested = &record.device_projection_attestation.attestation;
     attested.device_status == DeviceStatus::Active
-        && attested.authorized_generation_ref
-            == generation.generation_state.current_device_generation_ref
+        && attested.authorized_device_generation
+            == generation.generation_state.current_device_generation
 }
 
 /// Compare every locally projected byte with the leaf authenticated by the
@@ -407,7 +407,7 @@ async fn verified_remote_device_projection(
         core.device_signing_key_did.as_str(),
         core.hpke_key.as_str(),
         record.trust_algorithms.iter().map(|v| v.as_str()),
-        core.authorized_generation_ref,
+        core.authorized_device_generation,
     ) {
         return None;
     }
@@ -493,7 +493,7 @@ async fn keys_query(
                 |generation| arkret_models_crypto::AccountDeviceGenerationEntry {
                     account_id: account_id.clone(),
                     generation_state: arkret_models_crypto::keys::DeviceGenerationState {
-                        current_device_generation_ref: generation.current_ref,
+                        current_device_generation: generation.current_ref,
                     },
                 },
             );
@@ -660,8 +660,8 @@ async fn keys_query(
         )
         .await?,
         device_keys: result,
-        failures,
-        device_generations,
+        failures: failures.into(),
+        device_generations: device_generations.into(),
     })
 }
 
@@ -865,7 +865,7 @@ pub(crate) async fn current_device_projection_for_signer(
         let generation = arkret_models_crypto::AccountDeviceGenerationEntry {
             account_id: account.clone(),
             generation_state: arkret_models_crypto::keys::DeviceGenerationState {
-                current_device_generation_ref: generation.current_ref,
+                current_device_generation: generation.current_ref,
             },
         };
         if !attested_row_is_current(&record, &generation) {
@@ -1001,8 +1001,8 @@ async fn peer_keys_query(
             requester_account_id: body.requester_account_id,
             requester_actor_id: None,
             device_keys: Vec::new(),
-            device_generations: Vec::new(),
-            failures: Vec::new(),
+            device_generations: Default::default(),
+            failures: Default::default(),
             reservation_check: Some(check),
         });
     }
@@ -1023,7 +1023,7 @@ async fn peer_keys_query(
                 device_generations.push(arkret_models_crypto::AccountDeviceGenerationEntry {
                     account_id: core.account_id.clone(),
                     generation_state: arkret_models_crypto::keys::DeviceGenerationState {
-                        current_device_generation_ref: core.authorized_generation_ref,
+                        current_device_generation: core.authorized_device_generation,
                     },
                 });
                 device_keys.push(arkret_models_crypto::PeerQueryAccountDeviceEntry {
@@ -1061,7 +1061,7 @@ async fn peer_keys_query(
             device_generations.push(arkret_models_crypto::AccountDeviceGenerationEntry {
                 account_id: selector.account_id.clone(),
                 generation_state: arkret_models_crypto::keys::DeviceGenerationState {
-                    current_device_generation_ref: generation.current_ref,
+                    current_device_generation: generation.current_ref,
                 },
             });
         }
@@ -1106,8 +1106,8 @@ async fn peer_keys_query(
         requester_account_id: body.requester_account_id.clone(),
         requester_actor_id: body.requester_actor_id.clone(),
         device_keys,
-        device_generations,
-        failures: Vec::new(),
+        device_generations: device_generations.into(),
+        failures: Default::default(),
     };
     outcome
         .validate_for_request(&body)

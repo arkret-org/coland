@@ -88,7 +88,17 @@ pub(super) async fn admit_private_principal_genesis(
             "configured Account Authority origin is invalid: {error}"
         ))
     })?;
-    if request.identity_creation_control_proof.origin != authority_origin {
+    let origin = request
+        .identity_creation_control_proof
+        .as_ref()
+        .map(|p| &p.origin)
+        .or_else(|| {
+            request
+                .account_registration_control_proof
+                .as_ref()
+                .map(|p| &p.origin)
+        });
+    if origin != Some(&authority_origin) {
         return Err(cross_domain_replay(
             "principal genesis creation-proof origin does not match the configured Account Authority",
         ));

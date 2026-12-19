@@ -214,7 +214,7 @@ pub(super) async fn continuous_registration_sources(pool: PgPool) {
             grant_id: p2.clone(),
         },
     ];
-    for constraint in &mut child.constraints {
+    for constraint in child.constraints.make_present() {
         if constraint.constraint_subkind == Some(GrantConstraintSubkind::AppletAuthority) {
             constraint.executed_by = Some(candidate.actor_id.clone());
         } else if constraint.constraint_kind == GrantConstraintKind::AuthorityControl
@@ -225,7 +225,8 @@ pub(super) async fn continuous_registration_sources(pool: PgPool) {
             constraint.authority_regrant_allowed = Some(false);
         }
     }
-    child.issued_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    child.issued_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let child_event = realm_actor_mls_fixture::signed_event(
         package,
         service.clone(),
@@ -433,7 +434,8 @@ pub(super) async fn continuous_registration_sources(pool: PgPool) {
         },
         IssuerAuthorityRef::Grant { grant_id: p3 },
     ];
-    child.issued_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    child.issued_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let refused = realm_actor_mls_fixture::signed_event(
         package,
         service,

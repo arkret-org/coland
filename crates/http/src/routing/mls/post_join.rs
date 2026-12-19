@@ -211,8 +211,8 @@ pub(super) async fn issue_receipt(
             requester_actor_id: None,
             reservation_check: Some(device_check(state, &query, r).await?),
             device_keys: vec![],
-            device_generations: vec![],
-            failures: vec![],
+            device_generations: Default::default(),
+            failures: Default::default(),
         }
     } else {
         crate::routing::identity::keys::proxy_peer_keys_query(state, &query, &target.station_id)

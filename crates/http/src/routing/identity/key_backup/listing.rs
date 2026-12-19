@@ -211,7 +211,7 @@ async fn list(
         .await
         .map_err(unavailable)?
         .ok_or_else(missing)?;
-        if generation.current_ref != bound.current_device_generation_ref {
+        if generation.current_ref != bound.current_device_generation {
             return Err(missing());
         }
         Some(bound.recovery_session_id)

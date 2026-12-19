@@ -2031,7 +2031,7 @@ pub(crate) mod tests {
                         arkret_canonical::DigestSuite::Sha256,
                         [0x42; 32],
                     ),
-                    model_generation_ref: 1,
+                    device_generation: 1,
                 }),
                 proof_kind: None,
                 scope_details: None,

@@ -103,7 +103,7 @@ pub(super) async fn verify(
                 {
                     return Err(invalid("incomplete generation chain"));
                 }
-                generation = Some(verified.new_model_generation_ref);
+                generation = Some(verified.new_device_generation);
                 content_recovery_preparation::replacement(account, &event)?
             }
             EndpointId::AgentRuntime { .. } => {

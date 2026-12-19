@@ -55,7 +55,7 @@ pub(crate) async fn commit_rsvp_current_state_in_connection(
     if event.kind != arkret_wire::EventKind::RsvpSet {
         return Ok(());
     }
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if commit.stream_ref
         != (arkret_wire::StreamRef::Realm {

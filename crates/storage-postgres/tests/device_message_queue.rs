@@ -315,7 +315,7 @@ async fn queue_refuses_device_authorizations_the_station_did_not_accept() {
             not_before: fixture.history.events[1].created_at,
             expires_at: None,
             binding: DeviceAuthorizationBindingKind::AcceptedDevice,
-            authorized_generation_ref: 1,
+            authorized_device_generation: 1,
             applet_id: None,
         },
     );
@@ -969,7 +969,7 @@ impl CommittedAgent {
             audience: vec![station.to_string()],
             issued_at: at,
             expires_at: Some(expires_at),
-            supersedes: Vec::new(),
+            supersedes: Default::default(),
             revocation_check_ref: None,
             runtime_attestation: None,
             expected_control_commit_id: accepted_genesis.commit.commit_id,
@@ -1761,7 +1761,7 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
                     subject: CapabilitySubject::Actor(subject),
                     actions: vec!["ak.message.create".to_owned()],
                     resources: vec![arkret_wire::WireResourceSelector::realm(realm_id.clone())],
-                    constraints: Vec::new(),
+                    constraints: Default::default(),
                     issuer_authority_refs: vec![IssuerAuthorityRef::RealmRoot {
                         realm_id: realm_id.clone(),
                         authority_event_ref: discussion.unit.transactions[0].event.event_id.clone(),

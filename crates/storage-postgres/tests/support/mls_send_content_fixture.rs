@@ -500,7 +500,7 @@ pub async fn prepare(
                 },
                 source: KeyBackupSourceCommitRef {
                     stream_commit_id: head.commit_id,
-                    device_generation_ref: authorization.authorized_generation_ref,
+                    device_generation_ref: authorization.authorized_device_generation,
                 },
             },
             recipient_key_ref: custody.recipient_key_ref.to_string(),

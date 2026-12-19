@@ -393,7 +393,7 @@ async fn principal_authorized_device_binding_with_account_authority_async(
     crate::routing::identity::device_signing::decode_ed25519_key(signing_key, "multibase")
         .map_err(|error| fail(format!("principal signer key is invalid: {error}")))?;
     let generation_ref = payload
-        .authorized_generation_ref
+        .authorized_device_generation
         .ok_or_else(|| fail("principal signer has no active device generation".to_owned()))?;
     let generation = crate::routing::identity::device_generation::current_device_generation(
         state,
@@ -640,7 +640,12 @@ pub fn verify_principal_authorized_event_proof_async<'a>(
         if actor_id.signing_principal_id() != Some(&expected_principal_id) {
             let agent = state
                 .agent_pairings()
-                .agent(actor_id.require_signing_principal_id().map_err(|error| fail(error.to_string()))?.as_str())
+                .agent(
+                    actor_id
+                        .require_signing_principal_id()
+                        .map_err(|error| fail(error.to_string()))?
+                        .as_str(),
+                )
                 .await
                 .map_err(|error| fail(format!("Agent authority lookup failed: {error}")))?
                 .ok_or_else(|| fail("delegated Event actor is not a local Agent".to_owned()))?;
@@ -722,7 +727,7 @@ pub fn verify_principal_authorized_event_proof_async<'a>(
             .strip_prefix("did:key:")
             .unwrap_or(signing_key)
             .to_owned();
-        let generation_ref = device_payload.authorized_generation_ref.ok_or_else(|| {
+        let generation_ref = device_payload.authorized_device_generation.ok_or_else(|| {
             fail("principal Event signer has no active device generation".to_owned())
         })?;
         let generation = crate::routing::identity::device_generation::current_device_generation(

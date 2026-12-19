@@ -84,7 +84,7 @@ pub(crate) async fn put_native(
             ciphertext_digest:backup.ciphertext_digest.clone(),
             realm_actor_id:current.actor_id.as_realm_actor_id().ok_or_else(||super::unavailable("native actor absent"))?.clone(),
             effective_scope:scope.clone(),device_id:current.device_id.clone(),device_authorize_ref:current.authorization_ref.clone(),
-            device_generation:current.current_device_generation_ref,
+            device_generation:current.current_device_generation,
             device_public_key_base64url:arkret_canonical::base64url_encode(current.public_key),
             manager_ref:binding.manager_ref.clone(),recovery_ref:binding.recovery_ref.clone(),recipient_ref:binding.recipient_ref.clone(),
             accepted_at,service_id:current.governance_service_id.clone(),governance_generation:current.governance_generation,authority_ref,
@@ -105,7 +105,7 @@ pub(crate) async fn put_native(
             .bind::<Uuid,_>(crate::ids::typed_uuid_part_expect_internal(backup.backup_id.as_str()))
             .bind::<Text,_>(current.realm_id.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(json!(scope))
             .bind::<Text,_>(reply.admission.envelope_digest.as_str()).bind::<Text,_>(current.device_id.as_str())
-            .bind::<Text,_>(current.authorization_ref.event_id.as_str()).bind::<diesel::sql_types::BigInt,_>(i64::try_from(current.current_device_generation_ref).map_err(PersistenceError::database)?)
+            .bind::<Text,_>(current.authorization_ref.event_id.as_str()).bind::<diesel::sql_types::BigInt,_>(i64::try_from(current.current_device_generation).map_err(PersistenceError::database)?)
             .bind::<Text,_>(&context.idempotency_key).bind::<Jsonb,_>(json!(source)).bind::<Jsonb,_>(json!(reply)).bind::<diesel::sql_types::Timestamptz,_>(accepted_at)
             .execute(&mut *conn).await?;
         require_storage_budget(conn,actor,&current.realm_id,context.max_actor_bytes,context.max_realm_bytes).await?;
@@ -337,7 +337,7 @@ pub(super) async fn recover_in_connection(
     if row.effective_scope != json!(effective_scope)
         || reply.admission.device_id != credential.device_id
         || reply.admission.device_authorize_ref != credential.authorization_ref
-        || reply.admission.device_generation != credential.current_device_generation_ref
+        || reply.admission.device_generation != credential.current_device_generation
     {
         return Err(PersistenceError::Conflict("device_unauthorized: native fixed outcome belongs to another original requester or scope".into()));
     }

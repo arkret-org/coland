@@ -107,7 +107,7 @@ pub(crate) async fn commit_pin_in_connection(
     ) {
         return Ok(());
     }
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let payload = PinOperation::from_event(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
@@ -221,7 +221,7 @@ pub(crate) async fn invalidate_replica_home(
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let operation = PinOperation::from_event(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;

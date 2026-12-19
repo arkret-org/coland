@@ -245,7 +245,7 @@ mod requested_scope_tests {
         AgentKeyScope {
             actions: actions.iter().map(|action| (*action).to_owned()).collect(),
             resources: Vec::new(),
-            constraints: Vec::new(),
+            constraints: Default::default(),
         }
     }
 
@@ -645,7 +645,7 @@ pub(super) async fn agent_controller_view_from_record(
         AgentControllerView {
             projection_kind: AgentControllerProjectionKind::Controller,
             agent,
-            grants: Vec::new(),
+            grants: Vec::new().into(),
             key_state: Box::new(key_state),
         },
         projected_record.state,
@@ -693,7 +693,7 @@ pub(super) fn agent_key_state_from_record(
                 AppError::internal(format!("persisted Agent PCR is invalid: {error}"))
             })?,
         requested_scope,
-        active_authorizations,
+        active_authorizations: active_authorizations.into(),
         current_signer_evidence,
         current_key_authorization: None,
         control_commit_id,

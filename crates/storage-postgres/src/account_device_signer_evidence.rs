@@ -614,7 +614,7 @@ impl PgAccountDeviceSignerEvidenceArchive {
             .bind::<Text, _>(authorization_ref.event_id.as_str())
             .bind::<Text, _>(arkret_wire::ActorId::account(account.clone()).to_string())
             .bind::<Text, _>(device.as_str())
-            .bind::<Text, _>(core.authorized_generation_ref.to_string())
+            .bind::<Text, _>(core.authorized_device_generation.to_string())
             .get_result::<AcceptedAuthorizationRow>(&mut *conn)
             .await
             .optional()?
@@ -629,7 +629,7 @@ impl PgAccountDeviceSignerEvidenceArchive {
             let authorized: DeviceAuthorizePayload = serde_json::from_value(accepted.payload)
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
             if authorized.device_id != *device
-                || authorized.authorized_generation_ref != core.authorized_generation_ref
+                || authorized.authorized_device_generation != core.authorized_device_generation
                 || authorized.device_public_key_did.as_str() != core.device_signing_key_did.as_str()
                 || authorized.hpke_key != core.hpke_key
                 || authorized.not_before != core.authorization_window.not_before
@@ -661,7 +661,7 @@ impl PgAccountDeviceSignerEvidenceArchive {
                         current.source_commit_id.as_str() != authorization_ref.commit_id.as_str()
                             || current.event_id != authorization_ref.event_id
                     })
-                    || cut.authority.current_generation != Some(core.authorized_generation_ref)
+                    || cut.authority.current_generation != Some(core.authorized_device_generation)
                 {
                     return Err(PersistenceError::Conflict(format!(
                         "{}: account-device attestation is not current at the confirmed PCR cut",

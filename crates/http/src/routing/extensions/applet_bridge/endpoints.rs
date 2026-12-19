@@ -629,8 +629,8 @@ async fn revoke_install_inner(
             revoke_plan_digest: revoke.revoke_plan_digest.clone(),
             status: AppletRevokeSagaStatus::InProgress,
             steps,
-            revoked_refs: Vec::new(),
-            rejections: Vec::new(),
+            revoked_refs: Default::default(),
+            rejections: Default::default(),
         };
         crate::boxed_future(|| {
             persist_revoke_execution(
@@ -664,9 +664,11 @@ async fn revoke_install_inner(
         }
         let submitted_event_id = submission.event.event_id.clone();
         let effect_kind = revoke_event_effect_kind(&submission.event.kind)?;
-        outcome
-            .rejections
-            .retain(|item| item.requested_scope.as_deref() != Some(submitted_event_id.as_str()));
+        if let Some(rejections) = outcome.rejections.as_option_mut() {
+            rejections.retain(|item| {
+                item.requested_scope.as_deref() != Some(submitted_event_id.as_str())
+            });
+        }
         outcome.steps[index] = pending_revoke_event_step(effect_kind, submitted_event_id.clone());
         // A retry of a rejected step is made durable as pending before the
         // exact signed bytes are submitted again. The first attempt already
@@ -702,6 +704,7 @@ async fn revoke_install_inner(
                 });
             outcome
                 .revoked_refs
+                .make_present()
                 .push(AppletRevokeEffectRef::CommittedEvent(committed_event_ref));
             crate::boxed_future(|| {
                 persist_revoke_execution(
@@ -748,6 +751,7 @@ async fn revoke_install_inner(
                     });
                 outcome
                     .revoked_refs
+                    .make_present()
                     .push(AppletRevokeEffectRef::CommittedEvent(committed_event_ref));
             }
             Err(error) => {
@@ -759,12 +763,12 @@ async fn revoke_install_inner(
                         status: AppletRevokeSubmittedEventStatus::Rejected,
                         reason_code: Some(reason_code.clone()),
                     });
-                outcome
-                    .rejections
-                    .push(arkret_models_applet::AppletScopeRejection {
+                outcome.rejections.make_present().push(
+                    arkret_models_applet::AppletScopeRejection {
                         requested_scope: Some(submitted_event_id.to_string()),
                         reason_code,
-                    });
+                    },
+                );
                 outcome.status = AppletRevokeSagaStatus::PartiallyCompleted;
                 crate::boxed_future(|| {
                     persist_revoke_execution(
@@ -836,6 +840,7 @@ async fn revoke_install_inner(
         local.status = AppletRevokeLocalEffectStatus::Accepted;
         outcome
             .revoked_refs
+            .make_present()
             .push(AppletRevokeEffectRef::TypedResource(token_ref));
         crate::boxed_future(|| {
             persist_revoke_execution(
@@ -885,11 +890,14 @@ async fn revoke_install_inner(
         step.status = AppletRevokeLocalEffectStatus::Accepted;
         outcome
             .revoked_refs
+            .make_present()
             .push(AppletRevokeEffectRef::TypedResource(
                 step.effect_ref.clone(),
             ));
     }
-    deduplicate_revoke_effect_refs(&mut outcome.revoked_refs)?;
+    if let Some(refs) = outcome.revoked_refs.as_option_mut() {
+        deduplicate_revoke_effect_refs(refs)?;
+    }
     outcome.status = AppletRevokeSagaStatus::Complete;
     record = crate::boxed_future(|| {
         applet_record(
@@ -1687,10 +1695,13 @@ mod revoke_saga_tests {
     }
 
     fn managed_actor(principal: &str) -> arkret_wire::ActorId {
-        arkret_wire::ActorId::realm(arkret_wire::RealmActorId::new(
-            arkret_wire::RealmId::new(REALM_ID).unwrap(),
-            arkret_wire::DidCoreId::new(principal).unwrap(),
-        ).unwrap())
+        arkret_wire::ActorId::realm(
+            arkret_wire::RealmActorId::new(
+                arkret_wire::RealmId::new(REALM_ID).unwrap(),
+                arkret_wire::DidCoreId::new(principal).unwrap(),
+            )
+            .unwrap(),
+        )
     }
 
     fn current_join_event(

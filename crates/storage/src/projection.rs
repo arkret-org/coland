@@ -1526,7 +1526,7 @@ mod capability_grant_current_state_tests {
             GrantConstraintEffect::Allow,
         );
         claim.constraint_subkind = Some(GrantConstraintSubkind::Claim);
-        constrained.constraints = vec![claim];
+        constrained.constraints = vec![claim].into();
         let authorization = authorization(vec![constrained]);
         let target = arkret_wire::WireResourceSelector::realm(realm());
         assert!(matches!(
@@ -1587,7 +1587,9 @@ mod capability_grant_current_state_tests {
             .grant
             .id
             .clone();
-        change_source(&mut agent, &parent_id, |grant| grant.constraints.push(deny));
+        change_source(&mut agent, &parent_id, |grant| {
+            grant.constraints.make_present().push(deny)
+        });
         assert!(matches!(
             agent.evaluate(
                 &["ak.message.create"],
@@ -1623,7 +1625,7 @@ mod capability_grant_current_state_tests {
             arkret_models_kernel::governance::grant_constraint::GrantConstraintScope::PerActor,
         );
         change_source(&mut controller, &parent_id, |grant| {
-            grant.constraints.push(quota)
+            grant.constraints.make_present().push(quota)
         });
         let controller_actor = controller.actor.to_string();
         let mut agent = authorization(vec![grant(CapabilityGrantCurrentStatus::Active)]);

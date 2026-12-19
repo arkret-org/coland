@@ -45,10 +45,10 @@ pub(super) async fn assert_current(
                     arkret_models_identity::session_credential::SessionGrantDeviceBinding {
                         device_id: principal.history.founding_device_id.clone(),
                         authorization_event_id: auth.event_id.clone(),
-                        model_generation_ref: auth
+                        device_generation: auth
                             .as_device_authorize()
                             .unwrap()
-                            .authorized_generation_ref,
+                            .authorized_device_generation,
                     },
                 ),
                 credential_expires_at: arkret_canonical::Timestamp::now()
@@ -450,7 +450,7 @@ async fn publish_human_root(
             },
             source: KeyBackupSourceCommitRef {
                 stream_commit_id: head.commit_id,
-                device_generation_ref: generation.current_device_generation_ref,
+                device_generation_ref: generation.current_device_generation,
             },
         },
         recipient_key_ref: custody.recipient_key_ref.to_string(),

@@ -178,7 +178,7 @@ impl ProjectionState {
         let relation_kind = relation.relation_kind.as_str().to_owned();
         let from_ref = Some(relation.from_ref.clone());
         let to_ref = Some(relation.to_ref.clone());
-        let fields = relation.fields.clone();
+        let fields = relation.fields.clone().into_value();
         let source_event_id = Some(operation.context.event_id.to_string());
         let source_event_digest = Some(relation_event_digest(operation));
 

@@ -121,7 +121,7 @@ pub(crate) async fn prepare_context_in_connection(
     if accepted.event_id != fact.key.authorization_ref.event_id
         || accepted.source_commit_id != fact.key.authorization_ref.commit_id
         || cut.authority.authority_commit_id != fact.key.revision.commit_id
-        || cut.authority.current_generation != Some(payload.authorized_generation_ref)
+        || cut.authority.current_generation != Some(payload.authorized_device_generation)
     {
         return Err(denied("forward source differs from its exact native revision").into());
     }
@@ -162,7 +162,7 @@ impl PreparedForwardDeviceSource {
             .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?,
             hpke_key: payload.hpke_key.clone(),
             device_authorize_event_id: self.authorization_event_id.clone(),
-            authorized_generation_ref: payload.authorized_generation_ref,
+            authorized_device_generation: payload.authorized_device_generation,
             device_status: DeviceStatus::Active,
             attested_at: self.attested_at,
             expires_at: self.expires_at,

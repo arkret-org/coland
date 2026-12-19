@@ -160,7 +160,8 @@ impl PcrGenesisFixture {
             registration_request_digest: hash("fixture-registration"),
             principal_registration_anchor: history.registration_anchor.clone(),
             registration_did_evidence: evidence,
-            identity_creation_control_proof: proof,
+            identity_creation_control_proof: Some(proof),
+            account_registration_control_proof: None,
             genesis_unit: PcrGenesisUnit::new(create.clone(), authorize.clone())
                 .expect("closed PCR genesis unit"),
         };
@@ -291,7 +292,7 @@ impl PcrGenesisFixture {
                 not_before: self.history.events[1].created_at,
                 expires_at: None,
                 binding: DeviceAuthorizationBindingKind::AcceptedDevice,
-                authorized_generation_ref: 1,
+                authorized_device_generation: 1,
                 applet_id: None,
             },
         );

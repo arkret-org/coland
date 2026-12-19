@@ -102,7 +102,7 @@ pub(crate) async fn locked_active_strand_scope(
     let current: arkret_wire::Event =
         serde_json::from_value(source.current_writer).map_err(PersistenceError::database)?;
     for event in [&creation, &current] {
-        arkret_schema::validate_event_for_submit(event)
+        arkret_event_draft::validate_event_for_submit(event)
             .map_err(|error| reject(error.to_string()))?;
         if &event
             .require_realm_id()
@@ -143,7 +143,7 @@ pub(crate) fn strand_create_current_value(
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<(arkret_wire::StrandId, serde_json::Value)> {
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let payload: arkret_models_collaboration::events_payloads::StrandCreatePayload =
         serde_json::from_value(
@@ -327,7 +327,7 @@ pub(crate) async fn commit_strand_transition_in_connection(
     ) {
         return Ok(());
     }
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let expected_stream = match &event.scope_ref {
         arkret_wire::ScopeRef::Realm { realm_id } if realm_id == &event_realm_id => {
@@ -508,7 +508,7 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
     if event.kind != arkret_wire::EventKind::StrandUpdate {
         return Ok(());
     }
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if commit.stream_ref
         != (arkret_wire::StreamRef::Realm {
@@ -983,7 +983,7 @@ pub(crate) async fn commit_strand_tracks_update_current_state_in_connection(
     if event.kind != arkret_wire::EventKind::StrandTracksUpdate {
         return Ok(());
     }
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if commit.stream_ref
         != (arkret_wire::StreamRef::Realm {

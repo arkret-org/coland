@@ -155,7 +155,7 @@ fn owned_current_source(
         )
         .map_err(invalid)?;
     commit.validate_content_address().map_err(invalid)?;
-    arkret_schema::validate_event_for_submit(&event).map_err(invalid)?;
+    arkret_event_draft::validate_event_for_submit(&event).map_err(invalid)?;
     Ok((event, commit))
 }
 

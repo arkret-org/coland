@@ -936,7 +936,7 @@ pub(super) fn widget_effect_for_package(package: &AppletPackage) -> WidgetEffect
 
 /// Placeholder identity carried only until [`deterministic_plan_id`] replaces
 /// it; both derived identifiers are excluded from the digest seed.
-const UNASSIGNED_PLAN_ID: &str = "ak:plan:unassigned";
+const UNASSIGNED_PLAN_ID: &str = "ak:plan:dW5hc3NpZ25lZA";
 
 /// The plan id is the canonical digest of the plan content with its two
 /// derived identifiers (`plan_id` and `plan_digest`) omitted.

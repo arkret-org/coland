@@ -245,7 +245,11 @@ async fn realm_device_physical_expiry_refuses_current_http(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&candidate.actor_id, &device, arkret_canonical::Timestamp::now())
+        .applet_managed_device_authority(
+            &candidate.actor_id,
+            &device,
+            arkret_canonical::Timestamp::now(),
+        )
         .await
         .unwrap()
         .expect("Device must actually be admitted before expiry");
@@ -340,14 +344,15 @@ async fn realm_creation_quota_grant(fixture: &Fixture, source: &Event) -> arkret
     use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
     let mut payload: arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload =
         serde_json::from_value(json!(source.payload)).unwrap();
-    payload.grant.constraints.push(
+    payload.grant.constraints.make_present().push(
         serde_json::from_value(json!({
             "constraint_kind":"quota","constraint_subkind":"rate","effect":"allow",
             "max_operation_count":1,"period_ms":86400000,"constraint_scope":"per_realm"
         }))
         .unwrap(),
     );
-    payload.grant.issued_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    payload.grant.issued_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let event = fixture.admin_event(
         EventKind::CapabilityGrant,
         source.scope_ref.clone(),
@@ -416,7 +421,11 @@ async fn realm_creation_uniqueness_refuses_new_originals(
         &SigningKey::from_bytes(&[33; 32]),
     )
     .unwrap();
-    arkret_identity::verify_realm_actor_initial_resolution(&candidate, arkret_canonical::Timestamp::now()).unwrap();
+    arkret_identity::verify_realm_actor_initial_resolution(
+        &candidate,
+        arkret_canonical::Timestamp::now(),
+    )
+    .unwrap();
     let event = arkret::author_realm_actor_create(
         candidate.clone(),
         arkret_canonical::DigestSuite::Sha256,
@@ -728,7 +737,11 @@ async fn realm_creation_quota_exhaustion(
         .unwrap()
     );
     let candidate: RealmActorCreatePayload = serde_json::from_value(value).unwrap();
-    arkret_identity::verify_realm_actor_initial_resolution(&candidate, arkret_canonical::Timestamp::now()).unwrap();
+    arkret_identity::verify_realm_actor_initial_resolution(
+        &candidate,
+        arkret_canonical::Timestamp::now(),
+    )
+    .unwrap();
     retain_candidate_preview(fixture, package, &candidate).await;
     let event = arkret::author_realm_actor_create(
         candidate.clone(),
@@ -894,7 +907,8 @@ async fn realm_profile_update_source_failure_and_cas(
     use arkret_models_kernel::events_payloads::actor_profile::ActorProfileUpdatePayload;
     use diesel_async::SimpleAsyncConnection as _;
     let make_update = |label: &str| {
-        let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let payload: ActorProfileUpdatePayload = serde_json::from_value(json!({
             "actor_profile_id":arkret_wire::ActorProfileId::from_event_id(&original.event.event_id),
             "patch":{"display_name":label},

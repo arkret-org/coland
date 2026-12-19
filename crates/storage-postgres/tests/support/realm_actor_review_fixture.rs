@@ -77,14 +77,26 @@ async fn realm_review_open_and_approve(
     // Registration is a private station operation. The final Event still
     // traverses the signed Service submit route with the original approval.
     let admin = fixture.pcr.history.account.clone();
-    let current = coland_http::test_review_current(
-        &fixture.state, [admin.clone()].into(), &request.target,
-    ).await.unwrap();
+    let current =
+        coland_http::test_review_current(&fixture.state, [admin.clone()].into(), &request.target)
+            .await
+            .unwrap();
     let store = fixture.state.test_persistence();
-    let pending = store.agents().management_review_request(
-        &request.requester_actor_id, &request, None, &current, arkret_canonical::Timestamp::now(),
-    ).await.unwrap();
-    assert_eq!(pending.status, coland_storage::management_review::ManagementReviewStatus::Pending);
+    let pending = store
+        .agents()
+        .management_review_request(
+            &request.requester_actor_id,
+            &request,
+            None,
+            &current,
+            arkret_canonical::Timestamp::now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        pending.status,
+        coland_storage::management_review::ManagementReviewStatus::Pending
+    );
     let material = fixture
         .state
         .test_persistence()
@@ -122,15 +134,23 @@ async fn realm_review_open_and_approve(
         approval_signatures: vec![vote.clone()],
     };
     let at = arkret_canonical::Timestamp::now();
-    let methods = coland_http::test_review_methods(&fixture.state, &decision.approval_signatures, at)
-        .await.unwrap();
-    let mut accounts = material.accounts.into_iter().collect::<std::collections::BTreeSet<_>>();
+    let methods =
+        coland_http::test_review_methods(&fixture.state, &decision.approval_signatures, at)
+            .await
+            .unwrap();
+    let mut accounts = material
+        .accounts
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
     accounts.insert(admin.clone());
     let current = coland_http::test_review_current(&fixture.state, accounts, &request.target)
-        .await.unwrap();
-    let approved = store.agents().management_review_decide(
-        &ActorId::account(admin), &decision, &methods, &current, at,
-    ).await.unwrap();
+        .await
+        .unwrap();
+    let approved = store
+        .agents()
+        .management_review_decide(&ActorId::account(admin), &decision, &methods, &current, at)
+        .await
+        .unwrap();
     assert_eq!(approved.status, ManagementReviewStatus::Approved);
     {
         use diesel_async::SimpleAsyncConnection;
@@ -405,14 +425,16 @@ async fn realm_review_creation_grant(
     let original = realm_review_install_grant(context, action);
     let mut payload: CapabilityGrantPayload =
         serde_json::from_value(json!(original.payload)).unwrap();
-    payload.grant.constraints.push(serde_json::from_value(json!({"constraint_kind":"quota","constraint_subkind":"rate","effect":"allow","max_operation_count":1,"period":"P1D","constraint_scope":"per_realm"})).unwrap());
+    payload.grant.constraints.make_present().push(serde_json::from_value(json!({"constraint_kind":"quota","constraint_subkind":"rate","effect":"allow","max_operation_count":1,"period":"P1D","constraint_scope":"per_realm"})).unwrap());
     if with_review {
         payload
             .grant
             .constraints
+            .make_present()
             .push(realm_review_required(&context.factory.fixture));
     }
-    payload.grant.issued_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    payload.grant.issued_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let event = context.factory.fixture.admin_event(
         EventKind::CapabilityGrant,
         original.scope_ref,
@@ -671,7 +693,9 @@ async fn realm_review_creation_case(pool: PgPool, bot: bool) {
     })
     .await;
     if let Some(expires_at) = expires_at {
-        if let Ok(remaining) = std::time::Duration::try_from(expires_at - arkret_canonical::Timestamp::now()) {
+        if let Ok(remaining) =
+            std::time::Duration::try_from(expires_at - arkret_canonical::Timestamp::now())
+        {
             tokio::time::sleep(remaining).await;
         }
         assert!(arkret_canonical::Timestamp::now() >= expires_at);
@@ -1087,7 +1111,11 @@ async fn realm_review_device_submit(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&candidate.actor_id, device, arkret_canonical::Timestamp::now())
+        .applet_managed_device_authority(
+            &candidate.actor_id,
+            device,
+            arkret_canonical::Timestamp::now(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -1291,10 +1319,13 @@ async fn realm_review_profile_case(pool: PgPool) {
         [192; 32],
     ));
     assert_ne!(foreign_realm, fixture.realm);
-    let wrong_subject = ActorId::realm(arkret_wire::RealmActorId::new(
-        foreign_realm.clone(),
-        candidate.actor_id.signing_principal_id().unwrap().clone(),
-    ).unwrap());
+    let wrong_subject = ActorId::realm(
+        arkret_wire::RealmActorId::new(
+            foreign_realm.clone(),
+            candidate.actor_id.signing_principal_id().unwrap().clone(),
+        )
+        .unwrap(),
+    );
     assert_eq!(
         wrong_subject.signing_principal_id().unwrap(),
         candidate.actor_id.signing_principal_id().unwrap(),
@@ -1639,13 +1670,16 @@ async fn realm_review_message_grants(
             control,
             realm_review_required(fixture),
             quota,
-        ],
+        ]
+        .into(),
         issuer_authority_refs: vec![IssuerAuthorityRef::RealmRoot {
             realm_id: fixture.realm.clone(),
             authority_event_ref: fixture.authority_event_ref.clone().unwrap(),
             authority_generation: 0,
         }],
-        issued_at: arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
+        issued_at: arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now(),
+        ),
     };
     let parent_event = fixture.admin_event(
         EventKind::CapabilityGrant,
@@ -1662,8 +1696,9 @@ async fn realm_review_message_grants(
     child.issuer_authority_refs = vec![IssuerAuthorityRef::Grant {
         grant_id: parent_id.clone(),
     }];
-    child.issued_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    for constraint in &mut child.constraints {
+    child.issued_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    for constraint in child.constraints.make_present() {
         if constraint.constraint_subkind == Some(GrantConstraintSubkind::AppletAuthority) {
             constraint.executed_by = Some(candidate.actor_id.clone());
         } else if constraint.constraint_kind == GrantConstraintKind::AuthorityControl {

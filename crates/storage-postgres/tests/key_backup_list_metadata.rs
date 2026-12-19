@@ -4,7 +4,7 @@
 //! `keys-operations.schema.json#/$defs/backup_metadata` is a closed allowlist
 //! projection of the signed envelope (key-management §7.6.1): the ciphertext,
 //! `domain_separation`, `signature_proof`, `plaintext_commitment`,
-//! `mixed_secret_storage`, `x_*` extensions and every `encryption` member other
+//! `secret_storage_mixed`, `x_*` extensions and every `encryption` member other
 //! than `recipient_kind` / `recipient_key_ref` are withheld. The signed public
 //! `contents` index is required for recovery coverage. The initial
 //! schema generates the list row from the stored envelope, so every page row

@@ -201,7 +201,7 @@ fn signed_device_authorize_payload(
         not_before: "2026-06-22T14:45:51Z".parse().unwrap(),
         expires_at: None,
         authorization_binding_kind: DeviceAuthorizationBindingKind::RegistrationAnchor,
-        authorized_generation_ref: 1,
+        authorized_device_generation: 1,
         device_signature: SignatureMaterial::NonEmptyString(
             arkret_wire::NonEmptyString::new("pending").unwrap(),
         ),

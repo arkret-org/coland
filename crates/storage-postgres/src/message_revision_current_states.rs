@@ -238,7 +238,7 @@ async fn commit_message_create_current_state_in_connection_inner(
     prepared: Option<&coland_storage::EventApprovalCommit>,
     forwarded: Option<&arkret_identity::agent_authority_evidence::VerifiedAgentProducer>,
 ) -> PersistenceResult<()> {
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     require_message_source_stream(event, commit)?;
     if crate::sidecar_authority_cut::private_id(conn, &event.scope_ref)
@@ -780,7 +780,7 @@ pub(crate) fn require_message_write_carrier(
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     require_message_source_stream(event, commit)?;
     // A Realm actor's own Device retains its Applet marker. Its native

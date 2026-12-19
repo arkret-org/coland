@@ -144,7 +144,7 @@ pub(super) async fn native_completion(
         .ok_or_else(|| unavailable("replacement authorization is absent"))?;
     let (_, completion) =
         archived_completion(conn, account, device, &realm, &authorization).await?;
-    if cut.authority.current_generation != Some(completion.new_model_generation_ref) {
+    if cut.authority.current_generation != Some(completion.new_device_generation) {
         return Err(unavailable(
             "current generation differs from completed recovery",
         ));
@@ -200,7 +200,7 @@ pub(super) async fn archived_completion(
         || receipt.new_device_id != *device
         || receipt.recovery_unit.events[1].event.event_id != authorization.event_id
         || authorization.payload.recovery_session_id.as_ref() != Some(&receipt.recovery_session_id)
-        || authorization.payload.authorized_generation_ref != receipt.new_model_generation_ref
+        || authorization.payload.authorized_device_generation != receipt.new_device_generation
         || authorization.source_commit_id != completion.device_authorization_event_ref.commit_id
         || &receipt.recovery_unit.events[0]
             .event
@@ -307,5 +307,5 @@ pub(super) async fn archived_completion(
             "independent accepted predecessor does not precede the native pair",
         ));
     }
-    Ok((receipt.previous_model_generation_ref, completion))
+    Ok((receipt.previous_device_generation, completion))
 }

@@ -54,7 +54,7 @@ async fn assert_alias(app: &salvo::Service, did: &str, head: &str, entries: &[Va
             arkret_canonical::canonical_json_bytes(
                 &arkret_models_identity::IdentityResolveRequestBody {
                     did: did.parse().unwrap(),
-                    requested_evidence_kinds: vec![],
+                    requested_evidence_kinds: Default::default(),
                 },
             )
             .unwrap(),

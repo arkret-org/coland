@@ -256,7 +256,7 @@ async fn current_with_gate_in_connection(
         }
     }
     if recovery.pending.is_some()
-        || generation.current_device_generation_ref != authorization.authorized_generation_ref
+        || generation.current_device_generation != authorization.authorized_device_generation
         || now < authorization.not_before
         || now >= authorization.expires_at
         || authorization.applet_id != creation.applet_id
@@ -342,7 +342,7 @@ async fn current_with_gate_in_connection(
         source_service_id: manager.service_id,
         native_did: control.resolution.did,
         realm_id: subject.realm_id.clone(),
-        current_device_generation_ref: generation.current_device_generation_ref,
+        current_device_generation: generation.current_device_generation,
         public_key,
         scopes: authorization.scopes,
         not_before: authorization.not_before,
@@ -612,7 +612,7 @@ pub(crate) async fn signer_fact(
         accepted_at: at,
         device_id: authority.device_id,
         authorization_event_id: authority.authorization_ref.event_id,
-        authorized_generation_ref: authority.current_device_generation_ref,
+        authorized_device_generation: authority.current_device_generation,
     };
     fact.validate_event_binding(
         event,

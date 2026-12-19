@@ -277,7 +277,7 @@ impl HistoricalControlStation {
                         hpke_key: arkret_wire::NonEmptyString::new(payload.hpke_key.as_str())
                             .unwrap(),
                         device_authorize_event_id: authorization.clone(),
-                        authorized_generation_ref: payload.authorized_generation_ref,
+                        authorized_device_generation: payload.authorized_device_generation,
                         device_status: arkret_models_crypto::DeviceStatus::Active,
                         authorization_window: arkret_models_crypto::DeviceAuthorizationWindow {
                             not_before: payload.not_before,

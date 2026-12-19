@@ -3458,7 +3458,7 @@ CREATE TABLE public.recovery_sessions (
     policy_id uuid NOT NULL,
     policy_version integer NOT NULL,
     identity_model text NOT NULL,
-    current_device_generation_ref bigint NOT NULL,
+    current_device_generation bigint NOT NULL,
     accepted_stream_head jsonb NOT NULL,
     policy_payload jsonb NOT NULL,
     authority_context jsonb NOT NULL,
@@ -3475,7 +3475,7 @@ CREATE TABLE public.recovery_sessions (
     CONSTRAINT recovery_sessions_identity_model_check CHECK ((identity_model = 'pcr_policy'::text)),
     CONSTRAINT recovery_sessions_create_intent_digest_check CHECK ((create_intent_digest ~ '^sha256:[0-9a-f]{64}$')),
     CONSTRAINT recovery_sessions_grant_cnf_jkt_check CHECK ((session_grant_cnf_jkt ~ '^[A-Za-z0-9_-]{43}$')),
-    CONSTRAINT recovery_sessions_generation_shape_check CHECK ((current_device_generation_ref > 0)),
+    CONSTRAINT recovery_sessions_generation_shape_check CHECK ((current_device_generation > 0)),
     CONSTRAINT recovery_sessions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'verified'::text, 'completed'::text, 'rejected'::text, 'expired'::text]))),
     CONSTRAINT recovery_sessions_trust_domain_check CHECK ((trust_domain ~ '^ak:trust_domain:[a-z0-9][-a-z0-9._:]{0,127}$')),
     CONSTRAINT recovery_sessions_session_grant_id_key UNIQUE (session_grant_issuer_id, session_grant_id),
@@ -6047,7 +6047,7 @@ CREATE TABLE pcr_device_authorization_current_states (
  PRIMARY KEY(realm_id,device_id),
  CHECK(jsonb_typeof(value)='object'),
  CHECK(value ? 'device_authorize_event_id'),
- CHECK(value ? 'authorized_device_generation' AND NOT value ? 'authorized_generation_ref'),
+ CHECK(value ? 'authorized_device_generation'),
  CHECK(NOT value ? 'device_id')
 );
 -- One immutable canonical dot per accepted ak.device.revoke. The read-side

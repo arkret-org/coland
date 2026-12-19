@@ -75,7 +75,7 @@ pub(crate) async fn prepare(
         proposal_ref: proposal.clone(),
         device_id: payload.device_id,
         authorization_ref,
-        authorized_generation_ref: value.authorized_generation_ref,
+        authorized_device_generation: value.authorized_device_generation,
         state: RealmActorDeviceRevocationState::Pending,
         decided_at: None,
     })
@@ -90,7 +90,7 @@ pub(crate) async fn retain(
     let RealmActorRequestStatus::DeviceRevoke {
         proposal_ref,
         device_id,
-        authorized_generation_ref,
+        authorized_device_generation,
         ..
     } = &outcome
     else {
@@ -106,7 +106,7 @@ pub(crate) async fn retain(
     crate::realm_actor_recovery::inventory_selected(
         conn,
         &event.actor_id,
-        *authorized_generation_ref,
+        *authorized_device_generation,
         proposal_ref,
         Some(device_id),
     )
@@ -143,7 +143,7 @@ pub(crate) async fn read(
         proposal_ref,
         device_id,
         authorization_ref,
-        authorized_generation_ref,
+        authorized_device_generation,
         state,
         decided_at,
         ..
@@ -159,7 +159,7 @@ pub(crate) async fn read(
         || row.value["realm_id"] != json!(subject.realm_id)
         || row.value["command_result"] != json!(state)
         || (*state == RealmActorDeviceRevocationState::Pending) != decided_at.is_none()
-        || *authorized_generation_ref == 0
+        || *authorized_device_generation == 0
         || authorization_ref.stream_ref != proposal.stream_ref
         || authorization_ref.stream_position >= proposal.stream_position
     {
@@ -175,7 +175,7 @@ pub(crate) async fn read(
         || authorization.actor_id != *actor
         || payload.device_id != *device_id
         || authorization.payload.get("device_id") != Some(&json!(device_id))
-        || value.authorized_generation_ref != *authorized_generation_ref
+        || value.authorized_device_generation != *authorized_device_generation
         || decode::<arkret_canonical::Timestamp>(row.value["accepted_at"].clone())?
             != commit.committed_at
         || decided_at.is_some_and(|at| at < commit.committed_at)

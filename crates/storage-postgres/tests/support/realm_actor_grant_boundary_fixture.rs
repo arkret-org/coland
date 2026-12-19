@@ -290,12 +290,13 @@ pub(super) async fn grant_authority_boundaries(
         authority_event_ref: fixture.authority_event_ref.clone().unwrap(),
         authority_generation: 0,
     }];
-    for constraint in &mut wrong.constraints {
+    for constraint in wrong.constraints.make_present() {
         if constraint.constraint_subkind == Some(GrantConstraintSubkind::AppletAuthority) {
             constraint.executed_by = Some(ActorId::service(package.service_id.clone()));
         }
     }
-    wrong.issued_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    wrong.issued_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let event = fixture.admin_event(
         EventKind::CapabilityGrant,
         ScopeRef::Realm {

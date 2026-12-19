@@ -128,7 +128,7 @@ pub(crate) async fn admit(
     .await?;
     let generation: DeviceGenerationState = decode(generation)?;
     if recovery.pending.is_some()
-        || value.authorized_generation_ref != generation.current_device_generation_ref
+        || value.authorized_device_generation != generation.current_device_generation
         || payload.expected_control_commit_id.as_ref() != Some(&control.source.commit_id)
         || value.expires_at <= commit.committed_at
         || value.expires_at <= value.not_before
@@ -147,7 +147,7 @@ pub(crate) async fn admit(
     }
     if let Some((previous, _)) = previous {
         let previous: RealmActorDeviceAuthorizationValue = decode(previous)?;
-        if previous.authorized_generation_ref != value.authorized_generation_ref
+        if previous.authorized_device_generation != value.authorized_device_generation
             || previous.device_public_key_did != value.device_public_key_did
         {
             return Err(invalid(

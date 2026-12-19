@@ -120,10 +120,10 @@ pub(super) fn reader(
             arkret_models_identity::session_credential::SessionGrantDeviceBinding {
                 device_id: fixture.pcr.history.founding_device_id.clone(),
                 authorization_event_id: fixture.pcr.history.events[1].event_id.clone(),
-                model_generation_ref: fixture.pcr.history.events[1]
+                device_generation: fixture.pcr.history.events[1]
                     .as_device_authorize()
                     .unwrap()
-                    .authorized_generation_ref,
+                    .authorized_device_generation,
             },
         ),
         credential_expires_at: arkret_canonical::Timestamp::now()
@@ -299,7 +299,7 @@ async fn own_pcr_archive_rechecks_device_credential_and_current_account_status()
                     .credential_device_binding
                     .as_mut()
                     .unwrap()
-                    .model_generation_ref = 0
+                    .device_generation = 0
             }
             "authorization" => {
                 changed

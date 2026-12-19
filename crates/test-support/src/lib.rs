@@ -596,7 +596,7 @@ fn fixture_stored_service_identity(
         ServiceDidDocument {
             context: vec!["https://www.w3.org/ns/did/v1".to_owned()],
             id: identity.did.clone(),
-            also_known_as: Vec::new(),
+            also_known_as: Vec::new().into(),
             verification_method: vec![ServiceDidVerificationMethod {
                 id: verification_method.clone(),
                 method_type: "Multikey".to_owned(),

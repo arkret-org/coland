@@ -253,7 +253,7 @@ impl Fixture {
                 arkret_models_identity::session_credential::SessionGrantDeviceBinding {
                     device_id: pcr.history.founding_device_id.clone(),
                     authorization_event_id: pcr.history.events[1].event_id.clone(),
-                    model_generation_ref: 1,
+                    device_generation: 1,
                 },
             ),
             scope_details: None,
@@ -412,7 +412,7 @@ impl Fixture {
             subject: CapabilitySubject::Actor(issuer),
             actions: parent_actions.into_iter().collect(),
             resources: vec![arkret_wire::WireResourceSelector::realm(realm.clone())],
-            constraints: vec![GrantConstraint::authority_control(1, true)],
+            constraints: vec![GrantConstraint::authority_control(1, true)].into(),
             issuer_authority_refs: vec![IssuerAuthorityRef::RealmRoot {
                 realm_id: realm.clone(),
                 authority_event_ref: realm.event_id(),
@@ -1805,7 +1805,7 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
                 }
                 InstallCapabilityGrantIntent {
                     actions: vec![(*action).to_owned()],
-                    constraints: vec![GrantConstraint::authority_control(0, false), binding],
+                    constraints: vec![GrantConstraint::authority_control(0, false), binding].into(),
                 }
             })
             .collect::<Vec<_>>();

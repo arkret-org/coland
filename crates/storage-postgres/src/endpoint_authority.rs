@@ -60,7 +60,7 @@ mod tests {
                     not_before: when,
                     expires_at: Some(when + jiff::SignedDuration::from_hours((30) * 24)),
                     binding: DeviceAuthorizationBindingKind::AcceptedDevice,
-                    authorized_generation_ref: 1,
+                    authorized_device_generation: 1,
                     applet_id: None,
                 },
             )
@@ -126,7 +126,7 @@ mod tests {
                 not_before: third,
                 expires_at: None,
                 binding: DeviceAuthorizationBindingKind::PcrRecovery,
-                authorized_generation_ref: 2,
+                authorized_device_generation: 2,
                 applet_id: None,
             },
         );
@@ -289,7 +289,7 @@ mod tests {
         let mut final_payload = replacement.clone();
         final_payload.authorization_binding_kind = DeviceAuthorizationBindingKind::Reconfirmation;
         final_payload.authorized_by = DeviceOrPrincipalRef::DeviceId(device(3));
-        final_payload.authorized_generation_ref = 2;
+        final_payload.authorized_device_generation = 2;
         final_payload.not_before = later;
         final_payload.expires_at = Some(cert.expires_at);
         final_payload.device_signature =
@@ -833,7 +833,7 @@ pub(crate) async fn authorize_device(
         ) => {
             if cert.issued_at != p.not_before
                 || cert.account_id != *account
-                || cert.device_generation != p.authorized_generation_ref
+                || cert.device_generation != p.authorized_device_generation
                 || cert.device_generation
                     != u64::try_from(ledger.root.generation_entries.len()).map_err(invalid)? + 1
             {
@@ -868,13 +868,13 @@ pub(crate) async fn authorize_device(
                 .iter()
                 .rev()
                 .find(|g| subject_device(&g.subject) == Some(&p.device_id))
-                .is_some_and(|g| g.generation < p.authorized_generation_ref);
+                .is_some_and(|g| g.generation < p.authorized_device_generation);
             if reconfirmation != survivor {
                 return Err(invalid("wrong device authorization branch for survivor"));
             }
             if !matches!(&p.authorized_by,arkret_models_kernel::events_payloads::device_identity::DeviceOrPrincipalRef::DeviceId(issuer) if issuer==&cert.issuer_device_id)
-                || cert.device_generation != p.authorized_generation_ref
-                || ledger.generation()? != p.authorized_generation_ref
+                || cert.device_generation != p.authorized_device_generation
+                || ledger.generation()? != p.authorized_device_generation
                 || cert.not_before != p.not_before
                 || p.expires_at != Some(cert.expires_at)
             {
@@ -887,7 +887,7 @@ pub(crate) async fn authorize_device(
     };
     let grant = Grant {
         authorization: event.event_id.clone(),
-        generation: p.authorized_generation_ref,
+        generation: p.authorized_device_generation,
         subject,
         path,
         valid_from: p.not_before,

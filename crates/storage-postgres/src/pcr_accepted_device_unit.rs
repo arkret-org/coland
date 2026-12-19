@@ -281,10 +281,10 @@ pub(crate) async fn admit_accepted_device_unit_in_connection(
     }
     // §5.5.2: the accepted_device generation equals the PCR's current
     // generation at admission; never corrected to the current value.
-    if status.authority.current_generation != Some(payload.authorized_generation_ref) {
+    if status.authority.current_generation != Some(payload.authorized_device_generation) {
         return Err(rejected(
             ConflictCode::DeviceGenerationFenced,
-            "authorized_generation_ref is not the current device generation",
+            "authorized_device_generation is not the current device generation",
         ));
     }
     let target = crate::pcr_device_revocation_proposals::confirmed_pcr_device_cut_in_connection(
@@ -311,7 +311,8 @@ pub(crate) async fn admit_accepted_device_unit_in_connection(
             previous.payload.device_public_key_did != payload.device_public_key_did
                 || previous.payload.hpke_key != payload.hpke_key
                 || previous.payload.not_before >= payload.not_before
-                || previous.payload.authorized_generation_ref > payload.authorized_generation_ref
+                || previous.payload.authorized_device_generation
+                    > payload.authorized_device_generation
         })
     {
         return Err(rejected(

@@ -478,8 +478,8 @@ pub(crate) async fn lists_for_actor_in_connection(
                 .as_ref()
                 .map(|(_, position)| position.list_space_id.clone()),
             rank: placement.map(|(_, position)| position.rank),
-            assigned_actor_ids: actors,
-            assigned_to_relations: assigned,
+            assigned_actor_ids: actors.into(),
+            assigned_to_relations: assigned.into(),
             created_by: Some(strand.created_by),
             created_at: Some(strand.created_at),
             updated_by: strand.updated_by,

@@ -283,7 +283,7 @@ pub(super) async fn exercise(
         arkret_models_identity::session_credential::SessionGrantDeviceBinding {
             device_id: new_reader.device_id.clone(),
             authorization_event_id: device.authorization.authorization_ref.event_id,
-            model_generation_ref: 1,
+            device_generation: 1,
         },
     );
     let mut new_challenge = challenge;
@@ -384,7 +384,7 @@ pub(super) async fn exercise(
         arkret_models_identity::session_credential::SessionGrantDeviceBinding {
             device_id: replacement.clone(),
             authorization_event_id: authorization.clone(),
-            model_generation_ref: 2,
+            device_generation: 2,
         },
     );
     use coland_storage::{DeliveryPolicyStoreRegistry as _, HumanPcrHistoryRead};

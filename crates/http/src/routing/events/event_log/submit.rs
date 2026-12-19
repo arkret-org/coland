@@ -604,7 +604,7 @@ pub(in crate::routing) async fn submit_peer_pcr_genesis(
         })?;
         return Ok(outcome);
     }
-    validate_identity_creation_control_proof(state, request).await?;
+    validate_registration_audience(state, request)?;
     let authority = coland_storage::CurrentRealmAuthority {
         realm_id: request.pcr_realm_id.clone(),
         generation: 0,
@@ -677,53 +677,27 @@ pub(in crate::routing) async fn submit_peer_pcr_genesis(
     Ok(outcome)
 }
 
-async fn validate_identity_creation_control_proof(
+fn validate_registration_audience(
     state: &AppState,
     request: &arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput,
 ) -> Result<(), SubmitOneError> {
-    let proof = &request.identity_creation_control_proof;
-    if proof.audience_id.as_str() != state.service_id().as_str() {
+    let audience = request
+        .identity_creation_control_proof
+        .as_ref()
+        .map(|p| &p.audience_id)
+        .or_else(|| {
+            request
+                .account_registration_control_proof
+                .as_ref()
+                .map(|p| &p.audience_id)
+        });
+    if audience.is_none_or(|id| id.as_str() != state.service_id().as_str()) {
         return Err(SubmitOneError::new(
             StatusCode::UNAUTHORIZED,
             "signature_invalid",
-            "identity creation control proof has the wrong audience",
+            "registration control proof has the wrong audience",
         ));
     }
-    let validated_anchor = arkret_identity::validate_principal_registration_anchor(
-        &request.principal_registration_anchor,
-    )
-    .map_err(|error| {
-        SubmitOneError::new(
-            StatusCode::UNAUTHORIZED,
-            "signature_invalid",
-            format!("principal registration anchor is invalid: {error}"),
-        )
-    })?;
-    arkret_signatures::webvh::verify_identity_creation_control_proof(&validated_anchor, proof)
-        .map_err(|error| {
-            SubmitOneError::new(
-                StatusCode::UNAUTHORIZED,
-                "signature_invalid",
-                format!("identity creation proof is invalid: {error}"),
-            )
-        })?;
-    let registration_did_operation = match &request.principal_registration_anchor {
-        arkret_models_identity::PrincipalRegistrationAnchor::WebvhRegistration {
-            registration_did_operation,
-            ..
-        } => registration_did_operation.as_ref(),
-    };
-    arkret_signatures::webvh::verify_registration_did_evidence_draft(
-        registration_did_operation,
-        &request.registration_did_evidence.draft(),
-    )
-    .map_err(|error| {
-        SubmitOneError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "historical_did_evidence_invalid",
-            format!("frozen registration DID evidence is invalid: {error}"),
-        )
-    })?;
     Ok(())
 }
 

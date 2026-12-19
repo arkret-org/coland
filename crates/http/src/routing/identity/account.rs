@@ -12,10 +12,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_deployment_contracts::AccountProjectionRequestBody;
-use arkret_deployment_contracts::admin::{
-    AccountLocalpartAddRequestBody, AccountLocalpartUpdateResponseBody, AccountLocalpartView,
-    AccountLocalpartsView,
-};
 use arkret_identifiers::{BlobRef, DeviceId, DidCoreId, EventId, Hash, RealmId, StrandId};
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
 // `arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy` also
@@ -53,11 +49,10 @@ use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_wire::ActorId;
 use coland_http::error::AppError;
 use coland_services::identity::{
-    AccountLifecycleState, AccountLocalpartState as AccountLocalpartRecord,
-    AccountProfileState as AccountRecord, AgentPairingState, ContactRecord, DeviceIdentity,
-    DirectConversationBindingRecord, SessionIdentityState as SessionRecord,
+    AccountLifecycleState, AccountProfileState as AccountRecord, AgentPairingState, ContactRecord,
+    DeviceIdentity, DirectConversationBindingRecord, SessionIdentityState as SessionRecord,
 };
-use salvo::extract::{JsonBody, PathParam};
+use salvo::extract::JsonBody;
 use salvo::http::StatusCode;
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -191,12 +186,6 @@ pub(in crate::routing) fn local_router() -> Router {
     )
 }
 
-pub(in crate::routing) fn local_service_router() -> Router {
-    Router::with_path(arkret_deployment_contracts::ACCOUNT_LOCALPARTS_ROUTE)
-        .get(list_account_localparts)
-        .post(add_account_localpart)
-}
-
 fn contact_routes() -> Router {
     Router::with_path("contacts")
         .get(list_contacts)
@@ -225,16 +214,6 @@ struct LocalAccountRegisterRequestBody {
     pub device_id: Option<String>,
 }
 
-fn account_localpart_view(record: AccountLocalpartRecord) -> AccountLocalpartView {
-    AccountLocalpartView {
-        id: record.id,
-        localpart: record.localpart,
-        is_primary: record.is_primary,
-        created_at: record.created_at,
-        updated_at: record.updated_at,
-    }
-}
-
 fn normalize_account_localpart_for_request(localpart: &str) -> Result<String, AppError> {
     let localpart = localpart.trim();
     let localpart = localpart.strip_prefix('@').unwrap_or(localpart);
@@ -247,10 +226,6 @@ fn normalize_account_localpart_for_request(localpart: &str) -> Result<String, Ap
         .map_err(|_| AppError::param_invalid("localpart is not a valid handle localpart"))
 }
 
-fn account_core_id_from_path(value: String) -> Result<DidCoreId, AppError> {
-    DidCoreId::new(value).map_err(|_| AppError::param_invalid("invalid account core id"))
-}
-
 fn localpart_persistence_error(error: coland_services::ServiceError) -> AppError {
     if error.is_not_found() {
         AppError::not_found(error.detail())
@@ -259,22 +234,6 @@ fn localpart_persistence_error(error: coland_services::ServiceError) -> AppError
     } else {
         AppError::internal(error.to_string())
     }
-}
-
-async fn local_account_pk(
-    state: &AppState,
-    account_principal_id: &DidCoreId,
-) -> Result<coland_storage::AccountPk, AppError> {
-    state
-        .identities()
-        .account(&arkret_wire::AccountId::new(
-            account_principal_id.clone(),
-            state.service_core_id().clone(),
-        ))
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?
-        .map(|account| account.pk)
-        .ok_or_else(|| AppError::not_found("account not found"))
 }
 
 fn account_registration_policy_snapshot(state: &AppState) -> AccountRegistrationPolicy {
@@ -295,12 +254,16 @@ fn account_registration_evidence_summary(
     evidence: Option<&AccountRegistrationPolicyEvidence>,
 ) -> AccountRegistrationEvidenceSummary {
     AccountRegistrationEvidenceSummary {
-        verification_code_present: evidence
-            .and_then(|value| value.verification_code.as_deref())
-            .is_some_and(|value| !value.trim().is_empty()),
-        invitation_token_present: evidence
-            .and_then(|value| value.invitation_token.as_deref())
-            .is_some_and(|value| !value.trim().is_empty()),
+        verification_code_present: Some(
+            evidence
+                .and_then(|value| value.verification_code.as_deref())
+                .is_some_and(|value| !value.trim().is_empty()),
+        ),
+        invitation_token_present: Some(
+            evidence
+                .and_then(|value| value.invitation_token.as_deref())
+                .is_some_and(|value| !value.trim().is_empty()),
+        ),
         organization: evidence
             .and_then(|value| value.organization_label.as_deref())
             .map(str::trim)
@@ -792,77 +755,6 @@ async fn local_account_me(
 }
 }
 
-crate::extension_operations::extension_endpoint! { ["org.arkret.coland.accounts.localparts.list", tags("identity")];
-#[tracing::instrument(skip_all, fields(op = "org.arkret.coland.accounts.localparts.list"))]
-async fn list_account_localparts(
-    account_principal_id: PathParam<String>,
-    depot: &mut Depot,
-    req: &mut Request,
-) -> JsonResult<AccountLocalpartsView> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    super::did::require_embedded_webvh_registration_bearer(state, req)?;
-    let account_principal_id = account_core_id_from_path(account_principal_id.into_inner())?;
-    let account_pk = local_account_pk(state, &account_principal_id).await?;
-    let records = state
-        .identities()
-        .account_localparts(account_pk)
-        .await
-        .map_err(localpart_persistence_error)?;
-    let primary_localpart = records
-        .iter()
-        .find(|record| record.is_primary)
-        .map(|record| record.localpart.clone());
-    json_ok(AccountLocalpartsView {
-        account_principal_id,
-        primary_localpart,
-        localparts: records.into_iter().map(account_localpart_view).collect(),
-    })
-}
-}
-
-crate::extension_operations::extension_endpoint! { ["org.arkret.coland.accounts.localparts.add", tags("identity")];
-#[tracing::instrument(skip_all, fields(op = "org.arkret.coland.accounts.localparts.add"))]
-async fn add_account_localpart(
-    account_principal_id: PathParam<String>,
-    depot: &mut Depot,
-    req: &mut Request,
-    body: JsonBody<AccountLocalpartAddRequestBody>,
-) -> JsonResult<AccountLocalpartUpdateResponseBody> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    authenticate_account_authority_private_request(state, req)?;
-    let account_principal_id = account_core_id_from_path(account_principal_id.into_inner())?;
-    let account_pk = local_account_pk(state, &account_principal_id).await?;
-    let body = body.into_inner();
-    let localpart = normalize_account_localpart_for_request(&body.localpart)?;
-    let existing = state
-        .identities()
-        .account_localparts(account_pk)
-        .await
-        .map_err(localpart_persistence_error)?;
-    let primary = body.is_primary.unwrap_or(existing.is_empty()) || existing.is_empty();
-    let record = state
-        .identities()
-        .add_localpart(account_pk, &localpart, primary)
-        .await
-        .map_err(localpart_persistence_error)?;
-    append_audit_log(
-        state,
-        Some(account_principal_id.as_str()),
-        "account.localpart.add",
-        json!({
-            "account_principal_id": account_principal_id,
-            "localpart": localpart,
-            "is_primary": record.is_primary,
-        }),
-        "accepted",
-    )
-    .await;
-    json_ok(AccountLocalpartUpdateResponseBody {
-        localpart: account_localpart_view(record),
-    })
-}
-}
-
 #[salvo::handler]
 #[tracing::instrument(skip_all, fields(op = "ak.self.account.read.viewer.v1"))]
 pub(crate) async fn account_viewer(
@@ -916,9 +808,9 @@ async fn account_viewer_impl(
         devices,
         primary_handle_claim,
         primary_handle_claim_ref: None,
-        handle_claim_digests: Vec::new(),
+        handle_claim_digests: Default::default(),
         profile,
-        is_server_admin,
+        is_server_admin: Some(is_server_admin),
     })
 }
 
@@ -927,11 +819,8 @@ crate::extension_operations::extension_endpoint! { ["org.arkret.coland.gate.acco
 /// projection invoked only after the Account Authority has completed the
 /// canonical registration operation.
 ///
-/// This Station endpoint is the deployment projection edge used by
-/// the Account Authority after it has verified the published-DID registration
-/// branch.
-/// It requires the configured service bearer, never accepts the client-facing
-/// `identity_creation` branch, and does not create a handle as a side effect.
+/// The authenticated Account Authority supplies the verified binding and
+/// primary localpart together. Replays cannot rename an existing account.
 #[tracing::instrument(
     skip_all,
     fields(op = "org.arkret.coland.gate.account.command.project")
@@ -945,6 +834,10 @@ async fn project_account(
     authenticate_account_authority_private_request(state, req)?;
     let body = body.into_inner();
     body.validate().map_err(AppError::param_invalid)?;
+    let localpart = normalize_account_localpart_for_request(&body.primary_localpart)?;
+    if localpart != body.primary_localpart {
+        return Err(AppError::param_invalid("primary_localpart must be canonical"));
+    }
     let principal_id = body.principal_id.clone();
     let registration_audit = enforce_account_registration_policy(
         state,
@@ -954,75 +847,25 @@ async fn project_account(
         None,
     )
     .await?;
-    let existing = state
-        .identities()
-        .account(&arkret_wire::AccountId::new(
-            principal_id.clone(),
-            state.service_core_id().clone(),
-        ))
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    if let Some(existing_account) = existing {
-        if let Some(device_id) = body.device_id.as_ref() {
-            put_account_device_placeholder(
-                state,
-                principal_id.as_str(),
-                existing_account
-                    .display_name
-                    .clone()
-                    .or_else(|| body.display_name.clone()),
-                device_id.as_str(),
-            )
-            .await?;
-        }
-        let audit_handle =
-            (!existing_account.localpart.is_empty()).then(|| existing_account.handle());
-        append_account_registration_audit(
-            state,
-            principal_id.as_str(),
-            audit_handle.as_deref(),
-            &registration_audit,
-        )
-        .await;
-        let devices = account_device_summaries(state, principal_id.as_str()).await?;
-        let primary_handle_claim = account_primary_handle_claim(state, &existing_account)
-            .await
-            .and_then(|value| serde_json::from_value(value).ok());
-        return json_ok(AccountProjectionRegisterOutcome {
-            principal_id: body.principal_id,
-            state: AccountStatus::Active,
-            devices,
-            primary_handle_claim,
-            profile: None,
-            registration_audit,
-        });
-    }
     let account_id = arkret_wire::AccountId::new(
         principal_id.clone(),
         arkret_wire::DidCoreId::new(state.service_id().to_owned())
             .map_err(|error| AppError::internal(format!("service id is invalid: {error}")))?,
     );
     let created_at = now();
-    let identity = state
+    state
         .identities()
         .register_account(coland_services::identity::RegisterAccountCommand {
             account_id: account_id.clone(),
-            localpart: String::new(),
+            localpart: localpart.clone(),
             display_name: body.display_name.clone(),
             created_at,
         })
         .await
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    let account = AccountRecord {
-        pk: identity.account_pk,
-        account_id,
-        principal_id,
-        localpart: String::new(),
-        display_name: body.display_name.clone(),
-        biography: None,
-        avatar_blob_ref: None,
-        created_at,
-    };
+        .map_err(localpart_persistence_error)?;
+    let account = state.identities().account(&account_id).await
+        .map_err(localpart_persistence_error)?
+        .ok_or_else(|| AppError::not_found("projected account not found"))?;
     if let Some(device_id) = body.device_id.as_ref() {
         // A device becomes `verified` only through an accepted and projected
         // `ak.device.authorize` carrying its possession proof. Minting a
@@ -1900,7 +1743,8 @@ async fn resolve_direct_peer(
                         serde_json::from_value(accepted.envelope.get("payload").cloned().unwrap_or(Value::Null))
                             .map_err(|error| AppError::internal(format!("accepted Agent provision payload is invalid: {error}")))?;
                     if payload.agent_id != *peer.require_signing_principal_id()?
-                        || payload.controller_principal_id != *actor.require_signing_principal_id()?
+                        || payload.controller_principal_id
+                            != *actor.require_signing_principal_id()?
                         || accepted.actor_id != actor.to_string()
                         || accepted.canonical_digest != event_ref.event_digest().as_str()
                     {
@@ -2382,6 +2226,7 @@ mod tests {
         json!({
             "principal_id": "ak:did_core:webvh:z2dmjYwAPJzv5CZsnAzt8auVZRn1GfuxhpK2t3Q3K3rj4B1x",
             "did": "did:webvh:z2dmjYwAPJzv5CZsnAzt8auVZRn1GfuxhpK2t3Q3K3rj4B1x:alice.example:webvh:alice",
+            "primary_localpart": "alice",
             "display_name": "Alice",
             "device_id": "ak:device:01904100-0000-7000-8000-000000000001"
         })

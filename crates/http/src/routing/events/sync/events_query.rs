@@ -494,10 +494,10 @@ mod tests {
         };
         assert!(events_query_direction(&parts));
 
-        parts.after = Some("ak:cursor:newer".to_owned());
+        parts.after = Some("ak:cursor:bmV3ZXI".to_owned());
         assert!(!events_query_direction(&parts));
 
-        parts.before = Some("ak:cursor:older".to_owned());
+        parts.before = Some("ak:cursor:b2xkZXI".to_owned());
         assert!(events_query_direction(&parts));
     }
 

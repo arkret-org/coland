@@ -970,7 +970,7 @@ fn relation_current_value_for_create(
         from_ref: payload.relation.from_ref,
         to_ref: payload.relation.to_ref,
         rank: payload.relation.rank,
-        fields: payload.relation.fields,
+        fields: payload.relation.fields.into(),
         state: Some(arkret_wire::RelationState::Active),
         state_changed_at: None,
         created_by: event.actor_id.clone(),

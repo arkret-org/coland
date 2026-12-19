@@ -35,7 +35,7 @@ pub(crate) struct DeviceSigningDirectoryFacet {
     pub trust_algorithms: Option<Vec<String>>,
     pub status: DeviceStatus,
     pub device_authorize_event_id: Option<EventId>,
-    pub authorized_generation_ref: Option<u64>,
+    pub authorized_device_generation: Option<u64>,
 }
 
 /// Resolve the exact current accepted authorization, not merely an Active
@@ -57,7 +57,7 @@ pub(crate) async fn current_device_authorization(
     let (Some(event_id), Some(generation)) = (
         facet.device_authorize_event_id.as_ref(),
         facet
-            .authorized_generation_ref
+            .authorized_device_generation
             .filter(|generation| *generation >= 1),
     ) else {
         return Ok(None);
@@ -155,7 +155,7 @@ pub(crate) struct ProjectedDevicePayload {
     #[serde(default)]
     pub device_authorize_event_id: Option<String>,
     #[serde(default, rename = "authorized_device_generation")]
-    pub authorized_generation_ref: Option<u64>,
+    pub authorized_device_generation: Option<u64>,
 }
 
 /// Read an accepted current PCR authorization with optional local display
@@ -323,12 +323,12 @@ pub(crate) async fn try_resolve_device_signing_directory_facet(
         crate::routing::identity::device_generation::current_device_generation(state, principal_id)
             .await?;
     let generation_usable = match generation {
-        Some(generation) => payload.authorized_generation_ref == Some(generation.current_ref),
-        None => payload.authorized_generation_ref.is_none(),
+        Some(generation) => payload.authorized_device_generation == Some(generation.current_ref),
+        None => payload.authorized_device_generation.is_none(),
     };
     if !generation_usable {
         return Ok(DeviceSigningDirectoryFacet {
-            authorized_generation_ref: payload.authorized_generation_ref,
+            authorized_device_generation: payload.authorized_device_generation,
             ..revoked_device_signing_directory_facet()
         });
     }
@@ -355,7 +355,7 @@ pub(crate) async fn try_resolve_device_signing_directory_facet(
         trust_algorithms,
         status: DeviceStatus::Active,
         device_authorize_event_id,
-        authorized_generation_ref: payload.authorized_generation_ref,
+        authorized_device_generation: payload.authorized_device_generation,
     })
 }
 
@@ -366,7 +366,7 @@ fn revoked_device_signing_directory_facet() -> DeviceSigningDirectoryFacet {
         trust_algorithms: None,
         status: DeviceStatus::Revoked,
         device_authorize_event_id: None,
-        authorized_generation_ref: None,
+        authorized_device_generation: None,
     }
 }
 

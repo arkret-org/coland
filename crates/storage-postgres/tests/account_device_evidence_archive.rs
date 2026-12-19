@@ -105,7 +105,8 @@ fn genesis_unit(station: DidCoreId, fixture: &DeviceHistoryFixture) -> PcrGenesi
         registration_request_digest: hash("fixture-registration"),
         principal_registration_anchor: fixture.registration_anchor.clone(),
         registration_did_evidence: evidence,
-        identity_creation_control_proof: proof,
+        identity_creation_control_proof: Some(proof),
+        account_registration_control_proof: None,
         genesis_unit: PcrGenesisUnit {
             events: [create.clone(), authorize.clone()],
         },
@@ -210,7 +211,7 @@ async fn exact_signed_root_is_immutable_and_scoped_after_real_pcr_genesis() {
             device_signing_key_did: DidKey::new(payload.device_public_key_did.as_str()).unwrap(),
             hpke_key: NonEmptyString::new(payload.hpke_key.as_str()).unwrap(),
             device_authorize_event_id: source.event_id.clone(),
-            authorized_generation_ref: 1,
+            authorized_device_generation: 1,
             device_status: DeviceStatus::Active,
             authorization_window: DeviceAuthorizationWindow {
                 not_before: payload.not_before,
@@ -415,7 +416,7 @@ async fn exact_signed_root_is_immutable_and_scoped_after_real_pcr_genesis() {
     forged
         .device_projection_attestation
         .attestation
-        .authorized_generation_ref = 2;
+        .authorized_device_generation = 2;
     assert!(archive.retain(&forged, &source).await.is_err());
 
     // This is a genuine origin signature over the wrong device key. Its

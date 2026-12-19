@@ -1,6 +1,6 @@
 use arkret_models_crypto::{
     DeviceQuorumProofBodyWithSignatures, DidRootProofBody, RecoverySessionProof,
-    RecoverySignatureAlgorithm, RecoveryUnlockProofBody, RecoveryUnlockProofBodyWithSignature,
+    RecoveryUnlockProofBody, RecoveryUnlockProofBodyWithSignature,
 };
 use coland_services::identity::RecoverySessionState as RecoverySessionServiceState;
 
@@ -335,7 +335,7 @@ struct RecoveryTranscriptContext {
     policy_version: u64,
     recovery_session_id: RecoverySessionId,
     identity_model: RecoveryIdentityModel,
-    model_generation_ref: u64,
+    device_generation: u64,
     publication_authority_context_digest: Hash,
     challenge: Challenge,
     expires_at: arkret_canonical::Timestamp,
@@ -366,7 +366,7 @@ fn typed_recovery_transcript_context(
         recovery_session_id: RecoverySessionId::new(record.recovery_session_id.clone())
             .map_err(|error| stored_recovery_type_error("recovery_session_id", error))?,
         identity_model: record.identity_model,
-        model_generation_ref: record.current_device_generation_ref,
+        device_generation: record.current_device_generation,
         publication_authority_context_digest: record.publication_authority_context_digest.clone(),
         challenge: Challenge::new(record.challenge.clone())
             .map_err(|error| stored_recovery_type_error("challenge", error))?,
@@ -402,7 +402,7 @@ pub(super) async fn typed_recovery_session_state(
         policy_id: transcript.policy_id,
         policy_revision: transcript.policy_version,
         identity_model: transcript.identity_model,
-        current_device_generation_ref: transcript.model_generation_ref,
+        current_device_generation: transcript.device_generation,
         realm_stream_head: record.accepted_stream_head.clone(),
         publication_authority_context: record.publication_authority_context.clone(),
         publication_authority_context_digest: record.publication_authority_context_digest.clone(),
@@ -1113,7 +1113,7 @@ pub(super) async fn recovery_session_create(
             .await
             .map_err(recovery_store_error)?;
     let realm_id = authority_record.pcr_realm_id;
-    let (identity_model, current_device_generation_ref, accepted_stream_head) =
+    let (identity_model, current_device_generation, accepted_stream_head) =
         if let Some(generation) = device_generation {
             let accepted_stream_head =
             crate::routing::identity::device_generation::accepted_device_generation_commit_head(
@@ -1177,7 +1177,7 @@ pub(super) async fn recovery_session_create(
         policy_id: active.policy_id.clone(),
         policy_version: active.version,
         identity_model,
-        current_device_generation_ref,
+        current_device_generation,
         accepted_stream_head,
         policy_payload: active.raw_payload.clone(),
         authority_context,
@@ -1458,14 +1458,6 @@ async fn verify_device_quorum_recovery_proof(
     let account = AccountId::new(record.principal_id.clone(), record.station_id.clone());
     let mut seen = BTreeSet::new();
     for signature in &proof.signatures {
-        if signature.signature_algorithm
-            != arkret_models_crypto::RecoverySignatureAlgorithm::Ed25519
-        {
-            return Err(
-                AppError::param_invalid("proof.signature_algorithm is not supported")
-                    .with_reason_code(arkret_wire::ReasonCode::UNSUPPORTED_SIGNATURE_ALG),
-            );
-        }
         if !seen.insert(signature.device_id.clone())
             || !member_ids.contains(&signature.device_id)
             || !rule
@@ -1545,15 +1537,6 @@ async fn verify_trusted_recovery_service_proof(
     proof: &TrustedRecoveryServiceProofBodyWithSignature,
     policy: &RecoveryPolicy,
 ) -> Result<(), AppError> {
-    match proof.signature_algorithm {
-        RecoverySignatureAlgorithm::Ed25519 => {}
-        RecoverySignatureAlgorithm::MlDsa65 => {
-            return Err(AppError::param_invalid(
-                "proof.signature_algorithm `ML-DSA-65` is not active; expected `Ed25519`",
-            )
-            .with_reason_code(arkret_wire::ReasonCode::UNSUPPORTED_SIGNATURE_ALG));
-        }
-    }
     let service_id = proof.service_id.as_str();
     let audience = proof.audience.as_str();
     if audience.is_empty() {
@@ -1628,15 +1611,6 @@ fn verify_recovery_unlock_proof(
     record: &RecoverySessionServiceState,
     proof: &RecoveryUnlockProofBodyWithSignature,
 ) -> Result<(), AppError> {
-    match proof.signature_algorithm {
-        RecoverySignatureAlgorithm::Ed25519 => {}
-        RecoverySignatureAlgorithm::MlDsa65 => {
-            return Err(AppError::param_invalid(
-                "proof.signature_algorithm `ML-DSA-65` is not active; expected `Ed25519` for recovery_unlock",
-            )
-            .with_reason_code(arkret_wire::ReasonCode::UNSUPPORTED_SIGNATURE_ALG));
-        }
-    }
     let verification_method = proof.verification_method.as_str();
 
     // (a) Resolve the recovery key entry from the bound recovery policy.
@@ -1833,7 +1807,7 @@ pub(super) fn did_root_recovery_proof_transcript(
         policy_revision: context.policy_version,
         recovery_session_id: context.recovery_session_id,
         identity_model: context.identity_model,
-        model_generation_ref: context.model_generation_ref,
+        device_generation: context.device_generation,
         publication_authority_context_digest: context.publication_authority_context_digest,
         challenge: context.challenge,
         expires_at: context.expires_at,
@@ -1870,7 +1844,7 @@ pub(super) fn generic_recovery_proof_transcript(
         policy_revision: context.policy_version,
         recovery_session_id: context.recovery_session_id,
         identity_model: context.identity_model,
-        model_generation_ref: context.model_generation_ref,
+        device_generation: context.device_generation,
         publication_authority_context_digest: context.publication_authority_context_digest,
         challenge: context.challenge,
         expires_at: context.expires_at,

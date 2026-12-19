@@ -92,7 +92,7 @@ fn require_realm_stream_carrier(
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
-    arkret_schema::validate_event_for_submit(event).map_err(schema_violation)?;
+    arkret_event_draft::validate_event_for_submit(event).map_err(schema_violation)?;
     let realm_stream = arkret_wire::StreamRef::Realm {
         realm_id: event
             .require_realm_id()

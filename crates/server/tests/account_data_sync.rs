@@ -44,6 +44,7 @@ async fn account_session(state: &AppState, fixture: &PcrGenesisFixture) -> Strin
             arkret_canonical::canonical_json_bytes(&json!({
                 "principal_id": fixture.history.account.principal_id,
                 "did": fixture.history.did,
+                "primary_localpart": &arkret_canonical::canonical::sha256_hex(fixture.history.did.as_str())[..20],
                 "display_name": "Account Data fixture",
             }))
             .unwrap(),
@@ -635,16 +636,10 @@ async fn account_projection_writes_use_only_the_internal_channel() {
     fixture.admit(&state).await.expect("durable PCR genesis");
     let station = service(state);
     let principal = fixture.history.account.principal_id;
-    let writes = [
-        (
-            "http://server/_coland/gate/account/project".to_owned(),
-            json!({"principal_id": principal, "did": fixture.history.did}),
-        ),
-        (
-            format!("http://server/_coland/accounts/{principal}/localparts"),
-            json!({"localpart": "fixture", "is_primary": true}),
-        ),
-    ];
+    let writes = [(
+        "http://server/_coland/gate/account/project".to_owned(),
+        json!({"principal_id": principal, "did": fixture.history.did, "primary_localpart":"fixture"}),
+    )];
     for (path, body) in writes {
         for (credential, accepted) in [("fixture-webvh", false), ("fixture-channel", true)] {
             let response = TestClient::post(&path)
@@ -678,6 +673,7 @@ async fn verified_device_summary_carries_only_authorization_provenance() {
             arkret_canonical::canonical_json_bytes(&json!({
                 "principal_id": fixture.history.account.principal_id,
                 "did": fixture.history.did,
+                "primary_localpart": &arkret_canonical::canonical::sha256_hex(fixture.history.did.as_str())[..20],
                 "display_name": "Device summary fixture",
             }))
             .unwrap(),

@@ -188,7 +188,7 @@ pub struct RecoverySessionRecord {
     pub policy_id: String,
     pub policy_version: u32,
     pub identity_model: RecoveryIdentityModel,
-    pub current_device_generation_ref: u64,
+    pub current_device_generation: u64,
     pub accepted_stream_head: CommitStreamHead,
     /// Snapshot of the active policy at session-creation time (so a later policy
     /// rotation cannot retroactively change what this session was bound to).

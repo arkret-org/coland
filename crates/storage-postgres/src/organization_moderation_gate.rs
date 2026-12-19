@@ -303,7 +303,7 @@ pub(crate) async fn commit_realm_organization_current_state_in_connection(
     if event.kind != arkret_wire::EventKind::RealmOrganization {
         return Ok(());
     }
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if event.scope_ref
         != (arkret_wire::ScopeRef::Realm {

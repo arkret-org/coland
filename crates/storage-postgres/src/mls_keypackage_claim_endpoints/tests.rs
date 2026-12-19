@@ -96,7 +96,7 @@ fn fixture() -> (KeyPackageClaimRecord, MlsClaimRemoteDeviceEvidence) {
         .unwrap(),
         hpke_key: arkret_wire::NonEmptyString::new(hpke_key).unwrap(),
         device_authorize_event_id: event.clone(),
-        authorized_generation_ref: 1,
+        authorized_device_generation: 1,
         device_status: DeviceStatus::Active,
         attested_at: at,
         expires_at: at + jiff::SignedDuration::from_secs(60),
@@ -119,7 +119,7 @@ fn fixture() -> (KeyPackageClaimRecord, MlsClaimRemoteDeviceEvidence) {
         generation: AccountDeviceGenerationEntry {
             account_id: account.clone(),
             generation_state: keys::DeviceGenerationState {
-                current_device_generation_ref: 1,
+                current_device_generation: 1,
             },
         },
         record: PeerDeviceKeyView {
@@ -208,7 +208,7 @@ fn remote_device_delivery_requires_original_signature_generation_and_real_leaf()
     changed
         .generation
         .generation_state
-        .current_device_generation_ref += 1;
+        .current_device_generation += 1;
     assert!(remote_device_window(&claim, &[changed]).is_err());
     let mut changed = evidence.clone();
     changed

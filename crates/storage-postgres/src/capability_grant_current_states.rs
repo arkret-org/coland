@@ -847,7 +847,7 @@ fn materialized_grant(
         subject: body.subject,
         actions: body.actions,
         resources: body.resources,
-        constraints: body.constraints,
+        constraints: body.constraints.into(),
         issuer_authority_refs: body.issuer_authority_refs,
         authority_depth,
         authority_root_ref,
@@ -2150,7 +2150,7 @@ impl CapabilityGrantCurrentStateStore for PgCapabilityGrantCurrentStateStore {
             subject: CapabilitySubject::Actor(grant.subject.clone()),
             actions: grant.actions.clone(),
             resources: grant.resources.clone(),
-            constraints: grant.constraints.clone(),
+            constraints: grant.constraints.clone().into(),
             issuer_authority_refs: vec![root_ref],
             authority_depth: 1,
             authority_root_ref: AuthorityRootRef::RealmRoot {
@@ -2318,7 +2318,7 @@ mod tests {
         });
         assert!(owned_authority_root(&body).is_err());
         body = owned_body();
-        body.constraints.clear();
+        body.constraints.make_present().clear();
         assert!(owned_authority_root(&body).is_err());
         body = owned_body();
         body.issuer_id = ActorId::account(arkret_wire::AccountId::new(
@@ -2335,8 +2335,8 @@ mod tests {
         let realm = body.realm_id.as_ref().unwrap();
         let mut parent =
             materialized_grant(realm, GRANT_ID.parse().unwrap(), body.clone(), 1, root);
-        parent.constraints[0].max_authority_depth = Some(4);
-        parent.constraints[0].authority_regrant_allowed = Some(true);
+        parent.constraints.make_present()[0].max_authority_depth = Some(4);
+        parent.constraints.make_present()[0].authority_regrant_allowed = Some(true);
         let refusal = require_delegable_parent(&parent).unwrap_err();
         assert_eq!(
             refusal.conflict_code(),
@@ -2494,10 +2494,11 @@ mod tests {
                 Some(arkret_wire::CapabilityActionId::CALL_JOIN),
                 Some(future),
                 None,
-            )];
+            )]
+            .into();
             assert!(grant_is_active_at(&grant, at));
-            grant.constraints[0].not_before = None;
-            grant.constraints[0].expires_at = Some(past.parse().unwrap());
+            grant.constraints.make_present()[0].not_before = None;
+            grant.constraints.make_present()[0].expires_at = Some(past.parse().unwrap());
             assert!(grant_is_active_at(&grant, at));
         }
         for effect in [
@@ -2505,7 +2506,7 @@ mod tests {
             GrantConstraintEffect::Quarantine,
             GrantConstraintEffect::RequireReview,
         ] {
-            grant.constraints = vec![temporal_constraint(effect, None, Some(future), None)];
+            grant.constraints = vec![temporal_constraint(effect, None, Some(future), None)].into();
             assert!(grant_is_active_at(&grant, at));
         }
         let mut recurring =
@@ -2517,7 +2518,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        grant.constraints = vec![recurring];
+        grant.constraints = vec![recurring].into();
         assert!(grant_is_active_at(&grant, at));
 
         grant.constraints = vec![temporal_constraint(
@@ -2525,10 +2526,11 @@ mod tests {
             None,
             Some(future),
             None,
-        )];
+        )]
+        .into();
         assert!(!grant_is_active_at(&grant, at));
-        grant.constraints[0].not_before = Some(at);
-        grant.constraints[0].expires_at = Some(future.parse().unwrap());
+        grant.constraints.make_present()[0].not_before = Some(at);
+        grant.constraints.make_present()[0].expires_at = Some(future.parse().unwrap());
         assert!(grant_is_active_at(&grant, at));
         assert!(!grant_is_active_at(&grant, future.parse().unwrap()));
         grant.status = CapabilityGrantStatus::Revoked;
@@ -2578,14 +2580,15 @@ mod tests {
                         Some("2026-10-17T00:10:00.000Z"),
                         None,
                     ),
-                ];
+                ]
+                .into();
                 let mut positive = refusal.clone();
                 positive.id = GrantId::from_event_id(&EventId::from_digest(
                     arkret_canonical::DigestSuite::Sha256,
                     [0x57; 32],
                 ));
                 positive.actions = vec![actual_action.into()];
-                positive.constraints.truncate(1);
+                positive.constraints.make_present().truncate(1);
                 let rows = BTreeMap::from([
                     (positive.id.clone(), positive.clone()),
                     (refusal.id.clone(), refusal.clone()),
@@ -2641,8 +2644,9 @@ mod tests {
             None,
             Some("2026-10-16T23:00:00.000Z"),
             Some("2026-10-17T00:10:00.000Z"),
-        )];
-        parent.constraints.push(
+        )]
+        .into();
+        parent.constraints.make_present().push(
             serde_json::from_value(serde_json::json!({
                 "constraint_kind":"authority_control", "effect":"allow",
                 "authority_regrant_allowed":true, "max_authority_depth":1
@@ -2655,7 +2659,8 @@ mod tests {
                 "authority_regrant_allowed":false, "max_authority_depth":0
             }))
             .unwrap(),
-        ];
+        ]
+        .into();
         child.authority_depth = 2;
         child.issuer_authority_refs = vec![IssuerAuthorityRef::Grant {
             grant_id: parent.id.clone(),

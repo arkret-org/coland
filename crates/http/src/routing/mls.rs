@@ -1059,7 +1059,7 @@ async fn upload_keypackage(
     state.projections().retain_mls_key_package_batch(stored);
     json_ok(KeyPackagesUploadResponseBody {
         accepted_count,
-        rejections: Vec::new(),
+        rejections: Default::default(),
         keypackage_refs,
     })
 }
@@ -4549,7 +4549,12 @@ async fn current_agent_keypackage_authorized_key(
     let event = serde_json::from_value::<arkret_wire::Event>(accepted.envelope)
         .map_err(|_| "claim_generation_mismatch".to_owned())?;
     if event.kind != arkret_wire::EventKind::AgentKeyAuthorize
-        || event.actor_id.require_signing_principal_id().map_err(|error| error.to_string())?.as_str() != principal.as_str()
+        || event
+            .actor_id
+            .require_signing_principal_id()
+            .map_err(|error| error.to_string())?
+            .as_str()
+            != principal.as_str()
     {
         return Err("claim_generation_mismatch".to_owned());
     }

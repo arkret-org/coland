@@ -886,15 +886,19 @@ fn authorization_policy_covers(
         };
         match relation {
             Coverage::None => {}
-            Coverage::Part => partial.push((rule.priority, rule.effect.clone())),
+            Coverage::Part => {
+                partial.push((rule.priority.unwrap_or_default(), rule.effect.clone()))
+            }
             Coverage::Whole => {
                 whole = Some(match whole {
-                    Some((priority, effect)) if priority > rule.priority => (priority, effect),
-                    Some((priority, effect)) if priority == rule.priority => (
+                    Some((priority, effect)) if priority > rule.priority.unwrap_or_default() => {
+                        (priority, effect)
+                    }
+                    Some((priority, effect)) if priority == rule.priority.unwrap_or_default() => (
                         priority,
                         stricter_management_effect(effect, rule.effect.clone()),
                     ),
-                    _ => (rule.priority, rule.effect.clone()),
+                    _ => (rule.priority.unwrap_or_default(), rule.effect.clone()),
                 })
             }
         }
@@ -1617,7 +1621,7 @@ mod key_scope_content_tests {
         );
         constraint.allowed_tracks = vec!["discussion".into()];
         constraint.allowed_strand_ids = vec![STRAND.into()];
-        scoped.constraints.push(constraint);
+        scoped.constraints.make_present().push(constraint);
         let facts = OperationFacts {
             track: Some("discussion".into()),
             ..Default::default()
@@ -1629,7 +1633,7 @@ mod key_scope_content_tests {
             GrantConstraintEffect::Allow,
         );
         fields.allowed_write_fields = vec!["body".into()];
-        scoped.constraints.push(fields);
+        scoped.constraints.make_present().push(fields);
         assert!(check(&scoped, &target, &facts).is_err());
         let actual = OperationFacts {
             write_fields: Some(vec!["body".into()]),
@@ -1662,20 +1666,20 @@ mod key_scope_content_tests {
             "condition":{"kind":"actor_is_assignee"}
         }))
         .unwrap();
-        scoped.constraints.push(conditional);
+        scoped.constraints.make_present().push(conditional);
         assert!(
             check(&scoped, &target, &facts).is_err(),
             "unavailable assignment condition cannot be discharged"
         );
-        scoped.constraints.clear();
+        scoped.constraints.make_present().clear();
         let mut deny = GrantConstraint::new(
             GrantConstraintKind::ScopeLimitation,
             GrantConstraintEffect::Deny,
         );
         deny.denied_tracks = vec!["discussion".into()];
-        scoped.constraints.push(deny);
+        scoped.constraints.make_present().push(deny);
         assert!(check(&scoped, &target, &facts).is_err());
-        scoped.constraints.clear();
+        scoped.constraints.make_present().clear();
         assert!(check(&scoped, &target, &facts).is_ok());
     }
 
@@ -1689,16 +1693,16 @@ mod key_scope_content_tests {
             GrantConstraintEffect::Allow,
         );
         authority.constraint_subkind = Some(GrantConstraintSubkind::AppletAuthority);
-        scoped.constraints.push(authority);
+        scoped.constraints.make_present().push(authority);
         assert!(check(&scoped, &target, &facts).is_err());
-        scoped.constraints.clear();
+        scoped.constraints.make_present().clear();
         let mut quota =
             GrantConstraint::new(GrantConstraintKind::Quota, GrantConstraintEffect::Allow);
         quota.constraint_subkind = Some(GrantConstraintSubkind::Rate);
         quota.constraint_scope = Some(GrantConstraintScope::PerActor);
         quota.max_operation_count = Some(3);
         quota.period_ms = Some(3_600_000);
-        scoped.constraints.push(quota);
+        scoped.constraints.make_present().push(quota);
         assert!(check(&scoped, &target, &facts).is_err());
     }
 }

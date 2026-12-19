@@ -229,7 +229,8 @@ async fn business_authority(
                 package.registration_epoch.clone(),
             ),
             control,
-        ],
+        ]
+        .into(),
         issuer_authority_refs: vec![IssuerAuthorityRef::RealmRoot {
             realm_id: fixture.realm.clone(),
             authority_event_ref: fixture.authority_event_ref.clone().unwrap(),
@@ -304,7 +305,7 @@ async fn business_terminal_child(
         grant_id: parent_id.clone(),
     }];
     child.issued_at = arkret_canonical::Timestamp::now();
-    for constraint in &mut child.constraints {
+    for constraint in child.constraints.make_present() {
         if constraint.constraint_subkind == Some(GrantConstraintSubkind::AppletAuthority) {
             constraint.executed_by = Some(actor.clone());
         } else if constraint.constraint_kind == GrantConstraintKind::AuthorityControl {
@@ -948,7 +949,7 @@ pub(super) async fn human_message(
             )])
             .unwrap(),
     );
-    plaintext.blob_refs = vec![reference];
+    plaintext.blob_refs = vec![reference].into();
     let event = submit_human_message_content(fixture, &scope, group, &plaintext, None, None).await;
     (event, plaintext)
 }
@@ -1050,7 +1051,7 @@ pub(super) async fn publish_human_root(
             },
             source: KeyBackupSourceCommitRef {
                 stream_commit_id: head.commit_id,
-                device_generation_ref: generation.current_device_generation_ref,
+                device_generation_ref: generation.current_device_generation,
             },
         },
         recipient_key_ref: custody.recipient_key_ref.to_string(),

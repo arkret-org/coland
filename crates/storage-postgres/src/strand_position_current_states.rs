@@ -128,7 +128,7 @@ pub(crate) async fn commit_authority_position_in_connection(
         }
         _ => return Ok(()),
     };
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if *commit
         .require_realm_id()

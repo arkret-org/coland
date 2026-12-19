@@ -39,7 +39,7 @@ pub(super) async fn exercise(
     let source = require_source(pool, reader).await;
     assert_eq!(source.account_id, reader.account_id);
     assert_eq!(source.replacement_device_id, reader.device_id);
-    assert_eq!(source.new_model_generation_ref, 2);
+    assert_eq!(source.new_device_generation, 2);
     assert_eq!(
         source.device_authorization_event_ref.event_id,
         reader
@@ -75,7 +75,7 @@ pub(super) async fn exercise(
         .credential_device_binding
         .as_mut()
         .unwrap()
-        .model_generation_ref = 1;
+        .device_generation = 1;
     assert!(store.human_content_recovery_source(&changed).await.is_err());
     changed = reader.clone();
     changed.credential_expires_at =

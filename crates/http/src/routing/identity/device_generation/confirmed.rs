@@ -31,7 +31,7 @@ impl ConfirmedDeviceAuthorization {
         &self.event_id
     }
 
-    pub(crate) fn authorized_generation_ref(&self) -> u64 {
+    pub(crate) fn authorized_device_generation(&self) -> u64 {
         self.generation
     }
 }
@@ -194,7 +194,7 @@ fn apply_device_event(
             if history.current_generation == 0 {
                 if payload.authorization_binding_kind
                     != DeviceAuthorizationBindingKind::RegistrationAnchor
-                    || payload.authorized_generation_ref != 1
+                    || payload.authorized_device_generation != 1
                 {
                     return Err(invalid(
                         "founding device authorization has invalid generation or binding",
@@ -203,7 +203,7 @@ fn apply_device_event(
                 history.current_generation = 1;
             } else if payload.authorization_binding_kind
                 == DeviceAuthorizationBindingKind::RegistrationAnchor
-                || payload.authorized_generation_ref != history.current_generation
+                || payload.authorized_device_generation != history.current_generation
             {
                 return Err(invalid(
                     "successor device authorization is outside current generation",
@@ -211,7 +211,7 @@ fn apply_device_event(
             }
             let authorization = ConfirmedDeviceAuthorization {
                 device_id: payload.device_id.clone(),
-                generation: payload.authorized_generation_ref,
+                generation: payload.authorized_device_generation,
                 event_id: event.event_id.clone(),
             };
             if history

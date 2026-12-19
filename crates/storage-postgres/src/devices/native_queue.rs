@@ -108,7 +108,7 @@ fn endpoint_binding(endpoint: &AppletManagedDeviceScopeGuard) -> PersistenceResu
         &endpoint.authority.actor_id,
         &endpoint.authority.device_id,
         &endpoint.authority.authorization_ref,
-        &endpoint.authority.current_device_generation_ref,
+        &endpoint.authority.current_device_generation,
         &endpoint.effective_scope,
     ))
     .map_err(PersistenceError::database)

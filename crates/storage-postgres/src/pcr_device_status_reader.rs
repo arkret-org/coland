@@ -329,7 +329,7 @@ pub(crate) async fn confirmed_pcr_generation(
             .filter(|value| *value > 0)
             .ok_or_else(|| incomplete("PCR generation value is invalid"))?;
         Ok(Some(coland_storage::PcrDeviceGeneration {
-            current_device_generation_ref: current,
+            current_device_generation: current,
         }))
     })
     .await

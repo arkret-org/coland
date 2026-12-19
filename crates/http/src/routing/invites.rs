@@ -405,7 +405,7 @@ async fn receive_private_invite_delivery(
         principal_locator_digest,
     } = &delivery.introduction_evidence
     {
-        arkret_schema::validate_event_for_submit(&delivery.invite_event)
+        arkret_event_draft::validate_event_for_submit(&delivery.invite_event)
             .map_err(|_| super::events::peer::schema_violation("invalid invite Event"))?;
         verify_invite_commit(state, delivery).await?;
         let key_digest = Hash::new(
@@ -520,7 +520,7 @@ pub(crate) async fn prepare_native_invite(
     let body =
         serde_json::to_value(delivery).map_err(|e| AppError::param_invalid(e.to_string()))?;
     validate_invite_delivery_event_binding(&body, delivery)?;
-    arkret_schema::validate_event_for_submit(&delivery.invite_event)
+    arkret_event_draft::validate_event_for_submit(&delivery.invite_event)
         .map_err(|e| super::events::peer::schema_violation(e.to_string()))?;
     let verified = verify_invite_commit(state, delivery).await?;
     if &delivery.invite_address.account_id != holder
@@ -2297,14 +2297,17 @@ mod invite_locator_security_tests {
         };
 
         // Default profile: the holder's own notify choice stands.
-        assert_eq!(policy.consent_profile, arkret_wire::ConsentProfile::Default);
+        assert_eq!(
+            policy.consent_profile.unwrap_or_default(),
+            arkret_wire::ConsentProfile::Default
+        );
         assert_eq!(evaluate_invite(&policy).action, InviteReceiveAction::Notify);
         assert_eq!(
             evaluate_contact(&policy).action,
             InviteReceiveAction::Notify
         );
 
-        policy.consent_profile = arkret_wire::ConsentProfile::RequireExplicitConsent;
+        policy.consent_profile = Some(arkret_wire::ConsentProfile::RequireExplicitConsent);
         let invite = evaluate_invite(&policy);
         assert_eq!(invite.action, InviteReceiveAction::Drop);
         assert!(

@@ -3114,10 +3114,10 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
                     arkret_models_identity::session_credential::SessionGrantDeviceBinding {
                         device_id: principal.history.founding_device_id.clone(),
                         authorization_event_id: auth.event_id.clone(),
-                        model_generation_ref: auth
+                        device_generation: auth
                             .as_device_authorize()
                             .unwrap()
-                            .authorized_generation_ref,
+                            .authorized_device_generation,
                     },
                 ),
                 credential_expires_at: arkret_canonical::Timestamp::now()
@@ -10734,7 +10734,7 @@ async fn owned_consumer_blob_source(
         );
         let typed: arkret_models_collaboration::events_payloads::message::MessageCreatePayload =
             serde_json::from_value(accepted.value).unwrap();
-        assert!(typed.blob_refs == vec![reference.to_string()]);
+        assert!(typed.blob_refs.as_slice() == [reference.to_string()]);
     }
     (reference, message.authority_commit)
 }

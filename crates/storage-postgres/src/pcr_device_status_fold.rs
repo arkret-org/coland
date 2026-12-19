@@ -33,7 +33,7 @@ pub(crate) fn fold_confirmed_device_status(
     if proposals.contains(&RevokeCommandDecision::Accepted) {
         return PcrDeviceLifecycle::Revoked;
     }
-    if authorization.authorized_generation_ref != current_generation {
+    if authorization.authorized_device_generation != current_generation {
         return PcrDeviceLifecycle::GenerationFenced;
     }
     if proposals.contains(&RevokeCommandDecision::Pending) {

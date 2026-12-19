@@ -221,7 +221,7 @@ pub(crate) async fn admit(
                 || owner == "retired"
                 || governance == "retired"
                 || payload.expected_commit_id != source.commit_id
-                || payload.expected_generation != generation.current_device_generation_ref
+                || payload.expected_generation != generation.current_device_generation
                 || payload.expected_generation.checked_add(1) != Some(payload.new_generation)
             {
                 return Err(invalid(
@@ -238,7 +238,7 @@ pub(crate) async fn admit(
             writes.push((
                 selector,
                 json!(DeviceGenerationState {
-                    current_device_generation_ref: payload.new_generation
+                    current_device_generation: payload.new_generation
                 }),
             ));
         }

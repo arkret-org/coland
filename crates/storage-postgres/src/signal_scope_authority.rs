@@ -603,7 +603,7 @@ impl Cut {
                     subject: b.subject,
                     actions: b.actions,
                     resources: b.resources,
-                    constraints: b.constraints,
+                    constraints: b.constraints.into(),
                     issuer_authority_refs: b.issuer_authority_refs,
                     authority_depth: depth,
                     authority_root_ref,
@@ -1565,7 +1565,8 @@ mod typed_replay_tests {
             arkret_models_kernel::governance::grant_constraint::GrantConstraint::authority_control(
                 0, false,
             ),
-        ];
+        ]
+        .into();
         grant.validate_authority_shape().unwrap();
         assert_eq!(
             product_grants(&cut, &realm_id(), &actor, at(), Some(&owned)).len(),

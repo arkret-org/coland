@@ -66,7 +66,7 @@ pub(crate) async fn admit(
         || payload.expected_manager_commit_id != manager_ref.commit_id
         || payload.expected_control_commit_id != control.source.commit_id
         || payload.expected_device_generation_commit_id != generation_ref.commit_id
-        || payload.expected_generation != generation.current_device_generation_ref
+        || payload.expected_generation != generation.current_device_generation
         || payload.expected_generation.checked_add(1) != Some(payload.new_generation)
         || control.source.stream_position <= manager_ref.stream_position
         || control.current_event.kind != EventKind::RealmActorControlUpdate
@@ -205,7 +205,7 @@ pub(crate) async fn admit(
         (
             generation_selector,
             json!(DeviceGenerationState {
-                current_device_generation_ref: payload.new_generation,
+                current_device_generation: payload.new_generation,
             }),
         ),
     ])

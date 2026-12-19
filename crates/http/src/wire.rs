@@ -211,9 +211,8 @@ pub struct LocalAccountView {
 // so coland no longer mints private mirrors that can drift from the spec DTOs.
 pub use arkret_models_collaboration::agent_operations::{
     AgentControllerProjectionKind, AgentControllerView, AgentGetResponseBody,
-    AgentIssuerProjectionKind, AgentIssuerView,
-    AgentPage, AgentRuntimeSelfProjectionKind, AgentRuntimeSelfView, AgentVerifiedBirth, AgentView,
-    SidecarPage, SidecarView,
+    AgentIssuerProjectionKind, AgentIssuerView, AgentPage, AgentRuntimeSelfProjectionKind,
+    AgentRuntimeSelfView, AgentVerifiedBirth, AgentView, SidecarPage, SidecarView,
 };
 pub use arkret_models_collaboration::objects::media::{
     CallMediaParticipantBinding, CallMediaTokenExchangeRequestBody,
@@ -509,8 +508,8 @@ pub fn describe(
             gate_account_base_url,
             extra: Default::default(),
         }),
-        methods,
-        did_binding_methods: Vec::new(),
+        methods: methods.into(),
+        did_binding_methods: Default::default(),
         extra: Default::default(),
     };
     let local_extension_operations =
@@ -537,31 +536,31 @@ pub fn describe(
             arkret_wire::PlaintextDataClassKind::FullTextIndex,
             arkret_wire::PlaintextDataClassKind::NotificationSummary,
             arkret_wire::PlaintextDataClassKind::MediaPlaintext,
-        ],
+        ].into(),
         max_visibility: Some(arkret_models_discovery::service_description::PlaintextMaxVisibility::PrivatePlaintext),
         event_kinds: vec![
             arkret_wire::event_kind_str::MESSAGE_CREATE.to_owned(),
             arkret_wire::event_kind_str::REALM_POLICY_BUNDLE.to_owned(),
             arkret_wire::event_kind_str::REALM_PLAINTEXT_VISIBLE_SERVICES.to_owned(),
-        ],
+        ].into(),
         payload_paths: vec![
             "payload.content".to_owned(),
             "payload.body".to_owned(),
             "payload.media_service_decryption_allowed".to_owned(),
-        ],
+        ].into(),
         blob_purposes: vec![
             "download".to_owned(),
             "file_transfer".to_owned(),
             "attachment_preview".to_owned(),
             "thumbnail".to_owned(),
             "search_index_shard".to_owned(),
-        ],
+        ].into(),
         projection_outputs: vec![
             "timeline.message_content".to_owned(),
             "blob.upload".to_owned(),
             "push.minimal_or_visible_notification".to_owned(),
             "search.encrypted_or_authorized_index".to_owned(),
-        ],
+        ].into(),
         notes: Some(
             "Coland only accepts private plaintext when the current Realm policy lists this service DID with matching plaintext_visible_services.data_classes; otherwise it fails closed."
                 .to_owned(),

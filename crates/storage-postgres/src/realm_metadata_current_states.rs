@@ -33,7 +33,7 @@ fn require_realm_singleton_scope(
     let event_realm_id = event
         .require_realm_id()
         .map_err(PersistenceError::wire_validation)?;
-    arkret_schema::validate_event_for_submit(event).map_err(schema_violation)?;
+    arkret_event_draft::validate_event_for_submit(event).map_err(schema_violation)?;
     if event.scope_ref
         != (arkret_wire::ScopeRef::Realm {
             realm_id: event_realm_id.clone(),

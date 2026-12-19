@@ -169,7 +169,7 @@ fn core(station: &Station, now: Timestamp) -> ForwardDeviceProjectionAttestation
             governance_generation: 0,
             accepted_at: now - jiff::SignedDuration::from_hours((1) * 24),
         },
-        authorized_generation_ref: 1,
+        authorized_device_generation: 1,
         device_status: DeviceStatus::Active,
         authorization_window: DeviceAuthorizationWindow {
             not_before: now - jiff::SignedDuration::from_hours((30) * 24),

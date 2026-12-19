@@ -380,7 +380,8 @@ async fn boundary_wait_until(deadline: arkret_canonical::Timestamp) {
         "must prepare the real response while authorization is live"
     );
     tokio::time::sleep(
-        std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now()).unwrap() + std::time::Duration::from_millis(80),
+        std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now()).unwrap()
+            + std::time::Duration::from_millis(80),
     )
     .await;
     assert!(arkret_canonical::Timestamp::now() >= deadline);
@@ -1054,7 +1055,9 @@ async fn boundary_publish_first_root(
         backup_id: arkret_wire::BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7()))
             .unwrap(),
         realm_actor_id: candidate.actor_id.as_realm_actor_id().unwrap().clone(),
-        created_at: arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
+        created_at: arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now(),
+        ),
         author: arkret::crypto::backup::KeyBackupAuthorizationBinding {
             device_id: authority.device_id.clone(),
             verification_method: DidUrl::new(format!(
@@ -1200,7 +1203,10 @@ async fn boundary_publish_first_root(
         Some(&root.root_context)
     );
     assert_eq!(
-        retained.contents[0].root_ref.as_ref().map(|reference| reference.as_str()),
+        retained.contents[0]
+            .root_ref
+            .as_ref()
+            .map(|reference| reference.as_str()),
         Some(root.root_ref.as_str())
     );
     directory
@@ -1364,13 +1370,16 @@ async fn boundary_finite_read_parent(
             ),
             control,
             temporal,
-        ],
+        ]
+        .into(),
         issuer_authority_refs: vec![IssuerAuthorityRef::RealmRoot {
             realm_id: fixture.realm.clone(),
             authority_event_ref: fixture.authority_event_ref.clone().unwrap(),
             authority_generation: 0,
         }],
-        issued_at: arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
+        issued_at: arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now(),
+        ),
     };
     let id = boxed_step(|| obligation_admin_grant(fixture, parent.clone())).await;
     let parent_sources = [(id, parent)];
@@ -1516,7 +1525,11 @@ pub(super) async fn run_boundary(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&candidate.actor_id, device, arkret_canonical::Timestamp::now())
+        .applet_managed_device_authority(
+            &candidate.actor_id,
+            device,
+            arkret_canonical::Timestamp::now(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -1841,7 +1854,9 @@ async fn boundary_human_pcr_handoff(
             authorization_event_ref: authority.authorization_ref.event_id.clone(),
             verification_method: committer_method.clone(),
         },
-        issued_at: arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
+        issued_at: arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now(),
+        ),
         expires_at: command.expires_at,
         replaced_leaf: None,
         maintenance_authority_event_ref: None,
@@ -2087,7 +2102,7 @@ async fn boundary_terminal_human_revoke(
             other.verification_method.clone(),
             ControllerBackupTrustAnchor {
                 authorize_event_id: other.authorization.authorization_ref.event_id.clone(),
-                generation_ref: source.authorized_generation_ref,
+                generation_ref: source.authorized_device_generation,
             },
         )
         .unwrap();
@@ -2257,7 +2272,8 @@ async fn boundary_terminal_human_revoke(
         .await
         .unwrap()
         .unwrap();
-    let decided_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    let decided_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     terminal
         .rotation_mut()
         .unwrap()

@@ -44,6 +44,7 @@ async fn ensure_account(app: &salvo::Service, actor: &str) {
         .json(&serde_json::json!({
             "principal_id": principal_id,
             "did": did,
+            "primary_localpart": &arkret_canonical::canonical::sha256_hex(did.as_str())[..20],
             "display_name": actor,
         }))
         .send(app)
@@ -465,11 +466,12 @@ async fn invite_receive_policy_get_set_round_trips() {
     custom.unknown_invites = UnknownInviteAction::Drop;
     let max_domain =
         arkret_wire::CanonicalDomain::new(format!("{}.example", "a".repeat(63))).unwrap();
-    custom.allowed_handle_domains = vec![max_domain];
+    custom.allowed_handle_domains = vec![max_domain].into();
     custom.denied_actor_ids = vec![arkret_wire::ActorId::account(arkret_wire::AccountId::new(
         mallory.clone(),
         arkret_wire::DidCoreId::new("ak:did_core:web:remote.example").unwrap(),
-    ))];
+    ))]
+    .into();
     let mut stored_response = TestClient::put("http://server/_arkret/self/invite-receive-policy")
         .add_header("Authorization", format!("Bearer {alice_token}"), true)
         .add_header("content-type", "application/json", true)

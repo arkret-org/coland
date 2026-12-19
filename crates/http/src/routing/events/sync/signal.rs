@@ -482,7 +482,10 @@ async fn resolve_local_signal_device_key(
     let facet =
         crate::routing::identity::device_signing::try_resolve_device_signing_directory_facet(
             state,
-            envelope.sender_actor_id.require_signing_principal_id()?.as_str(),
+            envelope
+                .sender_actor_id
+                .require_signing_principal_id()?
+                .as_str(),
             sender_device_id.as_str(),
         )
         .await
@@ -500,7 +503,7 @@ async fn resolve_local_signal_device_key(
         arkret_models_crypto::keys::DeviceStatus::Active
     ) || facet.device_authorize_event_id.is_none()
         || !facet
-            .authorized_generation_ref
+            .authorized_device_generation
             .is_some_and(|generation| generation >= 1)
     {
         return Err(signal_proof_invalid(

@@ -132,7 +132,6 @@ pub fn build_signed_realm_state_snapshot(
 fn validate_pcr_genesis_producer_proofs(
     submission: &PcrGenesisAdmissionInput,
 ) -> ServiceResult<()> {
-    use arkret_models_identity::PrincipalRegistrationAnchor;
     use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 
     let invalid = |detail: String| ServiceError::SchemaViolation(detail);
@@ -140,17 +139,21 @@ fn validate_pcr_genesis_producer_proofs(
         &submission.principal_registration_anchor,
     )
     .map_err(|error| invalid(format!("PCR registration anchor is invalid: {error}")))?;
-    arkret_signatures::webvh::verify_identity_creation_control_proof(
-        &anchor,
+    match (
         &submission.identity_creation_control_proof,
-    )
-    .map_err(|error| invalid(format!("PCR identity creation proof is invalid: {error}")))?;
-    let PrincipalRegistrationAnchor::WebvhRegistration {
-        registration_did_operation,
-        ..
-    } = &submission.principal_registration_anchor;
+        &submission.account_registration_control_proof,
+    ) {
+        (Some(proof), None) => {
+            arkret_signatures::webvh::verify_identity_creation_control_proof(&anchor, proof)
+        }
+        (None, Some(proof)) => {
+            arkret_signatures::webvh::verify_account_registration_control_proof(&anchor, proof)
+        }
+        _ => return Err(invalid("PCR requires one registration proof".into())),
+    }
+    .map_err(|error| invalid(format!("PCR registration proof is invalid: {error}")))?;
     arkret_signatures::webvh::verify_registration_did_evidence_draft(
-        registration_did_operation,
+        &anchor,
         &submission.registration_did_evidence.draft(),
     )
     .map_err(|error| {
@@ -4665,7 +4668,12 @@ pub trait AuthorityProtocolPort: Send + Sync {
 
                     PeerRegisteredAtomicUnit::MembershipCompensation(unit) => {
                         RegisteredAtomicUnitAdmissionOutcome::MembershipCompensation(
-                            self.submit_peer_membership_compensation(peer, unit, &value.endpoint_auth_bundles).await?,
+                            self.submit_peer_membership_compensation(
+                                peer,
+                                unit,
+                                &value.endpoint_auth_bundles,
+                            )
+                            .await?,
                         )
                     }
                 };

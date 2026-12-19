@@ -60,8 +60,8 @@ pub(crate) async fn validate_device_authorization_binding(
                                 && candidate.device_public_key_did == payload.device_public_key_did
                                 && candidate.hpke_key == payload.hpke_key
                                 && candidate.algorithms == payload.algorithms
-                                && candidate.authorized_generation_ref
-                                    == payload.authorized_generation_ref
+                                && candidate.authorized_device_generation
+                                    == payload.authorized_device_generation
                                 && candidate.authorization_binding_kind
                                     == payload.authorization_binding_kind
                         })
@@ -122,7 +122,7 @@ pub(crate) async fn validate_device_authorization_binding(
             .ok_or_else(|| device_authorization_invalid("device generation is unavailable"))?;
             if record.verification_state != "verified"
                 || record.revoked_at.is_some()
-                || payload.authorized_generation_ref != current.current_ref
+                || payload.authorized_device_generation != current.current_ref
                 || record
                     .payload
                     .get("authorized_device_generation")
@@ -167,10 +167,9 @@ mod realm_device_enrollment_isolation_tests {
         ));
         let principal =
             arkret_wire::DidCoreId::new("ak:did_core:webvh:z6mkappletmanagedbot").unwrap();
-        let native = arkret_wire::ActorId::realm(arkret_wire::RealmActorId::new(
-            realm.clone(),
-            principal.clone(),
-        ).unwrap());
+        let native = arkret_wire::ActorId::realm(
+            arkret_wire::RealmActorId::new(realm.clone(), principal.clone()).unwrap(),
+        );
         let key = SigningKey::from_bytes(&[0x37; 32]);
         let public =
             arkret_canonical::ed25519_pubkey_to_did_key_multibase(key.verifying_key().as_bytes());

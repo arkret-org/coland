@@ -266,7 +266,7 @@ pub(crate) async fn commit_reaction_current_state_in_connection(
     ) {
         return Ok(());
     }
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let stream = event
         .stream_ref()

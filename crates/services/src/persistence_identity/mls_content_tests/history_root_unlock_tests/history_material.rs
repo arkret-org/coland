@@ -109,7 +109,7 @@ pub(super) async fn exercise(
             r.credential_device_binding
                 .as_mut()
                 .unwrap()
-                .model_generation_ref = 1;
+                .device_generation = 1;
             r
         },
         {

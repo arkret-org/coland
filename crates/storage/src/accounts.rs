@@ -12,6 +12,8 @@ pub trait AccountStore: Send + Sync {
     async fn require_private_owner(&self, account_id: &AccountId) -> PersistenceResult<()>;
     async fn get(&self, account_id: &AccountId) -> PersistenceResult<Option<AccountRecord>>;
     async fn get_by_pk(&self, account_pk: AccountPk) -> PersistenceResult<Option<AccountRecord>>;
+    /// Install an initial binding without replacing an existing profile or primary handle.
+    async fn register(&self, record: &AccountRecord) -> PersistenceResult<AccountPk>;
     async fn put(&self, record: &AccountRecord) -> PersistenceResult<AccountPk>;
     async fn list(&self) -> PersistenceResult<Vec<AccountRecord>>;
 }

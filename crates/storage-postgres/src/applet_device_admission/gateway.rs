@@ -143,7 +143,7 @@ pub(super) async fn require_unique_device(
     for row in rows {
         let grant: RealmActorDeviceAuthorizationValue =
             serde_json::from_value(row.value).map_err(PersistenceError::database)?;
-        if grant.authorized_generation_ref != authority.current_device_generation_ref
+        if grant.authorized_device_generation != authority.current_device_generation
             || at < grant.not_before
             || at >= grant.expires_at
             || !grant.scopes.contains_scope(scope)
@@ -161,12 +161,12 @@ pub(super) async fn require_unique_device(
                 )
             || grant.applet_id != authority.applet_id
         {
-            return Err(denied("Ambiguous gateway Device for this encrypted scope"));
+            return Err(denied("Ambiguous gateway Device for this scope"));
         }
         bound = true;
     }
     if !bound {
-        return Err(denied("No current gateway Device for this encrypted scope"));
+        return Err(denied("No current gateway Device for this scope"));
     }
     Ok(())
 }

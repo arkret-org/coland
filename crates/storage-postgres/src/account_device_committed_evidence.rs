@@ -66,7 +66,7 @@ pub(crate) async fn prepare_core(
             .map_err(rejected)?,
         hpke_key: payload.hpke_key,
         device_authorize_event_id: fact.key.authorization_ref.event_id.clone(),
-        authorized_generation_ref: payload.authorized_generation_ref,
+        authorized_device_generation: payload.authorized_device_generation,
         device_status: DeviceStatus::Active,
         authorization_window: DeviceAuthorizationWindow {
             not_before: payload.not_before,
@@ -156,7 +156,7 @@ pub(crate) async fn retain(
     if source.device_id != core.device_id
         || source.device_public_key_did.as_str() != core.device_signing_key_did.as_str()
         || source.hpke_key != core.hpke_key
-        || source.authorized_generation_ref != core.authorized_generation_ref
+        || source.authorized_device_generation != core.authorized_device_generation
         || source.not_before != core.authorization_window.not_before
         || source.expires_at != core.authorization_window.expires_at
     {

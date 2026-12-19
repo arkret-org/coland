@@ -789,7 +789,13 @@ fn complete_carrier(
         arkret_signatures::webvh::validate_principal_inception_operation(&principal.inception)
             .unwrap();
     let anchor_digest = principal.registration_anchor.canonical_digest().unwrap();
-    let accepted_binding = &f.controller.unit.submission.identity_creation_control_proof;
+    let accepted_binding = f
+        .controller
+        .unit
+        .submission
+        .identity_creation_control_proof
+        .as_ref()
+        .unwrap();
     assert_eq!(
         accepted_binding.principal_id,
         principal.account.principal_id

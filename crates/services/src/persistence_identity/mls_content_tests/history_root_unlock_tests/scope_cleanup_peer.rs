@@ -56,7 +56,7 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
         arkret_models_identity::session_credential::SessionGrantDeviceBinding {
             device_id: device,
             authorization_event_id: auth.clone(),
-            model_generation_ref: 2,
+            device_generation: 2,
         },
     );
     let persistence = PgPersistenceStore::new(pool.clone());

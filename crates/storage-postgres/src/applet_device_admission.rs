@@ -160,8 +160,10 @@ pub(crate) async fn installation(
         })
         .await?;
     }
-    if gateway && encrypted {
+    if gateway {
         gateway::require_unique_device(conn, authority, &event.scope_ref, at).await?;
+    }
+    if gateway && encrypted {
         // Redactions carry no ciphertext, so they also need an explicit
         // winning-roster check for the real gateway Device.
         let current = crate::content_dependencies::current_group_in_connection(conn, event)
@@ -681,7 +683,7 @@ async fn business_basis_source(
         subject: child.subject.clone(),
         actions: child.actions.clone(),
         resources: child.resources.clone(),
-        constraints: child.constraints.clone(),
+        constraints: child.constraints.clone().into(),
         issuer_authority_refs: child.issuer_authority_refs.clone(),
         issued_at: child.issued_at,
     };

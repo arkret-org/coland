@@ -38,8 +38,9 @@ async fn obligation_terminal_child(
     child
         .issuer_authority_refs
         .sort_by_key(|reference| arkret_canonical::canonical_json_bytes(reference).unwrap());
-    child.issued_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    for constraint in &mut child.constraints {
+    child.issued_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    for constraint in child.constraints.make_present() {
         if constraint.constraint_subkind == Some(GrantConstraintSubkind::AppletAuthority) {
             constraint.executed_by = Some(actor.clone());
         } else if constraint.constraint_kind == GrantConstraintKind::AuthorityControl {
@@ -53,7 +54,7 @@ async fn obligation_terminal_child(
     let mut session_budget =
         GrantConstraint::new(GrantConstraintKind::Temporal, GrantConstraintEffect::Allow);
     session_budget.max_session_duration_ms = Some(0);
-    child.constraints.push(session_budget);
+    child.constraints.make_present().push(session_budget);
     let signer = Ed25519PayloadSigner::new(
         applet_service_signing_key(&package.webhook_signature_policy.key_ref),
         applet_service_did(package),
@@ -152,13 +153,15 @@ async fn realm_device_multi_parent_shared_ancestor_quota(
         resources: vec![arkret_wire::WireResourceSelector::realm(
             fixture.realm.clone(),
         )],
-        constraints: vec![control.clone(), quota.clone()],
+        constraints: vec![control.clone(), quota.clone()].into(),
         issuer_authority_refs: vec![IssuerAuthorityRef::RealmRoot {
             realm_id: fixture.realm.clone(),
             authority_event_ref: fixture.authority_event_ref.clone().unwrap(),
             authority_generation: 0,
         }],
-        issued_at: arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
+        issued_at: arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now(),
+        ),
     };
     let ancestor = boxed_step(|| obligation_admin_grant(fixture, ancestor_body.clone())).await;
     control.max_authority_depth = Some(1);
@@ -178,7 +181,8 @@ async fn realm_device_multi_parent_shared_ancestor_quota(
             ),
             control.clone(),
             quota.clone(),
-        ];
+        ]
+        .into();
         body.issuer_authority_refs = vec![IssuerAuthorityRef::Grant {
             grant_id: ancestor.clone(),
         }];
@@ -451,7 +455,9 @@ where
     }
     // Start the real writer wait inside the pool's five-second lock budget.
     // The monitor below must still observe the blocked writer before expiry.
-    if let Ok(delay) = std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(3)) {
+    if let Ok(delay) = std::time::Duration::try_from(
+        deadline - arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(3),
+    ) {
         tokio::time::sleep(delay).await;
     }
     let initial = boxed_step(|| obligation_mls_footprint(fixture)).await;
@@ -568,7 +574,8 @@ where
             if state.waiting {
                 break true;
             }
-            if std::time::Instant::now() >= until || arkret_canonical::Timestamp::now() >= deadline {
+            if std::time::Instant::now() >= until || arkret_canonical::Timestamp::now() >= deadline
+            {
                 break false;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -610,7 +617,8 @@ where
         let other_before = boxed_step(|| obligation_mls_footprint(other)).await;
         if observed {
             tokio::time::sleep(
-                std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now()).unwrap_or_default()
+                std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now())
+                    .unwrap_or_default()
                     + std::time::Duration::from_millis(40),
             )
             .await;
@@ -1051,7 +1059,8 @@ async fn realm_device_prepared_claim_guard_crosses_actual_deadline(
     let deadline = outcome.claim_receipt.expires_at;
     assert!(arkret_canonical::Timestamp::now() < deadline);
     tokio::time::sleep(
-        std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now()).unwrap() + std::time::Duration::from_millis(40),
+        std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now()).unwrap()
+            + std::time::Duration::from_millis(40),
     )
     .await;
     assert!(
@@ -1261,7 +1270,8 @@ async fn realm_device_owned_query_prepared_guard_crosses_deadline(
     let deadline = outcome.claim_receipt.expires_at;
     assert!(arkret_canonical::Timestamp::now() < deadline);
     tokio::time::sleep(
-        std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now()).unwrap() + std::time::Duration::from_millis(40),
+        std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now()).unwrap()
+            + std::time::Duration::from_millis(40),
     )
     .await;
     assert!(
@@ -1471,7 +1481,11 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&candidate.actor_id, &recipient_device, arkret_canonical::Timestamp::now())
+        .applet_managed_device_authority(
+            &candidate.actor_id,
+            &recipient_device,
+            arkret_canonical::Timestamp::now(),
+        )
         .await
         .unwrap()
         .expect("the second independently authorized Device is actually current");
@@ -1791,7 +1805,9 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
         mls_epoch: restored.epoch(),
         welcome_ref: welcome.welcome_id.clone(),
         welcome_digest: welcome.durable_receipt_digest().unwrap(),
-        durable_at: arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
+        durable_at: arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now(),
+        ),
         signature: KeyOperationSignature {
             kid: arkret_wire::NonEmptyString::new(recipient_method.to_string()).unwrap(),
             signature_algorithm: None,

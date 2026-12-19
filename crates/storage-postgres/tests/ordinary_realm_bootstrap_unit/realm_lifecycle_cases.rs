@@ -496,7 +496,7 @@ async fn terminal_child_consumer_case() {
         let request =
             ordinary_realm::request_for_event(&terminal.authority_commit, fresh, fresh_at);
         let request = lifecycle_future(|| source_if_human(&pool, request)).await;
-        arkret_schema::validate_event_for_submit(&request.authority_commit.event).unwrap();
+        arkret_event_draft::validate_event_for_submit(&request.authority_commit.event).unwrap();
         let error = lifecycle_future(|| uow.commit_event(request.clone()))
             .await
             .unwrap_err();

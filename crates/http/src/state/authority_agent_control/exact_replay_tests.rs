@@ -334,7 +334,7 @@ impl Fixture {
                         .unwrap(),
                         hpke_key: p.hpke_key,
                         device_authorize_event_id: original.event.event_id,
-                        authorized_generation_ref: p.authorized_generation_ref,
+                        authorized_device_generation: p.authorized_device_generation,
                         device_status: arkret_models_crypto::DeviceStatus::Active,
                         authorization_window: arkret_models_crypto::DeviceAuthorizationWindow {
                             not_before: p.not_before,

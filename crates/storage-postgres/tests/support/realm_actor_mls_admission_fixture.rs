@@ -131,7 +131,11 @@ pub(super) async fn keypackage_admission(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&candidate.actor_id, &device, arkret_canonical::Timestamp::now())
+        .applet_managed_device_authority(
+            &candidate.actor_id,
+            &device,
+            arkret_canonical::Timestamp::now(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -819,7 +823,9 @@ async fn admission_native_last_resort(
         mls_epoch: restored.epoch(),
         welcome_ref: welcome.welcome_id.clone(),
         welcome_digest: welcome.durable_receipt_digest().unwrap(),
-        durable_at: arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
+        durable_at: arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now(),
+        ),
         signature: KeyOperationSignature {
             kid: arkret_wire::NonEmptyString::new(recipient_method.to_string()).unwrap(),
             signature_algorithm: None,
@@ -1365,15 +1371,17 @@ async fn admission_read_parent(
 ) -> GrantId {
     let mut body = template.clone();
     body.constraints
+        .make_present()
         .retain(|c| c.constraint_kind != GrantConstraintKind::Temporal);
     if let Some(deadline) = expires_at {
         body.actions = vec!["ak.event.read".into()];
         let mut window =
             GrantConstraint::new(GrantConstraintKind::Temporal, GrantConstraintEffect::Allow);
         window.expires_at = Some(deadline);
-        body.constraints.push(window);
+        body.constraints.make_present().push(window);
     }
-    body.issued_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    body.issued_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let parent = boxed_step(|| obligation_admin_grant(fixture, body.clone())).await;
     let sources = [(parent, body)];
     boxed_step(|| obligation_terminal_child(fixture, package, actor, &sources)).await
@@ -1537,7 +1545,11 @@ async fn admission_claimed_target_fence(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&source.actor_id, &source.device_id, arkret_canonical::Timestamp::now())
+        .applet_managed_device_authority(
+            &source.actor_id,
+            &source.device_id,
+            arkret_canonical::Timestamp::now(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -1721,7 +1733,7 @@ async fn admission_read_material_and_snapshot_guards(
         subject: original.subject,
         actions: original.actions,
         resources: original.resources,
-        constraints: original.constraints,
+        constraints: original.constraints.into(),
         issuer_authority_refs: original.issuer_authority_refs,
         issued_at: original.issued_at,
     };
@@ -1810,7 +1822,8 @@ async fn admission_read_material_and_snapshot_guards(
     );
     assert!(arkret_canonical::Timestamp::now() < deadline);
     tokio::time::sleep(
-        std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now()).unwrap() + std::time::Duration::from_millis(80),
+        std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now()).unwrap()
+            + std::time::Duration::from_millis(80),
     )
     .await;
     let refused = prepared.take_json::<Value>().await;
@@ -1879,7 +1892,8 @@ async fn admission_read_material_and_snapshot_guards(
     assert_eq!(prepared.status_code, Some(StatusCode::OK));
     assert!(arkret_canonical::Timestamp::now() < deadline);
     tokio::time::sleep(
-        std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now()).unwrap() + std::time::Duration::from_millis(80),
+        std::time::Duration::try_from(deadline - arkret_canonical::Timestamp::now()).unwrap()
+            + std::time::Duration::from_millis(80),
     )
     .await;
     let refused = prepared.take_json::<Value>().await;

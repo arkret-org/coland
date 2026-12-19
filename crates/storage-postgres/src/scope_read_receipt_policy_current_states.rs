@@ -35,7 +35,7 @@ pub(crate) async fn commit_read_receipt_policy_current_state_in_connection(
     if event.kind != EventKind::ScopeReadReceiptPolicy {
         return Ok(());
     }
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if !matches!(&event.scope_ref, ScopeRef::Realm { realm_id } if realm_id == &event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?)
         || commit.stream_ref.scope_ref() != event.scope_ref

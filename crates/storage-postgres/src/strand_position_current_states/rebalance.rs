@@ -83,7 +83,7 @@ pub(super) async fn apply(
     let position =
         i64::try_from(commit.stream_position).map_err(|_| refused("position exceeds BIGINT"))?;
     if authority {
-        arkret_schema::validate_event_for_submit(event)
+        arkret_event_draft::validate_event_for_submit(event)
             .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
         lock_realm_authorization_cut(conn, &realm).await?;
         for (kind, id) in [

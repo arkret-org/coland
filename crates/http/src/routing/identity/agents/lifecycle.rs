@@ -627,7 +627,8 @@ pub(super) async fn get_agent(
             realm_id: record.realm_id,
             grant_digest: None,
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .into();
     json_ok(AgentGetResponseBody::Controller(Box::new(view)))
 }
 

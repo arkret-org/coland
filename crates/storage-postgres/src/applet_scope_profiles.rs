@@ -519,12 +519,12 @@ mod tests {
             "created_at":"2026-10-20T00:00:00.000Z","profile_fields":{}
         })).unwrap();
         assert!(publish_transition(None, &private).unwrap().is_none());
-        private.profile_fields.insert(
+        private.profile_fields.make_present().insert(
             "applet_interaction".into(),
             json!({"effective_scope":scope,"interaction_visibility":"private"}),
         );
         let mut public = private.clone();
-        public.profile_fields.insert(
+        public.profile_fields.make_present().insert(
             "applet_interaction".into(),
             json!({"effective_scope":scope,"interaction_visibility":"public"}),
         );
@@ -551,7 +551,7 @@ mod tests {
         let other = ScopeRef::realm(arkret_wire::RealmId::from_event_id(
             &arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [132; 32]),
         ));
-        renamed.profile_fields.insert(
+        renamed.profile_fields.make_present().insert(
             "applet_interaction".into(),
             json!({"effective_scope":other,"interaction_visibility":"public"}),
         );
@@ -559,13 +559,13 @@ mod tests {
             publish_transition(Some(&public), &renamed).unwrap(),
             Some(other)
         );
-        renamed.profile_fields.clear();
+        renamed.profile_fields.make_present().clear();
         assert!(
             publish_transition(Some(&public), &renamed)
                 .unwrap()
                 .is_none()
         );
-        renamed.profile_fields.insert(
+        renamed.profile_fields.make_present().insert(
             "applet_interaction".into(),
             json!({"effective_scope":scope,"interaction_visibility":"public","extra":true}),
         );

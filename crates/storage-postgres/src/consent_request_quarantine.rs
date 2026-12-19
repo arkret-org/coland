@@ -186,7 +186,10 @@ async fn admit_under_authority(
         return Err(invalid("holder receive policy belongs to another Account"));
     }
     let requester_actor = ActorId::account(input.requester.clone());
-    if policy.consent_profile.requires_explicit_consent()
+    if policy
+        .consent_profile
+        .unwrap_or_default()
+        .requires_explicit_consent()
         || policy.denied_actor_ids.contains(&requester_actor)
         || policy
             .denied_source_ids

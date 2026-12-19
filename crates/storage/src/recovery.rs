@@ -293,7 +293,7 @@ impl RecoveryUnitCommitWrite {
             || session.policy_id != receipt.policy_id.as_str()
             || u64::from(session.policy_version) != receipt.policy_revision
             || session.trust_domain != receipt.trust_domain.as_str()
-            || session.current_device_generation_ref != receipt.previous_model_generation_ref
+            || session.current_device_generation != receipt.previous_device_generation
             || session.identity_model != receipt.identity_model
             || session.accepted_stream_head != self.predecessor
             || receipt.expires_at > session.expires_at
@@ -749,7 +749,8 @@ pub fn classify_security_transaction_first_write(
             Ok(SecurityTransactionFirstWriteDecision::ExactRetry)
         }
         Some(_) => Err(PersistenceError::Conflict(
-            "duplicate_conflict: security transaction first canonical request bytes changed".to_owned(),
+            "duplicate_conflict: security transaction first canonical request bytes changed"
+                .to_owned(),
         )),
     }
 }

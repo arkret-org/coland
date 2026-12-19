@@ -192,7 +192,7 @@ struct RecoverySessionRow {
     #[diesel(sql_type = Text)]
     identity_model: String,
     #[diesel(sql_type = sql_types::BigInt)]
-    current_device_generation_ref: i64,
+    current_device_generation: i64,
     #[diesel(sql_type = Jsonb)]
     accepted_stream_head: Value,
     #[diesel(sql_type = Jsonb)]
@@ -235,12 +235,12 @@ impl TryFrom<RecoverySessionRow> for RecoverySessionRecord {
                     row.recovery_session_id
                 ))
             })?;
-        let current_device_generation_ref = u64::try_from(row.current_device_generation_ref)
+        let current_device_generation = u64::try_from(row.current_device_generation)
             .ok()
             .filter(|generation| *generation > 0)
             .ok_or_else(|| {
                 PersistenceError::Internal(format!(
-                    "recovery session `{}` has no positive current_device_generation_ref",
+                    "recovery session `{}` has no positive current_device_generation",
                     row.recovery_session_id
                 ))
             })?;
@@ -315,7 +315,7 @@ impl TryFrom<RecoverySessionRow> for RecoverySessionRecord {
             policy_id: ids::format_typed_uuid("policy", &row.policy_id),
             policy_version,
             identity_model,
-            current_device_generation_ref,
+            current_device_generation,
             accepted_stream_head,
             policy_payload: row.policy_payload,
             authority_context,
@@ -335,7 +335,7 @@ impl TryFrom<RecoverySessionRow> for RecoverySessionRecord {
 }
 const RECOVERY_SESSION_COLUMNS: &str = "id AS recovery_session_id, request_id, create_intent_digest, session_grant_issuer_id, session_grant_id, session_grant_cnf_jkt, principal_id, station_id, requesting_device_id, requesting_device_public_key_did, \
      trust_domain, policy_id, policy_version, identity_model, \
-     current_device_generation_ref, accepted_stream_head, \
+     current_device_generation, accepted_stream_head, \
      policy_payload, authority_context, publication_authority_context, publication_authority_context_digest, \
      challenge, state, proof_payload, transaction_id, created_at, updated_at, expires_at";
 
@@ -427,7 +427,7 @@ impl RecoverySessionStore for PgRecoverySessionStore {
         sql_query(
             "INSERT INTO recovery_sessions \
              (id, request_id, create_intent_digest, session_grant_issuer_id, session_grant_id, session_grant_cnf_jkt, principal_id, station_id, requesting_device_id, requesting_device_public_key_did, trust_domain, policy_id, \
-              policy_version, identity_model, current_device_generation_ref, \
+              policy_version, identity_model, current_device_generation, \
               accepted_stream_head, policy_payload, \
               authority_context, publication_authority_context, publication_authority_context_digest, challenge, \
               state, proof_payload, transaction_id, created_at, updated_at, expires_at) \
@@ -452,11 +452,11 @@ impl RecoverySessionStore for PgRecoverySessionStore {
             arkret_models_crypto::RecoveryIdentityModel::PcrPolicy => "pcr_policy",
         })
         .bind::<Nullable<sql_types::BigInt>, _>(Some(i64::try_from(
-            record.current_device_generation_ref,
+            record.current_device_generation,
         )
         .map_err(|_| {
             PersistenceError::Internal(
-                "recovery session current_device_generation_ref exceeds PostgreSQL bigint"
+                "recovery session current_device_generation exceeds PostgreSQL bigint"
                     .to_owned(),
             )
         })?))

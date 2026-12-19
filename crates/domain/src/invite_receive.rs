@@ -155,7 +155,12 @@ pub fn evaluate_resolved(
     // dropped on the holder Station inside the opaque `deferred` class: no
     // quarantine, no quota charge, no holder-private write, and graded
     // disclosure is forced opaque so the profile itself is not observable.
-    if policy.consent_profile.requires_explicit_consent() && effective_kind != "consent_grant" {
+    if policy
+        .consent_profile
+        .unwrap_or_default()
+        .requires_explicit_consent()
+        && effective_kind != "consent_grant"
+    {
         return opaque_drop(effective_kind);
     }
 

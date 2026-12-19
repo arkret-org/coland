@@ -193,6 +193,7 @@ pub(crate) async fn register_account(
         .json(&serde_json::json!({
             "principal_id": principal_id,
             "did": did,
+            "primary_localpart": &arkret_canonical::canonical::sha256_hex(did.as_str())[..20],
             "display_name": handle.trim_start_matches('@'),
             "device_id": device_id
         }))

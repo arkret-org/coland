@@ -268,7 +268,7 @@ pub(crate) async fn commit_in_connection(
     ) {
         return Ok(());
     }
-    arkret_schema::validate_event_for_submit(event).map_err(invalid)?;
+    arkret_event_draft::validate_event_for_submit(event).map_err(invalid)?;
     if event.actor_id.as_account_id().is_none()
         || event.executed_by.is_some()
         || event.applet_id.is_some()

@@ -14,13 +14,13 @@ async fn wait_carriers_are_closed_and_duplicates_are_rejected() {
             .goal(wait_carrier_goal)
     };
     let response = TestClient::get("http://localhost/_arkret/self/account/subscribe")
-        .add_header("X-Arkret-Wait-For", "ak:cursor:01", true)
+        .add_header("X-Arkret-Wait-For", "ak:cursor:MDE", true)
         .send(router())
         .await;
     assert_eq!(response.status_code, Some(StatusCode::NO_CONTENT));
     for url in [
-        "http://localhost/path?wait_for=ak%3Acursor%3A01",
-        "http://localhost/path?consistency.wait_for=ak%3Acursor%3A01",
+        "http://localhost/path?wait_for=ak%3Acursor%3AMDE",
+        "http://localhost/path?consistency.wait_for=ak%3Acursor%3AMDE",
     ] {
         assert_eq!(
             TestClient::get(url).send(router()).await.status_code,
@@ -28,13 +28,13 @@ async fn wait_carriers_are_closed_and_duplicates_are_rejected() {
         );
     }
     let duplicate = TestClient::get("http://localhost/_arkret/self/account/subscribe")
-        .add_header("X-Arkret-Wait-For", "ak:cursor:01", true)
-        .add_header("X-Arkret-Wait-For", "ak:cursor:01", false)
+        .add_header("X-Arkret-Wait-For", "ak:cursor:MDE", true)
+        .add_header("X-Arkret-Wait-For", "ak:cursor:MDE", false)
         .send(router())
         .await;
     assert_eq!(duplicate.status_code, Some(StatusCode::BAD_REQUEST));
     let unregistered = TestClient::post("http://localhost/_arkret/self/events")
-        .add_header("X-Arkret-Wait-For", "ak:cursor:01", true)
+        .add_header("X-Arkret-Wait-For", "ak:cursor:MDE", true)
         .send(router())
         .await;
     assert_eq!(unregistered.status_code, Some(StatusCode::BAD_REQUEST));
@@ -43,7 +43,7 @@ async fn wait_carriers_are_closed_and_duplicates_are_rejected() {
         TestClient::head("http://localhost/_arkret/self/blobs/{blob_ref}"),
     ] {
         let response = builder
-            .add_header("X-Arkret-Wait-For", "ak:cursor:01", true)
+            .add_header("X-Arkret-Wait-For", "ak:cursor:MDE", true)
             .send(router())
             .await;
         assert_eq!(response.status_code, Some(StatusCode::NO_CONTENT));
@@ -52,18 +52,18 @@ async fn wait_carriers_are_closed_and_duplicates_are_rejected() {
     // declaring a registered Account operation on its request.
     for path in ["/_arkret/ws", "/_coland/self/relations", "/unregistered"] {
         let response = TestClient::get(format!("http://localhost{path}"))
-            .add_header("X-Arkret-Wait-For", "ak:cursor:01", true)
+            .add_header("X-Arkret-Wait-For", "ak:cursor:MDE", true)
             .send(router())
             .await;
         assert_eq!(response.status_code, Some(StatusCode::BAD_REQUEST));
     }
     let wrong_method = TestClient::post("http://localhost/_arkret/self/account/subscribe")
-        .add_header("X-Arkret-Wait-For", "ak:cursor:01", true)
+        .add_header("X-Arkret-Wait-For", "ak:cursor:MDE", true)
         .send(router())
         .await;
     assert_eq!(wrong_method.status_code, Some(StatusCode::BAD_REQUEST));
     let mut malformed = TestClient::get("http://localhost/_arkret/self/account/subscribe")
-        .add_header("X-Arkret-Wait-For", "ak:cursor:01,ak:cursor:02", true)
+        .add_header("X-Arkret-Wait-For", "ak:cursor:MDE,ak:cursor:MDI", true)
         .send(router())
         .await;
     assert_eq!(malformed.status_code, Some(StatusCode::BAD_REQUEST));

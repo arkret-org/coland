@@ -83,7 +83,34 @@ impl AccountStore for PgAccountStore {
         row.map(AccountRecord::try_from).transpose()
     }
 
+    async fn register(&self, record: &AccountRecord) -> PersistenceResult<AccountPk> {
+        self.persist(record, true).await
+    }
+
     async fn put(&self, record: &AccountRecord) -> PersistenceResult<AccountPk> {
+        self.persist(record, false).await
+    }
+
+    async fn list(&self) -> PersistenceResult<Vec<AccountRecord>> {
+        let mut conn = crate::pg_db(&self.pool);
+        let rows = sql_query(account_with_primary_localpart_select(
+            "ORDER BY a.station_id, a.principal_id",
+        ))
+        .load::<AccountRow>(&mut conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        rows.into_iter().map(AccountRecord::try_from).collect()
+    }
+}
+pub struct PgAccountLocalpartStore {
+    pub pool: PgPool,
+}
+impl PgAccountStore {
+    async fn persist(
+        &self,
+        record: &AccountRecord,
+        registration: bool,
+    ) -> PersistenceResult<AccountPk> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_,crate::PgTransactionError,_>(async |conn| {
         let result: PersistenceResult<AccountPk> = async {
@@ -99,7 +126,8 @@ impl AccountStore for PgAccountStore {
             "WITH account AS (INSERT INTO accounts (principal_id, station_id, display_name, payload, created_at, updated_at) \
              VALUES ($1, $2, $3, $4, $5, $5) \
              ON CONFLICT (station_id, principal_id) DO UPDATE SET \
-             display_name = EXCLUDED.display_name, payload = EXCLUDED.payload, updated_at = NOW() \
+             display_name = CASE WHEN $7 THEN accounts.display_name ELSE EXCLUDED.display_name END, \
+             payload = CASE WHEN $7 THEN accounts.payload ELSE EXCLUDED.payload END, updated_at = NOW() \
              WHERE lock_active_account_private_state(accounts.principal_id,accounts.station_id) \
              RETURNING pk), private_key AS (INSERT INTO invite_new_source_hmac_keys(account_pk,key_bytes) \
              SELECT pk,$6 FROM account ON CONFLICT(account_pk) DO NOTHING) SELECT pk FROM account",
@@ -110,6 +138,7 @@ impl AccountStore for PgAccountStore {
         .bind::<Jsonb, _>(&payload)
         .bind::<Timestamptz, _>(record.created_at)
         .bind::<sql_types::Binary, _>(rand::random::<[u8;32]>().to_vec())
+        .bind::<Bool, _>(registration)
         .get_result::<AccountIdRow>(&mut *conn)
         .await.optional()
         .map_err(crate::persistence_query_error)?;
@@ -124,6 +153,21 @@ impl AccountStore for PgAccountStore {
             }
         };
 
+        if registration {
+            if record.localpart.is_empty() {
+                return Ok(AccountPk(row.pk));
+            }
+            let current = sql_query("SELECT localpart FROM account_localparts WHERE account_pk = $1 AND is_primary FOR UPDATE")
+                .bind::<BigInt, _>(row.pk)
+                .get_result::<LocalpartOnlyRow>(&mut *conn)
+                .await.optional().map_err(PersistenceError::database)?;
+            if let Some(current) = current {
+                if current.localpart != record.localpart {
+                    return Err(PersistenceError::Conflict("primary localpart already assigned".into()));
+                }
+                return Ok(AccountPk(row.pk));
+            }
+        }
         if record.localpart.trim().is_empty() {
             sql_query("DELETE FROM account_localparts WHERE account_pk = $1")
                 .bind::<BigInt, _>(row.pk)
@@ -170,21 +214,8 @@ impl AccountStore for PgAccountStore {
         Ok(result?)
         }).await.map_err(crate::PgTransactionError::into_persistence)
     }
+}
 
-    async fn list(&self) -> PersistenceResult<Vec<AccountRecord>> {
-        let mut conn = crate::pg_db(&self.pool);
-        let rows = sql_query(account_with_primary_localpart_select(
-            "ORDER BY a.station_id, a.principal_id",
-        ))
-        .load::<AccountRow>(&mut conn)
-        .await
-        .map_err(PersistenceError::database)?;
-        rows.into_iter().map(AccountRecord::try_from).collect()
-    }
-}
-pub struct PgAccountLocalpartStore {
-    pub pool: PgPool,
-}
 #[async_trait]
 impl AccountLocalpartStore for PgAccountLocalpartStore {
     async fn list_for_account(

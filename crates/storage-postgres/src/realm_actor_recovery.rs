@@ -195,7 +195,7 @@ pub(crate) async fn admit(
                 || payload.expected_owner_status_commit_id != owner_ref.commit_id
                 || payload.expected_governance_status_commit_id != governance_ref.commit_id
                 || payload.expected_device_generation_commit_id != generation_ref.commit_id
-                || payload.expected_generation != generation.current_device_generation_ref
+                || payload.expected_generation != generation.current_device_generation
                 || payload.replaces_recovery_ref.as_ref()
                     != recovery.pending.as_ref().map(|pending| &pending.begin_ref)
             {
@@ -251,7 +251,7 @@ pub(crate) async fn admit(
             inventory(
                 conn,
                 &actor,
-                generation.current_device_generation_ref,
+                generation.current_device_generation,
                 &accepted,
             )
             .await?;
@@ -266,7 +266,7 @@ pub(crate) async fn admit(
             writes.push((
                 generation_selector,
                 json!(DeviceGenerationState {
-                    current_device_generation_ref: payload.new_generation
+                    current_device_generation: payload.new_generation
                 }),
             ));
         }
@@ -281,7 +281,7 @@ pub(crate) async fn admit(
                 || recovery_ref != pending.begin_ref
                 || pending.manager_revision != revision(&manager_ref)
                 || pending.control_revision != revision(&control.source)
-                || generation.current_device_generation_ref != pending.device_generation_ref
+                || generation.current_device_generation != pending.device_generation_ref
             {
                 return Err(invalid("recovery reset current CAS differs"));
             }
@@ -406,7 +406,7 @@ pub(crate) async fn inventory_status_fence(
     )
     .await?;
     let generation: DeviceGenerationState = decode(value)?;
-    inventory(conn, actor, generation.current_device_generation_ref, begin).await
+    inventory(conn, actor, generation.current_device_generation, begin).await
 }
 
 /// Snapshot actual occupied leaves and their accepted Device originals before
@@ -501,7 +501,7 @@ pub(crate) async fn inventory_selected(
             let value = RealmActorDeviceAuthorizationValue::from_event(&authorization_event)
                 .map_err(invalid)?;
             let device = device_id.to_string();
-            let generation = value.authorized_generation_ref;
+            let generation = value.authorized_device_generation;
             if revoke_device.is_some_and(|target| target.as_str() != device) {
                 continue;
             }
@@ -644,9 +644,8 @@ pub(crate) async fn complete_mls_cleanup(
                 {
                     completed = current.authorization_ref.event_id
                         == endpoint.authorization_event_ref
-                        && (current.current_device_generation_ref > generation
-                            || (device_revoke
-                                && current.current_device_generation_ref == generation));
+                        && (current.current_device_generation > generation
+                            || (device_revoke && current.current_device_generation == generation));
                 }
             }
         }

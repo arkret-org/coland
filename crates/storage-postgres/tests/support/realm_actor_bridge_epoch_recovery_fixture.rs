@@ -215,8 +215,9 @@ pub(super) async fn bridge_epoch_ack_loss_recovers_original(pool: PgPool) {
     child.issuer_authority_refs = vec![IssuerAuthorityRef::Grant {
         grant_id: parent.clone(),
     }];
-    child.issued_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    for c in &mut child.constraints {
+    child.issued_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    for c in child.constraints.make_present() {
         if c.constraint_subkind == Some(GrantConstraintSubkind::AppletAuthority) {
             c.executed_by = Some(actor.actor_id.clone());
         } else if c.constraint_kind == GrantConstraintKind::AuthorityControl
@@ -502,7 +503,7 @@ pub(super) async fn bridge_epoch_ack_loss_recovers_original(pool: PgPool) {
     for event in &mut b_body.authoring_request_basis.capability_grant_events {
         let mut payload: CapabilityGrantPayload =
             serde_json::from_value(json!(event.payload)).unwrap();
-        for c in &mut payload.grant.constraints {
+        for c in payload.grant.constraints.make_present() {
             if c.constraint_subkind == Some(GrantConstraintSubkind::AppletAuthority) {
                 c.registration_epoch = Some(package_b.registration_epoch.clone());
             }

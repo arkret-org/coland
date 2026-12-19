@@ -92,7 +92,7 @@ pub(crate) async fn commit_moderation_state_current_state_in_connection(
     let event_realm_id = event
         .require_realm_id()
         .map_err(PersistenceError::wire_validation)?;
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let stream = crate::scope_access::scoped_event_stream(event)?;
     if commit.stream_ref != stream || commit.event_ref != event.event_id {

@@ -1,7 +1,5 @@
 //! Identity / DID endpoint handlers.
 
-use std::collections::BTreeMap;
-
 use super::*;
 
 pub(crate) const IDENTITY_REGISTRY_OPERATION_BUNDLES: &[&str] =
@@ -187,8 +185,7 @@ async fn resolve_identity(
         };
         require_requested_webvh_evidence(requires_webvh_evidence, method_evidence.as_ref())?;
         return Ok(identity_resolve_outcome(
-            body.did,
-            record.did_document,
+            stored_document(record.did_document)?,
             key_log_head_hash(record.key_log_head)?,
             Some(record.sequence),
             method_evidence,
@@ -197,7 +194,10 @@ async fn resolve_identity(
     if let Some(document) = super::document::federation_peer_id_document(state, did) {
         require_requested_webvh_evidence(requires_webvh_evidence, None)?;
         return Ok(identity_resolve_outcome(
-            body.did, document, None, None, None,
+            stored_document(document)?,
+            None,
+            None,
+            None,
         ));
     }
     let document = state.dids().resolve_did(&body.did).await.map_err(|error| {
@@ -210,17 +210,7 @@ async fn resolve_identity(
     // A missing/unresolvable DID is not an empty identity. In particular, never
     // manufacture a development placeholder on this public read path.
     require_requested_webvh_evidence(requires_webvh_evidence, None)?;
-    Ok(identity_resolve_outcome(
-        body.did,
-        serde_json::to_value(&document).map_err(|error| {
-            AppError::internal(format!(
-                "resolved DID document cannot be serialized: {error}"
-            ))
-        })?,
-        None,
-        None,
-        None,
-    ))
+    Ok(identity_resolve_outcome(document, None, None, None))
 }
 
 fn require_requested_webvh_evidence(
@@ -259,7 +249,7 @@ pub(crate) async fn identity_document(
         state,
         IdentityResolveRequestBody {
             did: typed_did,
-            requested_evidence_kinds: Vec::new(),
+            requested_evidence_kinds: Default::default(),
         },
     )
     .await?;
@@ -283,24 +273,23 @@ fn did_log_event_digest(operation: &Value) -> Result<String, AppError> {
         .map_err(|error| AppError::internal(format!("DID log entry digest failed: {error}")))
 }
 
+fn stored_document(value: Value) -> Result<arkret_wire::W3cDidDocument, AppError> {
+    serde_json::from_value(value)
+        .map_err(|error| AppError::internal(format!("invalid stored DID document: {error}")))
+}
+
 fn identity_resolve_outcome(
-    did: Did,
-    document: Value,
+    did_document: arkret_wire::W3cDidDocument,
     key_log_head: Option<Hash>,
     sequence: Option<u64>,
     method_evidence: Option<IdentityMethodEvidence>,
 ) -> IdentityResolveResponseBody {
-    let mut did_document =
-        serde_json::from_value::<BTreeMap<String, Value>>(document).unwrap_or_default();
-    did_document
-        .entry("id".to_owned())
-        .or_insert_with(|| Value::String(did.as_str().to_owned()));
     IdentityResolveResponseBody {
         did_document,
         key_log_head,
         sequence,
         method_evidence,
-        receipts: Vec::new(),
+        receipts: Default::default(),
     }
 }
 
@@ -734,6 +723,6 @@ fn did_operation_submit_outcome(
         accepted_at,
         sequence: Some(sequence),
         operation_ref,
-        receipts: Vec::new(),
+        receipts: Default::default(),
     })
 }

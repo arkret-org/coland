@@ -88,7 +88,7 @@ impl Fixture {
                 }
                 InstallCapabilityGrantIntent {
                     actions: vec![(*action).to_owned()],
-                    constraints: vec![binding],
+                    constraints: vec![binding].into(),
                 }
             })
             .collect::<Vec<_>>();
@@ -152,7 +152,7 @@ async fn widget_native_grant(fixture: &Fixture) -> arkret_wire::GrantId {
                 resources: vec![arkret_wire::WireResourceSelector::realm(
                     fixture.realm.clone(),
                 )],
-                constraints: vec![],
+                constraints: Default::default(),
                 issuer_authority_refs: vec![IssuerAuthorityRef::RealmRoot {
                     realm_id: fixture.realm.clone(),
                     authority_event_ref: fixture.authority_event_ref.clone().unwrap(),

@@ -903,7 +903,7 @@ pub(super) fn realm_device_binding(
         "actor_id": authority.actor_id,
         "device_id": authority.device_id,
         "authorization_ref": authority.authorization_ref,
-        "device_generation": authority.current_device_generation_ref,
+        "device_generation": authority.current_device_generation,
     }))
 }
 

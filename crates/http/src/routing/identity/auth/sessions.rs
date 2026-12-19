@@ -757,7 +757,7 @@ async fn enforce_session_device_revocation_gate(
                     "session device generation is unavailable",
                 ))?;
         if current.authorization_ref.event_id != binding.authorization_event_id
-            || generation.current_ref != binding.model_generation_ref
+            || generation.current_ref != binding.device_generation
         {
             return Err((
                 StatusCode::UNAUTHORIZED,

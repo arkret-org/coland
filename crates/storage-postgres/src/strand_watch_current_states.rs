@@ -242,7 +242,7 @@ pub(crate) async fn commit_in_connection(
     if event.kind != EventKind::StrandWatchSet {
         return Ok(());
     }
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let payload: StrandWatchSetPayload =
         serde_json::from_value(json!(&event.payload)).map_err(PersistenceError::database)?;

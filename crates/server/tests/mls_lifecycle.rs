@@ -125,6 +125,7 @@ impl Member {
             .json(&json!({
                 "principal_id": fixture.history.account.principal_id,
                 "did": fixture.history.did,
+                "primary_localpart": &arkret_canonical::canonical::sha256_hex(fixture.history.did.as_str())[..20],
                 "display_name": name,
             }))
             .send(&app)

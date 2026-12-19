@@ -213,7 +213,7 @@ async fn source(
                 .map_err(unavailable)?,
             hpke_key: payload.hpke_key,
             device_authorize_event_id: source.key.authorization_ref.event_id.clone(),
-            authorized_generation_ref: payload.authorized_generation_ref,
+            authorized_device_generation: payload.authorized_device_generation,
             device_status: DeviceStatus::Active,
             attested_at: at,
             expires_at,

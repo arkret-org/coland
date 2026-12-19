@@ -71,7 +71,7 @@ fn install_admission_rebind_package(fixture: &Fixture, body: &mut AppletInstallR
     for original in &mut basis.capability_grant_events {
         let mut payload: CapabilityGrantPayload =
             serde_json::from_value(json!(original.payload)).unwrap();
-        for constraint in &mut payload.grant.constraints {
+        for constraint in payload.grant.constraints.make_present() {
             if constraint.applet_id.as_ref() == Some(&package.applet_id) {
                 constraint.registration_epoch = Some(package.registration_epoch.clone());
             }
@@ -130,7 +130,7 @@ pub(super) async fn prepare_expiring_install(
             arkret_models_kernel::governance::grant_constraint::GrantConstraintEffect::Allow,
         );
         temporal.expires_at = Some(expires_at);
-        payload.grant.constraints.push(temporal);
+        payload.grant.constraints.make_present().push(temporal);
         *original = factory.fixture.admin_event(
             EventKind::CapabilityGrant,
             body.authoring_request_basis.effective_scope.clone(),
@@ -800,7 +800,11 @@ pub(super) async fn policy_blocks_fresh_native_join(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&candidate.actor_id, &device, arkret_canonical::Timestamp::now())
+        .applet_managed_device_authority(
+            &candidate.actor_id,
+            &device,
+            arkret_canonical::Timestamp::now(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -990,7 +994,11 @@ pub(super) async fn admission_native_endpoint(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&candidate.actor_id, &device, arkret_canonical::Timestamp::now())
+        .applet_managed_device_authority(
+            &candidate.actor_id,
+            &device,
+            arkret_canonical::Timestamp::now(),
+        )
         .await
         .unwrap()
         .unwrap();

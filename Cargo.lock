@@ -368,7 +368,6 @@ dependencies = [
  "arkret-wire",
  "salvo-oapi",
  "serde",
- "url",
 ]
 
 [[package]]

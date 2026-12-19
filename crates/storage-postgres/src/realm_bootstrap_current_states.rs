@@ -192,7 +192,7 @@ pub(crate) async fn commit_realm_join_rule_current_state_in_connection(
     if event.kind != arkret_wire::EventKind::RealmJoinRule {
         return Ok(());
     }
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if event.scope_ref
         != (arkret_wire::ScopeRef::Realm {
@@ -304,7 +304,7 @@ pub(crate) async fn commit_realm_discovery_current_state_in_connection(
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if event.scope_ref
         != (arkret_wire::ScopeRef::Realm {
@@ -362,7 +362,7 @@ pub(crate) async fn commit_realm_alias_current_state_in_connection(
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if event.scope_ref
         != (arkret_wire::ScopeRef::Realm {
@@ -416,7 +416,7 @@ pub(crate) async fn commit_plaintext_services_current_state_in_connection(
     if event.kind != arkret_wire::EventKind::RealmPlaintextVisibleServices {
         return Ok(());
     }
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if event.scope_ref
         != (arkret_wire::ScopeRef::Realm {
@@ -553,7 +553,7 @@ pub(crate) async fn commit_preview_policy_current_state_in_connection(
     if event.kind != arkret_wire::EventKind::RealmPreviewPolicy {
         return Ok(());
     }
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if event.scope_ref
         != (arkret_wire::ScopeRef::Realm {
@@ -614,7 +614,7 @@ pub(crate) async fn commit_asset_privacy_policy_current_state_in_connection(
     if event.kind != arkret_wire::EventKind::RealmAssetPrivacyPolicy {
         return Ok(());
     }
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if event.scope_ref
         != (arkret_wire::ScopeRef::Realm {
@@ -747,7 +747,8 @@ mod tests {
         let founder = discussion.unit.transactions[0]
             .event
             .actor_id
-            .signing_principal_id().unwrap();
+            .signing_principal_id()
+            .unwrap();
         let uow = crate::PgEventCommitUnitOfWork::new(pool.clone());
         for value in ["public", "invite"] {
             let request = ordinary_realm::next_request(
@@ -920,7 +921,8 @@ mod tests {
         let founder = discussion.unit.transactions[0]
             .event
             .actor_id
-            .signing_principal_id().unwrap();
+            .signing_principal_id()
+            .unwrap();
         let request = ordinary_realm::next_request(
             &previous,
             arkret_wire::EventKind::RealmJoinRule,
@@ -958,7 +960,8 @@ mod tests {
         let founder = discussion.unit.transactions[0]
             .event
             .actor_id
-            .signing_principal_id().unwrap();
+            .signing_principal_id()
+            .unwrap();
         let uow = crate::PgEventCommitUnitOfWork::new(pool.clone());
         let mut first = None;
         for value in [
@@ -1138,7 +1141,8 @@ mod tests {
         let founder = discussion.unit.transactions[0]
             .event
             .actor_id
-            .signing_principal_id().unwrap();
+            .signing_principal_id()
+            .unwrap();
         let uow = crate::PgEventCommitUnitOfWork::new(pool.clone());
         let mut first = None;
         for value in [
@@ -1320,7 +1324,8 @@ mod tests {
         let founder = discussion.unit.transactions[0]
             .event
             .actor_id
-            .signing_principal_id().unwrap();
+            .signing_principal_id()
+            .unwrap();
         for payload in [
             serde_json::json!({"disclosure":"disabled","visibility":"private"}),
             serde_json::json!({"disclosure":"required"}),

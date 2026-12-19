@@ -1980,7 +1980,7 @@ impl RealmAuthorizationCut {
             .map_err(coland_storage::PersistenceError::wire_validation)?;
         body.validate_owned_agent_shape()
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        arkret_schema::validate_event_for_submit(event)
+        arkret_event_draft::validate_event_for_submit(event)
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
         let [
             reference @ IssuerAuthorityRef::OwnedAgent {
@@ -4666,7 +4666,7 @@ pub(crate) async fn prepare_commit_lifecycle_in_connection(
     ) {
         return Ok(Vec::new());
     }
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let cut = RealmAuthorizationCut::read_for_event(conn, event).await?;
     let approved =
@@ -5003,7 +5003,7 @@ mod operation_fact_tests {
         child.constraints=vec![
             serde_json::from_value(json!({"constraint_kind":"scope_limitation","effect":"deny","denied_strand_ids":["ak:strand:AZ6GqZWWvnQ2KFwbBD-MenomzWNz-31MUAuKzBXIP0zv"]})).unwrap(),
             serde_json::from_value(json!({"constraint_kind":"temporal","effect":"allow","applies_to_actions":["ak.message.create"],"expires_at":"2026-09-22T00:00:00.000Z"})).unwrap(),
-        ];
+        ].into();
         let refusal_id = child.id.clone();
         cut.grants.insert(child.id.clone(), child);
         complete_current_revisions(&mut cut);
@@ -5036,6 +5036,7 @@ mod operation_fact_tests {
             .get_mut(&parent_id)
             .unwrap()
             .constraints
+            .make_present()
             .push(expired_parent);
         assert!(
             matches!(
@@ -5053,12 +5054,19 @@ mod operation_fact_tests {
             .get_mut(&parent_id)
             .unwrap()
             .constraints
+            .as_option_mut()
+            .unwrap()
             .last_mut()
             .unwrap()
             .applies_to_actions = vec![CapabilityActionId::EventRead.as_str().to_owned()];
         // Per-action gates belong to temporal constraints; a scope-list
         // refusal cannot become EventRead-only by adding that unrelated field.
-        cut.grants.get_mut(&refusal_id).unwrap().constraints[0] = serde_json::from_value(json!({
+        cut.grants
+            .get_mut(&refusal_id)
+            .unwrap()
+            .constraints
+            .as_option_mut()
+            .unwrap()[0] = serde_json::from_value(json!({
             "constraint_kind":"temporal",
             "effect":"deny",
             "applies_to_actions":["ak.event.read"],
@@ -5144,13 +5152,13 @@ mod operation_fact_tests {
         temporal.constraint_subkind = Some(GrantConstraintSubkind::Window);
         temporal.recurrence = Some(GrantConstraintRecurrence {
             frequency: Some(GrantConstraintRecurrenceFrequency::Weekly),
-            days: vec![GrantConstraintRecurrenceDay::Mon],
+            days: vec![GrantConstraintRecurrenceDay::Mon].into(),
             window_start: Some("09:00".to_owned()),
             window_end: Some("17:00".to_owned()),
             timezone: Some("Asia/Shanghai".to_owned()),
             ..Default::default()
         });
-        grant.constraints.push(temporal);
+        grant.constraints.make_present().push(temporal);
         let mut cut = RealmAuthorizationCut {
             realm_id: realm.clone(),
             actor,

@@ -49,7 +49,7 @@ pub async fn current_device_generation(
         .pcr_device_generation(&account)
         .await?
         .map(|generation| DeviceGenerationView {
-            current_ref: generation.current_device_generation_ref,
+            current_ref: generation.current_device_generation,
         }))
 }
 
@@ -97,7 +97,7 @@ pub async fn active_device_revocation_gate_selector(
         )
     })?;
     let target_device_authorize_event_id = authorization.event_id().clone();
-    let authorized_generation_ref = authorization.authorized_generation_ref();
+    let authorized_device_generation = authorization.authorized_device_generation();
     // The confirmed history names the authorization instance; whether that
     // device is still usable (not pending, revoked or fenced) is
     // the same-cut PCR device status, and nothing else.
@@ -114,7 +114,7 @@ pub async fn active_device_revocation_gate_selector(
         return Err(refusal);
     }
     let target_device_generation_ref = generation.current_ref;
-    if authorized_generation_ref != target_device_generation_ref {
+    if authorized_device_generation != target_device_generation_ref {
         return Err(generation_fenced(
             "device authorization is outside the current generation",
         ));

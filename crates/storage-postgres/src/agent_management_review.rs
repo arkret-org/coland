@@ -120,7 +120,7 @@ fn target(
 ) -> PersistenceResult<(&Event, AccountId, AccountId)> {
     request.validate().map_err(invalid)?;
     let ManagementReviewTarget::Event { event } = &request.target;
-    arkret_schema::validate_event_for_submit(event).map_err(invalid)?;
+    arkret_event_draft::validate_event_for_submit(event).map_err(invalid)?;
     event
         .verify_event_id_matches_content_with_digest_suite(
             event
@@ -315,11 +315,11 @@ fn requirements(
                     })
             })
             .collect::<Vec<_>>();
-        if let Some(priority) = matched.iter().map(|r| r.priority).max() {
-            for rule in matched
-                .iter()
-                .filter(|r| r.priority == priority && r.effect == PolicyEffect::RequireReview)
-            {
+        if let Some(priority) = matched.iter().map(|r| r.priority.unwrap_or_default()).max() {
+            for rule in matched.iter().filter(|r| {
+                r.priority.unwrap_or_default() == priority
+                    && r.effect == PolicyEffect::RequireReview
+            }) {
                 result.push(rule.review_requirement.clone().ok_or_else(|| {
                     refused("failed_precondition", "review Policy lacks its requirement")
                 })?);
@@ -1318,7 +1318,9 @@ fn material_accounts(
             .collect::<std::collections::BTreeSet<_>>();
         let actor = if let Some(retained) = retained_actors.get(&principal) {
             retained.clone()
-        } else if designated.contains(caller) && caller.require_signing_principal_id()? == &principal {
+        } else if designated.contains(caller)
+            && caller.require_signing_principal_id()? == &principal
+        {
             caller.clone()
         } else if designated.len() == 1 {
             designated.into_iter().next().ok_or_else(hidden)?
@@ -1840,10 +1842,13 @@ mod tests {
         RealmControlHistoricalSignerFact {
             kind: RealmControlHistoricalSignerFactKind::RealmControl,
             event_id: event.event_id.clone(),
-            actor_id: ActorId::realm(arkret_wire::RealmActorId::new(
-                event.require_realm_id().expect("Realm fixture"),
-                principal,
-            ).unwrap()),
+            actor_id: ActorId::realm(
+                arkret_wire::RealmActorId::new(
+                    event.require_realm_id().expect("Realm fixture"),
+                    principal,
+                )
+                .unwrap(),
+            ),
             verification_method: arkret_wire::DidUrl::new(
                 "did:webvh:z6mkfixture:review.example#control",
             )

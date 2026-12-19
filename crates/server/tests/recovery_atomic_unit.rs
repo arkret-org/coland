@@ -468,7 +468,7 @@ async fn pending_episode_fences_new_pairing_by_the_actual_replacement_device() {
             not_before: at,
             expires_at: None,
             binding: DeviceAuthorizationBindingKind::AcceptedDevice,
-            authorized_generation_ref: replacement.authorized_generation_ref,
+            authorized_device_generation: replacement.authorized_device_generation,
             applet_id: None,
         },
     );
@@ -610,7 +610,7 @@ async fn observed_reader(fixture: &Fixture) -> coland_storage::HumanPcrHistoryRe
             arkret_models_identity::session_credential::SessionGrantDeviceBinding {
                 device_id: payload.device_id.clone(),
                 authorization_event_id: authorize.event_id.clone(),
-                model_generation_ref: payload.authorized_generation_ref,
+                device_generation: payload.authorized_device_generation,
             },
         ),
         credential_expires_at: at + jiff::SignedDuration::from_mins(5),
@@ -795,7 +795,7 @@ async fn fixture_with_damage(
             not_before: now,
             expires_at: None,
             binding: DeviceAuthorizationBindingKind::PcrRecovery,
-            authorized_generation_ref: 2,
+            authorized_device_generation: 2,
             applet_id: None,
         },
     );
@@ -877,7 +877,7 @@ async fn fixture_with_damage(
         policy_revision: 1,
         recovery_session_id: session_id.clone(),
         identity_model: RecoveryIdentityModel::PcrPolicy,
-        model_generation_ref: 1,
+        device_generation: 1,
         publication_authority_context_digest: context_digest.clone(),
         challenge: challenge.clone(),
         expires_at: expires,
@@ -911,7 +911,7 @@ async fn fixture_with_damage(
             policy_id: policy_id.to_string(),
             policy_version: 1,
             identity_model: RecoveryIdentityModel::PcrPolicy,
-            current_device_generation_ref: 1,
+            current_device_generation: 1,
             accepted_stream_head: predecessor.clone(),
             policy_payload: serde_json::to_value(&policy).unwrap(),
             authority_context: RecoveryAuthorityContext {
@@ -1000,8 +1000,8 @@ async fn fixture_with_damage(
         new_device_id: device_id.clone(),
         identity_model: RecoveryIdentityModel::PcrPolicy,
         recovery_authority_kind: RecoveryAuthorityKind::PcrPolicy,
-        previous_model_generation_ref: 1,
-        new_model_generation_ref: 2,
+        previous_device_generation: 1,
+        new_device_generation: 2,
         proof_summary: RecoveryProofSummary {
             kind: transcript.kind,
             proof_digest: hash(&transcript),
@@ -1064,7 +1064,7 @@ async fn fixture_with_damage(
             terminal_receipt_id: receipt_id,
             terminal_receipt_digest: receipt.receipt_digest().unwrap(),
             replacement_device_id: device_id.clone(),
-            new_model_generation_ref: 2,
+            new_device_generation: 2,
             completed_at: now,
             reanchor_event_ref: committed_ref(0),
             device_authorization_event_ref: committed_ref(1),
@@ -1751,8 +1751,8 @@ async fn completed_recovery_device_is_admitted_without_inventory_projection() {
         committed.event.event_id,
     );
     assert_eq!(
-        row.device_projection.authorized_generation_ref,
-        payload.authorized_generation_ref,
+        row.device_projection.authorized_device_generation,
+        payload.authorized_device_generation,
     );
     assert!(row.is_usable_in_generation(keys.generation_for(account)));
     let retained = store

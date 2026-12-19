@@ -133,7 +133,7 @@ pub(crate) async fn prepare_input_in_connection(
             manager_ref,
             recovery_ref,
             recipient_ref: recovery.content_backup_recipient_ref,
-            device_generation: authority.current_device_generation_ref,
+            device_generation: authority.current_device_generation,
         },
         content_backup_recipient: recovery.content_backup_recipient,
         active_series_id: record.active_series_id.clone(),

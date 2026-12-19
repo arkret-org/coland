@@ -122,10 +122,13 @@ fn evaluate<'a>(
 
 #[test]
 fn realm_actor_audit_target_binds_the_complete_identity_without_extra_realm_field() {
-    let target_actor = ActorId::realm(arkret_wire::RealmActorId::new(
-        realm(),
-        "ak:did_core:webvh:z6mkghost:ghost.example".parse().unwrap(),
-    ).unwrap());
+    let target_actor = ActorId::realm(
+        arkret_wire::RealmActorId::new(
+            realm(),
+            "ak:did_core:webvh:z6mkghost:ghost.example".parse().unwrap(),
+        )
+        .unwrap(),
+    );
     let target = WireResourceSelector::realm_actor(target_actor.clone()).unwrap();
     assert!(target.realm_id.is_none());
     let actions = [CapabilityActionId::REALM_ACTOR_AUDIT];
@@ -143,10 +146,13 @@ fn realm_actor_audit_target_binds_the_complete_identity_without_extra_realm_fiel
             .is_empty()
     );
 
-    let other_actor = ActorId::realm(arkret_wire::RealmActorId::new(
-        realm(),
-        "ak:did_core:webvh:z6mkother:other.example".parse().unwrap(),
-    ).unwrap());
+    let other_actor = ActorId::realm(
+        arkret_wire::RealmActorId::new(
+            realm(),
+            "ak:did_core:webvh:z6mkother:other.example".parse().unwrap(),
+        )
+        .unwrap(),
+    );
     let other = WireResourceSelector::realm_actor(other_actor).unwrap();
     assert!(
         evaluate(&authorization, &actions, &other, &facts)
@@ -470,8 +476,9 @@ fn positive_path_order_and_controller_alternatives_match_the_original_sdk() {
     rows.sort_by(|left, right| left.id.cmp(&right.id));
     rows[0]
         .constraints
+        .make_present()
         .extend([quota("first"), quota("second")]);
-    rows[1].constraints.push(quota("only"));
+    rows[1].constraints.make_present().push(quota("only"));
     let context = auth(
         actor("holder"),
         cut(rows.to_vec(), actor("governor")),
@@ -869,10 +876,13 @@ fn ordinary_and_owned_current_windows_match_the_real_sdk_local_temporal_boundari
 #[test]
 fn realm_actor_target_uses_its_embedded_realm_and_actual_named_audit_grant() {
     let holder = actor("auditor");
-    let managed = ActorId::realm(arkret_wire::RealmActorId::new(
-        realm(),
-        "ak:did_core:webvh:z6mkfixtureaudit".parse().unwrap(),
-    ).unwrap());
+    let managed = ActorId::realm(
+        arkret_wire::RealmActorId::new(
+            realm(),
+            "ak:did_core:webvh:z6mkfixtureaudit".parse().unwrap(),
+        )
+        .unwrap(),
+    );
     let target = WireResourceSelector::realm_actor(managed.clone()).unwrap();
     assert_eq!(
         serde_json::to_value(&target).unwrap(),
@@ -920,10 +930,13 @@ fn realm_actor_target_uses_its_embedded_realm_and_actual_named_audit_grant() {
 fn realm_actor_target_rejects_foreign_realm_and_noncanonical_or_all_selectors() {
     let holder = actor("auditor");
     let managed = |owner| {
-        ActorId::realm(arkret_wire::RealmActorId::new(
-            owner,
-            "ak:did_core:webvh:z6mkfixtureaudit".parse().unwrap(),
-        ).unwrap())
+        ActorId::realm(
+            arkret_wire::RealmActorId::new(
+                owner,
+                "ak:did_core:webvh:z6mkfixtureaudit".parse().unwrap(),
+            )
+            .unwrap(),
+        )
     };
     let target = WireResourceSelector::realm_actor(managed(realm())).unwrap();
     let mut audit = grant(

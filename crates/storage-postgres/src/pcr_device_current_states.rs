@@ -223,7 +223,7 @@ pub(crate) async fn project_pcr_device_current_in_connection(
                     ));
                 }
                 write_generation(conn, commit, None, 1).await?;
-            } else if current != Some(typed.authorized_generation_ref) {
+            } else if current != Some(typed.authorized_device_generation) {
                 return Err(PersistenceError::Conflict(
                     "device_authorization_generation_stale".to_owned(),
                 ));
@@ -385,7 +385,7 @@ mod tests {
         assert_eq!(authorization.source_commit_id, authorize_commit.commit_id);
         assert_eq!(authorization.event_id, authorize.event_id);
         assert_eq!(authorization.payload.device_id, device_id);
-        assert_eq!(authorization.payload.authorized_generation_ref, 1);
+        assert_eq!(authorization.payload.authorized_device_generation, 1);
         assert!(cut.proposals.is_empty());
         let now = "2026-09-24T00:00:00Z"
             .parse::<arkret_canonical::Timestamp>()

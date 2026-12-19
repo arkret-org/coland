@@ -327,7 +327,7 @@ pub(super) async fn mimi_room_message(
             status: MimiDeliveryStatus::Accepted,
             delivered_to_ids: Vec::new(),
         },
-        rejections: Vec::new(),
+        rejections: Default::default(),
         content_mapping_receipt: Some(receipt),
     })
 }
@@ -2128,7 +2128,7 @@ mod consent_proof_tests {
                 grant.metadata.device_binding = Some(SessionGrantDeviceBinding {
                     device_id: replacement_id,
                     authorization_event_id: replacement.authorization.authorization_ref.event_id,
-                    model_generation_ref: 1,
+                    device_generation: 1,
                 });
                 grant
             }),

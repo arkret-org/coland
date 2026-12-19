@@ -213,7 +213,7 @@ async fn publish_audit(
     )
     .unwrap();
     let event = authored.into_event();
-    arkret_schema::validate_event_for_submit(&event).unwrap();
+    arkret_event_draft::validate_event_for_submit(&event).unwrap();
     let mut request = historical_human::ordinary_realm::request_for_event(previous, event, at);
     seal_service_commit(&mut request.authority_commit.commit, &source.state);
     request.realm_fanout_source = Some(EventAdmissionSubmission::new(

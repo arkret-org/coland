@@ -146,7 +146,7 @@ pub struct DeviceRevocationCleanupIntent {
 /// read at one confirmed cut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PcrDeviceGeneration {
-    pub current_device_generation_ref: u64,
+    pub current_device_generation: u64,
 }
 
 /// Receiver-derived identity at one accepted RealmActor private control cut.
@@ -161,7 +161,7 @@ pub struct AppletManagedDeviceAuthority {
     pub source_service_id: arkret_wire::DidCoreId,
     pub native_did: arkret_wire::Did,
     pub realm_id: arkret_wire::RealmId,
-    pub current_device_generation_ref: u64,
+    pub current_device_generation: u64,
     pub public_key: [u8; 32],
     pub scopes: arkret_models_kernel::events_payloads::device_identity::AppletManagedDeviceScopes,
     pub not_before: Timestamp,

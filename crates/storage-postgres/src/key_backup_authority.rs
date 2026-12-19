@@ -207,7 +207,7 @@ pub(crate) fn verify_realm_device_backup_signature(
             != Some(&authority.authorization_ref.event_id)
         || backup.signature_proof.verification_method.as_str()
             != format!("{}#{}", authority.native_did, authority.device_id)
-        || binding.device_generation != authority.current_device_generation_ref
+        || binding.device_generation != authority.current_device_generation
         || backup.created_at < authority.not_before
         || backup.created_at >= authority.expires_at
         || accepted_at < authority.not_before
@@ -237,7 +237,7 @@ pub(crate) fn verify_realm_device_backup_signature(
         custody_provision: None,
         authorization_event_ref: authority.authorization_ref.event_id.clone(),
         source_head: authority.authorization_ref.commit_id.clone(),
-        generation: Some(authority.current_device_generation_ref),
+        generation: Some(authority.current_device_generation),
         public_key_did: format!("did:key:{fingerprint}"),
         accepted_at,
     })

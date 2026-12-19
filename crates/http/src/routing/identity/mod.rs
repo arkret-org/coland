@@ -123,7 +123,6 @@ pub fn local_router() -> Router {
         )
         // Deployment-local device signing-key directory.
         .push(keys::product_router())
-        .push(account::local_service_router())
         .push(Router::with_path("root").push(recovery::router()))
 }
 

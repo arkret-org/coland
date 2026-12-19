@@ -68,7 +68,7 @@ fn packet_and_qualified_cut() -> (KeyBackup, AppletManagedDeviceAuthority) {
         source_service_id: serde_json::from_value(manager_id).unwrap(),
         native_did,
         realm_id: original.require_realm_id().unwrap().clone(),
-        current_device_generation_ref: payload["authorized_device_generation"].as_u64().unwrap(),
+        current_device_generation: payload["authorized_device_generation"].as_u64().unwrap(),
         public_key: arkret_canonical::decode_ed25519_multibase(fingerprint).unwrap(),
         // This helper does not consume scopes. The fixture's signed scope list
         // predates canonical ordering; do not normalize that immutable Event or
@@ -165,7 +165,7 @@ fn native_backup_keeps_authorization_generation_window_and_ed_gates() {
             .is_err()
     );
     let mut wrong_generation = authority.clone();
-    wrong_generation.current_device_generation_ref += 1;
+    wrong_generation.current_device_generation += 1;
     assert!(
         verify_realm_device_backup_signature(&packet, &wrong_generation, packet.created_at)
             .is_err()

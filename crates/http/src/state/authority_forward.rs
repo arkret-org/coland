@@ -124,7 +124,7 @@ pub(super) fn verify_forwarded_producer(
         });
     let hpke = arkret_canonical::decode_multibase_base58btc(core.hpke_key.as_str())
         .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
-    if anchor.device_generation != core.authorized_generation_ref
+    if anchor.device_generation != core.authorized_device_generation
         || !matches!(&subject,arkret_wire::EndpointSubject::HumanDevice{device_id,signing_key,hpke_key,..} if device_id==&core.device_id && signing_key==&fact.key.public_key_base64url && hpke.strip_prefix(&[0xec,1]).is_some_and(|k|arkret_canonical::base64url_encode(k)==hpke_key.as_str()))
     {
         return Err(ServiceError::SchemaViolation(
@@ -250,7 +250,10 @@ pub(super) async fn resolve_service_producer(
             )
         })?;
         crate::jws_verify::validate_verification_method_controller(
-            event.actual_signer().require_signing_principal_id()?.as_str(),
+            event
+                .actual_signer()
+                .require_signing_principal_id()?
+                .as_str(),
             proof.verification_method.as_str(),
         )
         .map_err(|error| ServiceError::protocol(ErrorCode::SignatureInvalid, error))?;

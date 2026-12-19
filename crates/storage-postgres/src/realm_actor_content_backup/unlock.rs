@@ -53,7 +53,7 @@ fn expiry(reader: &RealmActorBackupReader) -> arkret_canonical::Timestamp {
 fn requester(reader: &RealmActorBackupReader) -> Value {
     match reader {
         RealmActorBackupReader::Device(context) => {
-            json!({"kind":"realm_actor_device","actor":context.endpoint.authority.actor_id,"device_id":context.endpoint.authority.device_id,"authorization_ref":context.endpoint.authority.authorization_ref,"device_generation":context.endpoint.authority.current_device_generation_ref})
+            json!({"kind":"realm_actor_device","actor":context.endpoint.authority.actor_id,"device_id":context.endpoint.authority.device_id,"authorization_ref":context.endpoint.authority.authorization_ref,"device_generation":context.endpoint.authority.current_device_generation})
         }
         RealmActorBackupReader::Manager(reader) => {
             json!({"kind":"realm_actor_manager","actor":reader.actor,"service_id":reader.service_id})
@@ -178,7 +178,7 @@ pub(crate) async fn issue_native_unlock(
         let now=arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let random=||arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(rand::random::<[u8;32]>())).map_err(unavailable);
         let (requesting_device_id,device_authorize_event_id,device_generation)=match reader {
-            RealmActorBackupReader::Device(context)=>(Some(context.endpoint.authority.device_id.clone()),Some(context.endpoint.authority.authorization_ref.event_id.clone()),Some(context.endpoint.authority.current_device_generation_ref)),
+            RealmActorBackupReader::Device(context)=>(Some(context.endpoint.authority.device_id.clone()),Some(context.endpoint.authority.authorization_ref.event_id.clone()),Some(context.endpoint.authority.current_device_generation)),
             RealmActorBackupReader::Manager(_)=>(None,None,None),
         };
         let challenge=RealmActorBackupUnlockChallenge{
@@ -270,10 +270,10 @@ fn verify_proof(
             if challenge.requesting_device_id.as_ref() != Some(&current.device_id)
                 || challenge.device_authorize_event_id.as_ref()
                     != Some(&current.authorization_ref.event_id)
-                || challenge.device_generation != Some(current.current_device_generation_ref)
+                || challenge.device_generation != Some(current.current_device_generation)
                 || proof.requesting_device_id != current.device_id
                 || proof.device_authorize_event_id != current.authorization_ref.event_id
-                || proof.device_generation != current.current_device_generation_ref
+                || proof.device_generation != current.current_device_generation
             {
                 return Err(unavailable("native unlock requester Device differs"));
             }

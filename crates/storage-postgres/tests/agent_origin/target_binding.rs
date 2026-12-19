@@ -110,7 +110,7 @@ async fn wrong_realm_agent_profile_update_refuses_before_native_locks_while_ordi
                 "patch":{"display_name":"Must never reach this ordinary Realm"}}),
             wrong_at,
         );
-        arkret_schema::validate_event_for_submit(&wrong).unwrap();
+        arkret_event_draft::validate_event_for_submit(&wrong).unwrap();
         let mut wrong_commit = station_successor(&fixture.head.commit, &wrong, &origin.station_did, 1);
         wrong_commit.committed_at = wrong_at.max(fixture.head.commit.committed_at);
         origin_seal(&mut wrong_commit, &origin.method, &origin.issuer);

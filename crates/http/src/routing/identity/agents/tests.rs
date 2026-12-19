@@ -1,6 +1,7 @@
 use arkret_models_collaboration::agent_operations::AgentKeyPairActivationState;
-use coland_storage::legacy_agent_pairing::AgentKeyPairRequestBody;
-use coland_storage::legacy_agent_pairing::AgentRuntimeApprovalRequestBody;
+use coland_storage::legacy_agent_pairing::{
+    AgentKeyPairRequestBody, AgentRuntimeApprovalRequestBody,
+};
 
 use super::*;
 
@@ -735,7 +736,7 @@ fn agent_view_projects_spec_shape_dropping_internal_columns() {
     record.agent_slug = Some("summary".to_owned());
     let view = arkret_models_collaboration::agent_operations::AgentView {
         agent: agent_projection_from_record(&record, AgentRuntimeState::Ready),
-        grants: Vec::new(),
+        grants: Vec::new().into(),
         key_state: None,
     };
     assert_eq!(view.agent.lifecycle, AgentLifecycleState::Active);
@@ -1679,15 +1680,14 @@ pub(super) fn imported_scope_custody_fixture(
             &command.authorize_event.event,
         )
         .unwrap();
-    let runtime_binding =
-        coland_storage::legacy_agent_pairing::agent_runtime_key_binding_digest(
-            &payload.agent_id,
-            &command.pairing_request_id,
-            &payload.verification_method,
-            &payload.public_key,
-            payload.runtime_attestation.as_ref(),
-        )
-        .unwrap();
+    let runtime_binding = coland_storage::legacy_agent_pairing::agent_runtime_key_binding_digest(
+        &payload.agent_id,
+        &command.pairing_request_id,
+        &payload.verification_method,
+        &payload.public_key,
+        payload.runtime_attestation.as_ref(),
+    )
+    .unwrap();
     (command, accepted, runtime_binding.to_string())
 }
 
@@ -1724,7 +1724,7 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
     let controller_body = AgentGetResponseBody::Controller(Box::new(AgentControllerView {
         projection_kind: AgentControllerProjectionKind::Controller,
         agent: agent_projection_from_record(&record, AgentRuntimeState::Ready),
-        grants: Vec::new(),
+        grants: Vec::new().into(),
         key_state: Box::new(key_state),
     }));
     let controller_json = serde_json::to_value(&controller_body).unwrap();

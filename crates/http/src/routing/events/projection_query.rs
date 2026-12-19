@@ -383,7 +383,7 @@ fn relation_current_edge_view(
         from_ref: Some(relation.from_ref),
         to_ref: Some(relation.to_ref),
         rank: relation.rank,
-        fields: relation.fields,
+        fields: relation.fields.into_value(),
         state: state.to_owned(),
         created_at: relation.created_at,
         updated_at: relation.updated_at.unwrap_or(relation.created_at),

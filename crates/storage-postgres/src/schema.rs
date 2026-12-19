@@ -1119,7 +1119,7 @@ diesel::table! {
         policy_id -> Uuid,
         policy_version -> Int4,
         identity_model -> Text,
-        current_device_generation_ref -> Int8,
+        current_device_generation -> Int8,
         accepted_stream_head -> Jsonb,
         policy_payload -> Jsonb,
         authority_context -> Jsonb,

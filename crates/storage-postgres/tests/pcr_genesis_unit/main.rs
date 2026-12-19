@@ -397,7 +397,8 @@ fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisComm
         registration_request_digest: hash("fixture-registration"),
         principal_registration_anchor: fixture.registration_anchor,
         registration_did_evidence: evidence,
-        identity_creation_control_proof: proof,
+        identity_creation_control_proof: Some(proof),
+        account_registration_control_proof: None,
         genesis_unit: PcrGenesisUnit {
             events: [create.clone(), authorize.clone()],
         },
@@ -763,7 +764,7 @@ async fn human_genesis_relay_cannot_replace_its_account_station_or_principal() {
 }
 
 /// `device-lifecycle.md` section 5: a `registration_anchor` authorize MUST
-/// carry `authorized_generation_ref = 1`, the value the genesis unit
+/// carry `authorized_device_generation = 1`, the value the genesis unit
 /// initializes. A fully re-signed unit claiming any other generation is
 /// rejected with no durable write.
 #[tokio::test]
@@ -949,7 +950,7 @@ async fn current_principal_survives_index_eviction_and_refuses_missing_typed_cur
     assert_eq!(
         devices.pcr_device_generation(&account).await.unwrap(),
         Some(coland_storage::PcrDeviceGeneration {
-            current_device_generation_ref: 1
+            current_device_generation: 1
         })
     );
     assert_eq!(
@@ -2408,7 +2409,7 @@ fn accepted_device_event(
             not_before,
             expires_at: None,
             binding: DeviceAuthorizationBindingKind::AcceptedDevice,
-            authorized_generation_ref: generation,
+            authorized_device_generation: generation,
             applet_id: None,
         },
     );
@@ -2470,7 +2471,7 @@ async fn accepted_device_unit_admits_only_a_current_active_approver() {
             .await
             .unwrap(),
         Some(coland_storage::PcrDeviceGeneration {
-            current_device_generation_ref: 1,
+            current_device_generation: 1,
         })
     );
     let before = accepted_device_footprint(&pool, &realm_id, &account).await;
@@ -2745,7 +2746,7 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
             not_before: at,
             expires_at: None,
             binding: DeviceAuthorizationBindingKind::AcceptedDevice,
-            authorized_generation_ref: 1,
+            authorized_device_generation: 1,
             applet_id: None,
         },
     );
@@ -3412,7 +3413,7 @@ async fn security_rotation_worker_units_and_erase_completion_are_atomic() {
                 not_before: at,
                 expires_at: None,
                 binding: DeviceAuthorizationBindingKind::AcceptedDevice,
-                authorized_generation_ref: 1,
+                authorized_device_generation: 1,
                 applet_id: None,
             },
         );
@@ -6254,9 +6255,8 @@ fn agent_key_authorization(
     payload["audience"] = serde_json::json!([controller.station_id]);
     payload["expected_control_commit_id"] = serde_json::json!(expected_control.commit_id);
     use arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload;
-    use arkret_signatures::endpoint_auth::{
-        candidate::EndpointCapabilityProposal, sign_endpoint_input,
-    };
+    use arkret_signatures::endpoint_auth::candidate::EndpointCapabilityProposal;
+    use arkret_signatures::endpoint_auth::sign_endpoint_input;
     let mut payload: AgentKeyAuthorizePayload = serde_json::from_value(payload).unwrap();
     let proposal = EndpointCapabilityProposal {
         account_id: controller.clone(),

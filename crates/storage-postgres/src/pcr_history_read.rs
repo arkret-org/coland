@@ -155,7 +155,7 @@ pub(crate) async fn qualify(
         .ok_or_else(|| unavailable("PCR archive credential has no original device binding"))?;
     if binding.device_id != reader.device_id
         || binding.authorization_event_id != authorization.event_id
-        || Some(binding.model_generation_ref) != cut.authority.current_generation
+        || Some(binding.device_generation) != cut.authority.current_generation
     {
         return Err(unavailable(
             "PCR archive credential device binding is no longer current",

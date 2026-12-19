@@ -364,7 +364,7 @@ pub(crate) async fn require_source(
         let core = &source.evidence().device_projection_attestation.attestation;
         if cut.authority.realm_id != pcr
             || cut.admission() != arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
-            || cut.authority.current_generation != Some(core.authorized_generation_ref)
+            || cut.authority.current_generation != Some(core.authorized_device_generation)
             || cut
                 .authority
                 .authorization

@@ -73,7 +73,7 @@ impl crate::identity::AccountLookupPort for PersistenceAccountLookup {
             avatar_blob_ref: None,
             created_at: command.created_at,
         };
-        let account_pk = self.0.accounts().put(&account).await?;
+        let account_pk = self.0.accounts().register(&account).await?;
         Ok(crate::identity::AccountIdentity {
             account_pk,
             account_id: command.account_id,

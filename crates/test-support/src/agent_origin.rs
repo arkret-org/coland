@@ -502,7 +502,7 @@ impl OriginFixture {
                         hpke_key: arkret_wire::NonEmptyString::new(authorization.hpke_key.as_str())
                             .unwrap(),
                         device_authorize_event_id: controller.history.events[1].event_id.clone(),
-                        authorized_generation_ref: 1,
+                        authorized_device_generation: 1,
                         device_status: arkret_models_crypto::DeviceStatus::Active,
                         authorization_window: arkret_models_crypto::DeviceAuthorizationWindow {
                             not_before: authorization.not_before,

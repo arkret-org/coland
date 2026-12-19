@@ -114,7 +114,7 @@ async fn original_algorithms(
     if payload.device_id != core.device_id
         || payload.device_public_key_did.as_str() != core.device_signing_key_did.as_str()
         || payload.hpke_key != core.hpke_key
-        || payload.authorized_generation_ref != core.authorized_generation_ref
+        || payload.authorized_device_generation != core.authorized_device_generation
         || payload.not_before != core.authorization_window.not_before
         || payload.expires_at != core.authorization_window.expires_at
     {

@@ -95,7 +95,7 @@ pub(super) async fn ensure_sidecar(
     body.validate_shape()
         .map_err(|error| AppError::schema_violation(error.to_string()))?;
     for event in [create, attach] {
-        arkret_schema::validate_event_for_submit(event)
+        arkret_event_draft::validate_event_for_submit(event)
             .map_err(|error| AppError::schema_violation(error.to_string()))?;
     }
     let source = create

@@ -92,7 +92,7 @@ pub struct DeviceAuthorizationSpec {
     pub not_before: Timestamp,
     pub expires_at: Option<Timestamp>,
     pub binding: DeviceAuthorizationBindingKind,
-    pub authorized_generation_ref: u64,
+    pub authorized_device_generation: u64,
     /// Present on exactly `applet_managed_delegation`
     /// (`device-lifecycle.md` 5.2.3); every other branch forbids it.
     pub applet_id: Option<AppletId>,
@@ -150,7 +150,7 @@ fn possession_with_authority(
         )
         .unwrap();
         cert.anchor_algorithms = algorithms.clone();
-        cert.device_generation = spec.authorized_generation_ref;
+        cert.device_generation = spec.authorized_device_generation;
         sign_generation_anchor_pop(&mut cert, &spec.signing_seed).unwrap();
         cert.authority_proof.signatures = vec![
             sign_endpoint_input(&generation_certificate_input(&cert).unwrap(), &root_seed).unwrap(),
@@ -166,7 +166,7 @@ fn possession_with_authority(
                 |raw: &[u8]| Base64UrlString::new(arkret_canonical::base64url_encode(raw)).unwrap();
             let mut cert = EndpointCapabilityCert {
                 account_id: account.clone(),
-                device_generation: spec.authorized_generation_ref,
+                device_generation: spec.authorized_device_generation,
                 issuer_device_id: issuer_device_id.clone(),
                 delegation_depth: 1,
                 endpoint_subject: EndpointSubject::HumanDevice {
@@ -216,7 +216,7 @@ fn possession_with_authority(
         not_before: spec.not_before,
         expires_at,
         authorization_binding_kind: spec.binding,
-        authorized_generation_ref: spec.authorized_generation_ref,
+        authorized_device_generation: spec.authorized_device_generation,
         // The possession transcript excludes this field, so the placeholder is
         // replaced below by the real signature over that transcript.
         device_signature: SignatureMaterial::NonEmptyString(
@@ -383,7 +383,7 @@ impl DeviceHistoryFixture {
                 not_before: options.founding_not_before,
                 expires_at: options.founding_expires_at,
                 binding: DeviceAuthorizationBindingKind::RegistrationAnchor,
-                authorized_generation_ref: 1,
+                authorized_device_generation: 1,
                 applet_id: None,
             },
             options.root_seed,

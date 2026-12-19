@@ -72,7 +72,7 @@ fn prefixed_authority_genesis_admits_its_origin_and_rejects_substituted_origins(
 
                     for origin in ["http://principal.example", "https://other.example", "https://principal.example:8443"] {
                         let mut substituted = request.clone();
-                        substituted.identity_creation_control_proof.origin = arkret_wire::WebOrigin::new(origin).unwrap();
+                        substituted.identity_creation_control_proof.as_mut().unwrap().origin = arkret_wire::WebOrigin::new(origin).unwrap();
                         let body = arkret_canonical::canonical_json_bytes(&substituted).unwrap();
                         let mut response = TestClient::post(endpoint)
                             .add_header("Authorization", "Bearer prefix-test-credential", true)

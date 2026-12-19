@@ -196,7 +196,7 @@ pub(super) async fn event_pins(
     .await?;
     Ok((
         json!({"producer":source,"original_proof":event.producer_proof,"scope":event.scope_ref,
-        "device_scopes":authority.scopes,"device_expires_at":authority.expires_at,"device_generation":authority.current_device_generation_ref,
+        "device_scopes":authority.scopes,"device_expires_at":authority.expires_at,"device_generation":authority.current_device_generation,
         "registration":registration,"installation_status":installation["status"],"package":installation["package"],"registration_event":installation["registration_event"],
         "scope_profile":scope_profile,"resolution":identity.value.resolution,"resolution_source":identity.current_event,"profile":profile,"membership":membership,
         "grant_revisions":grants,"authority_root":root,"policies":policies,"policy_revisions":revisions }),

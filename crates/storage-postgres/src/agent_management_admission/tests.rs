@@ -1024,7 +1024,7 @@ fn authorization_exact_selectors_and_every_action_preserve_priority_intersection
     allow.rule_id = "whole_allow".into();
     allow.effect = PolicyEffect::Allow;
     allow.resources = None;
-    allow.priority = restriction.rules[0].priority + 1;
+    allow.priority = Some(restriction.rules[0].priority.unwrap_or_default() + 1);
     restriction.rules.push(allow);
     assert!(
         run(
@@ -1043,7 +1043,7 @@ fn authorization_exact_selectors_and_every_action_preserve_priority_intersection
         )
         .is_err()
     );
-    restriction.rules[1].priority += 1;
+    *restriction.rules[1].priority.get_or_insert(0) += 1;
     let mut parent = policy(None, vec!["authorize"], "deny");
     parent.id = "ak:policy:0198ff00-0000-7000-8000-000000000002"
         .parse()

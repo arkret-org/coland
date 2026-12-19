@@ -525,7 +525,7 @@ async fn contact_list_rows(
             .collect(),
             bidirectional_scopes: Vec::new(),
             direct_conversation: None,
-            contact_agent_projections: Vec::new(),
+            contact_agents: Vec::new(),
             peer_endpoint,
         };
         let candidate_order = (row_state, record.updated_at);
@@ -635,10 +635,10 @@ async fn contact_list_rows(
     }
     out.retain(|row| !agent_peers.contains(&row.peer.contact_actor_id().to_string()));
     for row in &mut out {
-        row.contact_agent_projections = agents_by_controller
+        row.contact_agents = agents_by_controller
             .remove(&row.peer.contact_actor_id().to_string())
             .unwrap_or_default();
-        row.contact_agent_projections.sort_by_key(|projection| {
+        row.contact_agents.sort_by_key(|projection| {
             projection
                 .display_name
                 .clone()

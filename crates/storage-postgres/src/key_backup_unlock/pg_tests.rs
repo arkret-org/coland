@@ -96,7 +96,7 @@ impl Fixture {
             actor_id: wire::ActorId::account(typed_policy.account_id.clone()),
             device_id: Some(device.clone()),
             backup_kind: crypto::BackupKind::SecretStorage,
-            mixed_secret_storage: None,
+            secret_storage_mixed: None,
             backup_version: "kb_1".into(),
             created_at: now,
             updated_at: None,
@@ -277,7 +277,7 @@ impl Fixture {
             policy_id: typed_policy.policy_id.clone(),
             policy_revision: typed_policy.policy_revision,
             identity_model: crypto::RecoveryIdentityModel::PcrPolicy,
-            current_device_generation_ref: 1,
+            current_device_generation: 1,
             realm_stream_head: wire::CommitStreamHead {
                 stream_ref: stream_ref.clone(),
                 stream_position: 0,

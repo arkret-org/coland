@@ -70,7 +70,7 @@ pub(crate) fn space_create_current_values(
             "expected ak.space.create".to_owned(),
         ));
     }
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let payload: arkret_models_collaboration::events_payloads::space::SpaceCreatePayload =
         serde_json::from_value(
@@ -264,7 +264,7 @@ pub(crate) async fn commit_space_transition_in_connection(
     ) {
         return Ok(());
     }
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let realm_scope = arkret_wire::ScopeRef::Realm {
         realm_id: event_realm_id.clone(),
@@ -394,7 +394,7 @@ pub(crate) async fn commit_space_update_in_connection(
     if event.kind != arkret_wire::EventKind::SpaceUpdate {
         return Ok(());
     }
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let payload: SpacePatchPayload = serde_json::from_value(
         serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
@@ -593,7 +593,7 @@ pub(crate) async fn commit_space_parent_in_connection(
     if event.kind != arkret_wire::EventKind::SpaceParent {
         return Ok(());
     }
-    arkret_schema::validate_event_for_submit(event)
+    arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let payload: SpaceParentPayload = serde_json::from_value(
         serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,

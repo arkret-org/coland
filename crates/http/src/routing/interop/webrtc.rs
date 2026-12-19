@@ -544,7 +544,7 @@ async fn issue_ice_config(
         ttl_ms: u64::from(ttl_seconds) * 1000,
         refresh_lead_ms: u64::from(refresh_lead_seconds) * 1000,
         issued_at,
-        turn_required,
+        turn_required: Some(turn_required),
         constraints: None,
         next_retry_at: None,
         extensions: XExtensionMap::default(),

@@ -2148,7 +2148,7 @@ fn load_receive_policy_constraints(
             policy_tag: Some("env".to_owned()),
             applies_to,
             deployment_allowed_introduction_kinds,
-            deployment_denied_introduction_kinds,
+            deployment_denied_introduction_kinds: deployment_denied_introduction_kinds.into(),
             handle_claim_max_behavior,
             explicit_address_max_behavior,
             unknown_invites_max_behavior,

@@ -375,7 +375,7 @@ fn install_relation_current_states(
                 from_ref: Some(relation.from_ref),
                 to_ref: Some(relation.to_ref),
                 rank: relation.rank,
-                fields: relation.fields,
+                fields: relation.fields.into_value(),
                 state: state.to_owned(),
                 source_event_id: Some(source_event_id.to_string()),
                 source_event_digest: Some(source_event_id.event_digest().to_string()),
@@ -1184,7 +1184,7 @@ pub async fn hydrate_projections_from_persistence(
                 realm_id: space.realm_id.to_string(),
                 kind: space.kind,
                 title: space.title.unwrap_or_default(),
-                fields: space.fields,
+                fields: space.fields.into_value(),
 
                 parent_ref: space.parent_space_id.map(|id| id.to_string()),
                 rank: space.rank,

@@ -316,7 +316,7 @@ pub(super) async fn reconcile(
         .as_ref()
         .map_or(&home, |v| v.authority.current_service_id());
     let source = match reserved {
-        Admission::Issued(original) => original,
+        Admission::FailedPrecondition => return Err(failed()),
         Admission::Reserved(_) => {
             let signer = OriginSigner {
                 destination: destination.clone(),
@@ -328,13 +328,14 @@ pub(super) async fn reconcile(
             let issue = |reservation: &coland_storage::RecoveryScopeCleanupReservation| {
                 signer.sign(&request, reservation)
             };
-            let Admission::Issued(original) = bound
+            match bound
                 .native(state, &session, &request, Some(&issue), None)
                 .await?
-            else {
-                return Err(unavailable());
-            };
-            original
+            {
+                Admission::Issued(original) => original,
+                Admission::FailedPrecondition => return Err(failed()),
+                _ => return Err(unavailable()),
+            }
         }
         _ => return Err(unavailable()),
     };
@@ -381,6 +382,7 @@ pub(super) async fn reconcile(
             }
         };
         let delivery = Delivery {
+            source: &source,
             response: result.as_ref(),
             realm: None,
             original_resolution: result.as_ref().map(|_| &history),
@@ -508,6 +510,7 @@ pub(super) async fn reconcile(
         (None, None)
     };
     let delivery = Delivery {
+        source: &source,
         response: response.as_ref(),
         realm: Some((&current.authority, &current.bundle, &current.keys)),
         original_resolution: original_history.as_ref(),

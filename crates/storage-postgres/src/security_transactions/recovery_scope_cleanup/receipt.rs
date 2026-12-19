@@ -18,6 +18,7 @@ use crate::{AsyncPgConnection, JsonPayloadRow};
 pub(super) async fn accept(
     conn: &mut AsyncPgConnection,
     intent: i64,
+    challenge: &str,
     request: &Request,
     inventory: &ContentRecoveryInventory,
     source: &Source,
@@ -106,7 +107,7 @@ pub(super) async fn accept(
     let hash = arkret_canonical::canonical_sha256(attestation).map_err(unavailable)?;
     sql_query("SELECT record_content_recovery_cleanup_observation($1,$2,$3,$4,$5)")
         .bind::<BigInt, _>(intent)
-        .bind::<Text, _>(&request.nonce_base64url)
+        .bind::<Text, _>(challenge)
         .bind::<Text, _>(hash)
         .bind::<Text, _>(outcome)
         .bind::<Nullable<Binary>, _>(bytes)
@@ -116,7 +117,7 @@ pub(super) async fn accept(
     sql_query("INSERT INTO content_recovery_cleanup_receipts(intent_id,challenge,accepted_at,self_request,peer_response,
         authority_bundle,original_resolution,delivery_resolution,authority_methods) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
         ON CONFLICT(intent_id,challenge) DO NOTHING")
-        .bind::<BigInt,_>(intent).bind::<Text,_>(&request.nonce_base64url).bind::<Timestamptz,_>(at)
+        .bind::<BigInt,_>(intent).bind::<Text,_>(challenge).bind::<Timestamptz,_>(at)
         .bind::<Jsonb,_>(json!(request)).bind::<Nullable<Binary>,_>(delivery.response.map(arkret_canonical::canonical_json_bytes).transpose().map_err(unavailable)?)
         .bind::<Jsonb,_>(bundle).bind::<Nullable<Jsonb>,_>(delivery.original_resolution.map(|r|json!(r)))
         .bind::<Nullable<Jsonb>,_>(delivery.delivery_resolution.map(|r|json!(r))).bind::<Jsonb,_>(methods).execute(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -306,9 +307,17 @@ pub(in super::super) async fn verify_retained(
         .map_err(unavailable)?;
     if arkret_canonical::canonical_json_bytes(&projected).map_err(unavailable)? != r.response_bytes
     {
-        return Err(unavailable(
-            "retained qualified projection differs from original",
-        ));
+        // Earlier local receipts retained the whole verified Peer response as
+        // the Self projection. Verify those exact historical bytes against
+        // the independently checked peer exchange; do not expose them anew.
+        let legacy =
+            json!({"delivery": response, "attestor_signing_key": projected.attestor_signing_key});
+        if arkret_canonical::canonical_json_bytes(&legacy).map_err(unavailable)? != r.response_bytes
+        {
+            return Err(unavailable(
+                "retained qualified projection differs from original",
+            ));
+        }
     }
     Ok(())
 }

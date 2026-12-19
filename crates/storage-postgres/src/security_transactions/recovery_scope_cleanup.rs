@@ -14,7 +14,7 @@ use coland_storage::{
     RecoveryScopeCleanupReservation,
 };
 use diesel::sql_query;
-use diesel::sql_types::{Array, BigInt, Binary, Jsonb, Text};
+use diesel::sql_types::{Array, BigInt, Binary, Jsonb, Nullable, Text, Timestamptz};
 pub(super) use governor::require_sendable;
 use horme::{OptionalExtension as _, RunQueryDsl as _};
 pub(super) use receipt::verify_retained;
@@ -144,70 +144,136 @@ pub(super) async fn reserve(
         superseded_endpoints,
         request_digest: intent_digest,
     };
-    let existing = sql_query(
-        "SELECT source_bytes FROM content_recovery_cleanup_challenges
-        WHERE intent_id=$1 AND challenge_base64url=$2 FOR UPDATE",
-    )
-    .bind::<BigInt, _>(intent_id)
-    .bind::<Text, _>(&request.nonce_base64url)
-    .get_result::<SourceBytes>(&mut *conn)
-    .await
-    .optional()
-    .map_err(PersistenceError::database)?;
-    let result = if let Some(original) = existing {
-        let source: coland_storage::RecoveryScopeCleanupSource =
-            serde_json::from_slice(&original.source_bytes).map_err(unavailable)?;
-        if source.attestation.superseded_endpoints != reservation.superseded_endpoints
-            || source.attestation.predecessor_authorization_event_refs
-                != reservation.predecessor_authorization_event_refs
-        {
-            return Err(unavailable(
-                "held source differs from the frozen associations",
-            ));
+    let existing = if let Some(delivery) = delivery {
+        // Accept the exact source that was sent, even if a later observation
+        // of the same intent has already begun on another connection.
+        let hash = arkret_canonical::canonical_sha256(&delivery.source.attestation)
+            .map_err(unavailable)?;
+        sql_query(
+            "SELECT c.challenge_base64url,c.source_bytes,c.observed_state,r.accepted_at
+            FROM content_recovery_cleanup_challenges c LEFT JOIN content_recovery_cleanup_receipts r
+            ON r.intent_id=c.intent_id AND r.challenge=c.challenge_base64url
+            WHERE c.intent_id=$1 AND c.authorization_digest=$2 FOR UPDATE OF c",
+        )
+        .bind::<BigInt, _>(intent_id)
+        .bind::<Text, _>(hash)
+        .get_result::<SourceBytes>(&mut *conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?
+    } else {
+        sql_query(
+            "SELECT c.challenge_base64url,c.source_bytes,c.observed_state,r.accepted_at
+            FROM content_recovery_cleanup_challenges c LEFT JOIN content_recovery_cleanup_receipts r
+            ON r.intent_id=c.intent_id AND r.challenge=c.challenge_base64url
+            WHERE c.intent_id=$1 ORDER BY
+            (convert_from(c.source_bytes,'UTF8')::jsonb#>>'{attestation,attested_at}') DESC,
+            c.challenge_base64url DESC LIMIT 1 FOR UPDATE OF c",
+        )
+        .bind::<BigInt, _>(intent_id)
+        .get_result::<SourceBytes>(&mut *conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?
+    };
+    let retained_source = existing
+        .as_ref()
+        .map(|original| {
+            let source: coland_storage::RecoveryScopeCleanupSource =
+                serde_json::from_slice(&original.source_bytes).map_err(unavailable)?;
+            if source.attestation.superseded_endpoints != reservation.superseded_endpoints
+                || source.attestation.predecessor_authorization_event_refs
+                    != reservation.predecessor_authorization_event_refs
+            {
+                return Err(unavailable(
+                    "held source differs from the frozen associations",
+                ));
+            }
+            Ok(source)
+        })
+        .transpose()?;
+    let result = if let Some(delivery) = delivery {
+        let original = existing
+            .as_ref()
+            .ok_or_else(|| unavailable("sent source is not retained"))?;
+        let source = retained_source
+            .as_ref()
+            .ok_or_else(|| unavailable("sent source missing"))?;
+        if source != delivery.source {
+            return Err(unavailable("delivery source differs from frozen request"));
         }
-        if let Some(delivery) = delivery {
-            receipt::accept(conn, intent_id, request, &inventory, &source, delivery).await?
+        receipt::accept(
+            conn,
+            intent_id,
+            &original.challenge_base64url,
+            request,
+            &inventory,
+            source,
+            delivery,
+        )
+        .await?
+    } else if existing.as_ref().is_some_and(|original| {
+        original.observed_state.as_deref() == Some("failed_precondition")
+            && original.accepted_at.is_some_and(|at| {
+                arkret_canonical::Timestamp::now() < at + jiff::SignedDuration::from_hours(24)
+            })
+    }) {
+        // An exact Self deterministic refusal remains stable during the
+        // registered minimum idempotency window. The intent survives expiry.
+        Admission::FailedPrecondition
+    } else if let Some(issue) = issuer.filter(|_| was_reserved) {
+        let candidate = issue(&reservation)?;
+        let reusable =
+            existing
+                .as_ref()
+                .zip(retained_source.as_ref())
+                .filter(|(original, source)| {
+                    original.observed_state.is_none()
+                        && source.attestation.destination_service_id
+                            == candidate.attestation.destination_service_id
+                        && source.attestation.expires_at > arkret_canonical::Timestamp::now()
+                });
+        if let Some((_, source)) = reusable {
+            Admission::Issued(Box::new(source.clone()))
         } else {
+            let source = candidate;
+            let attestation = &source.attestation;
+            let station = reservation
+                .replacement
+                .actor_id
+                .as_account_id()
+                .ok_or_else(|| unavailable("missing Station"))?;
+            arkret_identity::content_scope_cleanup::verify_content_recovery_scope_cleanup_source(
+                &source,
+                &station.station_id,
+                &attestation.destination_service_id,
+                arkret_canonical::Timestamp::now(),
+            )
+            .map_err(unavailable)?;
+            if attestation.replacement != reservation.replacement
+                || attestation.inventory_digest != digest
+                || attestation.inventory_entry != reservation.inventory_entry
+                || attestation.predecessor_authorization_event_refs
+                    != reservation.predecessor_authorization_event_refs
+                || attestation.superseded_endpoints != reservation.superseded_endpoints
+                || attestation.nonce_base64url != request.nonce_base64url
+            {
+                return Err(unavailable(
+                    "source differs from reserved intent or observation",
+                ));
+            }
+            let bytes = arkret_canonical::canonical_json_bytes(&source).map_err(unavailable)?;
+            let hash = arkret_canonical::canonical_sha256(attestation).map_err(unavailable)?;
+            sql_query("SELECT bind_content_recovery_cleanup_challenge($1,$2,$3,$4)")
+                .bind::<BigInt, _>(intent_id)
+                .bind::<Text, _>(&attestation.delivery_challenge_base64url)
+                .bind::<Text, _>(hash)
+                .bind::<Binary, _>(bytes)
+                .execute(&mut *conn)
+                .await
+                .map_err(PersistenceError::database)?;
             Admission::Issued(Box::new(source))
         }
-    } else if let Some(issue) = issuer.filter(|_| was_reserved) {
-        let source = issue(&reservation)?;
-        let attestation = &source.attestation;
-        let station = reservation
-            .replacement
-            .actor_id
-            .as_account_id()
-            .ok_or_else(|| unavailable("missing Station"))?;
-        arkret_identity::content_scope_cleanup::verify_content_recovery_scope_cleanup_source(
-            &source,
-            &station.station_id,
-            &attestation.destination_service_id,
-            arkret_canonical::Timestamp::now(),
-        )
-        .map_err(unavailable)?;
-        if attestation.replacement != reservation.replacement
-            || attestation.inventory_digest != digest
-            || attestation.inventory_entry != reservation.inventory_entry
-            || attestation.predecessor_authorization_event_refs
-                != reservation.predecessor_authorization_event_refs
-            || attestation.superseded_endpoints != reservation.superseded_endpoints
-            || attestation.nonce_base64url != request.nonce_base64url
-        {
-            return Err(unavailable(
-                "source differs from reserved intent or observation",
-            ));
-        }
-        let bytes = arkret_canonical::canonical_json_bytes(&source).map_err(unavailable)?;
-        let hash = arkret_canonical::canonical_sha256(attestation).map_err(unavailable)?;
-        sql_query("SELECT bind_content_recovery_cleanup_challenge($1,$2,$3,$4)")
-            .bind::<BigInt, _>(intent_id)
-            .bind::<Text, _>(&request.nonce_base64url)
-            .bind::<Text, _>(hash)
-            .bind::<Binary, _>(bytes)
-            .execute(&mut *conn)
-            .await
-            .map_err(PersistenceError::database)?;
-        Admission::Issued(Box::new(source))
     } else {
         Admission::Reserved(Box::new(reservation))
     };
@@ -222,6 +288,12 @@ pub(super) async fn reserve(
 
 #[derive(diesel::QueryableByName)]
 struct SourceBytes {
+    #[diesel(sql_type=Text)]
+    challenge_base64url: String,
     #[diesel(sql_type=Binary)]
     source_bytes: Vec<u8>,
+    #[diesel(sql_type=Nullable<Text>)]
+    observed_state: Option<String>,
+    #[diesel(sql_type=Nullable<Timestamptz>)]
+    accepted_at: Option<arkret_canonical::Timestamp>,
 }

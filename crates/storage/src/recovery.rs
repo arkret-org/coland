@@ -511,6 +511,7 @@ pub struct RecoveryScopeCleanupGovernor<'a> {
 }
 
 pub struct RecoveryScopeCleanupDelivery<'a> {
+    pub source: &'a RecoveryScopeCleanupSource,
     pub response: Option<&'a arkret_models_crypto::ContentRecoveryScopeCleanupResponseBody>,
     /// Absent only for private streams governed at their fixed home.
     pub realm: Option<(

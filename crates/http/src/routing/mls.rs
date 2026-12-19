@@ -523,13 +523,60 @@ pub(crate) async fn read_member_group_state_material(
 > {
     use coland_storage::MlsMemberGroupStateMaterialRead as Read;
     let peer_request = request.as_peer_request();
-    let local_read = state
-        .authority_commits()
+    let commits = state.authority_commits();
+    let mut local_read = commits
         .mls_member_group_state_material_read(&peer_request, &state.service_core_id(), None)
-        .await
-        .map_err(|error| {
+        .await;
+    let needs_cut = match &local_read {
+        Ok(Read::RevisionUnavailable) => true,
+        Err(error) => matches!(
+            error.conflict_code(),
+            Some(
+                coland_storage::ConflictCode::TemporarilyUnavailable
+                    | coland_storage::ConflictCode::RevisionUnavailable
+            )
+        ),
+        _ => false,
+    };
+    // Receiving an MLS Commit can invalidate the previously verified replica
+    // authorization cut. Reuse the hosted-reader baseline recovery, then
+    // independently repeat the native member/material gate. A held Commit
+    // alone never permits delivery and no missing/foreign target is refreshed.
+    if needs_cut
+        && let Some(account) = request.caller_actor_id.as_account_id()
+        && account.station_id == state.service_core_id()
+        && let Ok(stream) = arkret_wire::StreamRef::from_scope(&request.effective_scope, None)
+        && let Ok(Some(held)) = commits.held_stream_head_commit(&stream).await
+        && let Ok(Some(authority)) = commits
+            .current_authority(
+                request
+                    .effective_scope
+                    .require_realm_id()
+                    .map_err(|_| mls_group_state_material_not_found())?,
+            )
+            .await
+        && authority.service_id != state.service_core_id()
+        && crate::state::recover_member_read_cut(state, &held, account)
+            .await
+            .is_ok()
+    {
+        local_read = commits
+            .mls_member_group_state_material_read(&peer_request, &state.service_core_id(), None)
+            .await;
+    }
+    let local_read = local_read.map_err(|error| {
+        if matches!(
+            error.conflict_code(),
+            Some(
+                coland_storage::ConflictCode::TemporarilyUnavailable
+                    | coland_storage::ConflictCode::RevisionUnavailable
+            )
+        ) {
+            mls_group_state_material_revision_unavailable()
+        } else {
             AppError::internal(format!("member MLS material authorization: {error}"))
-        })?;
+        }
+    })?;
     let published = match local_read {
         Read::NotFound => return Err(mls_group_state_material_not_found()),
         Read::RevisionUnavailable => return Err(mls_group_state_material_revision_unavailable()),

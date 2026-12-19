@@ -2044,6 +2044,18 @@ async fn recover_pending_mls_forward(
     let mut probe = forward.clone();
     probe.producer_device_evidence = None;
     probe.producer_agent_evidence = None;
+    // Service resolution entries are indexed by first use. Backup sources
+    // occupy the prefix; the dynamic Device proof can own a trailing row.
+    // Dropping the proof also removes that now-unused lookup material while
+    // retaining every frozen backup resolution and original certificate.
+    let backup_resolution_count = probe
+        .content_backup_sources
+        .iter()
+        .flatten()
+        .map(|source| source.service_resolution_index as usize + 1)
+        .max()
+        .unwrap_or(0);
+    probe.service_resolutions.truncate(backup_resolution_count);
     probe.validate_replay_shape().map_err(wire_refusal)?;
     if !probe.is_original_result_probe() {
         return Err(ServiceError::SchemaViolation(

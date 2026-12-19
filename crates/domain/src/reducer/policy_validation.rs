@@ -731,6 +731,34 @@ mod policy_bundle_component_tests {
     use super::*;
 
     #[test]
+    fn principal_admission_gate_does_not_admit_a_keyless_ghost() {
+        const VALID_DIGEST: &str = "AW2XhEBfjbMHqDBzRGwBXCaBZtSGUQTBe5CkC4pjU8O2";
+        let realm = arkret_wire::RealmId::new(format!("ak:realm:{VALID_DIGEST}")).unwrap();
+        let ghost = arkret_wire::ActorId::ghost(arkret_wire::RealmGhostId::from_creation(
+            realm.clone(),
+            &arkret_wire::EventId::new(format!("ak:event:{VALID_DIGEST}")).unwrap(),
+        ));
+        let managed = arkret_wire::ActorId::realm(arkret_wire::RealmActorId::new(
+            realm,
+            arkret_wire::DidCoreId::new(
+                "ak:did_core:webvh:QmYepDTUYgxGZKUhGA3vq68E2zgymy8AwkbADakLwXT8tV",
+            )
+            .unwrap(),
+        ));
+        let gate = json!({ "allowed_actor_ids": [&ghost, &managed] });
+        let allows = |actor: &arkret_wire::ActorId| {
+            principal_admission_gate_allows(
+                gate.as_object().unwrap(),
+                &actor.to_string(),
+                PrincipalAdmissionSubjectClass::RealmManaged,
+                None,
+            )
+        };
+        assert!(!allows(&ghost));
+        assert!(allows(&managed));
+    }
+
+    #[test]
     fn challenge_provider_is_a_resolvable_did_not_a_typed_core_id() {
         let valid = json!({
             "auto_resolve": true,

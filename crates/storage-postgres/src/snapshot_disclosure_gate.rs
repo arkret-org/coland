@@ -1342,7 +1342,7 @@ async fn disclosure_facts_in_connection(
             ..
         } = entry
         {
-            let relation = arkret_wire::relation::Relation::from_current_value(
+            let relation = arkret_wire::relation::Relation::from_materialized_current_value(
                 value,
                 realm_id,
                 primary_conflict_domain,
@@ -2526,7 +2526,7 @@ fn disclose_proved_rows(
             CurrentSelector::Relation {
                 primary_conflict_domain,
             } => {
-                let relation = arkret_wire::relation::Relation::from_current_value(
+                let relation = arkret_wire::relation::Relation::from_materialized_current_value(
                     value,
                     &material.realm_id,
                     primary_conflict_domain,

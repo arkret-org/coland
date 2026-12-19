@@ -791,10 +791,10 @@ async fn lock_active_patch_target(
         return Err(reject("Strand patch Event scope differs from target scope"));
     }
     if let Some(expected) = payload.expected_state_digest.as_ref() {
-        let actual = arkret_wire::Hash::new(arkret_canonical::sha256_digest(
-            arkret_canonical::canonical_json_bytes(&row.value)
-                .map_err(|error| PersistenceError::Internal(error.to_string()))?,
-        ))
+        let actual = arkret_wire::CurrentSelector::Strand {
+            strand_id: payload.strand_id.clone(),
+        }
+        .state_digest(&current.realm_id, &row.value)
         .map_err(|error| PersistenceError::Internal(error.to_string()))?;
         if expected != &actual {
             return Err(reject(
@@ -1172,9 +1172,11 @@ mod signed_scope_tests {
         let before=diesel::sql_query("SELECT realm_id,current_commit_id,current_stream_position,value FROM strand_current_states WHERE strand_id=$1")
             .bind::<Text,_>(discussion.strand_id.as_str()).get_result::<StrandCurrentRow>(&mut *conn).await.unwrap();
         drop(conn);
-        let digest = arkret_canonical::sha256_digest(
-            arkret_canonical::canonical_json_bytes(&before.value).unwrap(),
-        );
+        let digest = arkret_wire::CurrentSelector::Strand {
+            strand_id: discussion.strand_id.clone(),
+        }
+        .state_digest(&head.event.require_realm_id().unwrap(), &before.value)
+        .unwrap();
         let body = json!({"strand_id":discussion.strand_id,"patch":{"chat_rank":{"$op":"set","value":"M"}},"expected_state_digest":digest});
         let request = Box::pin(signed_scope_test_realm::source_request(
             &pool,

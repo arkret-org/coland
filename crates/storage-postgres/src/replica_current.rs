@@ -3367,9 +3367,11 @@ mod tests {
         install_snapshot_in_connection(&mut conn, &realm_id, &head, &entries, at)
             .await
             .unwrap();
-        let expected = arkret_canonical::sha256_digest(
-            arkret_canonical::canonical_json_bytes(&before).unwrap(),
-        );
+        let expected = arkret_wire::CurrentSelector::Strand {
+            strand_id: strand_id.clone(),
+        }
+        .state_digest(&realm_id, &before)
+        .unwrap();
         for (position, title, accepted) in [(8, "After", true), (9, "Stale", false)] {
             let mut event = arkret_wire::test_support::raw_event_for_actor_at(
                 arkret_wire::EventKind::StrandUpdate.as_str(),

@@ -574,6 +574,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
             };
             let _ = source_stream_ref;
             selected = Some(ExactCurrentState::Sidecar(SidecarExactCurrentState {
+                realm_id: sidecar_id.clone(),
                 selector: key,
                 revision,
                 value,

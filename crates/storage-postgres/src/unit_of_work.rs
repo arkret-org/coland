@@ -133,7 +133,7 @@ mod snapshot_capacity_tests {
                     commit_id: arkret_wire::StreamCommitId::from_digest([3; 32]),
                     stream_position: 0,
                 },
-                value: serde_json::json!({"payload": "x".repeat(payload_bytes)}),
+                value: serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"capacity","summary": "x".repeat(payload_bytes)}),
             }],
             retention_and_history_floor: arkret_wire::RetentionAndHistoryFloor {
                 history_access: arkret_wire::HistoryAccess::AllHistoryForCurrentMembers,

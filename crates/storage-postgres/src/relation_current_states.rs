@@ -135,9 +135,7 @@ pub(crate) async fn snapshot_rows_in_connection(
                     primary_conflict_domain: record.primary_conflict_domain.clone(),
                 },
                 revision: record.revision,
-                value: record
-                    .relation
-                    .to_current_value(realm_id, &record.primary_conflict_domain)
+                value: serde_json::to_value(&record.relation)
                     .map_err(PersistenceError::database)?,
             })
         })

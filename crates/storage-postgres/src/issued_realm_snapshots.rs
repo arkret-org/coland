@@ -2938,7 +2938,7 @@ mod tests {
                         commit_id: base.visible_stream_heads[0].commit_id.clone(),
                         stream_position: 0,
                     },
-                    value: serde_json::json!({"title": "x".repeat(payload)}),
+                    value: serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"capacity","summary": "x".repeat(payload)}),
                 }],
                 retention_and_history_floor: base.retention_and_history_floor.clone(),
             };

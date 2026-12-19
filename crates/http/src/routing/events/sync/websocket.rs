@@ -13,7 +13,8 @@ use arkret_models_collaboration::sync_frames::committed_event_subscribe::{
 };
 use arkret_models_collaboration::sync_frames::websocket::*;
 use arkret_signatures::websocket_auth::{
-    WebSocketAuthVerificationRequest, verify_websocket_auth_proof, websocket_holder_thumbprint,
+    VerifiedWebSocketAuth, WebSocketAuthVerificationRequest, verify_websocket_auth_proof,
+    websocket_holder_thumbprint,
 };
 use arkret_wire::websocket_binding::{
     WEBSOCKET_SUBPROTOCOL, WebSocketChallengeRecord, WebSocketCloseCode, WebSocketOperationId,
@@ -101,6 +102,28 @@ async fn prepare_challenge(
     Ok(record)
 }
 
+// Enforce the production holder-key admission before any session or replay
+// state lookup. Coauth issues grants; the Station owns this socket.
+fn verify_formal_socket_proof(
+    request: &WebSocketAuthVerificationRequest<'_>,
+) -> Result<VerifiedWebSocketAuth, WebSocketCloseCode> {
+    use arkret_identity::test_material::{
+        PublicKeyFingerprintInput, enforce_formal_test_material_policy,
+    };
+    let verified =
+        verify_websocket_auth_proof(request).map_err(|_| WebSocketCloseCode::PolicyViolation)?;
+    let key = arkret_canonical::base64url_decode(&verified.proof.protected.jwk.x)
+        .map_err(|_| WebSocketCloseCode::PolicyViolation)?;
+    enforce_formal_test_material_policy(
+        Some(&PublicKeyFingerprintInput::Ed25519Rfc8032(&key)),
+        None,
+        None,
+        None,
+    )
+    .map_err(|_| WebSocketCloseCode::PolicyViolation)?;
+    Ok(verified)
+}
+
 async fn authenticate(
     state: &AppState,
     origin: &str,
@@ -135,7 +158,7 @@ async fn authenticate(
         .map_err(|_| WebSocketCloseCode::PolicyViolation)?;
     // Verify the signature and socket context before any grant or durable
     // challenge lookup. The second verification pins the introspected holder.
-    verify_websocket_auth_proof(&WebSocketAuthVerificationRequest {
+    verify_formal_socket_proof(&WebSocketAuthVerificationRequest {
         compact_jws: dpop_proof,
         connection_id,
         session_grant,
@@ -144,8 +167,7 @@ async fn authenticate(
         grant_cnf_jkt: &claimed_jkt,
         replay_ledger_hit: false,
         now: arkret_canonical::Timestamp::now(),
-    })
-    .map_err(|_| WebSocketCloseCode::PolicyViolation)?;
+    })?;
     let stored = state
         .sync()
         .websocket_auth()
@@ -167,7 +189,7 @@ async fn authenticate(
         .as_ref()
         .map(|grant| grant.cnf_jkt.as_str())
         .ok_or(WebSocketCloseCode::PolicyViolation)?;
-    let verified = verify_websocket_auth_proof(&WebSocketAuthVerificationRequest {
+    let verified = verify_formal_socket_proof(&WebSocketAuthVerificationRequest {
         compact_jws: dpop_proof,
         connection_id,
         session_grant,
@@ -176,8 +198,7 @@ async fn authenticate(
         grant_cnf_jkt: jkt,
         replay_ledger_hit: false,
         now: arkret_canonical::Timestamp::now(),
-    })
-    .map_err(|_| WebSocketCloseCode::PolicyViolation)?;
+    })?;
     let key = verified.replay_ledger_key;
     let consumed = state
         .sync()
@@ -1594,6 +1615,76 @@ pub(crate) async fn upgrade(depot: &mut Depot, req: &mut Request, res: &mut Resp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn published_confirmation_material_is_refused_after_proof_verification() {
+        use arkret_signatures::websocket_auth::{
+            WebSocketAuthProofRequest, build_websocket_auth_proof,
+        };
+        let artifacts = arkret_schema_conformance::default_spec_artifacts_dir().unwrap();
+        let fixture: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(artifacts.join("fixtures/websocket-binding-fixture.json")).unwrap(),
+        )
+        .unwrap();
+        let kat = &fixture["dpop_kat"];
+        let stored = &kat["challenge_state"];
+        let issued_at = serde_json::from_value(stored["issued_at"].clone()).unwrap();
+        let challenge = WebSocketChallengeRecord {
+            connection_id: kat["connection_id"].as_str().unwrap().to_owned(),
+            nonce: kat["nonce"].as_str().unwrap().to_owned(),
+            canonical_origin: arkret_wire::WebOrigin::new(
+                stored["canonical_origin"].as_str().unwrap(),
+            )
+            .unwrap(),
+            canonical_base_url: stored["canonical_base_url"].as_str().unwrap().to_owned(),
+            issued_at,
+            expires_at: serde_json::from_value(stored["expires_at"].clone()).unwrap(),
+            consumed: false,
+        };
+        let request = |proof: &str, jkt: &str| {
+            verify_formal_socket_proof(&WebSocketAuthVerificationRequest {
+                compact_jws: proof,
+                connection_id: &challenge.connection_id,
+                session_grant: kat["session_grant"].as_str().unwrap(),
+                socket_origin: kat["origin"].as_str().unwrap(),
+                challenge: &challenge,
+                grant_cnf_jkt: jkt,
+                replay_ledger_hit: false,
+                now: issued_at,
+            })
+        };
+        let published = kat["compact_jws"].as_str().unwrap();
+        let jkt = kat["cnf_jkt"].as_str().unwrap();
+        assert!(
+            verify_websocket_auth_proof(&WebSocketAuthVerificationRequest {
+                compact_jws: published,
+                connection_id: &challenge.connection_id,
+                session_grant: kat["session_grant"].as_str().unwrap(),
+                socket_origin: kat["origin"].as_str().unwrap(),
+                challenge: &challenge,
+                grant_cnf_jkt: jkt,
+                replay_ledger_hit: false,
+                now: issued_at,
+            })
+            .is_ok()
+        );
+        assert!(matches!(
+            request(published, jkt),
+            Err(WebSocketCloseCode::PolicyViolation)
+        ));
+        let ordinary = build_websocket_auth_proof(
+            &WebSocketAuthProofRequest {
+                base_url: &challenge.canonical_base_url,
+                session_grant: kat["session_grant"].as_str().unwrap(),
+                nonce: &challenge.nonce,
+                issued_at,
+                jti: "d3MtYXV0aC1qdGktMDAwMg",
+            },
+            &ed25519_dalek::SigningKey::from_bytes(&[91; 32]),
+        )
+        .unwrap();
+        assert!(request(&ordinary.compact_jws, &ordinary.jkt).is_ok());
+    }
 
     #[test]
     fn invalid_cursor_channel_failure_keeps_its_structured_code() {

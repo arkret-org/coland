@@ -348,6 +348,11 @@ async fn send_device_messages(
     let mut prepared_targets = Vec::new();
     for (recipient, devices) in body.messages {
         for (device_id, target) in devices {
+            if target.kind.as_str() == arkret_wire::ActorPrivateUpdateKind::READ_CURSOR_UPDATE {
+                return Err(AppError::param_invalid(
+                    "only the home Station may materialize a read cursor update",
+                ));
+            }
             if matches!(target.kind.as_str(), "ak.secret.request" | "ak.secret.send") {
                 return Err(AppError::param_invalid(
                     "ak.secret.request and ak.secret.send are not admitted in v1",

@@ -921,6 +921,7 @@ async fn signed_read_cursor_round_trip_replays_without_entering_the_realm_log() 
     assert_eq!(first["event_kind"], "ak.read_cursor.advance");
     assert_eq!(first["accepted_event_id"], advance_id.as_str());
     assert_eq!(first["marker"]["updated_at"], created_at);
+    assert_eq!(first["marker"]["winner_sequence"], "1");
     let (status, replay) = session
         .request_path(
             "POST",

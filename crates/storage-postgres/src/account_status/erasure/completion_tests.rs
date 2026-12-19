@@ -504,7 +504,7 @@ fn queue_batch(
         position: 0,
         envelope: DeviceMessageEnvelope {
             device_message_id: format!("ak:device_message:{key}").parse().unwrap(),
-            kind: arkret_wire::wire_strings::ProtocolKind::new("ak.read_cursor.update").unwrap(),
+            kind: arkret_wire::wire_strings::ProtocolKind::new("ak.test.erasure").unwrap(),
             sender: DeviceMessageSender::Account {
                 sender_account_id: sender.clone(),
                 sender_device_id: sender_device.device_id.parse().unwrap(),

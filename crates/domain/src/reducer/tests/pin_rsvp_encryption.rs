@@ -161,7 +161,8 @@ fn pin_note_accepts_encrypted_projection_payload() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     seed_pin_target(&mut state, &hlc);
-    let note = encrypted_payload();
+    let mut note = encrypted_payload();
+    note["content_type"] = serde_json::json!("text/plain");
 
     let effect = state.apply(
         &make_operation(
@@ -186,6 +187,7 @@ fn pin_projection_leaves_producer_backup_policy_to_native_admission() {
     let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     seed_pin_target(&mut state, &hlc);
     let mut note = encrypted_payload();
+    note["content_type"] = serde_json::json!("text/plain");
     note["encryption_context"]["protection"]["backup_ids"] = serde_json::json!([]);
 
     let effect = state.apply(
@@ -205,6 +207,7 @@ fn pin_note_rejects_unregistered_encryption_scheme() {
     let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     seed_pin_target(&mut state, &hlc);
     let mut note = encrypted_payload();
+    note["content_type"] = serde_json::json!("text/plain");
     note["encryption_profile"] = serde_json::json!("ak.encryption.unregistered.v1");
 
     let effect = state.apply(

@@ -5,13 +5,10 @@
 //! answers an exact retry from the ledger, rechecks the producer guard,
 //! classifies the candidate position against the current winner and writes
 //! the winner and the ledger outcome together. Positions are committed Events
-//! of the Realm this Station governs; two positions on one commit stream are
-//! ordered by `stream_position`, positions on different streams are causally
-//! incomparable. A position whose visibility to the owner this Station cannot
-//! prove stays provisional: it is refused and the durable winner is kept.
+//! on the authorized Realm stream only. Never probe other streams.
 
 use arkret_models_collaboration::objects::read_receipts::{
-    BoundReadCursor, ReadCursor, ReadCursorCausalRelation, ReadCursorMarker, merge_read_cursors,
+    BoundReadCursor, ReadCursor, ReadCursorMarker, merge_read_cursors,
 };
 use arkret_wire::{AccountId, ActorId, RealmId, StreamRef};
 use coland_storage::{
@@ -80,6 +77,8 @@ struct PositionRow {
 struct WinnerRow {
     #[diesel(sql_type = Text)]
     winning_event_id: String,
+    #[diesel(sql_type = Text)]
+    winner_sequence: String,
     #[diesel(sql_type = Jsonb)]
     cursor: serde_json::Value,
     #[diesel(sql_type = Timestamptz)]
@@ -140,13 +139,18 @@ fn scope_key(cursor: &ReadCursor) -> PersistenceResult<String> {
     .map_err(|error| PersistenceError::Internal(error.to_string()))
 }
 
-fn marker(cursor: &BoundReadCursor, updated_at: arkret_canonical::Timestamp) -> ReadCursorMarker {
+fn marker(
+    cursor: &BoundReadCursor,
+    updated_at: arkret_canonical::Timestamp,
+    winner_sequence: u64,
+) -> ReadCursorMarker {
     ReadCursorMarker {
         realm_id: cursor.realm_id.clone(),
         device_id: cursor.device_id.clone(),
         read_scope: cursor.read_scope.clone(),
         position: cursor.position.clone(),
         updated_at,
+        winner_sequence,
     }
 }
 
@@ -185,7 +189,8 @@ async fn prove_position(
     let owner = ActorId::account(advance.owner.clone()).to_string();
     let Some(_membership) = sql_query(
         "SELECT current_stream_position FROM member_state_current_states \
-         WHERE realm_id=$1 AND member_id=$2 AND membership='join' FOR SHARE",
+         WHERE realm_id=$1 AND member_id=$2 AND membership='join' \
+         AND NOT EXISTS (SELECT 1 FROM sidecars WHERE realm_id=$1) FOR SHARE",
     )
     .bind::<Text, _>(realm_id)
     .bind::<Text, _>(&owner)
@@ -199,19 +204,26 @@ async fn prove_position(
         ids::parse_event_id(advance.cursor.position.event_id.as_str()).ok_or_else(|| {
             PersistenceError::SchemaViolation("read cursor position Event id is invalid".to_owned())
         })?;
+    let authorized_key = crate::authority_commit::stream_key(&StreamRef::Realm {
+        realm_id: advance.cursor.realm_id.clone(),
+    })?;
     let Some(position) = sql_query(
         "SELECT c.realm_id, c.stream_key, c.stream_ref, c.stream_position FROM canonical_events e \
-         JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed'",
+         JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed' AND c.realm_id=$2 AND c.stream_key=$3 AND c.stream_ref->>'kind'='realm'",
     )
     .bind::<Binary, _>(token.to_vec())
+    .bind::<Text, _>(realm_id)
+    .bind::<Text, _>(&authorized_key)
     .get_result::<PositionRow>(&mut *conn)
     .await
     .optional()?
     else {
-        return Ok(Err(ReadCursorAdvanceRefusal::PositionNotInRealm));
+        return Ok(Err(ReadCursorAdvanceRefusal::Unproved("position unavailable in the authorized Realm stream")));
     };
     if position.realm_id != realm_id {
-        return Ok(Err(ReadCursorAdvanceRefusal::PositionNotInRealm));
+        return Ok(Err(ReadCursorAdvanceRefusal::Unproved(
+            "position unavailable in the authorized Realm stream",
+        )));
     }
     let stream: StreamRef = decode(position.stream_ref, "read cursor position stream")?;
     if stream
@@ -342,7 +354,7 @@ async fn advance_in_connection(
         Err(refusal) => return Ok(ReadCursorAdvanceOutcome::Refused(refusal)),
     };
     let current = sql_query(
-        "SELECT winning_event_id, cursor, derived_updated_at, position_stream_key, position_stream_position \
+        "SELECT winning_event_id, winner_sequence, cursor, derived_updated_at, position_stream_key, position_stream_position \
          FROM read_cursor_winners WHERE account_key=$1 AND realm_id=$2 AND read_scope_key=$3 \
          FOR UPDATE",
     )
@@ -352,35 +364,74 @@ async fn advance_in_connection(
     .get_result::<WinnerRow>(&mut *conn)
     .await
     .optional()?;
+    // Never restart a missing or rolled-back counter at one. The immutable
+    // acceptance ledger retains each observed high water mark, including no-ops.
+    let recorded = sql_query(
+        "SELECT kind, canonical_event_digest, outcome FROM actor_private_events \
+         WHERE kind='ak.read_cursor.advance' AND actor_id=$1 AND outcome->>'realm_id'=$2 \
+         AND outcome->'read_scope'=$3 ORDER BY (outcome->>'winner_sequence')::numeric DESC LIMIT 1",
+    )
+    .bind::<Text, _>(advance.event.actor_id.to_string())
+    .bind::<Text, _>(realm_id)
+    .bind::<Jsonb, _>(
+        serde_json::to_value(&advance.cursor.read_scope).map_err(PersistenceError::database)?,
+    )
+    .get_result::<LedgerRow>(&mut *conn)
+    .await
+    .optional()?;
+    let unavailable = || {
+        ReadCursorAdvanceOutcome::Refused(ReadCursorAdvanceRefusal::Unproved(
+            "winner continuity unavailable",
+        ))
+    };
+    if current.is_some() != recorded.is_some() {
+        return Ok(unavailable());
+    }
     let previous = current.as_ref().map(|row| row.winning_event_id.clone());
     let (outcome, candidate_won) = match current {
-        None => (marker(&advance.cursor, advance.event.created_at), true),
+        None => (marker(&advance.cursor, advance.event.created_at, 1), true),
         Some(row) => {
             let current_cursor = stored_cursor(row.cursor)?;
-            let relation = if row.position_stream_key != candidate.stream_key {
-                ReadCursorCausalRelation::Concurrent
-            } else {
-                match candidate.stream_position.cmp(&row.position_stream_position) {
-                    std::cmp::Ordering::Greater => {
-                        ReadCursorCausalRelation::CandidateDominatesCurrent
-                    }
-                    std::cmp::Ordering::Less => ReadCursorCausalRelation::CurrentDominatesCandidate,
-                    std::cmp::Ordering::Equal => ReadCursorCausalRelation::Concurrent,
-                }
+            let Some(sequence) = row.winner_sequence.parse::<u64>().ok().filter(|v| *v > 0) else {
+                return Ok(unavailable());
             };
-            let merged = merge_read_cursors(&current_cursor, &advance.cursor, relation)
-                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-            if merged.provisional {
-                return Ok(ReadCursorAdvanceOutcome::Refused(
-                    ReadCursorAdvanceRefusal::Unproved(
-                        "the causal relation to the current winner is undecidable",
-                    ),
-                ));
+            let stored = marker(&current_cursor, row.derived_updated_at, sequence);
+            if recorded.and_then(|row| row.outcome)
+                != Some(serde_json::to_value(&stored).map_err(PersistenceError::database)?)
+                || row.position_stream_key != candidate.stream_key
+            {
+                return Ok(unavailable());
             }
-            if std::ptr::eq(merged.winner, &advance.cursor) {
-                (marker(&advance.cursor, advance.event.created_at), true)
-            } else {
-                (marker(&current_cursor, row.derived_updated_at), false)
+            let current_id = arkret_wire::EventId::new(row.winning_event_id)
+                .map_err(PersistenceError::database)?;
+            let won = merge_read_cursors(
+                (
+                    &current_cursor,
+                    u64::try_from(row.position_stream_position)
+                        .map_err(PersistenceError::database)?,
+                    &current_id,
+                ),
+                (
+                    &advance.cursor,
+                    u64::try_from(candidate.stream_position).map_err(PersistenceError::database)?,
+                    &advance.event.event_id,
+                ),
+            );
+            match won {
+                Ok(true) => {
+                    let Some(next) = sequence.checked_add(1) else {
+                        return Ok(unavailable());
+                    };
+                    (
+                        marker(&advance.cursor, advance.event.created_at, next),
+                        true,
+                    )
+                }
+                Ok(false) => (
+                    marker(&current_cursor, row.derived_updated_at, sequence),
+                    false,
+                ),
+                Err(_) => return Ok(unavailable()),
             }
         }
     };
@@ -388,10 +439,10 @@ async fn advance_in_connection(
         sql_query(
             "INSERT INTO read_cursor_winners \
              (account_key, realm_id, read_scope_key, cursor, winning_event_id, \
-              derived_updated_at, position_stream_key, position_stream_position) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) \
+              derived_updated_at, position_stream_key, position_stream_position, winner_sequence) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) \
              ON CONFLICT (account_key, realm_id, read_scope_key) DO UPDATE SET \
-             cursor=EXCLUDED.cursor, winning_event_id=EXCLUDED.winning_event_id, \
+             cursor=EXCLUDED.cursor, winner_sequence=EXCLUDED.winner_sequence, winning_event_id=EXCLUDED.winning_event_id, \
              derived_updated_at=EXCLUDED.derived_updated_at, \
              position_stream_key=EXCLUDED.position_stream_key, \
              position_stream_position=EXCLUDED.position_stream_position",
@@ -407,6 +458,7 @@ async fn advance_in_connection(
         .bind::<Timestamptz, _>(advance.event.created_at)
         .bind::<Text, _>(&candidate.stream_key)
         .bind::<BigInt, _>(candidate.stream_position)
+        .bind::<Text, _>(outcome.winner_sequence.to_string())
         .execute(&mut *conn)
         .await?;
     }
@@ -482,9 +534,9 @@ impl ReadCursorStore for PgReadCursorStore {
     ) -> PersistenceResult<Vec<ReadCursorMarker>> {
         let mut conn = pg_conn(&self.pool).await?;
         let rows = sql_query(
-            "SELECT winning_event_id, cursor, derived_updated_at, position_stream_key, position_stream_position \
+            "SELECT winning_event_id, winner_sequence, cursor, derived_updated_at, position_stream_key, position_stream_position \
              FROM read_cursor_winners WHERE account_key=$1 AND ($2 = '' OR realm_id=$2) \
-             ORDER BY realm_id, read_scope_key",
+             ORDER BY realm_id COLLATE \"C\", read_scope_key COLLATE \"C\"",
         )
         .bind::<Text, _>(owner.to_string())
         .bind::<Text, _>(realm_id.map_or("", RealmId::as_str))
@@ -494,7 +546,13 @@ impl ReadCursorStore for PgReadCursorStore {
         rows.into_iter()
             .map(|row| {
                 let cursor = stored_cursor(row.cursor)?;
-                Ok(marker(&cursor, row.derived_updated_at))
+                Ok(marker(
+                    &cursor,
+                    row.derived_updated_at,
+                    row.winner_sequence
+                        .parse()
+                        .map_err(PersistenceError::database)?,
+                ))
             })
             .collect()
     }

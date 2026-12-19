@@ -941,11 +941,8 @@ pub(super) async fn human_message(
         strand_id,
         "discussion",
         arkret::ContentBlock::new(arkret::ContentBlockKind::File, "Human to native Ghost")
-            .with_field("blob_ref", json!(reference))
             .with_field("filename", json!("private.txt"))
-            .with_field("mime_type", json!(attachment.media_type()))
-            .with_field("size_bytes", json!(attachment.size_bytes()))
-            .with_field("attachments", json!([attachment]))
+            .with_field("attachment", json!(attachment))
             .with_direct_mention_nodes(vec![arkret::MentionNode::RealmMention(
                 arkret::RealmMention::new(mentioned.clone()).unwrap(),
             )])

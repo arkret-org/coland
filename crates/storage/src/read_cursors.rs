@@ -61,8 +61,6 @@ pub enum ReadCursorAdvanceRefusal {
     DuplicateConflict,
     /// The owner is not a joined member of the Realm at this cut.
     NotMember,
-    /// The position names no committed Event of the Realm.
-    PositionNotInRealm,
     /// The position is a committed Event of the Realm before the owner's
     /// current join Commit, outside the owner's readable interval.
     PositionNotReadable,

@@ -143,6 +143,11 @@ impl Pending {
             "schema".into(),
             Value::String(arkret_wire::SchemaId::READ_CURSOR_UPDATE_V1.into()),
         );
+        content.insert(
+            "actor_id".into(),
+            serde_json::to_value(arkret_wire::ActorId::account(account.clone()))
+                .map_err(PersistenceError::database)?,
+        );
         let sent_at =
             arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let envelope = DeviceMessageEnvelope {
@@ -154,9 +159,8 @@ impl Pending {
                 arkret_wire::ActorPrivateUpdateKind::READ_CURSOR_UPDATE,
             )
             .map_err(PersistenceError::database)?,
-            sender: DeviceMessageSender::Account {
-                sender_account_id: account.clone(),
-                sender_device_id: marker.device_id,
+            sender: DeviceMessageSender::Station {
+                sender_station_id: account.station_id.clone(),
             },
             recipient_account_id: account.clone(),
             recipient_device_id: DeviceId::new(binding.device_id.clone())
@@ -168,7 +172,7 @@ impl Pending {
         };
         Ok(DeviceMessageRecord {
             idempotency_key: format!("{}:{}", self.winning_event_id, binding.device_id),
-            sender: account.principal_id.to_string(),
+            sender: account.station_id.to_string(),
             recipient: account.principal_id.to_string(),
             device_id: binding.device_id.clone(),
             recipient_device_authorization: binding.clone(),

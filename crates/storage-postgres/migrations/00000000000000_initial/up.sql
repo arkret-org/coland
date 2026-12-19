@@ -83,6 +83,7 @@ CREATE TABLE public.read_cursor_winners (
     derived_updated_at timestamp with time zone NOT NULL,
     position_stream_key text NOT NULL,
     position_stream_position bigint NOT NULL,
+    winner_sequence text NOT NULL CHECK (winner_sequence ~ '^[1-9][0-9]{0,19}$' AND winner_sequence::numeric <= 18446744073709551615),
     CONSTRAINT read_cursor_winners_pk PRIMARY KEY (account_key, realm_id, read_scope_key),
     CONSTRAINT read_cursor_winners_cursor_shape CHECK (
         jsonb_typeof(cursor) = 'object'
@@ -124,6 +125,10 @@ CREATE TABLE public.actor_private_events (
         OR (outcome->>'event_kind' = kind AND outcome->>'accepted_event_id' = event_id)
     )
 );
+
+CREATE INDEX actor_private_cursor_sequence_idx ON public.actor_private_events
+    (actor_id, (outcome->>'realm_id'), (outcome->'read_scope'), ((outcome->>'winner_sequence')::numeric) DESC)
+    WHERE kind='ak.read_cursor.advance';
 
 CREATE INDEX actor_private_events_push_window_idx ON public.actor_private_events
     (actor_id, (envelope->'payload'->>'device_id'), accepted_at)

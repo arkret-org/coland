@@ -96,9 +96,6 @@ fn advance_refusal(refusal: ReadCursorAdvanceRefusal) -> AppError {
         ReadCursorAdvanceRefusal::NotMember => {
             AppError::capability_denied("the read cursor owner is not a joined Realm member")
         }
-        ReadCursorAdvanceRefusal::PositionNotInRealm => {
-            AppError::param_invalid("position.event_id is not a committed Event of realm_id")
-        }
         // Decision 0108 (0809): a known position outside the owner's readable
         // interval is `param_invalid`, not a retryable unproved position.
         ReadCursorAdvanceRefusal::PositionNotReadable => {
@@ -207,15 +204,18 @@ pub(super) async fn get_read_cursors(
             let mut ordered = markers
                 .into_iter()
                 .map(|marker| {
-                    arkret_canonical::canonical_json_bytes(&(
-                        marker.realm_id.as_str(),
-                        &marker.read_scope,
-                    ))
-                    .map(|key| (key, marker))
-                    .map_err(|error| AppError::internal(error.to_string()))
+                    marker
+                        .sort_key()
+                        .map(|key| (key, marker))
+                        .map_err(|error| AppError::internal(error.to_string()))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             ordered.sort_by(|left, right| left.0.cmp(&right.0));
+            if ordered.windows(2).any(|rows| rows[0].0 == rows[1].0) {
+                return Err(AppError::internal(
+                    "duplicate read cursor identity".to_owned(),
+                ));
+            }
             Ok(ordered.into_iter().map(|(_, marker)| marker).collect())
         },
         |markers, next_cursor, has_more| ReadCursorPage {
@@ -364,7 +364,10 @@ mod tests {
     fn accepts_exact_holder_and_session_device_binding() {
         let cursor = validate_caller_signed_read_cursor(&actor(), DEVICE_ID, &signed_shape())
             .expect("valid caller-signed cursor");
-        assert_eq!(cursor.actor_id.signing_principal_id().unwrap().as_str(), ACTOR_ID);
+        assert_eq!(
+            cursor.actor_id.signing_principal_id().unwrap().as_str(),
+            ACTOR_ID
+        );
         assert_eq!(cursor.device_id.as_str(), DEVICE_ID);
         assert_eq!(cursor.realm_id.as_str(), REALM_ID);
     }

@@ -578,6 +578,51 @@ mod tests {
     }
 
     #[test]
+    fn encrypted_transfer_deletion_remains_a_value_in_cas_conflicts() {
+        use arkret_crypto::account_data_crypto::{
+            open_account_data_value, seal_account_data_value,
+        };
+        use arkret_models_collaboration::objects::productivity::{
+            FileTransferValue, file_transfer_account_data_key,
+        };
+
+        let actor =
+            crate::test_account_actor(&arkret_wire::Did::new("did:web:alice.example").unwrap());
+        let id = "0123456789abcdefghijkl";
+        let namespace = &[3; 32];
+        let key = file_transfer_account_data_key(namespace, id).unwrap();
+        let deleted = json!({
+            "kind": "file_transfer",
+            "transfer_id": id,
+            "updated_hlc": "01970e589d21-0004-a13f9c2e",
+            "status": "deleted"
+        });
+        let encrypted = seal_account_data_value(&[7; 32], &actor, &key, &deleted).unwrap();
+        let record = AccountDataState {
+            actor_id: "holder".into(),
+            account_data_key: key.clone(),
+            revision: 4,
+            payload: json!({"encrypted_payload": encrypted}),
+            tombstone: false,
+            updated_at: "2026-10-25T00:00:00.000Z".parse().unwrap(),
+        };
+        let error = account_data_cas_conflict(&key, Some(&record));
+        let details = serde_json::to_value(error.wire_details.as_deref().unwrap()).unwrap();
+        let fields: AccountDataRevisionProblemExtensions = serde_json::from_value(details).unwrap();
+        assert_eq!(fields.current_revision, 4);
+        let content = fields.current_entry.unwrap().content;
+        assert_eq!(content, record.payload);
+        let envelope = serde_json::from_value(content["encrypted_payload"].clone()).unwrap();
+        let opened = open_account_data_value(&[7; 32], &actor, &key, &envelope).unwrap();
+        assert_eq!(opened, deleted);
+        let value = serde_json::from_value::<FileTransferValue>(opened).unwrap();
+        value
+            .validate_for_account_data_key(namespace, &key)
+            .unwrap();
+        assert!(matches!(value, FileTransferValue::Deleted(_)));
+    }
+
+    #[test]
     fn revision_problem_extensions_are_shared_flat_and_keep_tombstone_high_water() {
         let mut record = AccountDataState {
             actor_id: "holder".to_owned(),

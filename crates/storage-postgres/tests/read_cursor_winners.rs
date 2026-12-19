@@ -364,11 +364,21 @@ async fn read_cursor_uses_the_same_readable_floor_as_stream_scans() {
     .await;
     let joined_at = arkret_canonical::Timestamp::now();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let joined = Box::pin(ordinary_realm::source_request(&pool,ordinary_realm::next_request(
-        &discussion.head.authority_commit,arkret_wire::EventKind::MemberState,&member.principal_id,
-        serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(member.clone()),"membership":"join"}),
-        joined_at,
-    ))).await;
+    let joined = Box::pin(ordinary_realm::source_request(
+        &pool,
+        ordinary_realm::next_request(
+            &discussion.head.authority_commit,
+            arkret_wire::EventKind::MemberState,
+            &member.principal_id,
+            serde_json::json!({
+                "realm_id": discussion.realm_id(),
+                "member_actor_id": arkret_wire::ActorId::account(member.clone()),
+                "membership": "join"
+            }),
+            joined_at,
+        ),
+    ))
+    .await;
     uow.commit_event(joined.clone()).await.unwrap();
     let before = (
         count(&pool, "actor_private_events").await,
@@ -441,10 +451,21 @@ async fn all_history_positions_are_admitted_until_policy_tightens_without_rewrit
     ))
     .await;
     let at = arkret_canonical::Timestamp::now();
-    let joined = Box::pin(ordinary_realm::source_request(&pool,ordinary_realm::next_request(
-        &discussion.head.authority_commit,arkret_wire::EventKind::MemberState,&member.principal_id,
-        serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(member.clone()),"membership":"join"}),at,
-    ))).await;
+    let joined = Box::pin(ordinary_realm::source_request(
+        &pool,
+        ordinary_realm::next_request(
+            &discussion.head.authority_commit,
+            arkret_wire::EventKind::MemberState,
+            &member.principal_id,
+            serde_json::json!({
+                "realm_id": discussion.realm_id(),
+                "member_actor_id": arkret_wire::ActorId::account(member.clone()),
+                "membership": "join"
+            }),
+            at,
+        ),
+    ))
+    .await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     uow.commit_event(joined.clone()).await.unwrap();
     let genesis = &discussion.unit.transactions[0].event.event_id;

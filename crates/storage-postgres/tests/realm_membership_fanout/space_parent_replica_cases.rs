@@ -75,9 +75,11 @@ async fn accepted_space_parent_replica_cases() {
         let request = Box::pin(ordinary_realm::source_request(&governance_pool, request)).await;
         Box::pin(uow.commit_event(request.clone())).await.unwrap();
         assert_eq!(
-            Box::pin(member.install_committed_replica(&replica(&unit, &request, false)))
-                .await
-                .unwrap(),
+            Box::pin(member.install_committed_replica(
+                &with_origin_bundle(&governance_pool, replica(&unit, &request, false)).await
+            ))
+            .await
+            .unwrap(),
             CommittedReplicaOutcome::Stored
         );
         spaces.push(arkret_wire::SpaceId::from_event_id(
@@ -111,7 +113,7 @@ async fn accepted_space_parent_replica_cases() {
             original["stream_position"],
             serde_json::json!(request.authority_commit.commit.stream_position)
         );
-        let delivery = replica(&unit, &request, false);
+        let delivery = with_origin_bundle(&governance_pool, replica(&unit, &request, false)).await;
         assert_eq!(
             Box::pin(member.install_committed_replica(&delivery))
                 .await
@@ -529,14 +531,19 @@ async fn snapshot_forwarded_request(
     request.authority_commit.commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
     request.authority_commit.commit.committed_at = core.attested_at;
     request.self_producer_guard = None;
-    request.forwarded_producer_evidence = Some(
-        coland_storage::ForwardedProducerDeviceEvidence::new(
-            evidence,
-            forward.service_resolutions,
-            fact,
-        )
-        .unwrap(),
-    );
+    arkret_wire::validate_endpoint_auth_dictionary(
+        &forward.endpoint_auth_bundles,
+        [&fact.endpoint_auth_bundle_id],
+    )
+    .unwrap();
+    let mut retained = coland_storage::ForwardedProducerDeviceEvidence::new(
+        evidence,
+        forward.service_resolutions,
+        fact,
+    )
+    .unwrap();
+    retained.endpoint_auth_bundle = Some(forward.endpoint_auth_bundles.into_iter().next().unwrap());
+    request.forwarded_producer_evidence = Some(retained);
     request.realm_fanout_source = Some(arkret_wire::EventAdmissionSubmission::new(
         request.authority_commit.event.clone(),
     ));

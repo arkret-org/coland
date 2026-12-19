@@ -212,6 +212,9 @@ fn membership(
         "member_actor_id": member,
         "membership": state,
     });
+    if state == "join" {
+        payload["realm_id"] = serde_json::json!(realm_id);
+    }
     if state != "knock" {
         static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -449,7 +452,6 @@ async fn remote_joined_target_set_and_fanout_basis_commit_with_the_event_case() 
         arkret_wire::EventKind::RealmSetDefaultStrand,
         &founder(),
         serde_json::json!({
-            "realm_id": realm_id,
             "strand_id": strand_id,
             "expected_default_strand_id": null,
         }),
@@ -795,7 +797,7 @@ fn grant_request(
             "grant": {
                 "schema": "ak.schema.capability.v1",
                 "realm_id": realm_id,
-                "issuer_id": founder_actor(),
+                "issuer_actor_id": founder_actor(),
                 "subject": subject,
                 "actions": actions,
                 "resources": [{"kind": "realm", "realm_id": realm_id}],
@@ -1024,30 +1026,23 @@ async fn invite_accept_joins_member_atomically_and_second_accept_is_rejected_cas
     .await;
     let bob_account = bob.as_account_id().unwrap().clone();
     let carol = remote_member("accept-carol");
-    let carol_account = carol.as_account_id().unwrap().clone();
-
     let create = invite_create_request(unit.transactions.last().unwrap(), &bob_account);
     let create = heap_future(|| ordinary_realm::source_request(&pool, create)).await;
     uow.commit_event(create.clone()).await.unwrap();
     let head = &create.authority_commit;
     for (request, code) in [
-        // Only the invitee accepts, even with the invitee's exact payload.
+        // Only the signed actor may accept the stored directed invitation.
         (
-            accept_request(head, &carol, &create, "pending", Some(&bob_account), 1),
-            Some(ConflictCode::FailedPrecondition),
-        ),
-        // The payload invitee must match the stored one in both directions.
-        (
-            accept_request(head, &carol, &create, "pending", Some(&carol_account), 2),
+            accept_request(head, &carol, &create, "pending", None, 1),
             Some(ConflictCode::InviteDirectedInviteeMismatch),
         ),
+        // Even the correct account may not mirror its identity in the payload.
         (
-            accept_request(head, &bob, &create, "pending", None, 3),
+            accept_request(head, &bob, &create, "pending", Some(&bob_account), 3),
             None,
         ),
-        // The schema admits only the pending pre-state.
         (
-            accept_request(head, &bob, &create, "claimed", Some(&bob_account), 4),
+            accept_request(head, &bob, &create, "claimed", None, 4),
             None,
         ),
     ] {
@@ -1059,7 +1054,7 @@ async fn invite_accept_joins_member_atomically_and_second_accept_is_rejected_cas
     }
     assert_eq!(member_state(&pool, &realm_id, &bob).await, None);
 
-    let accept = accept_request(head, &bob, &create, "pending", Some(&bob_account), 5);
+    let accept = accept_request(head, &bob, &create, "pending", None, 5);
     let accept = heap_future(|| ordinary_realm::source_request(&pool, accept)).await;
     uow.commit_event(accept.clone()).await.unwrap();
     let accept_commit = accept.authority_commit.commit.commit_id.to_string();
@@ -1098,14 +1093,7 @@ async fn invite_accept_joins_member_atomically_and_second_accept_is_rejected_cas
         assert_accept_refused(
             &pool,
             &uow,
-            accept_request(
-                &accept.authority_commit,
-                &bob,
-                &create,
-                "pending",
-                Some(&bob_account),
-                6,
-            ),
+            accept_request(&accept.authority_commit, &bob, &create, "pending", None, 6),
             ConflictCode::InviteAlreadyTerminal,
         )
     })
@@ -1130,7 +1118,7 @@ async fn invite_accept_joins_member_atomically_and_second_accept_is_rejected_cas
         &bob,
         &reinvite,
         "pending",
-        Some(&bob_account),
+        None,
         7,
     );
     let rejoin = heap_future(|| ordinary_realm::source_request(&pool, rejoin)).await;
@@ -1219,6 +1207,23 @@ fn replica(
         received_at: request.authority_commit.commit.committed_at,
         welcomes: Vec::new(),
     }
+}
+
+/// A fresh member Station has no cached authority for the governor's founder.
+/// Supply the exact user bundle referenced by the original signer fact.
+async fn with_origin_bundle(pool: &PgPool, mut source: CommittedReplica) -> CommittedReplica {
+    if let Some(id) = source
+        .producer_signer_fact
+        .as_ref()
+        .and_then(|fact| fact.user_bundle_id())
+    {
+        let store = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
+        let bundle = coland_storage::PersistenceStore::endpoint_auth_bundle_by_id(&store, id)
+            .await
+            .unwrap();
+        source.endpoint_auth_bundle = Some(bundle);
+    }
+    source
 }
 
 /// Anchor the member Station's pending stream at the join itself with the
@@ -1429,8 +1434,8 @@ async fn held_genesis_replica_freezes_only_its_exact_scope_provenance() {
     );
     let conflicting_at = at + jiff::SignedDuration::from_millis(1);
     let mut conflicting_payload = payload;
-    conflicting_payload["created_at"] =
-        serde_json::json!(arkret_canonical::format_timestamp_canonical(conflicting_at));
+    conflicting_payload["group_info_ref"] =
+        serde_json::json!(format!("ak:blob:sha256:{}", "5".repeat(64)));
     let conflicting = sourced(next_request(
         &genesis.authority_commit,
         arkret_wire::EventKind::MlsGenesis,
@@ -1527,7 +1532,9 @@ async fn committed_replication_persists_exact_source_bytes_and_remote_authority(
         last.commit.committed_at,
     ));
     let error = store
-        .install_committed_replica(&replica(&unit, &early, false))
+        .install_committed_replica(
+            &with_origin_bundle(&genesis_pool, replica(&unit, &early, false)).await,
+        )
         .await
         .unwrap_err();
     assert_code(&error, ConflictCode::DependencyMissing);
@@ -1584,15 +1591,6 @@ async fn committed_replication_persists_exact_source_bytes_and_remote_authority(
         ConflictCode::DependencyMissing,
     );
     anchor_at_join(&store, &unit, &join, vec![joined_row(&join, &alice)]).await;
-    // A different Commit at the held position is a fork, not a successor.
-    let mut fork = next.clone();
-    fork.authority_commit.commit.stream_position = join.authority_commit.commit.stream_position;
-    fork.authority_commit.commit.previous_commit_ref = last.commit.previous_commit_ref.clone();
-    let error = store
-        .install_committed_replica(&replica(&unit, &fork, false))
-        .await
-        .unwrap_err();
-    assert_code(&error, ConflictCode::ForkQuarantine);
     // A Commit after an unheld one is a missing dependency.
     let after_next = sourced(next_request(
         &next.authority_commit,
@@ -1711,6 +1709,13 @@ async fn committed_replication_persists_exact_source_bytes_and_remote_authority(
         ConflictCode::DependencyMissing,
     );
     anchor_at_join(&store, &unit, &rejoin, vec![joined_row(&rejoin, &alice)]).await;
+    assert_eq!(
+        store
+            .install_committed_replica(&replica(&unit, &after_rejoin, false))
+            .await
+            .unwrap(),
+        CommittedReplicaOutcome::Stored
+    );
     // The position in the gap is behind the re-opened head.
     assert_code(
         &store
@@ -1719,12 +1724,12 @@ async fn committed_replication_persists_exact_source_bytes_and_remote_authority(
             .unwrap_err(),
         ConflictCode::ForkQuarantine,
     );
-    assert_eq!(
+    // Quarantine is durable. No later delivery can resume the frozen stream.
+    assert!(
         store
-            .install_committed_replica(&replica(&unit, &after_rejoin, false))
+            .is_stream_quarantined(&after_rejoin.authority_commit.commit.stream_ref)
             .await
-            .unwrap(),
-        CommittedReplicaOutcome::Stored
+            .unwrap()
     );
     assert!(
         store
@@ -1733,6 +1738,47 @@ async fn committed_replication_persists_exact_source_bytes_and_remote_authority(
             .unwrap()
             .is_none()
     );
+}
+
+// Equivocation must use a separate database: the resulting quarantine is permanent.
+#[tokio::test]
+async fn replica_fork_at_join_freezes_the_held_stream() {
+    let database = TestDatabase::lease().await;
+    let store = PgAuthorityCommitStore {
+        pool: database.pool(),
+    };
+    let governor = TestDatabase::lease().await;
+    let pool = governor.pool();
+    let unit = heap_future(|| admit(&pool, "replica-fork", "public")).await;
+    let last = unit.transactions.last().unwrap();
+    let alice = remote_member("replica-fork-alice");
+    let join = membership_request(last, alice.clone(), &alice, "join");
+    store
+        .install_committed_replica(&replica(&unit, &join, true))
+        .await
+        .unwrap();
+    anchor_at_join(&store, &unit, &join, vec![joined_row(&join, &alice)]).await;
+    let next = sourced(next_request(
+        &join.authority_commit,
+        arkret_wire::EventKind::RealmProfile,
+        &founder(),
+        serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Replicated"}),
+        last.commit.committed_at,
+    ));
+    // A different Commit at the held position is a fork, not a successor.
+    let mut fork = next.clone();
+    fork.authority_commit.commit.stream_position = join.authority_commit.commit.stream_position;
+    fork.authority_commit.commit.previous_commit_ref = last.commit.previous_commit_ref.clone();
+    let error = store
+        .install_committed_replica(&replica(&unit, &fork, false))
+        .await
+        .unwrap_err();
+    assert_code(&error, ConflictCode::ForkQuarantine);
+    let blocked = store
+        .install_committed_replica(&replica(&unit, &next, false))
+        .await
+        .unwrap_err();
+    assert_code(&blocked, ConflictCode::ForkQuarantine);
 }
 
 /// A hosted invitee's `ak.invite.accept` is its join: the replica opens the
@@ -1756,14 +1802,7 @@ async fn committed_replication_opens_the_stream_with_a_hosted_invite_accept() {
         heap_future(|| hosted_account(&pool, member_station(), last.commit.committed_at)).await;
     let bob_account = bob.as_account_id().unwrap();
     let create = invite_create_request(last, bob_account);
-    let accept = accept_request(
-        &create.authority_commit,
-        &bob,
-        &create,
-        "pending",
-        Some(bob_account),
-        1,
-    );
+    let accept = accept_request(&create.authority_commit, &bob, &create, "pending", None, 1);
     assert_eq!(account_summary(&pool, &realm_id, &bob).await, None);
 
     assert_eq!(
@@ -2119,7 +2158,9 @@ async fn committed_replication_rejects_broken_predecessor_and_no_local_member() 
     let first = profile(last, "Before join");
     assert_code(
         &store
-            .install_committed_replica(&replica(&unit, &first, false))
+            .install_committed_replica(
+                &with_origin_bundle(&genesis_pool, replica(&unit, &first, false)).await,
+            )
             .await
             .unwrap_err(),
         ConflictCode::DependencyMissing,
@@ -2303,7 +2344,6 @@ async fn account_stream_scan_serves_joined_member_from_its_join_commit_case() {
         arkret_wire::EventKind::RealmSetDefaultStrand,
         &founder(),
         serde_json::json!({
-            "realm_id": realm_id,
             "strand_id": strand_id,
             "expected_default_strand_id": null,
         }),
@@ -2724,7 +2764,7 @@ async fn capability_revoke_and_relinquish_follow_their_target_guards_case() {
             "grant": {
                 "schema": "ak.schema.capability.v1",
                 "realm_id": realm_id,
-                "issuer_id": alice,
+                "issuer_actor_id": alice,
                 "subject": bob,
                 "actions": ["ak.message.create"],
                 "resources": [{"kind": "realm", "realm_id": realm_id}],
@@ -2927,14 +2967,7 @@ async fn joined_realm(pool: &PgPool, seed: &str) -> Box<JoinedRealm> {
     heap_future(|| uow.commit_event(create.clone()))
         .await
         .unwrap();
-    let accept = accept_request(
-        &create.authority_commit,
-        &bob,
-        &create,
-        "pending",
-        Some(&bob_account),
-        1,
-    );
+    let accept = accept_request(&create.authority_commit, &bob, &create, "pending", None, 1);
     let accept = heap_future(|| ordinary_realm::source_request(pool, accept)).await;
     heap_future(|| uow.commit_event(accept.clone()))
         .await
@@ -3300,7 +3333,7 @@ async fn collaboration_governance_change_replica_case() {
     heap_future(|| uow.commit_event(change.clone()))
         .await
         .unwrap();
-    let replica = replica(&unit, &change, false);
+    let replica = with_origin_bundle(&pool, replica(&unit, &change, false)).await;
     let before = governance_gate_footprint(&member_pool).await;
     assert_eq!(
         member
@@ -3796,7 +3829,9 @@ async fn member_account_snapshot_preserves_governance_and_exact_replica_cut() {
     let message = ordinary_realm::source_request(&pool, message).await;
     uow.commit_event(message.clone()).await.unwrap();
     member
-        .install_committed_replica(&replica(&unit, &message, false))
+        .install_committed_replica(
+            &with_origin_bundle(&pool, replica(&unit, &message, false)).await,
+        )
         .await
         .unwrap();
     assert!(
@@ -4343,7 +4378,6 @@ async fn peer_scan_serves_joined_and_departed_member_intervals_case() {
         arkret_wire::EventKind::RealmSetDefaultStrand,
         &founder(),
         serde_json::json!({
-            "realm_id": realm_id,
             "strand_id": strand_id,
             "expected_default_strand_id": null,
         }),
@@ -4628,7 +4662,6 @@ async fn member_station_anchor_case() {
         arkret_wire::EventKind::RealmSetDefaultStrand,
         &founder(),
         serde_json::json!({
-            "realm_id": realm_id,
             "strand_id": strand_id,
             "expected_default_strand_id": null,
         }),
@@ -4656,7 +4689,9 @@ async fn member_station_anchor_case() {
     );
     assert_code(
         &member
-            .install_committed_replica(&replica(&unit, &strand, false))
+            .install_committed_replica(
+                &with_origin_bundle(&governance_pool, replica(&unit, &strand, false)).await,
+            )
             .await
             .unwrap_err(),
         ConflictCode::DependencyMissing,
@@ -4800,7 +4835,9 @@ async fn member_station_anchor_case() {
                     .find(|request| request.authority_commit.commit == view.commit)
                     .unwrap();
                 member
-                    .install_committed_replica(&replica(&unit, request, false))
+                    .install_committed_replica(
+                        &with_origin_bundle(&governance_pool, replica(&unit, request, false)).await,
+                    )
                     .await
                     .unwrap()
             }
@@ -4877,7 +4914,9 @@ async fn member_station_anchor_case() {
     uow.commit_event(forged.clone()).await.unwrap();
     assert_code(
         &member
-            .install_committed_replica(&replica(&unit, &forged, false))
+            .install_committed_replica(
+                &with_origin_bundle(&governance_pool, replica(&unit, &forged, false)).await,
+            )
             .await
             .unwrap_err(),
         ConflictCode::CapabilityDenied,
@@ -5288,6 +5327,7 @@ fn recipient_claim_source(
         signature_algorithm: None,
         signature: arkret_wire::Base64UrlString::new("AA").unwrap(),
     };
+    let keypackage_ref = arkret_canonical::sha256_digest([1_u8]);
     let record = KeyPackageClaimRecord {
         claim_attestation: signed_claim::issue(
             None,
@@ -5299,7 +5339,7 @@ fn recipient_claim_source(
             &arkret_wire::Base64UrlString::new(claim_key.claim_request_id.clone()).unwrap(),
             arkret_wire::Hash::new(claim_key.request_digest.clone()).unwrap(),
             &delivery.keypackage_claim_ref,
-            "ak:keypackage:test",
+            &keypackage_ref,
             arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([7; 32])).unwrap(),
             at,
             at + jiff::SignedDuration::from_hours(1),
@@ -5307,7 +5347,7 @@ fn recipient_claim_source(
             &RECIPIENT_SEED,
         ),
         claim_id: delivery.keypackage_claim_ref.to_string(),
-        keypackage_ref: "ak:keypackage:test".to_owned(),
+        keypackage_ref,
         actor_id: delivery.recipient_actor_id.clone(),
         principal_id: delivery
             .recipient_actor_id

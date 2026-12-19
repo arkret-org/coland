@@ -473,7 +473,8 @@ fn agent_recipient_operation(method: &str, path: &str) -> Option<&'static str> {
         return None;
     }
     if let Some(
-        operation @ (ServiceOperationId::SelfAccountStreamSubscribeV1
+        operation @ (ServiceOperationId::SelfAgentResourceGetV1
+        | ServiceOperationId::SelfAccountStreamSubscribeV1
         | ServiceOperationId::SelfCommittedEventResourceGetV1
         | ServiceOperationId::SelfCommittedEventStreamSubscribeV1
         | ServiceOperationId::SelfMlsContentRecoveryResourceGetV1
@@ -1298,6 +1299,27 @@ mod tests {
                 .collect::<Vec<_>>();
             assert!(require_agent_operation_scope(method, &path, Some(&other_operations)).is_err());
         }
+    }
+
+    #[test]
+    fn runtime_self_requires_the_registered_agent_read_operation() {
+        use arkret_wire::ServiceOperationId;
+        // The handler checks the exact holder and current authorization before
+        // returning the minimal runtime_self projection.
+        let path = "/_arkret/self/agents/ak:did_core:web:agent.example";
+        let read = [ServiceOperationId::SELF_AGENT_RESOURCE_GET_V1.to_owned()];
+        assert_eq!(
+            require_agent_operation_scope("GET", path, Some(&read)),
+            Ok(())
+        );
+        let other = [ServiceOperationId::SELF_ACCOUNT_STREAM_SUBSCRIBE_V1.to_owned()];
+        assert!(require_agent_operation_scope("GET", path, Some(&other)).is_err());
+        assert!(require_agent_operation_scope("GET", path, None).is_err());
+        assert!(require_agent_operation_scope("POST", path, Some(&read)).is_err());
+        assert!(
+            require_agent_operation_scope("GET", &format!("{path}/participation"), Some(&read))
+                .is_err()
+        );
     }
 
     #[test]

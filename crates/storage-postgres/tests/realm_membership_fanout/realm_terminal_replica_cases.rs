@@ -89,7 +89,9 @@ async fn terminal_replication_respects_last_member_departure_after_restart() {
         if another_member_remains {
             assert_eq!(
                 restarted
-                    .install_committed_replica(&replica(&unit, &terminal, false))
+                    .install_committed_replica(
+                        &with_origin_bundle(&governor_pool, replica(&unit, &terminal, false)).await
+                    )
                     .await
                     .unwrap(),
                 CommittedReplicaOutcome::Stored
@@ -97,7 +99,9 @@ async fn terminal_replication_respects_last_member_departure_after_restart() {
         } else {
             for _ in 0..2 {
                 let error = restarted
-                    .install_committed_replica(&replica(&unit, &terminal, false))
+                    .install_committed_replica(
+                        &with_origin_bundle(&governor_pool, replica(&unit, &terminal, false)).await,
+                    )
                     .await
                     .unwrap_err();
                 assert_code(&error, ConflictCode::CapabilityDenied);
@@ -394,7 +398,9 @@ async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
             last.commit.committed_at,
         ));
         let error = store
-            .install_committed_replica(&replica(&unit, &request, false))
+            .install_committed_replica(
+                &with_origin_bundle(&governor_pool, replica(&unit, &request, false)).await,
+            )
             .await
             .unwrap_err();
         assert!(error.to_string().contains(expected_refusal), "{error}");
@@ -421,7 +427,9 @@ async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
     ));
     assert_eq!(
         store
-            .install_committed_replica(&replica(&unit, &terminal, false))
+            .install_committed_replica(
+                &with_origin_bundle(&governor_pool, replica(&unit, &terminal, false)).await
+            )
             .await
             .unwrap(),
         CommittedReplicaOutcome::Stored
@@ -462,7 +470,9 @@ async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
             last.commit.committed_at,
         ));
         let error = store
-            .install_committed_replica(&replica(&unit, &request, false))
+            .install_committed_replica(
+                &with_origin_bundle(&governor_pool, replica(&unit, &request, false)).await,
+            )
             .await
             .unwrap_err();
         assert!(error.to_string().contains("failed_precondition"), "{error}");
@@ -481,7 +491,9 @@ async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
     }
     assert_eq!(
         store
-            .install_committed_replica(&replica(&unit, &terminal, false))
+            .install_committed_replica(
+                &with_origin_bundle(&governor_pool, replica(&unit, &terminal, false)).await
+            )
             .await
             .unwrap(),
         CommittedReplicaOutcome::Duplicate
@@ -524,7 +536,9 @@ async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
     for (index, audit) in [access, receipt].iter().enumerate() {
         assert_eq!(
             store
-                .install_committed_replica(&replica(&unit, audit, false))
+                .install_committed_replica(
+                    &with_origin_bundle(&governor_pool, replica(&unit, audit, false)).await
+                )
                 .await
                 .unwrap(),
             CommittedReplicaOutcome::Stored

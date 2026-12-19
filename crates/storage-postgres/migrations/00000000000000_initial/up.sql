@@ -3752,11 +3752,15 @@ CREATE TABLE content_recovery_scope_results (
     authorization_event_ref TEXT NOT NULL REFERENCES content_recovery_episodes(authorization_event_ref) ON DELETE CASCADE,
     scope_key TEXT NOT NULL,
     winning_commit_id TEXT REFERENCES stream_commits(commit_id),
-    scope_cleanup JSONB NOT NULL CHECK((CASE scope_cleanup->>'state'
-        WHEN 'rekeyed' THEN winning_commit_id IS NOT NULL AND scope_cleanup->'winning_commit'->>'commit_id'=winning_commit_id
-        WHEN 'removed' THEN winning_commit_id IS NULL AND scope_cleanup->'retirement_proof'->>'state'='removed'
-        WHEN 'terminated' THEN winning_commit_id IS NULL AND scope_cleanup->'retirement_proof'->>'state'='terminated'
-        ELSE FALSE END) IS TRUE),
+    -- content-encryption.scope_cleanup carries retirement state only in the signed proof.
+    scope_cleanup JSONB NOT NULL CHECK((CASE WHEN winning_commit_id IS NOT NULL THEN
+        scope_cleanup->>'state' = 'rekeyed'
+        AND NOT (scope_cleanup ? 'retirement_proof')
+        AND scope_cleanup->'winning_commit'->>'commit_id' = winning_commit_id
+    ELSE
+        scope_cleanup = jsonb_build_object('retirement_proof', scope_cleanup->'retirement_proof')
+        AND scope_cleanup->'retirement_proof'->>'state' IN ('removed', 'terminated')
+    END) IS TRUE),
     PRIMARY KEY (authorization_event_ref, scope_key)
 );
 ALTER TABLE content_recovery_episodes ADD CONSTRAINT recovery_inventory_same_episode

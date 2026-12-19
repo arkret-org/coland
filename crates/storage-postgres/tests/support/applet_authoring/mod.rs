@@ -7849,7 +7849,7 @@ mod realm_native_fixture {
         let package = &native.package;
         let did = applet_service_did(package);
         let config: arkret_bridge_runtime::Config = serde_json::from_value(json!({
-            "bridge":{"bridge_id":"native-runtime"},
+            "bridge":{"bridge_id":"native-runtime","tenant_id":"bridge-native"},
             "arkret": {
                 "server_url":factory.fixture.state.config().public_base_url,
                 "applet_base_url":package.base_url,
@@ -7857,6 +7857,12 @@ mod realm_native_fixture {
                 "service_did":did, "trust_domain":factory.fixture.state.config().trust_domain,
                 "applet_id":id,"signing_key_seed_hex":"2a".repeat(32),
                 "verification_method_fragment":"#applet-service-key", "trusted_server_did":factory.fixture.state.service_did(),
+                "trusted_verification_methods":[{
+                    "verification_method": factory.fixture.state.service_verification_method("station-signing").unwrap(),
+                    "public_key": arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+                        bytes: factory.fixture.state.station_verifying_key().to_bytes().to_vec(),
+                    }
+                }],
                 "applet_namespaces":package.namespaces,
                 "managed_actor_authoring":{"principal_endpoint":package.base_url,"key_encryption_key_hex":"53".repeat(32),
                     "device":{"actions":["ak.applet.join","ak.event.read","ak.message.create","ak.message.redact","ak.mls.commit","ak.object.read_content","ak.self.blob.resource.get.v1","ak.self.blob.command.presign.v1","ak.self.blob.command.upload.v1","ak.strand.create",

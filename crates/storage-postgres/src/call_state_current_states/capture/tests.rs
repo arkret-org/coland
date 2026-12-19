@@ -460,7 +460,7 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
         encryption: Some(arkret_models_collaboration::objects::blob::BlobStorageEncryption { scheme: arkret_models_collaboration::objects::blob::BlobStorageEncryptionScheme::StreamV1 }),
         legal_hold: false, redacted: false,
         visibility: arkret_models_collaboration::objects::blob::BlobVisibility::RealmBound,
-        uploaded_by: ready.actor_id.signing_principal_id().to_string(), created_at: commit.committed_at,
+        uploaded_by: ready.actor_id.signing_principal_id().unwrap().to_string(), created_at: commit.committed_at,
     };
     crate::blobs::put_blob_if_absent_in_connection(&mut conn, artifact.blob_ref.as_str(), &record)
         .await

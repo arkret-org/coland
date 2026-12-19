@@ -72,7 +72,7 @@ async fn profile_replacement_unset_replay_and_denial_share_the_pg_cut() {
     let discussion = open_discussion(&pool, "realm-profile-current").await;
     let realm = discussion.realm_id();
     let mut head = discussion.head.authority_commit;
-    let founder = head.event.actor_id.signing_principal_id().clone();
+    let founder = head.event.actor_id.signing_principal_id().unwrap().clone();
     for payload in [
         json!({"schema":"ak.schema.realm_profile.v1","title":"Updated","summary":"Summary"}),
         json!({"schema":"ak.schema.realm_profile.v1","title":"Cleared"}),
@@ -141,7 +141,7 @@ async fn read_receipt_policy_replacement_snapshot_replay_and_denial_share_the_pg
     let discussion = open_discussion(&pool, "read-receipt-policy-current").await;
     let realm = discussion.realm_id();
     let mut head = discussion.head.authority_commit;
-    let founder = head.event.actor_id.signing_principal_id().clone();
+    let founder = head.event.actor_id.signing_principal_id().unwrap().clone();
     for payload in [
         json!({"disclosure":"required","visibility":"private"}),
         json!({"disclosure":"disabled"}),

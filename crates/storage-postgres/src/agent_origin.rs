@@ -301,7 +301,7 @@ fn validate_control_source(
         } => {
             if event.actual_signer().as_account_id().is_some()
                 || signer.signer_kind != arkret_models_identity::AuthenticatedSignerKind::Service
-                || signer.subject_id != *event.actual_signer().signing_principal_id()
+                || signer.subject_id != *event.actual_signer().require_signing_principal_id()?
                 || signer.verification_method != proof.verification_method
             {
                 return Err(invalid("control Service identity differs"));

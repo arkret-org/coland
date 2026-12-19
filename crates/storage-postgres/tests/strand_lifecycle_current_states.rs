@@ -264,7 +264,7 @@ fn stage(
     next_request(
         previous,
         EventKind::StrandStageSet,
-        previous.event.actor_id.signing_principal_id(),
+        previous.event.actor_id.signing_principal_id().unwrap(),
         payload,
         previous.commit.committed_at + jiff::SignedDuration::from_secs(seconds),
     )
@@ -278,7 +278,7 @@ fn lifecycle(
     next_request(
         previous,
         kind,
-        previous.event.actor_id.signing_principal_id(),
+        previous.event.actor_id.signing_principal_id().unwrap(),
         json!({"target_ref":strand}),
         previous.commit.committed_at + jiff::SignedDuration::from_secs(seconds),
     )
@@ -466,7 +466,7 @@ async fn case_stage_initial_cas_concurrent_winner_and_noop_revision_are_durable(
             .authority_commit
             .event
             .actor_id
-            .signing_principal_id()
+            .signing_principal_id().unwrap()
             .clone(),
         ordinary_realm::station(),
     );
@@ -662,7 +662,7 @@ async fn case_transition_actor_realm_and_scope_refusals_leave_no_durable_footpri
         arkret_wire::ScopeRef::Realm {
             realm_id: arkret_wire::RealmId::from_event_id(&previous.event.event_id),
         },
-        previous.event.actor_id.signing_principal_id(),
+        previous.event.actor_id.signing_principal_id().unwrap(),
         &ordinary_realm::station(),
         json!({"strand_id":discussion.strand_id,"stage":"done"}),
         previous.commit.committed_at + jiff::SignedDuration::from_secs(3),
@@ -709,7 +709,7 @@ async fn foreign_station_stage_request(
     .await;
     assert_eq!(
         &account.principal_id,
-        previous.event.actor_id.signing_principal_id()
+        previous.event.actor_id.signing_principal_id().unwrap()
     );
     assert_ne!(account.station_id, ordinary_realm::station());
     let request = ordinary_realm::next_human_request_for_actor(

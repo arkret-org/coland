@@ -24,7 +24,7 @@ pub(crate) async fn require_governor_leaves(
         let method_matches = match &holder.endpoint {
             arkret_wire::EndpointId::Device { device_id } => holder
                 .verification_method
-                .binds_device(holder.actor_id.signing_principal_id(), device_id),
+                .binds_device(holder.actor_id.require_signing_principal_id()?, device_id),
             arkret_wire::EndpointId::AgentRuntime {
                 verification_method,
             } => verification_method == &holder.verification_method,

@@ -451,7 +451,7 @@ pub(crate) async fn require_agent_publication(
     let event = EventId::new(event.clone()).map_err(denied)?;
     let full = original(conn, &event).await?;
     if full.event.actor_id.as_account_id().is_none()
-        || full.event.actor_id.signing_principal_id() != &principal
+        || full.event.actor_id.require_signing_principal_id()? != &principal
         || record.owner_actor_id.as_account_id().is_none()
         || full.event.executed_by.as_ref() != Some(&record.owner_actor_id)
         || record.device_id.is_some()

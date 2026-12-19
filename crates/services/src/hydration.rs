@@ -1711,7 +1711,7 @@ pub fn hydrate_realm_member_state_event(
     };
     // Directory entries are a principal-only discovery index, never the
     // authority used for membership or delivery admission.
-    let member = member.signing_principal_id().clone();
+    let Some(member) = member.signing_principal_id().cloned() else { return; };
     let Some(entry) = realms.get_mut(&realm_id) else {
         // No directory entry yet (create event not seen / pruned) â€” nothing to
         // attach the membership to.
@@ -1848,7 +1848,7 @@ pub async fn hydrate_realm_create_event(
         .and_then(Value::as_str)
         == Some("direct_conversation");
     if create_seeds_membership {
-        entry.members.insert(actor.signing_principal_id().clone());
+        if let Some(principal) = actor.signing_principal_id() { entry.members.insert(principal.clone()); }
     }
     entry.evaluated_at = record.received_at;
     entry.policy_revision = preview_policy_digest

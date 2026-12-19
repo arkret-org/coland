@@ -458,7 +458,7 @@ pub(crate) async fn agent_record_for_actor(
 ) -> Result<Option<AgentPrincipalRecord>, AppError> {
     let Some(record) = state
         .agent_pairings()
-        .agent(actor.signing_principal_id().as_str())
+        .agent(actor.require_signing_principal_id()?.as_str())
         .await
         .map_err(|error| AppError::internal(format!("Agent PCR lookup failed: {error}")))?
     else {

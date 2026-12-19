@@ -21,6 +21,7 @@ pub(crate) use uuid::Uuid;
 
 mod agent_membership_cascades;
 mod agent_principal;
+pub mod legacy_agent_pairing;
 
 mod records;
 pub use agent_membership_cascades::*;
@@ -164,6 +165,12 @@ pub enum PersistenceError {
 
 /// Result type for persistence operations.
 pub type PersistenceResult<T> = Result<T, PersistenceError>;
+
+impl From<arkret_wire::WireError> for PersistenceError {
+    fn from(error: arkret_wire::WireError) -> Self {
+        Self::wire_validation(error)
+    }
+}
 
 impl PersistenceError {
     pub fn database(error: impl std::fmt::Display) -> Self {

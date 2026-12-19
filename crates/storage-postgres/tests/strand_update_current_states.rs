@@ -80,7 +80,7 @@ async fn disabled_discussion_refuses_message_without_a_commit() {
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id();
+        .signing_principal_id().unwrap();
     let at = discussion.committed_at();
     let first = Box::pin(ordinary_realm::source_request(
         &pool,
@@ -156,7 +156,7 @@ async fn synthesis_content_update_preserves_track_controls_and_refuses_inactive_
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id()
+                .signing_principal_id().unwrap()
                 .clone(),
             json!({"strand_id": discussion.strand_id, "expected_synthesis_commit_id": basis, "patch": {
                 "tracks.synthesis.content": {"$op":"set", "value": {
@@ -193,7 +193,7 @@ async fn synthesis_content_update_preserves_track_controls_and_refuses_inactive_
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id()
+                .signing_principal_id().unwrap()
                 .clone(),
             json!({"strand_id": discussion.strand_id, "patch": {
                 "tracks.synthesis.enabled": {"$op":"set", "value":true},
@@ -226,7 +226,7 @@ async fn synthesis_content_update_preserves_track_controls_and_refuses_inactive_
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id()
+                .signing_principal_id().unwrap()
                 .clone(),
             json!({"strand_id": discussion.strand_id, "patch": {
                 "tracks.synthesis.enabled": {"$op":"set", "value":false}
@@ -276,7 +276,7 @@ async fn synthesis_slot_cas_survives_metadata_writes_and_clearing_without_aba() 
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id()
+        .signing_principal_id().unwrap()
         .clone();
     let at = discussion.head.authority_commit.commit.committed_at;
     let enable = Box::pin(ordinary_realm::source_request(
@@ -449,7 +449,7 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
                     .authority_commit
                     .event
                     .actor_id
-                    .signing_principal_id()
+                    .signing_principal_id().unwrap()
                     .clone(),
                 json!({
                     "strand_id": discussion.strand_id,
@@ -472,7 +472,7 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
             .authority_commit
             .event
             .actor_id
-            .signing_principal_id()
+            .signing_principal_id().unwrap()
             .clone(),
         ordinary_realm::station(),
     ));
@@ -546,7 +546,7 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
             .authority_commit
             .event
             .actor_id
-            .signing_principal_id()
+            .signing_principal_id().unwrap()
             .clone(),
         ordinary_realm::station(),
     );
@@ -583,7 +583,7 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
                     .authority_commit
                     .event
                     .actor_id
-                    .signing_principal_id()
+                    .signing_principal_id().unwrap()
                     .clone(),
                 json!({
                     "strand_id": discussion.strand_id,
@@ -603,7 +603,7 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
             .authority_commit
             .event
             .actor_id
-            .signing_principal_id()
+            .signing_principal_id().unwrap()
             .clone(),
         json!({
             "strand_id": arkret_wire::StrandId::from_event_id(&accepted.authority_commit.event.event_id),
@@ -622,7 +622,7 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
                     .authority_commit
                     .event
                     .actor_id
-                    .signing_principal_id()
+                    .signing_principal_id().unwrap()
                     .clone(),
                 json!({
                     "strand_id": discussion.strand_id,
@@ -673,7 +673,7 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
                 next_request(
                     head,
                     kind.clone(),
-                    head.event.actor_id.signing_principal_id(),
+                    head.event.actor_id.signing_principal_id().unwrap(),
                     payload,
                     at,
                 ),
@@ -727,7 +727,7 @@ async fn strand_update_calendar_profile_requires_ref_and_subtree_together() {
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id()
+        .signing_principal_id().unwrap()
         .clone();
     let realm_id = discussion
         .head

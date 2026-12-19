@@ -76,7 +76,7 @@ pub struct AgentScopeAcceptedBinding {
 #[derive(Clone)]
 pub struct VerifiedAgentScopeEvidence {
     custody_ref: AgentScopeCustodyRef,
-    command: arkret_models_collaboration::agent_scope::AgentKeyPairRequestBody,
+    command: crate::legacy_agent_pairing::AgentKeyPairRequestBody,
     accepted_binding: AgentScopeAcceptedBinding,
     runtime_key_binding_digest: String,
     request_digest: String,
@@ -91,7 +91,7 @@ impl VerifiedAgentScopeEvidence {
     /// Called only after vault integrity and the durable exact receipt match.
     pub fn from_verified_custody(
         custody_ref: AgentScopeCustodyRef,
-        command: arkret_models_collaboration::agent_scope::AgentKeyPairRequestBody,
+        command: crate::legacy_agent_pairing::AgentKeyPairRequestBody,
         accepted_binding: AgentScopeAcceptedBinding,
         runtime_key_binding_digest: String,
         request_digest: String,
@@ -112,7 +112,7 @@ impl VerifiedAgentScopeEvidence {
     pub fn custody_ref(&self) -> &AgentScopeCustodyRef {
         &self.custody_ref
     }
-    pub fn command(&self) -> &arkret_models_collaboration::agent_scope::AgentKeyPairRequestBody {
+    pub fn command(&self) -> &crate::legacy_agent_pairing::AgentKeyPairRequestBody {
         &self.command
     }
     pub fn accepted_binding(&self) -> &AgentScopeAcceptedBinding {
@@ -204,7 +204,7 @@ pub struct AgentRuntimeApprovalWrite {
     pub runtime_public_key_digest: String,
     pub runtime_attestation_digest: String,
     pub runtime_key_request:
-        arkret_models_collaboration::agent_scope::AgentRuntimeApprovalRequestBody,
+        crate::legacy_agent_pairing::AgentRuntimeApprovalRequestBody,
 }
 
 /// Exact active-runtime snapshot that a durable Agent inbox write is allowed
@@ -258,7 +258,7 @@ pub struct AgentPairingReceipt {
     pub pairing_request_id: OpaqueLocalId,
     pub approval_request_id: OpaqueLocalId,
     pub runtime_key_binding_digest: String,
-    pub outcome: arkret_models_collaboration::agent_operations::AgentKeyPairResponseBody,
+    pub outcome: crate::legacy_agent_pairing::AgentKeyPairResponseBody,
     pub scope_custody_ref: Option<AgentScopeCustodyRef>,
     pub encrypted_scope_custody: Option<AgentScopeEncryptedEvidence>,
 }

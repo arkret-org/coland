@@ -43,7 +43,7 @@ mod agent_key_tests {
                     .and_then(|value| {
                         serde_json::from_value::<arkret_wire::ActorId>(value.clone()).ok()
                     })
-                    .map(|actor| actor.signing_principal_id().to_string())
+                    .map(|actor| actor.signing_principal_id().unwrap().to_string())
             })
             .unwrap_or_else(|| REALM_OWNER.to_owned());
         let object = payload.as_object_mut().expect("test payload object");

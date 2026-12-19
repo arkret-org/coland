@@ -68,7 +68,7 @@ async fn directory_relationship_tracks_native_join_leave_and_exact_station_witho
     );
     // Equal principal components at another Station cannot borrow either join.
     let other_station = ActorId::account(arkret_wire::AccountId::new(
-        target.signing_principal_id().clone(),
+        target.signing_principal_id().unwrap().clone(),
         arkret_wire::DidCoreId::new("ak:did_core:web:unrelated-directory-station.example").unwrap(),
     ));
     assert!(

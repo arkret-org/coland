@@ -127,7 +127,7 @@ pub(crate) async fn revoke(
                 .bind::<Text,_>(&reference).get_result::<MlsKeyPackagePgRow>(&mut *conn).await.optional()?
                 .map(validated_keypackage_row).transpose()?;
             let own = row.filter(|row| row.owner_actor_id == owner
-                && row.actor_id == owner.signing_principal_id().as_str()
+                && Some(row.actor_id.as_str()) == owner.signing_principal_id().map(|id| id.as_str())
                 && row.device_id.as_deref() == Some(body.device_id.as_str())
                 && row.device_authorize_event_id.as_deref() == Some(event.as_str())
                 && row.agent_key_authorize_event_id.is_none()

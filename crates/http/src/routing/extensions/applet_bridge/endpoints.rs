@@ -1860,7 +1860,7 @@ mod revoke_saga_tests {
         let event = arkret_wire::test_support::raw_event(
             EventKind::MemberState.as_str(),
             scope.clone(),
-            actor.signing_principal_id().clone(),
+            actor.signing_principal_id().unwrap().clone(),
             actor.as_account_id().unwrap().station_id.clone(),
             json!({"member_actor_id": member, "membership": "leave", "reason": "requested_by_admin"}),
         )
@@ -1896,12 +1896,12 @@ mod revoke_saga_tests {
         );
         let original = request.membership_state_events[0].event.payload.clone();
         for wrong in [
-            json!(member.signing_principal_id()),
+            json!(member.signing_principal_id().unwrap()),
             json!(arkret_wire::ActorId::service(
-                member.signing_principal_id().clone()
+                member.signing_principal_id().unwrap().clone()
             )),
             json!(arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-                member.signing_principal_id().clone(),
+                member.signing_principal_id().unwrap().clone(),
                 arkret_wire::DidCoreId::new("ak:did_core:web:service-b.example").unwrap(),
             ))),
         ] {
@@ -1950,7 +1950,7 @@ mod revoke_saga_tests {
         let mut event = arkret_wire::test_support::raw_event(
             EventKind::CapabilityRevoke.as_str(),
             realm_scope(),
-            actor.signing_principal_id().clone(),
+            actor.signing_principal_id().unwrap().clone(),
             actor.as_account_id().unwrap().station_id.clone(),
             json!({
                 "grant_id": TARGET_GRANT,

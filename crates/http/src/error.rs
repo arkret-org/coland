@@ -620,6 +620,19 @@ impl From<ErrorCode> for AppError {
     }
 }
 
+impl From<arkret_wire::WireError> for AppError {
+    fn from(error: arkret_wire::WireError) -> Self {
+        let mut result = Self::new(
+            error.error_code().unwrap_or(ErrorCode::SchemaViolation),
+            error.to_string(),
+        );
+        if let Some(reason) = error.reason_code() {
+            result = result.with_reason_code(reason.as_str());
+        }
+        result
+    }
+}
+
 impl From<arkret_server::ProtocolRejection> for AppError {
     fn from(rejection: arkret_server::ProtocolRejection) -> Self {
         Self::from_protocol_rejection(rejection)

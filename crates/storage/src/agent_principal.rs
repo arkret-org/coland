@@ -1,6 +1,6 @@
 use arkret_canonical::Timestamp;
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
-use arkret_models_collaboration::agent_scope::AgentRuntimeApprovalRequestBody;
+use crate::legacy_agent_pairing::AgentRuntimeApprovalRequestBody;
 use arkret_wire::{DidUrl, EventId, Hash, OpaqueLocalId};
 use serde_json::Value;
 use uuid::Uuid;
@@ -130,7 +130,7 @@ pub struct OpenAgentPairingHandle {
     pub pairing_code: String,
     pub expires_at: Timestamp,
     pub pending_runtime_key_request:
-        Option<arkret_models_collaboration::agent_scope::AgentRuntimeApprovalRequestBody>,
+        Option<crate::legacy_agent_pairing::AgentRuntimeApprovalRequestBody>,
 }
 
 impl OpenAgentPairingHandle {

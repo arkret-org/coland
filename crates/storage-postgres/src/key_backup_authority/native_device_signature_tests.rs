@@ -46,7 +46,7 @@ fn packet_and_qualified_cut() -> (KeyBackup, AppletManagedDeviceAuthority) {
     let native_did: Did = serde_json::from_value(fixture["native_history"]["did"].clone()).unwrap();
     assert_eq!(
         arkret_wire::project_did_to_core_id(&native_did).unwrap(),
-        original.actor_id.signing_principal_id().clone()
+        original.actor_id.signing_principal_id().unwrap().clone()
     );
     let fingerprint = payload["device_public_key_did"]
         .as_str()

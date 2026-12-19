@@ -888,7 +888,7 @@ async fn upload_keypackage(
         publish_trust_anchor,
         native,
     } = mls_keypackage_upload::resolve(state, &aa, req, &body, verified).await?;
-    let principal_id = body.actor_id.signing_principal_id().clone();
+    let principal_id = body.actor_id.require_signing_principal_id()?.clone();
     let actor_id = principal_id.to_string();
     let endpoint_device_id = device_id.as_deref();
     let mut records = Vec::with_capacity(body.keypackages.len());
@@ -2739,7 +2739,7 @@ async fn claim_keypackage_session(
         || matches!(
             &body.requester_authorization,
             PeerKeyPackageRequesterAuthorization::Agent { .. }
-        ) && session_actor.signing_principal_id() != &requester_id
+        ) && session_actor.require_signing_principal_id()? != &requester_id
     {
         return Err(AppError::capability_denied(
             "requester account must match the calling session and source Station",
@@ -2949,7 +2949,7 @@ fn claim_record_names_reader(record: &KeyPackageClaimRecord, reader: &ClaimReade
             verification_method,
             authorize_event_id,
         } => {
-            record.actor_id.signing_principal_id().as_str() == agent_id
+            record.actor_id.signing_principal_id().map(|id| id.as_str()) == Some(agent_id.as_str())
                 && record.agent_id.as_ref().map(|id| id.as_str()) == Some(agent_id.as_str())
                 && record
                     .agent_verification_method
@@ -4502,7 +4502,7 @@ async fn current_agent_keypackage_authorized_key(
     let event = serde_json::from_value::<arkret_wire::Event>(accepted.envelope)
         .map_err(|_| "claim_generation_mismatch".to_owned())?;
     if event.kind != arkret_wire::EventKind::AgentKeyAuthorize
-        || event.actor_id.signing_principal_id().as_str() != principal.as_str()
+        || event.actor_id.require_signing_principal_id().map_err(|error| error.to_string())?.as_str() != principal.as_str()
     {
         return Err("claim_generation_mismatch".to_owned());
     }
@@ -4743,7 +4743,7 @@ async fn current_agent_keypackage_trust_binding(
         .and_then(|value| value.parse::<arkret_canonical::Timestamp>().ok())
         .is_some_and(|expires_at| expires_at <= now());
     if event.kind != arkret_wire::EventKind::AgentKeyAuthorize
-        || event.actor_id.signing_principal_id().as_str() != principal.as_str()
+        || event.actor_id.require_signing_principal_id()?.as_str() != principal.as_str()
         || payload.get("agent_id").and_then(Value::as_str) != Some(principal.as_str())
         || payload.get("verification_method").and_then(Value::as_str) != Some(verification_method)
         || expired
@@ -5049,7 +5049,7 @@ async fn keypackage_claim_record(
                 && request.target_actor_id.is_none()
                 && request.target_agent_id.is_none()
         };
-        if owner.signing_principal_id() != &principal_id || !target_matches {
+        if owner.require_signing_principal_id()? != &principal_id || !target_matches {
             return Err(peer_claim_failed());
         }
         owner.clone()

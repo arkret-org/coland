@@ -1293,11 +1293,11 @@ async fn realm_review_profile_case(pool: PgPool) {
     assert_ne!(foreign_realm, fixture.realm);
     let wrong_subject = ActorId::realm(arkret_wire::RealmActorId::new(
         foreign_realm.clone(),
-        candidate.actor_id.signing_principal_id().clone(),
+        candidate.actor_id.signing_principal_id().unwrap().clone(),
     ));
     assert_eq!(
-        wrong_subject.signing_principal_id(),
-        candidate.actor_id.signing_principal_id(),
+        wrong_subject.signing_principal_id().unwrap(),
+        candidate.actor_id.signing_principal_id().unwrap(),
         "same native principal must not erase the subject's Realm component"
     );
     assert_ne!(wrong_subject, candidate.actor_id);

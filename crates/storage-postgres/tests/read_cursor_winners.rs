@@ -142,7 +142,7 @@ async fn causal_position_wins_over_hlc_and_exact_retry_returns_the_first_outcome
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id();
+        .signing_principal_id().unwrap();
     let (first, second) = two_messages(&pool, &discussion).await;
     let store = PgReadCursorStore::new(pool.clone());
     let owner_id = owner(principal);
@@ -263,7 +263,7 @@ async fn unprovable_or_foreign_positions_are_refused_with_zero_writes() {
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id();
+        .signing_principal_id().unwrap();
     let (_, second) = two_messages(&pool, &discussion).await;
     let store = PgReadCursorStore::new(pool.clone());
     let hlc = "019641370000-0000-00000001";
@@ -332,7 +332,7 @@ async fn read_cursor_uses_the_same_readable_floor_as_stream_scans() {
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id();
+        .signing_principal_id().unwrap();
     let genesis = &discussion.unit.transactions[0].event.event_id;
     let store = PgReadCursorStore::new(pool.clone());
     let hlc = "019641370000-0000-00000001";
@@ -423,7 +423,7 @@ async fn all_history_positions_are_admitted_until_policy_tightens_without_rewrit
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id();
+        .signing_principal_id().unwrap();
     let member = Box::pin(ordinary_realm::human_profile::admit(
         &pool,
         &station(),
@@ -522,7 +522,7 @@ async fn read_cursor_sibling_recovers_after_restart_and_never_replays_dispatch()
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id();
+        .signing_principal_id().unwrap();
     let (first, second) = two_messages(&pool, &discussion).await;
     let target = ordinary_realm::human_profile::fixture(&station(), "ordinary-founder")
         .history
@@ -715,7 +715,7 @@ async fn read_cursor_origin_and_revoked_sibling_are_not_delivery_targets() {
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id();
+        .signing_principal_id().unwrap();
     let (first, second) = two_messages(&pool, &discussion).await;
     let target = ordinary_realm::human_profile::fixture(&station(), "ordinary-founder")
         .history

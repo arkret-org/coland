@@ -1,7 +1,6 @@
-use arkret_models_collaboration::agent_operations::{
-    AgentKeyPairActivationState, AgentKeyPairRequestBody,
-};
-use arkret_models_collaboration::agent_scope::AgentRuntimeApprovalRequestBody;
+use arkret_models_collaboration::agent_operations::AgentKeyPairActivationState;
+use coland_storage::legacy_agent_pairing::AgentKeyPairRequestBody;
+use coland_storage::legacy_agent_pairing::AgentRuntimeApprovalRequestBody;
 
 use super::*;
 
@@ -497,9 +496,9 @@ pub(super) fn service_pairing_controller_device_id(
         .authorize_event
         .event
         .actor_id
-        .signing_principal_id()
+        .require_signing_principal_id()?
         .clone();
-    if submission.event.actor_id.signing_principal_id() != &agent_core {
+    if submission.event.actor_id.require_signing_principal_id()? != &agent_core {
         return Err(AppError::capability_denied(
             "delegated pairing Event must name the Agent",
         ));
@@ -508,7 +507,7 @@ pub(super) fn service_pairing_controller_device_id(
         .event
         .executed_by
         .as_ref()
-        .map(|actor| actor.signing_principal_id().as_str())
+        .and_then(|actor| actor.signing_principal_id().map(|id| id.as_str()))
         != Some(controller_principal_id)
     {
         return Err(AppError::capability_denied(
@@ -682,7 +681,7 @@ fn ensure_current_runtime_key_request_matches(
             "approval does not match the frozen runtime candidate",
         ));
     }
-    let digest = arkret_models_collaboration::agent_scope::agent_runtime_key_binding_digest(
+    let digest = coland_storage::legacy_agent_pairing::agent_runtime_key_binding_digest(
         &current.agent_id,
         &current.pairing_request_id,
         &current.verification_method,
@@ -1095,7 +1094,7 @@ fn verify_runtime_key_proof_of_possession(
     pairing_request_id: &arkret_wire::OpaqueLocalId,
     verification_method: &arkret_wire::DidUrl,
     public_key: &PublicKey,
-    proof_of_possession: &arkret_models_collaboration::agent_scope::AgentRuntimeKeyPossessionProof,
+    proof_of_possession: &coland_storage::legacy_agent_pairing::AgentRuntimeKeyPossessionProof,
     runtime_attestation: Option<&arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayloadRuntimeAttestation>,
     pairing_code: &str,
     pairing_expires_at: arkret_canonical::Timestamp,
@@ -1114,7 +1113,7 @@ fn verify_runtime_key_proof_of_possession(
         ));
     }
     let expected_binding =
-        arkret_models_collaboration::agent_scope::agent_runtime_key_binding_digest(
+        coland_storage::legacy_agent_pairing::agent_runtime_key_binding_digest(
             &agent_id,
             pairing_request_id,
             verification_method,
@@ -1256,7 +1255,7 @@ pub(super) fn pairing_request_binding_digest(
             .ok_or_else(|| incomplete_pairing_metadata("runtime_key_binding_digest"))?,
     )
     .map_err(|_| AppError::internal("stored runtime key binding digest is invalid"))?;
-    arkret_models_collaboration::agent_operations::agent_key_pairing_request_binding_digest(
+    coland_storage::legacy_agent_pairing::agent_key_pairing_request_binding_digest(
         "ak.gate.account.command.pair_agent_key.v1",
         &controller,
         &agent_id,

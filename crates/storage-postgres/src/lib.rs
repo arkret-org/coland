@@ -423,6 +423,12 @@ impl From<PersistenceError> for PgTransactionError {
     }
 }
 
+impl From<arkret_wire::WireError> for PgTransactionError {
+    fn from(error: arkret_wire::WireError) -> Self {
+        Self::Storage(PersistenceError::wire_validation(error))
+    }
+}
+
 impl From<diesel::result::Error> for PgTransactionError {
     fn from(error: diesel::result::Error) -> Self {
         Self::Diesel(error)

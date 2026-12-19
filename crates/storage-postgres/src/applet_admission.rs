@@ -691,7 +691,7 @@ async fn verify_admin_producer(
             .as_ref()
             .ok_or_else(|| signature_rejected("unsigned admin Event"))?
             .verification_method,
-    )? != *event.actor_id.signing_principal_id()
+    )? != *event.actor_id.require_signing_principal_id()?
     {
         return Err(signature_rejected(
             "admin method belongs to another signing principal",

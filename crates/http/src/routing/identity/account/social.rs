@@ -416,7 +416,7 @@ async fn contact_list_rows(
         };
         let peer_model = if let Some(agent) = state
             .agent_pairings()
-            .agent(peer.signing_principal_id().as_str())
+            .agent(peer.require_signing_principal_id()?.as_str())
             .await
             .map_err(|error| AppError::internal(error.to_string()))?
         {
@@ -586,7 +586,7 @@ async fn contact_list_rows(
         };
         let Some(record) = state
             .agent_pairings()
-            .agent(actor_id.signing_principal_id().as_str())
+            .agent(actor_id.require_signing_principal_id()?.as_str())
             .await
             .map_err(|error| AppError::internal(error.to_string()))?
         else {

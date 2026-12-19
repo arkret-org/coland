@@ -116,7 +116,7 @@ async fn prepared_group_from_discussion(
     let mut request = ordinary_realm::next_request(
         &discussion.head.authority_commit,
         EventKind::MlsGenesis,
-        source.actor.signing_principal_id(),
+        source.actor.signing_principal_id().unwrap(),
         json!({
             "cipher_suite":"MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
             "group_info_ref":blobs[0].blob_ref,"ratchet_tree_ref":blobs[1].blob_ref,
@@ -215,7 +215,7 @@ async fn native_history_request_accepts_exact_current_endpoint_with_independent_
         let request = ordinary_realm::next_request(
             &previous,
             EventKind::MlsHistoryRequest,
-            previous.event.actor_id.signing_principal_id(),
+            previous.event.actor_id.signing_principal_id().unwrap(),
             payload,
             previous.event.created_at + jiff::SignedDuration::from_millis(1),
         );
@@ -325,7 +325,7 @@ async fn native_history_request_refuses_wrong_leaf_cut_low_order_and_invalid_win
         let request = ordinary_realm::next_request(
             base,
             EventKind::MlsHistoryRequest,
-            base.event.actor_id.signing_principal_id(),
+            base.event.actor_id.signing_principal_id().unwrap(),
             payload,
             created_at,
         );
@@ -437,7 +437,7 @@ async fn independent_mls_leaf_key_binds_to_native_device_and_survives_member_upd
     let mut update = ordinary_realm::next_request(
         &prepared.request.authority_commit,
         EventKind::MlsCommit,
-        prepared.endpoint.actor_id.signing_principal_id(),
+        prepared.endpoint.actor_id.signing_principal_id().unwrap(),
         serde_json::to_value(&payload).unwrap(),
         prepared.request.authority_commit.commit.committed_at,
     );
@@ -468,7 +468,7 @@ async fn independent_mls_leaf_key_binds_to_native_device_and_survives_member_upd
     let mut forged = ordinary_realm::next_request(
         &prepared.request.authority_commit,
         EventKind::MlsCommit,
-        prepared.endpoint.actor_id.signing_principal_id(),
+        prepared.endpoint.actor_id.signing_principal_id().unwrap(),
         serde_json::to_value(forged).unwrap(),
         prepared.request.authority_commit.commit.committed_at,
     );
@@ -1152,7 +1152,7 @@ fn encrypted_message_with_blob_refs(
     let mut event = ordinary_realm::next_request(
         previous,
         EventKind::MessageCreate,
-        prepared.endpoint.actor_id.signing_principal_id(),
+        prepared.endpoint.actor_id.signing_principal_id().unwrap(),
         json!({"strand_id":prepared.strand_id,"track_name":"discussion","body":{"text":text}}),
         previous.commit.committed_at,
     )

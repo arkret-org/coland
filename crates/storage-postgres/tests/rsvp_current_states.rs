@@ -109,7 +109,7 @@ async fn rsvp_current_accepts_encrypted_entry_and_rejects_without_partial_commit
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id()
+        .signing_principal_id().unwrap()
         .clone();
     let realm_id = discussion
         .head

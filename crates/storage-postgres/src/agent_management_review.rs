@@ -532,7 +532,7 @@ async fn visible(
         return Ok(true);
     }
     let beneficiary = beneficiary(&request)?;
-    if caller.signing_principal_id() == beneficiary.signing_principal_id() {
+    if caller.require_signing_principal_id()? == beneficiary.require_signing_principal_id()? {
         return Ok(false);
     }
     let requirements: Vec<ManagementReviewRequirement> =
@@ -743,7 +743,7 @@ fn selected_approval_actor(
     let actors = requirements
         .iter()
         .flat_map(|requirement| requirement.approver_actor_ids.iter())
-        .filter(|actor| actor.signing_principal_id() == principal)
+        .filter(|actor| actor.signing_principal_id() == Some(principal))
         .filter(|actor| {
             actor.as_account_id().is_some_and(|account| {
                 current
@@ -826,7 +826,7 @@ async fn approvals_still_qualified(
         let actor: ActorId =
             serde_json::from_value(basis["administrator_current"]["actor_id"].clone())
                 .map_err(invalid)?;
-        if actor.signing_principal_id() != &principal {
+        if actor.require_signing_principal_id()? != &principal {
             return Err(invalid("retained approval Account differs from its signer"));
         }
         let qualified = current_administrator(conn, &request, &actor, at, current).await?;
@@ -1099,9 +1099,9 @@ async fn qualify(
         }
         let initiating_actor = event.actual_signer();
         let principal = control.principal();
-        if principal == request.requester_actor_id.signing_principal_id()
-            || principal == initiating_actor.signing_principal_id()
-            || principal == beneficiary.signing_principal_id()
+        if principal == request.requester_actor_id.require_signing_principal_id()?
+            || principal == initiating_actor.require_signing_principal_id()?
+            || principal == beneficiary.require_signing_principal_id()?
         {
             return Err(refused(
                 "capability_denied",
@@ -1153,7 +1153,7 @@ fn threshold_met(
                 serde_json::from_value(vote.qualification_basis["approver_actor_id"].clone())
                     .map_err(invalid)?;
             if requirement.approver_actor_ids.contains(&actor) {
-                distinct.insert(actor.signing_principal_id().clone());
+                distinct.insert(actor.require_signing_principal_id()?.clone());
             }
         }
         if distinct.len() < usize::try_from(requirement.min_approver_count).map_err(invalid)? {
@@ -1296,7 +1296,7 @@ fn material_accounts(
                 .map_err(invalid)?;
         let principal =
             arkret_wire::project_did_to_core_id(&signature.input.approver_did).map_err(invalid)?;
-        if actor.signing_principal_id() != &principal {
+        if actor.require_signing_principal_id()? != &principal {
             return Err(invalid("retained approval Account differs from its signer"));
         }
         let account = actor.as_account_id().ok_or_else(hidden)?.clone();
@@ -1313,12 +1313,12 @@ fn material_accounts(
         let designated = requirements
             .iter()
             .flat_map(|requirement| requirement.approver_actor_ids.iter())
-            .filter(|actor| actor.signing_principal_id() == &principal)
+            .filter(|actor| actor.signing_principal_id() == Some(&principal))
             .cloned()
             .collect::<std::collections::BTreeSet<_>>();
         let actor = if let Some(retained) = retained_actors.get(&principal) {
             retained.clone()
-        } else if designated.contains(caller) && caller.signing_principal_id() == &principal {
+        } else if designated.contains(caller) && caller.require_signing_principal_id()? == &principal {
             caller.clone()
         } else if designated.len() == 1 {
             designated.into_iter().next().ok_or_else(hidden)?

@@ -250,7 +250,7 @@ pub(super) async fn resolve_service_producer(
             )
         })?;
         crate::jws_verify::validate_verification_method_controller(
-            event.actual_signer().signing_principal_id().as_str(),
+            event.actual_signer().require_signing_principal_id()?.as_str(),
             proof.verification_method.as_str(),
         )
         .map_err(|error| ServiceError::protocol(ErrorCode::SignatureInvalid, error))?;

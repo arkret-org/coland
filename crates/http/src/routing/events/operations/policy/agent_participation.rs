@@ -403,7 +403,7 @@ pub(super) fn operation_executed_by(operation: &Operation) -> Option<&str> {
         .context
         .executed_by
         .as_ref()
-        .map(|actor| actor.signing_principal_id().as_str())
+        .and_then(|actor| actor.signing_principal_id().map(|id| id.as_str()))
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .or_else(|| {
@@ -486,10 +486,11 @@ async fn operation_agent_write_context(
         return Ok(Some((agent_id, mode)));
     }
     if let Some(sender) = policy_operation_sender(operation)
-        && agent_exists(state, sender.signing_principal_id().as_str()).await?
+        && let Some(principal) = sender.signing_principal_id()
+        && agent_exists(state, principal.as_str()).await?
     {
         return Ok(Some((
-            sender.signing_principal_id().to_string(),
+            principal.to_string(),
             autonomous_participation_mode(operation)?,
         )));
     }

@@ -439,7 +439,7 @@ pub(crate) async fn qualify_management_administrator(
         scope
             .require_realm_id()
             .map_err(coland_storage::PersistenceError::wire_validation)?,
-        actor.signing_principal_id(),
+        actor.require_signing_principal_id()?,
         CapabilityActionId::RealmAdmin,
         &target,
         &OperationFacts::default(),
@@ -466,7 +466,7 @@ async fn qualify_principal_or_actor(
     allow_owner: bool,
     exact_actor: Option<&ActorId>,
 ) -> PersistenceResult<Option<serde_json::Value>> {
-    if event.is_some_and(|event| principal == event.actor_id.signing_principal_id()) {
+    if event.is_some_and(|event| Some(principal) == event.actor_id.signing_principal_id()) {
         return Ok(None);
     }
     // Approval qualification may require a different explicit capability from
@@ -481,7 +481,7 @@ async fn qualify_principal_or_actor(
         let actor: ActorId = serde_json::from_str(&member.member_id).map_err(|e| {
             PersistenceError::Database(format!("stored membership ActorId is invalid: {e}"))
         })?;
-        if actor.signing_principal_id() != principal
+        if actor.require_signing_principal_id()? != principal
             || exact_actor.is_some_and(|expected| expected != &actor)
         {
             continue;

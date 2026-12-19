@@ -242,7 +242,7 @@ pub async fn left_member_commit(pool: &PgPool) -> EventCommitRequest {
         ordinary_realm::next_request(
             &discussion.head.authority_commit,
             arkret_wire::EventKind::MlsGenesis,
-            founder.signing_principal_id(),
+            founder.signing_principal_id().unwrap(),
             mls.genesis_payload(&realm, at),
             at,
         ),
@@ -254,7 +254,7 @@ pub async fn left_member_commit(pool: &PgPool) -> EventCommitRequest {
     let leave = ordinary_realm::next_request(
         &genesis.authority_commit,
         arkret_wire::EventKind::MemberState,
-        founder.signing_principal_id(),
+        founder.signing_principal_id().unwrap(),
         serde_json::json!({"member_actor_id": founder, "membership": "leave"}),
         at,
     );
@@ -277,7 +277,7 @@ pub async fn left_member_commit(pool: &PgPool) -> EventCommitRequest {
         ordinary_realm::next_request(
             &leave.authority_commit,
             arkret_wire::EventKind::MlsCommit,
-            founder.signing_principal_id(),
+            founder.signing_principal_id().unwrap(),
             payload,
             at,
         ),

@@ -188,7 +188,7 @@ pub(crate) async fn validate_event_proofs(
             )
         })?
         .unwrap_or_else(|| event_actor.clone())
-        .signing_principal_id()
+        .signing_principal_id().ok_or_else(|| event_validation_error(StatusCode::UNPROCESSABLE_ENTITY, "schema_violation", "keyless Ghost cannot sign an Event"))?
         .to_string();
     let root_anchor_method = resolve_event_root_anchor_method(state, object, actor_id).await?;
     if let Some(proof) = proofs.first() {

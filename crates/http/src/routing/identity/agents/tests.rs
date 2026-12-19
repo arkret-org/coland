@@ -1,7 +1,6 @@
-use arkret_models_collaboration::agent_operations::{
-    AgentKeyPairActivationState, AgentKeyPairRequestBody,
-};
-use arkret_models_collaboration::agent_scope::AgentRuntimeApprovalRequestBody;
+use arkret_models_collaboration::agent_operations::AgentKeyPairActivationState;
+use coland_storage::legacy_agent_pairing::AgentKeyPairRequestBody;
+use coland_storage::legacy_agent_pairing::AgentRuntimeApprovalRequestBody;
 
 use super::*;
 
@@ -463,7 +462,7 @@ fn runtime_approval_request_body(
     .unwrap();
     let verification_method = arkret_wire::DidUrl::new(verification_method).unwrap();
     let runtime_key_binding_digest =
-        arkret_models_collaboration::agent_scope::agent_runtime_key_binding_digest(
+        coland_storage::legacy_agent_pairing::agent_runtime_key_binding_digest(
             &agent_id,
             &pairing_request_id,
             &verification_method,
@@ -474,10 +473,10 @@ fn runtime_approval_request_body(
     let created_at = arkret_canonical::Timestamp::now();
     let expires_at = created_at + jiff::SignedDuration::from_mins(5);
     let mut proof_of_possession =
-        arkret_models_collaboration::agent_scope::AgentRuntimeKeyPossessionProof {
-            kind: arkret_models_collaboration::agent_scope::AgentRuntimeKeyPossessionProofKind::AgentRuntimeKeyPossession,
+        coland_storage::legacy_agent_pairing::AgentRuntimeKeyPossessionProof {
+            kind: coland_storage::legacy_agent_pairing::AgentRuntimeKeyPossessionProofKind::AgentRuntimeKeyPossession,
             verification_method: verification_method.clone(),
-            signature_algorithm: arkret_models_collaboration::agent_scope::AgentRuntimeKeyAlgorithm::Ed25519,
+            signature_algorithm: coland_storage::legacy_agent_pairing::AgentRuntimeKeyAlgorithm::Ed25519,
             challenge: pairing_request_id.clone(),
             audience_id: arkret_wire::DidCoreId::new(service_id).unwrap(),
             created_at,
@@ -1681,7 +1680,7 @@ pub(super) fn imported_scope_custody_fixture(
         )
         .unwrap();
     let runtime_binding =
-        arkret_models_collaboration::agent_scope::agent_runtime_key_binding_digest(
+        coland_storage::legacy_agent_pairing::agent_runtime_key_binding_digest(
             &payload.agent_id,
             &command.pairing_request_id,
             &payload.verification_method,

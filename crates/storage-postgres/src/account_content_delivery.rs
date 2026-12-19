@@ -587,7 +587,7 @@ pub(crate) async fn authorizing_key_scope_in_connection(
         )
         .map_err(PersistenceError::database)?;
     let runtime_binding =
-        arkret_models_collaboration::agent_scope::agent_runtime_key_binding_digest(
+        coland_storage::legacy_agent_pairing::agent_runtime_key_binding_digest(
             &paired_key.agent_id,
             &command.pairing_request_id,
             &paired_key.verification_method,

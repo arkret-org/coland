@@ -34,7 +34,7 @@ pub(crate) fn validate_trusted_sidecar_create_operation(
         .payload
         .as_object()
         .ok_or("sidecar_create_denied")?;
-    if operation.context.sender.signing_principal_id().as_str() != controller
+    if operation.context.sender.signing_principal_id().map(|id| id.as_str()) != Some(controller)
         || payload.get("encryption_profile").and_then(Value::as_str) != Some("mls_rfc9420")
         || payload
             .keys()
@@ -345,7 +345,7 @@ mod tests {
         let controller = operation
             .context
             .sender
-            .signing_principal_id()
+            .signing_principal_id().unwrap()
             .as_str()
             .to_owned();
         operation.context.sender = arkret_wire::ActorId::account(arkret_wire::AccountId::new(

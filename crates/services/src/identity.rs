@@ -800,7 +800,7 @@ pub struct StoreAgentRuntimeApprovalCommand {
     pub runtime_public_key_digest: String,
     pub runtime_attestation_digest: String,
     pub runtime_key_request:
-        arkret_models_collaboration::agent_scope::AgentRuntimeApprovalRequestBody,
+        coland_storage::legacy_agent_pairing::AgentRuntimeApprovalRequestBody,
 }
 
 #[async_trait]

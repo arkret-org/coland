@@ -147,7 +147,7 @@ fn transfer_changes_only_controller_and_epoch() {
         .apply_realm_authority_transition(&transfer, arkret_wire::EventKind::RealmOwnerTransfer);
     assert!(matches!(effect, ProjectionEffect::RealmLifecycle { .. }));
     assert_eq!(
-        controller(&state).signing_principal_id().as_str(),
+        controller(&state).signing_principal_id().unwrap().as_str(),
         SUCCESSOR
     );
     assert_eq!(controller_epoch(&state), before_epoch + 1);

@@ -84,7 +84,7 @@ pub(crate) async fn current_device_authorization(
     // no unrelated asynchronous lookup may extend its freshness window.
     let Ok(selector) = super::device_generation::active_device_revocation_gate_selector(
         state,
-        actor.signing_principal_id().as_str(),
+        actor.require_signing_principal_id()?.as_str(),
         device_id.as_str(),
     )
     .await

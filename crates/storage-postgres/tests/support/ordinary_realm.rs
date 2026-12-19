@@ -78,7 +78,7 @@ pub fn event_for_actor(
     payload: serde_json::Value,
     at: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
-    let signer = actor.signing_principal_id().clone();
+    let signer = actor.signing_principal_id().unwrap().clone();
     let mut event = arkret_wire::test_support::raw_event_for_actor_at(
         kind.as_str(),
         scope_ref,
@@ -378,7 +378,7 @@ pub fn next_request(
     payload: serde_json::Value,
     at: arkret_canonical::Timestamp,
 ) -> EventCommitRequest {
-    if previous.event.actor_id.signing_principal_id() == actor {
+    if previous.event.actor_id.signing_principal_id().unwrap() == actor {
         return next_request_for_actor(
             previous,
             kind,
@@ -625,7 +625,7 @@ impl Discussion {
             self.unit.transactions[0]
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             message_payload(&self.strand_id, body),
             at,
         )
@@ -839,7 +839,7 @@ async fn open_discussion_unit_inner(
     let strand = next_request(
         last,
         arkret_wire::EventKind::StrandCreate,
-        creator.signing_principal_id(),
+        creator.signing_principal_id().unwrap(),
         serde_json::json!({"object": {
             "schema":"ak.schema.strand.v1",
             "realm_id":realm_id,
@@ -859,7 +859,7 @@ async fn open_discussion_unit_inner(
     let default = next_request(
         &strand.authority_commit,
         arkret_wire::EventKind::RealmSetDefaultStrand,
-        creator.signing_principal_id(),
+        creator.signing_principal_id().unwrap(),
         serde_json::to_value(
             arkret_models_collaboration::events_payloads::strand::RealmSetDefaultStrandPayload {
                 strand_id: Some(strand_id.clone()),

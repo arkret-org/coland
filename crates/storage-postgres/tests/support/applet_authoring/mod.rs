@@ -2933,7 +2933,7 @@ mod realm_native_fixture {
             "hpke_key":arkret_canonical::encode_multibase_base58btc(hpke),
             "algorithms":["ak.hpke_x25519_aead_chacha20poly1305.v1"],
             "device_key_algorithm":"Ed25519",
-            "authorized_by":candidate.actor_id.signing_principal_id(),
+            "authorized_by":candidate.actor_id.signing_principal_id().unwrap(),
             "scopes":scopes,
             "not_before":arkret_canonical::format_timestamp_canonical(at),
             "expires_at":arkret_canonical::format_timestamp_canonical(expires_at),
@@ -3805,7 +3805,7 @@ mod realm_native_fixture {
             let at =
                 arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
             let payload: DeviceRevokePayload = serde_json::from_value(json!({
-                "device_id":proposed_device,"revoked_by":candidate.actor_id.signing_principal_id(),
+                "device_id":proposed_device,"revoked_by":candidate.actor_id.signing_principal_id().unwrap(),
                 "revoked_at":arkret_canonical::format_timestamp_canonical(at),"reason":format!("revoke_{index}")
             }))
             .unwrap();
@@ -9751,7 +9751,7 @@ mod realm_native_fixture {
                 .test_persistence()
                 .accounts()
                 .get(&arkret_wire::AccountId::new(
-                    candidate.actor_id.signing_principal_id().clone(),
+                    candidate.actor_id.signing_principal_id().unwrap().clone(),
                     factory.fixture.state.service_core_id()
                 ))
                 .await

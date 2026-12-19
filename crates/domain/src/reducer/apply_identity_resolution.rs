@@ -20,7 +20,9 @@ impl ProjectionState {
         };
 
         let actor_id = operation.context.sender.to_string();
-        let principal_id = operation.context.sender.signing_principal_id();
+        let Some(principal_id) = operation.context.sender.signing_principal_id() else {
+            return ProjectionEffect::Rejected { reason: "identity_resolution_wrong_realm".to_owned() };
+        };
         if !self.realm_is_principal_control(operation_realm.as_str())
             || self
                 .realm_states

@@ -67,7 +67,7 @@ fn watch(
             .authority_commit
             .event
             .actor_id
-            .signing_principal_id(),
+            .signing_principal_id().unwrap(),
         payload,
         discussion.committed_at() + jiff::SignedDuration::from_secs(offset),
     )

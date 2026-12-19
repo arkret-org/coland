@@ -274,7 +274,7 @@ pub(crate) async fn enqueue_mls_welcome_in_connection(
                 .bind::<Text, _>(
                     welcome
                         .recipient_actor_id
-                        .signing_principal_id()
+                        .require_signing_principal_id()?
                         .to_string(),
                 )
                 .bind::<Text, _>(verification_method.as_str())
@@ -637,7 +637,7 @@ fn decode_delivery(
                 ) => {
                     welcome
                         .recipient_actor_id
-                        .signing_principal_id()
+                        .require_signing_principal_id()?
                         .to_string()
                         == *recipient
                         && welcome_device.as_str() == device_id
@@ -654,7 +654,7 @@ fn decode_delivery(
                 ) => {
                     welcome
                         .recipient_actor_id
-                        .signing_principal_id()
+                        .require_signing_principal_id()?
                         .to_string()
                         == *agent_id
                         && welcome_method.as_str() == verification_method
@@ -891,7 +891,7 @@ pub(super) fn queue_subject(actor: &arkret_wire::ActorId) -> PersistenceResult<S
         )
         .map_err(PersistenceError::database)
     } else {
-        Ok(actor.signing_principal_id().to_string())
+        Ok(actor.require_signing_principal_id()?.to_string())
     }
 }
 

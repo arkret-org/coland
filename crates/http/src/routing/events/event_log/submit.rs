@@ -185,7 +185,7 @@ impl InternalEventAdmission {
     ) -> Self {
         Self {
             realm_id: realm_id.into(),
-            session_actor_id: actor_id.signing_principal_id().to_string(),
+            session_actor_id: actor_id.signing_principal_id().unwrap().to_string(),
             actor_id,
             kind: kind.into(),
             device_id: String::new(),

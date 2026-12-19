@@ -867,7 +867,7 @@ async fn call_current_handoff_scenario() {
     let kicked = Box::pin(isolated_request(&fixture, &pool, &joined.authority_commit, EventKind::CallState,
         serde_json::json!({"call_id":call_id,"moderation_delta":{"operation":"remove_participant","removal":{
             "actor_id":watcher,"endpoint":endpoint,"action":"kick",
-            "removed_by":watcher.signing_principal_id(),"removed_at":arkret_canonical::format_timestamp_canonical(kick_at)
+            "removed_by":watcher.signing_principal_id().unwrap(),"removed_at":arkret_canonical::format_timestamp_canonical(kick_at)
         }}}))).await;
     Box::pin(isolated_commit(&pool, kicked.clone()))
         .await

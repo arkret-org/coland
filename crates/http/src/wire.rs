@@ -211,7 +211,7 @@ pub struct LocalAccountView {
 // so coland no longer mints private mirrors that can drift from the spec DTOs.
 pub use arkret_models_collaboration::agent_operations::{
     AgentControllerProjectionKind, AgentControllerView, AgentGetResponseBody,
-    AgentIssuerProjectionKind, AgentIssuerView, AgentKeyPairRequestBody, AgentKeyPairResponseBody,
+    AgentIssuerProjectionKind, AgentIssuerView,
     AgentPage, AgentRuntimeSelfProjectionKind, AgentRuntimeSelfView, AgentVerifiedBirth, AgentView,
     SidecarPage, SidecarView,
 };

@@ -37,7 +37,7 @@ fn principal_genesis_resolution_value(
     let did = arkret_wire::Did::new(did.to_owned()).map_err(|_| "identity_resolution_invalid")?;
     let projected =
         arkret_wire::project_did_to_core_id(&did).map_err(|_| "identity_resolution_invalid")?;
-    if &projected != operation.context.sender.signing_principal_id()
+    if Some(&projected) != operation.context.sender.signing_principal_id()
         || commitment
             .get("method_history_head")
             .and_then(Value::as_str)

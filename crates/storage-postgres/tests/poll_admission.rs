@@ -72,7 +72,7 @@ async fn poll_close_by_another_joined_human_has_zero_durable_effect() {
     let poll = ordinary_realm::next_request(
         &join.authority_commit,
         EventKind::MessageCreate,
-        founder.signing_principal_id(),
+        founder.signing_principal_id().unwrap(),
         definition(&discussion),
         at,
     );
@@ -100,7 +100,7 @@ async fn poll_close_by_another_joined_human_has_zero_durable_effect() {
     let accepted = ordinary_realm::next_request(
         &poll.authority_commit,
         EventKind::PollClose,
-        founder.signing_principal_id(),
+        founder.signing_principal_id().unwrap(),
         close,
         at,
     );
@@ -138,7 +138,7 @@ async fn votes_keep_canonical_history_without_message_rows_and_commit_position_w
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id()
+        .signing_principal_id().unwrap()
         .clone();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let at = discussion.committed_at() + jiff::SignedDuration::from_secs(30);
@@ -218,7 +218,7 @@ async fn semantic_refusals_and_poll_projection_fault_roll_back_the_whole_commit(
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id()
+        .signing_principal_id().unwrap()
         .clone();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let at = discussion.committed_at() + jiff::SignedDuration::from_secs(30);

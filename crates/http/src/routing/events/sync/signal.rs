@@ -482,7 +482,7 @@ async fn resolve_local_signal_device_key(
     let facet =
         crate::routing::identity::device_signing::try_resolve_device_signing_directory_facet(
             state,
-            envelope.sender_actor_id.signing_principal_id().as_str(),
+            envelope.sender_actor_id.require_signing_principal_id()?.as_str(),
             sender_device_id.as_str(),
         )
         .await
@@ -650,7 +650,7 @@ async fn verify_signal_agent_proof(
             "Agent Signal cannot use a human-device session grant",
         ));
     };
-    if agent_id != actor.signing_principal_id()
+    if agent_id != actor.require_signing_principal_id()?
         || verification_method != &envelope.proof.verification_method
     {
         return Err(signal_proof_invalid(
@@ -697,7 +697,7 @@ async fn verify_signal_agent_current_authority(
     actor: &arkret_wire::ActorId,
     session_binding: Option<(&arkret_wire::EventId, &arkret_wire::DidUrl)>,
 ) -> Result<(), AppError> {
-    let agent_id = actor.signing_principal_id();
+    let agent_id = actor.require_signing_principal_id()?;
     let agent_record = crate::routing::identity::agent_pcr::agent_record_for_actor(state, actor)
         .await
         .map_err(|_| signal_rail_unavailable("resolve the Signal Agent provisioning"))?

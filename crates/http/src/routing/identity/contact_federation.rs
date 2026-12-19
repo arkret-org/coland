@@ -92,7 +92,7 @@ fn verify_exact_contact_event_producer(
         .map_err(|error| super::super::events::peer::schema_violation(error.to_string()))?;
     if arkret_wire::project_did_to_core_id(&did)
         .map_err(|error| super::super::events::peer::schema_violation(error.to_string()))?
-        != *producer.signing_principal_id()
+        != *producer.require_signing_principal_id()?
     {
         return Err(super::super::events::peer::schema_violation(
             "Contact producer method belongs to another principal",
@@ -1440,7 +1440,7 @@ async fn install_current_response(
                 proof
                     .holder
                     .contact_actor_id()
-                    .signing_principal_id()
+                    .require_signing_principal_id()?
                     .as_str(),
                 now(),
             )
@@ -2908,7 +2908,7 @@ async fn peer_contacts_submit_inner(
                     operation
                         .holder()
                         .contact_actor_id()
-                        .signing_principal_id()
+                        .require_signing_principal_id()?
                         .as_str(),
                     now(),
                 )

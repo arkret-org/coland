@@ -1570,7 +1570,7 @@ async fn store_public_blobs(
         )
         .bind::<Text, _>(blob.blob_ref.as_str())
         .bind::<Text, _>(arkret_canonical::sha256_hex(&blob.bytes))
-        .bind::<Text, _>(event.actor_id.signing_principal_id().as_str())
+        .bind::<Text, _>(event.actor_id.require_signing_principal_id()?.as_str())
         .bind::<diesel::sql_types::Nullable<Text>,_>(event.scope_ref.realm_id().map(|id|id.as_str()))
         .bind::<BigInt, _>(blob.bytes.len() as i64)
         .bind::<Text, _>(coland_storage::MLS_PUBLIC_STORAGE_BACKEND)

@@ -697,7 +697,7 @@ async fn assert_closed_upload_boundary(
     for field in ["principal_id", "intended_scope"] {
         assert!(original.get(field).is_none());
         let mut candidate = original.clone();
-        candidate[field] = json!(upload.actor_id.signing_principal_id());
+        candidate[field] = json!(upload.actor_id.signing_principal_id().unwrap());
         negatives.push((format!("removed_{field}"), candidate));
     }
     for algorithm in [Value::Null, json!("EdDSA"), json!("Ed25519")] {
@@ -731,7 +731,7 @@ async fn assert_closed_upload_boundary(
     negatives.push(("invalid_mls_signature".to_owned(), bad));
     let mut wrong_station = upload.clone();
     wrong_station.actor_id = ActorId::account(AccountId::new(
-        upload.actor_id.signing_principal_id().clone(),
+        upload.actor_id.signing_principal_id().unwrap().clone(),
         arkret_wire::DidCoreId::new("ak:did_core:web:another-station.example")?,
     ));
     negatives.push((

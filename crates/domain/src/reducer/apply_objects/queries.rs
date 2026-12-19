@@ -607,6 +607,7 @@ impl ProjectionState {
                         arkret_wire::ActorId::Account { .. } => {
                             PrincipalAdmissionSubjectClass::Human
                         }
+                        arkret_wire::ActorId::Ghost { .. } => return Err("gate_check_failed"),
                     };
                     if !principal_admission_gate_allows(gate, member, subject_class, None) {
                         return Err("gate_check_failed");

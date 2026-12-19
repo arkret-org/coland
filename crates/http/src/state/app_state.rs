@@ -1057,7 +1057,7 @@ impl AppState {
     #[cfg(any(test, feature = "test-support"))]
     pub async fn prepare_agent_scope_custody(
         &self,
-        body: &arkret_models_collaboration::agent_scope::AgentKeyPairRequestBody,
+        body: &coland_storage::legacy_agent_pairing::AgentKeyPairRequestBody,
     ) -> Result<coland_storage::PreparedAgentScopeCustody, crate::error::AppError> {
         crate::routing::identity::agents::prepare_agent_scope_custody(self, body).await
     }

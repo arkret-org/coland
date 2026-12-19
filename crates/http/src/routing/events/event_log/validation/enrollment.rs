@@ -257,7 +257,7 @@ mod realm_device_enrollment_isolation_tests {
             let error = validate_device_authorization_binding(
                 &state,
                 &envelope,
-                event.actor_id.signing_principal_id().as_str(),
+                event.actor_id.signing_principal_id().unwrap().as_str(),
                 &[],
             )
             .await

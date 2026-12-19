@@ -142,7 +142,7 @@ pub(crate) async fn commit_moderation_state_current_state_in_connection(
             ));
         }
     };
-    if issuer.is_some_and(|id| id != event.actor_id.signing_principal_id()) {
+    if issuer.is_some_and(|id| Some(id) != event.actor_id.signing_principal_id()) {
         return Err(conflict(
             "moderation_actor_mismatch: issuer_id is not the signing issuer",
         ));

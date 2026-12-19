@@ -364,7 +364,7 @@ mod tests {
     fn accepts_exact_holder_and_session_device_binding() {
         let cursor = validate_caller_signed_read_cursor(&actor(), DEVICE_ID, &signed_shape())
             .expect("valid caller-signed cursor");
-        assert_eq!(cursor.actor_id.signing_principal_id().as_str(), ACTOR_ID);
+        assert_eq!(cursor.actor_id.signing_principal_id().unwrap().as_str(), ACTOR_ID);
         assert_eq!(cursor.device_id.as_str(), DEVICE_ID);
         assert_eq!(cursor.realm_id.as_str(), REALM_ID);
     }

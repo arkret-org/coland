@@ -53,7 +53,7 @@ mod tests {
         ));
         assert!(
             serde_json::from_value::<super::ActorId>(serde_json::json!(
-                account.signing_principal_id()
+                account.signing_principal_id().unwrap()
             ))
             .is_err()
         );

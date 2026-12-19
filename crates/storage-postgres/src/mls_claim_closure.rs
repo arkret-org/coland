@@ -138,7 +138,7 @@ async fn permanently_invalidated(
             ((b.kind='ak.agent.key.revoke' AND b.envelope#>>'{payload,key_id}'=a.envelope#>>'{payload,key_id}')
              OR (b.kind='ak.agent.key.authorize' AND b.envelope#>'{payload,supersedes}' @> $4))) AS present")
             .bind::<Binary,_>(proof.authorization_event_ref.token_bytes().to_vec())
-            .bind::<Text,_>(proof.actor_id.signing_principal_id().as_str()).bind::<Text,_>(verification_method.as_str())
+            .bind::<Text,_>(proof.actor_id.require_signing_principal_id()?.as_str()).bind::<Text,_>(verification_method.as_str())
             .bind::<Jsonb,_>(serde_json::json!([{"authorized_event_id":proof.authorization_event_ref}]))
             .get_result::<Presence>(&mut *conn).await.map_err(PersistenceError::database)?;
         if ended.present {

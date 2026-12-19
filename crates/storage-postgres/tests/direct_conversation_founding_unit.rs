@@ -3570,7 +3570,7 @@ async fn record_peer_welcome(
     )
     .bind::<Text, _>(&welcome_id)
     .bind::<Text, _>(commit.authority_commit.event.require_realm_id().expect("Realm fixture").as_str())
-    .bind::<Text, _>(peer.signing_principal_id().as_str())
+    .bind::<Text, _>(peer.signing_principal_id().unwrap().as_str())
     .bind::<Text, _>(unique_event_id("peer-device").as_str())
     .bind::<Text, _>(&claim_id)
     .bind::<diesel::sql_types::Jsonb, _>(serde_json::json!({ "recipient_actor_id": peer }))

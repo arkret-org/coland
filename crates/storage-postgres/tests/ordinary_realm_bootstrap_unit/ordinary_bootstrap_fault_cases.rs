@@ -300,7 +300,7 @@ async fn real_signed_bootstrap_approval_mismatches_are_zero_write_rejections() {
         valid.submission.events[1]
             .event
             .actor_id
-            .signing_principal_id()
+            .signing_principal_id().unwrap()
             .clone(),
         DidCoreId::new("ak:did_core:web:other-bootstrap-station.example").unwrap(),
     ));

@@ -154,7 +154,7 @@ async fn prepare_delivery_scope_custody(
     runtime_seed: &[u8; 32],
 ) -> Box<(
     DeliveryScopeVault,
-    arkret_models_collaboration::agent_scope::AgentKeyPairRequestBody,
+    coland_storage::legacy_agent_pairing::AgentKeyPairRequestBody,
     coland_storage::AgentPairingCommitIntent,
     coland_storage::AgentPrincipalRecord,
     Option<coland_storage::AgentRuntimeActivation>,
@@ -170,10 +170,9 @@ async fn prepare_delivery_scope_custody(
     } = fixture;
     use std::sync::Arc;
 
-    use arkret_models_collaboration::agent_scope::{
-        AgentKeyPairRequestBody, AgentRequestedScopeDisclosure,
-    };
+    use arkret_models_collaboration::agent_scope::AgentRequestedScopeDisclosure;
     use coland_storage::{AgentStore as _, IdentityStoreRegistry as _};
+    use coland_storage::legacy_agent_pairing::AgentKeyPairRequestBody;
     use diesel::sql_types::{Jsonb, Text};
     use diesel_async::RunQueryDsl as _;
     let directory =
@@ -240,23 +239,8 @@ async fn prepare_delivery_scope_custody(
     let (approval_request_id, pairing_expires_at) = native_pairing_instance(&key);
     let now = arkret_canonical::Timestamp::now();
     let runtime_key = ed25519_dalek::SigningKey::from_bytes(runtime_seed);
-    let runtime = arkret_signatures::agent::RuntimeKeyRequestBuilder::new_with_verification_method(
-        &runtime_key,
-        arkret_models_collaboration::agent_operations::AgentPairingBootstrap {
-            runtime_identity: None,
-            arkret_base_url: "https://agent-delivery-cut.example/".to_owned(),
-            service_id: station.core.clone(),
-            agent_id: agent.principal_id.clone(),
-            pairing_request_id: pairing_request_id.clone(),
-            pairing_code: "01234567".to_owned(),
-            pairing_expires_at,
-        },
-        &key.verification_method,
-    )
-    .build_approval_request()
-    .unwrap();
     let runtime_digest =
-        arkret_models_collaboration::agent_scope::agent_runtime_key_binding_digest(
+        coland_storage::legacy_agent_pairing::agent_runtime_key_binding_digest(
             &key.agent_id,
             &pairing_request_id,
             &key.verification_method,
@@ -264,6 +248,41 @@ async fn prepare_delivery_scope_custody(
             key.runtime_attestation.as_ref(),
         )
         .unwrap();
+    use coland_storage::legacy_agent_pairing::{
+        AgentRuntimeApprovalRequestBody, AgentRuntimeKeyAlgorithm,
+        AgentRuntimeKeyPossessionProof, AgentRuntimeKeyPossessionProofKind,
+    };
+    let proof_created_at = arkret_canonical::normalize_timestamp_canonical(now);
+    let proof_expires_at = arkret_canonical::normalize_timestamp_canonical(
+        std::cmp::min(pairing_expires_at, proof_created_at + jiff::SignedDuration::from_secs(300))
+    );
+    let mut proof = AgentRuntimeKeyPossessionProof {
+        kind: AgentRuntimeKeyPossessionProofKind::AgentRuntimeKeyPossession,
+        verification_method: key.verification_method.clone(),
+        signature_algorithm: AgentRuntimeKeyAlgorithm::Ed25519,
+        challenge: pairing_request_id.clone(),
+        audience_id: station.core.clone(),
+        created_at: proof_created_at,
+        expires_at: proof_expires_at,
+        runtime_key_binding_digest: runtime_digest.clone(),
+        transcript_digest: arkret_wire::Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap(),
+        signature: arkret_wire::Base64UrlString::new("AA").unwrap(),
+    };
+    let transcript = proof.canonical_transcript_bytes("01234567").unwrap();
+    proof.transcript_digest = arkret_wire::Hash::new(arkret_canonical::sha256_digest(&transcript)).unwrap();
+    use ed25519_dalek::Signer as _;
+    proof.signature = arkret_wire::Base64UrlString::new(
+        arkret_canonical::base64url_encode(runtime_key.sign(&transcript).to_bytes())
+    ).unwrap();
+    let runtime = AgentRuntimeApprovalRequestBody {
+        pairing_code: arkret_wire::NonEmptyString::new("01234567").unwrap(),
+        pairing_request_id: pairing_request_id.clone(),
+        agent_id: agent.principal_id.clone(),
+        verification_method: key.verification_method.clone(),
+        public_key: key.public_key.clone(),
+        proof_of_possession: proof,
+        runtime_attestation: key.runtime_attestation.clone(),
+    };
     let store = coland_storage_postgres::PgAgentStore { pool: pool.clone() };
     let mut record = store
         .get(agent.principal_id.as_str())
@@ -287,26 +306,26 @@ async fn prepare_delivery_scope_custody(
         // Populate the original runtime approval material before creating its
         // durable intent. The receipt trigger requires the actual raw key
         // digest; a request body alone is not a verified runtime approval.
-        assert!(runtime.body.public_key == key.public_key);
-        assert_eq!(runtime.body.verification_method, key.verification_method);
+        assert!(runtime.public_key == key.public_key);
+        assert_eq!(runtime.verification_method, key.verification_method);
         let verified_at = arkret_canonical::Timestamp::now();
         let validated = arkret_signatures::agent::validate_agent_runtime_public_key(
-            &runtime.body.public_key,
-            &runtime.body.verification_method,
+            &runtime.public_key,
+            &runtime.verification_method,
         )
         .unwrap();
         assert_eq!(
             validated.public_key_digest,
-            runtime.runtime_request_public_key_digest
+            arkret_signatures::agent::agent_runtime_public_key_digest(&runtime.public_key).unwrap()
         );
-        let proof = &runtime.body.proof_of_possession;
+        let proof = &runtime.proof_of_possession;
         assert_eq!(proof.audience_id, station.core);
         let signing_bytes = proof
             .validate_shape(
                 &agent.principal_id,
                 &pairing_request_id,
                 &key.verification_method,
-                &runtime.body.public_key,
+                &runtime.public_key,
                 &runtime_digest,
                 "01234567",
                 pairing_expires_at,
@@ -324,7 +343,6 @@ async fn prepare_delivery_scope_custody(
             )
             .unwrap();
         let attestation = runtime
-            .body
             .runtime_attestation
             .as_ref()
             .map(|value| serde_json::to_value(value).unwrap());
@@ -336,7 +354,7 @@ async fn prepare_delivery_scope_custody(
         );
         record.runtime_proof_verified_at = Some(verified_at);
     }
-    record.runtime_key_request = Some(runtime.body);
+    record.runtime_key_request = Some(runtime);
     record.runtime_key_binding_digest = Some(runtime_digest.to_string());
     store.put(record.clone()).await.unwrap();
     let mut disclosure = AgentRequestedScopeDisclosure {
@@ -659,7 +677,7 @@ pub(crate) fn protect_owned_test_path(path: &std::path::Path, mode: u32) {
 async fn probe_original_receipt_transaction(
     pool: &coland_storage_postgres::PgPool,
     state: &coland_http::state::AppState,
-    body: &arkret_models_collaboration::agent_scope::AgentKeyPairRequestBody,
+    body: &coland_storage::legacy_agent_pairing::AgentKeyPairRequestBody,
     intent: &coland_storage::AgentPairingCommitIntent,
 ) -> coland_storage::AgentScopeCustodyRef {
     use coland_storage::AgentStore as _;

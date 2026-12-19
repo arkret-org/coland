@@ -191,7 +191,7 @@ async fn require_with_source(
             .collect::<std::collections::BTreeSet<_>>();
         let mut qualified = std::collections::BTreeMap::new();
         for principal in roster {
-            if &principal == source.initiator().signing_principal_id() {
+            if &principal == source.initiator().require_signing_principal_id()? {
                 continue;
             }
             if let Some(basis) =

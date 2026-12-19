@@ -95,7 +95,7 @@ pub(super) async fn resolve(
             "KeyPackage signer branch must match the calling session",
         ));
     }
-    let principal_id = body.actor_id.signing_principal_id().clone();
+    let principal_id = body.actor_id.require_signing_principal_id()?.clone();
     let actor_id = principal_id.to_string();
     let expected_actor = arkret_wire::ActorId::account(arkret_wire::AccountId {
         principal_id: principal_id.clone(),

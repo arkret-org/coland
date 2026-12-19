@@ -168,7 +168,7 @@ impl OrganizationFixture {
             serde_json::from_value(json!(format!("{}#organization-control", org.did))).unwrap(),
         );
         let service_resolution = arkret_identity::build_authenticated_webvh_service_resolution(
-            event.actual_signer().signing_principal_id().clone(),
+            event.actual_signer().signing_principal_id().unwrap().clone(),
             "station".into(),
             serde_json::from_value(producer.log_entry["state"].clone()).unwrap(),
             vec![producer.log_entry.clone()],
@@ -338,7 +338,7 @@ impl OrganizationFixture {
                     .event_submission
                     .event
                     .actual_signer()
-                    .signing_principal_id()
+                    .signing_principal_id().unwrap()
                     .clone(),
                 "station".into(),
                 serde_json::from_value(state).unwrap(),

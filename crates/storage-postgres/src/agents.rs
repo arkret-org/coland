@@ -605,7 +605,7 @@ impl AgentStore for PgAgentStore {
                 pairing_request_id: OpaqueLocalId::new(row.pairing_request_id).map_err(PersistenceError::database)?,
                 approval_request_id: OpaqueLocalId::new(row.approval_request_id).map_err(PersistenceError::database)?,
                 runtime_key_binding_digest: row.runtime_key_binding_digest,
-                outcome: arkret_models_collaboration::agent_operations::AgentKeyPairResponseBody {
+                outcome: coland_storage::legacy_agent_pairing::AgentKeyPairResponseBody {
                     activation_state,
                     authorize_event_ref,
                 },

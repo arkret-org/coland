@@ -49,6 +49,12 @@ pub enum ServiceError {
     UnsupportedEventKind(String),
 }
 
+impl From<arkret_wire::WireError> for ServiceError {
+    fn from(error: arkret_wire::WireError) -> Self {
+        coland_storage::PersistenceError::wire_validation(error).into()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ServiceErrorKind {
     NotFound,

@@ -449,7 +449,7 @@ async fn native_genesis_key(
         .as_ref()
         .ok_or_else(|| key_unavailable("native PCR inception is unavailable"))?;
     if device.authorization_binding_kind != arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizationBindingKind::RegistrationAnchor
-        || !matches!(&device.authorized_by, arkret_models_kernel::events_payloads::device_identity::DeviceOrPrincipalRef::Principal(principal) if principal == create.event.actor_id.signing_principal_id())
+        || !matches!(&device.authorized_by, arkret_models_kernel::events_payloads::device_identity::DeviceOrPrincipalRef::Principal(principal) if principal == create.event.actor_id.require_signing_principal_id()?)
         || authorize.event.producer_proof.as_ref().is_none_or(|proof| proof.verification_method.as_str() != format!("{}#{}", resolution.did, descriptor.device_id)) {
         return Err(signature_refused("founding authorization does not bind the native root and device method"));
     }

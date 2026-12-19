@@ -183,7 +183,7 @@ async fn message_create_approval_transaction(pool: PgPool, setup: Box<GrantSetup
     let mut roster = Vec::new();
     for seed in [81, 82] {
         let (approver, ..) = approver(seed, &ordinary_realm::station());
-        roster.push(approver.signing_principal_id().clone());
+        roster.push(approver.signing_principal_id().unwrap().clone());
         let grant = Box::pin(ordinary_realm::source_request(&pool, next_request(
             &head, arkret_wire::EventKind::CapabilityGrant, &founder(),
             json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":realm,
@@ -373,7 +373,7 @@ async fn prepare_grant_setup(pool: &PgPool) -> GrantSetup {
         ))
         .await;
         let (approver, ..) = approver(seed, &head.expected_authority.service_id);
-        roster.push(approver.signing_principal_id().clone());
+        roster.push(approver.signing_principal_id().unwrap().clone());
         let mut conn = pool.get().await.unwrap();
         diesel::sql_query("INSERT INTO member_state_current_states(realm_id,member_id,membership,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,'join',$3,$4,'{\"membership\":\"join\"}'::jsonb,$5)")
             .bind::<Text,_>(realm.as_str()).bind::<Text,_>(approver.to_string()).bind::<Text,_>(head.commit.commit_id.as_str())
@@ -729,7 +729,7 @@ async fn ordinary_writer_approval_transaction(
     let mut roster = Vec::new();
     for seed in [81, 82] {
         let (approver, ..) = approver(seed, &ordinary_realm::station());
-        roster.push(approver.signing_principal_id().clone());
+        roster.push(approver.signing_principal_id().unwrap().clone());
         let grant = Box::pin(ordinary_realm::source_request(&pool, next_request(
             &head, arkret_wire::EventKind::CapabilityGrant, &founder(),
             json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":realm,

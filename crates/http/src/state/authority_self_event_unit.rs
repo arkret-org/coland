@@ -1194,7 +1194,7 @@ pub(crate) async fn submit_applet_ghost_creation(
             (arkret_wire::project_did_to_core_id(&vote.input.approver_did)
                 .ok()
                 .as_ref()
-                == Some(caller.signing_principal_id()))
+                == caller.signing_principal_id() && caller.signing_principal_id().is_some())
             .then_some(request_id)
         })
         .ok_or_else(denied)?;

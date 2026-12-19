@@ -367,7 +367,7 @@ pub(crate) async fn admit_creation(
     }
     let registration = crate::managed_message_actor::registration(conn, event).await?;
     if registration.service_id != candidate.service_id
-        || candidate.actor_id.signing_principal_id() == &registration.controller_principal_id
+        || candidate.actor_id.require_signing_principal_id()? == &registration.controller_principal_id
     {
         return Err(denied("creation manager differs from active registration"));
     }

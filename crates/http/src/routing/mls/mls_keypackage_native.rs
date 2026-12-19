@@ -667,7 +667,7 @@ pub(super) async fn consume(
         || recipient_device_id != &authority.device_id
         || !crate::routing::identity::device_signature_kid_points_to_device_key(
             device_verification_method.as_str(),
-            authority.actor_id.signing_principal_id().as_str(),
+            authority.actor_id.require_signing_principal_id()?.as_str(),
             &format!("did:key:{fingerprint}"),
         )
     {

@@ -38,7 +38,7 @@ async fn two_initial_states_derive_call_ids_and_exact_replay_preserves_current()
             ordinary_realm::next_request(
                 &head.authority_commit,
                 EventKind::CallCreate,
-                head.authority_commit.event.actor_id.signing_principal_id(),
+                head.authority_commit.event.actor_id.signing_principal_id().unwrap(),
                 json!({"initial_state":state}),
                 head.authority_commit.commit.committed_at + jiff::SignedDuration::from_secs(1),
             ),
@@ -333,7 +333,7 @@ async fn retired_schedule_other_invalid_creates_and_wrong_scope_have_no_writes()
             ordinary_realm::next_request(
                 head,
                 EventKind::CallCreate,
-                head.event.actor_id.signing_principal_id(),
+                head.event.actor_id.signing_principal_id().unwrap(),
                 payload,
                 head.commit.committed_at + jiff::SignedDuration::from_secs(1),
             ),
@@ -643,7 +643,7 @@ async fn moderation_entries_retain_bans_kicks_and_guard_the_whole_axis() {
         EventKind::CallState,
         founder.clone(),
         json!({"call_id":call_id,"moderation_delta":{"operation":"remove_participant","removal":{
-            "actor_id":founder,"action":"ban","removed_by":founder.signing_principal_id(),
+            "actor_id":founder,"action":"ban","removed_by":founder.signing_principal_id().unwrap(),
             "removed_at":arkret_canonical::format_timestamp_canonical(at)
         }}}),
         at,
@@ -655,7 +655,7 @@ async fn moderation_entries_retain_bans_kicks_and_guard_the_whole_axis() {
         founder.clone(),
         json!({"call_id":call_id,"moderation_delta":{"operation":"remove_participant","removal":{
             "actor_id":founder,"device_id":"ak:device:01904100-0000-7000-8000-00000000000a",
-            "action":"kick","removed_by":founder.signing_principal_id(),
+            "action":"kick","removed_by":founder.signing_principal_id().unwrap(),
             "removed_at":arkret_canonical::format_timestamp_canonical(at)
         }}}),
         at,
@@ -667,7 +667,7 @@ async fn moderation_entries_retain_bans_kicks_and_guard_the_whole_axis() {
             EventKind::CallState,
             founder.clone(),
             json!({"call_id":call_id,"moderation_delta":{"operation":"restore_participant",
-                "actor_id":founder,"restored_by":founder.signing_principal_id(),
+                "actor_id":founder,"restored_by":founder.signing_principal_id().unwrap(),
                 "restored_at":arkret_canonical::format_timestamp_canonical(at),
                 "expected_commit_id":revision.commit_id
             }}),
@@ -744,7 +744,7 @@ async fn moderation_entries_retain_bans_kicks_and_guard_the_whole_axis() {
             EventKind::CallState,
             founder.clone(),
             json!({"call_id":call_id,"moderation_delta":{"operation":"remove_participant","removal":{
-                "actor_id":founder,"action":"ban","removed_by":founder.signing_principal_id(),
+                "actor_id":founder,"action":"ban","removed_by":founder.signing_principal_id().unwrap(),
                 "removed_at":arkret_canonical::format_timestamp_canonical(changed_at)
             }}}),
             changed_at,
@@ -755,7 +755,7 @@ async fn moderation_entries_retain_bans_kicks_and_guard_the_whole_axis() {
             EventKind::CallState,
             founder.clone(),
             json!({"call_id":call_id,"moderation_delta":{"operation":"restore_participant",
-                "actor_id":founder,"restored_by":founder.signing_principal_id(),
+                "actor_id":founder,"restored_by":founder.signing_principal_id().unwrap(),
                 "restored_at":arkret_canonical::format_timestamp_canonical(changed_at),
                 "expected_commit_id":remove.authority_commit.commit.commit_id
             }}),
@@ -1142,7 +1142,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         founder.clone(),
         json!({"call_id":call_id,"moderation_delta":{"operation":"remove_participant","removal":{
             "actor_id":founder,"device_id":device,"action":"kick",
-            "removed_by":founder.signing_principal_id(),"removed_at":arkret_canonical::format_timestamp_canonical(at)
+            "removed_by":founder.signing_principal_id().unwrap(),"removed_at":arkret_canonical::format_timestamp_canonical(at)
         }}}),
         at + jiff::SignedDuration::from_secs(2),
     );
@@ -1397,7 +1397,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         EventKind::CallState,
         founder.clone(),
         json!({"call_id":call_id,"moderation_delta":{"operation":"remove_participant","removal":{
-            "actor_id":founder,"action":"ban","removed_by":founder.signing_principal_id(),
+            "actor_id":founder,"action":"ban","removed_by":founder.signing_principal_id().unwrap(),
             "removed_at":arkret_canonical::format_timestamp_canonical(at)
         }}}),
         at + jiff::SignedDuration::from_secs(36),
@@ -1414,7 +1414,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         EventKind::CallState,
         founder.clone(),
         json!({"call_id":call_id,"moderation_delta":{"operation":"restore_participant",
-            "actor_id":founder,"restored_by":founder.signing_principal_id(),
+            "actor_id":founder,"restored_by":founder.signing_principal_id().unwrap(),
             "restored_at":arkret_canonical::format_timestamp_canonical(at),
             "expected_commit_id":banned.authority_commit.commit.commit_id
         }}),

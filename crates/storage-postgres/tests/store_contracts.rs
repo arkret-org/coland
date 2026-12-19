@@ -977,7 +977,7 @@ async fn postgres_relation_current_state_is_exact_commit_cas_and_atomic() {
     let actor_id = discussion.unit.transactions[0]
         .event
         .actor_id
-        .signing_principal_id()
+        .signing_principal_id().unwrap()
         .clone();
     let mut stream = FixtureCommitStream {
         authority: discussion.head.authority_commit.expected_authority.clone(),

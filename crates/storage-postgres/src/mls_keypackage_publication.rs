@@ -30,7 +30,7 @@ async fn require_current(
 ) -> PersistenceResult<()> {
     if record.effective_scope.as_ref() != Some(&guard.effective_scope)
         || record.owner_actor_id != guard.authority.actor_id
-        || record.actor_id != guard.authority.actor_id.signing_principal_id().as_str()
+        || record.actor_id != guard.authority.actor_id.require_signing_principal_id()?.as_str()
         || record.device_id.as_deref() != Some(guard.authority.device_id.as_str())
         || record.device_authorize_event_id.as_deref()
             != Some(guard.authority.authorization_ref.event_id.as_str())

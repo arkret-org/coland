@@ -1181,7 +1181,7 @@ mod signed_scope_tests {
             signed_scope_test_realm::next_request(
                 &head,
                 arkret_wire::EventKind::StrandUpdate,
-                actor.signing_principal_id(),
+                actor.signing_principal_id().unwrap(),
                 body.clone(),
                 head.commit.committed_at,
             ),
@@ -1194,7 +1194,7 @@ mod signed_scope_tests {
             signed_scope_test_realm::next_request(
                 &head,
                 arkret_wire::EventKind::StrandUpdate,
-                actor.signing_principal_id(),
+                actor.signing_principal_id().unwrap(),
                 body,
                 head.commit.committed_at,
             ),
@@ -1246,7 +1246,7 @@ mod signed_scope_tests {
                 signed_scope_test_realm::next_request(
                     &head,
                     kind,
-                    actor.signing_principal_id(),
+                    actor.signing_principal_id().unwrap(),
                     json!({"strand_id":discussion.strand_id,"patch":patch}),
                     head.commit.committed_at,
                 ),

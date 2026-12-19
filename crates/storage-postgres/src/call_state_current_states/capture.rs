@@ -904,7 +904,7 @@ async fn require_capture_failure_producer(
             ));
         }
     };
-    if actor.signing_principal_id() != service_id || actor != event.actual_signer() {
+    if actor.require_signing_principal_id()? != service_id || actor != event.actual_signer() {
         return Err(conflict(
             "Capture failure producer differs from the original recorder",
         ));
@@ -1183,7 +1183,7 @@ async fn require_ready_producer(
             ));
         }
     };
-    if actor != event.actual_signer() || actor.signing_principal_id() != service_id {
+    if actor != event.actual_signer() || actor.require_signing_principal_id()? != service_id {
         return Err(conflict(
             "Capture result signer differs from its original recorder",
         ));

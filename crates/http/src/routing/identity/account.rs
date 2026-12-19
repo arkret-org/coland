@@ -1550,7 +1550,7 @@ async fn resolve_direct_peer(
     {
         let record = state
             .agent_pairings()
-            .agent(peer.signing_principal_id().as_str())
+            .agent(peer.require_signing_principal_id()?.as_str())
             .await
             .map_err(|error| AppError::internal(format!("Agent lookup failed: {error}")))?;
         if record
@@ -1813,7 +1813,7 @@ async fn resolve_direct_peer(
         if let Some((_, agent)) = owned_roles {
             let agent_active = state
                 .agent_pairings()
-                .agent(agent.signing_principal_id().as_str())
+                .agent(agent.require_signing_principal_id()?.as_str())
                 .await
                 .map_err(|error| AppError::internal(format!("Agent lookup failed: {error}")))?
                 .is_some_and(|agent| agent.state == AgentLifecycleState::Active);
@@ -1899,8 +1899,8 @@ async fn resolve_direct_peer(
                     let payload: arkret_models_collaboration::events_payloads::agent::AgentProvisionPayload =
                         serde_json::from_value(accepted.envelope.get("payload").cloned().unwrap_or(Value::Null))
                             .map_err(|error| AppError::internal(format!("accepted Agent provision payload is invalid: {error}")))?;
-                    if payload.agent_id != *peer.signing_principal_id()
-                        || payload.controller_principal_id != *actor.signing_principal_id()
+                    if payload.agent_id != *peer.require_signing_principal_id()?
+                        || payload.controller_principal_id != *actor.require_signing_principal_id()?
                         || accepted.actor_id != actor.to_string()
                         || accepted.canonical_digest != event_ref.event_digest().as_str()
                     {

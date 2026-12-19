@@ -639,7 +639,7 @@ async fn contact_authority_realm(
         ContactPeer::Agent { actor_id, .. } => {
             state
                 .agent_pairings()
-                .agent(actor_id.signing_principal_id().as_str())
+                .agent(actor_id.require_signing_principal_id()?.as_str())
                 .await
                 .map_err(|error| {
                     AppError::internal(format!("Contact holder Agent lookup: {error}"))
@@ -1104,7 +1104,7 @@ pub(crate) async fn local_requester_current_proof(
     else {
         return Ok(None);
     };
-    if resolution.account_id.principal_id != *request_event.actor_id.signing_principal_id()
+    if resolution.account_id.principal_id != *request_event.actor_id.require_signing_principal_id()?
         || resolution.pcr_realm_id
             != request_event
                 .require_realm_id()
@@ -1416,7 +1416,7 @@ fn plan_contact_commit<'a>(
                     crate::routing::invites::admit_quarantine_new_source(
                         state,
                         target_account_id,
-                        holder.signing_principal_id().as_str(),
+                        holder.require_signing_principal_id()?.as_str(),
                         now(),
                     )
                     .await?
@@ -1429,7 +1429,7 @@ fn plan_contact_commit<'a>(
                 // but its local recipient still needs the exact privately
                 // resolvable request Event required to author a response.
                 local_mirror_target = (same_service_target && pending_incoming_admitted)
-                    .then(|| contact_mirror_target_holder_key(&peer));
+                    .then(|| contact_mirror_target_holder_key(&peer)).flatten();
                 projection = Some(coland_services::events::CommitContactProjection {
                     completion_intent: None,
                     record: Box::new(ContactRecord {
@@ -2077,8 +2077,8 @@ fn retained_incoming_receipt(
     Ok(receipt.clone())
 }
 
-fn contact_mirror_target_holder_key(holder: &arkret_wire::ActorId) -> String {
-    holder.signing_principal_id().to_string()
+fn contact_mirror_target_holder_key(holder: &arkret_wire::ActorId) -> Option<String> {
+    holder.signing_principal_id().map(ToString::to_string)
 }
 
 #[cfg(test)]
@@ -2444,12 +2444,12 @@ mod device_authorization_account_tests {
             "ak:did_core:web:station.example",
         );
         assert_eq!(
-            contact_mirror_target_holder_key(&holder),
-            "ak:did_core:web:bob.example"
+            contact_mirror_target_holder_key(&holder).as_deref(),
+            Some("ak:did_core:web:bob.example")
         );
         assert_ne!(
             contact_mirror_target_holder_key(&holder),
-            holder.to_string()
+            Some(holder.to_string())
         );
     }
 

@@ -208,7 +208,7 @@ async fn cache_public_genesis_material(
                         redacted: false,
                         visibility:
                             arkret_models_collaboration::objects::blob::BlobVisibility::RealmBound,
-                        uploaded_by: genesis.actor_id.signing_principal_id().to_string(),
+                        uploaded_by: genesis.actor_id.require_signing_principal_id().map_err(|error| error.to_string())?.to_string(),
                         created_at: commit.committed_at,
                     },
                 )
@@ -748,7 +748,7 @@ mod tests {
                 }
                 3 => {
                     bad.caller = ActorId::account(AccountId::new(
-                        actor("alice").signing_principal_id().clone(),
+                        actor("alice").signing_principal_id().unwrap().clone(),
                         DidCoreId::new("ak:did_core:web:other-station.example").unwrap(),
                     ));
                     (bad.history[0].0.clone(), bad.history[0].1.clone())

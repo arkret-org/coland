@@ -70,7 +70,7 @@ impl MlsFixture {
             ),
             (
                 MlsEndpointIdentity::HumanDevice {
-                    principal_id: fact.actor.signing_principal_id().clone(),
+                    principal_id: fact.actor.signing_principal_id().unwrap().clone(),
                     device_id: fact.device_id.clone(),
                 },
                 fact.key.authorization_ref.event_id.clone(),
@@ -496,7 +496,7 @@ impl MlsFixture {
         let next = super::ordinary_realm::next_request(
             previous,
             EventKind::MlsCommit,
-            previous.event.actor_id.signing_principal_id(),
+            previous.event.actor_id.signing_principal_id().unwrap(),
             payload,
             at,
         );

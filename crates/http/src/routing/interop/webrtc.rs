@@ -1140,7 +1140,7 @@ async fn validate_token_join_context(
             let did = arkret_identity::verification_method_did(method.as_str())
                 .map_err(|e| AppError::param_invalid(e.to_string()))?;
             if arkret_wire::project_did_to_core_id(&did).ok().as_ref()
-                != Some(body.actor_id.signing_principal_id())
+                != Some(body.actor_id.require_signing_principal_id()?)
                 || method
                     .as_str()
                     .rsplit_once('#')
@@ -1860,7 +1860,7 @@ async fn home_media_device_key(
     let facet =
         crate::routing::identity::device_signing::try_resolve_device_signing_directory_facet(
             state,
-            actor.signing_principal_id().as_str(),
+            actor.require_signing_principal_id()?.as_str(),
             device.as_str(),
         )
         .await

@@ -359,7 +359,7 @@ async fn device_interest_requires_exact_actor_current_membership() {
     let discussion = Box::pin(open_discussion(&pool, &format!("device-interest-{run}"))).await;
     let creator = &discussion.unit.transactions[0].event.actor_id;
     let recipient = creator.canonical_key().unwrap();
-    let founder = creator.signing_principal_id();
+    let founder = creator.signing_principal_id().unwrap();
     assert!(
         !visible(&pool, &recipient, &peer).await,
         "an actor with no member state shares no Realm"

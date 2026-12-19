@@ -637,10 +637,10 @@ pub fn verify_principal_authorized_event_proof_async<'a>(
                 "principal Event is not addressed to this Station".to_owned(),
             ));
         }
-        if actor_id.signing_principal_id() != &expected_principal_id {
+        if actor_id.signing_principal_id() != Some(&expected_principal_id) {
             let agent = state
                 .agent_pairings()
-                .agent(actor_id.signing_principal_id().as_str())
+                .agent(actor_id.require_signing_principal_id().map_err(|error| fail(error.to_string()))?.as_str())
                 .await
                 .map_err(|error| fail(format!("Agent authority lookup failed: {error}")))?
                 .ok_or_else(|| fail("delegated Event actor is not a local Agent".to_owned()))?;

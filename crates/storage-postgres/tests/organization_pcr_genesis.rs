@@ -29,7 +29,7 @@ async fn organization_finite_quorum_and_original_delegation_accept_one_create_wi
             event.actor_id.as_account_id().unwrap().station_id
         );
         assert_ne!(
-            event.actual_signer().signing_principal_id(),
+            event.actual_signer().signing_principal_id().unwrap(),
             &fixture.write.source_service_id
         );
         assert!(matches!(

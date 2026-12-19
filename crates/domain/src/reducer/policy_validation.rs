@@ -465,7 +465,7 @@ pub fn principal_admission_gate_allows(
     let Ok(actor_id) = serde_json::from_str::<arkret_wire::ActorId>(member) else {
         return false;
     };
-    let member_id = actor_id.signing_principal_id();
+    let Some(member_id) = actor_id.signing_principal_id() else { return false; };
     if did_list_contains(gate, "denied_principal_ids", member_id.as_str()) {
         return false;
     }

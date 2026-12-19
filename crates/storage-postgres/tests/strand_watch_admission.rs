@@ -79,7 +79,7 @@ async fn write(
             .authority_commit
             .event
             .actor_id
-            .signing_principal_id(),
+            .signing_principal_id().unwrap(),
         payload,
         discussion.committed_at() + jiff::SignedDuration::from_secs(offset),
     );
@@ -126,7 +126,7 @@ async fn complete_watch_reads_with_ten_thousand_accepted_history_events_meet_lat
     let empty = ordinary_realm::next_request(
         &head,
         arkret_wire::EventKind::StrandCreate,
-        creator.signing_principal_id(),
+        creator.signing_principal_id().unwrap(),
         json!({"object":{
             "schema":"ak.schema.strand.v1", "realm_id":discussion.realm_id(),
             "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
@@ -221,7 +221,7 @@ async fn realm_watch_current_remains_provable_after_private_sidecar_history() {
     let watch = ordinary_realm::next_request(
         previous,
         arkret_wire::EventKind::StrandWatchSet,
-        previous.event.actor_id.signing_principal_id(),
+        previous.event.actor_id.signing_principal_id().unwrap(),
         json!({"strand_id":discussion.strand_id,"level":"all"}),
         discussion.committed_at() + jiff::SignedDuration::from_secs(30),
     );

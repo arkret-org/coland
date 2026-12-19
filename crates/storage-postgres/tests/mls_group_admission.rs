@@ -265,7 +265,7 @@ async fn mls_genesis_and_commit_install_the_group_at_their_commits() {
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id()
+        .signing_principal_id().unwrap()
         .clone();
     let at = discussion.committed_at();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
@@ -733,7 +733,7 @@ async fn realm_mls_material_read_authorizes_exact_member_and_target_cut() {
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id()
+        .signing_principal_id().unwrap()
         .clone();
     let at = discussion.committed_at();
     let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit).await;
@@ -1186,7 +1186,7 @@ async fn realm_mls_material_read_rejects_wrong_genesis_ref() {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id()
+                .signing_principal_id().unwrap()
                 .clone(),
             mls.genesis_payload(&realm_id, at),
             at,
@@ -1208,7 +1208,7 @@ async fn realm_mls_material_read_rejects_wrong_genesis_ref() {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id()
+                .signing_principal_id().unwrap()
                 .clone(),
             mls.commit_payload(&realm_id, &event.event_id, 0, 0).await,
             at,
@@ -1275,7 +1275,7 @@ async fn realm_mls_material_read_rejects_target_retention_and_redaction() {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id()
+                .signing_principal_id().unwrap()
                 .clone(),
             mls.genesis_payload(&realm_id, at),
             at,
@@ -1881,7 +1881,7 @@ async fn case_the_send_gate_refuses_a_revoked_device_at_the_mls_group_cut() {
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id()
+        .signing_principal_id().unwrap()
         .clone();
     let at = discussion.committed_at();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
@@ -2149,7 +2149,7 @@ fn remote_welcome(
     member: &arkret_wire::ActorId,
 ) -> VerifiedMlsWelcome {
     let recipient = DeviceRevocationGateSelector {
-        principal_id: member.signing_principal_id().clone(),
+        principal_id: member.signing_principal_id().unwrap().clone(),
         station_id: member
             .fixed_route_service_id()
             .expect("fixture recipient is an Account")
@@ -2610,7 +2610,7 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id()
+        .signing_principal_id().unwrap()
         .clone();
     let at = discussion.committed_at();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
@@ -3917,7 +3917,7 @@ async fn mls_native_private_import_preserves_exact_source_results_with_remapped_
             .authority_commit
             .event
             .actor_id
-            .signing_principal_id(),
+            .signing_principal_id().unwrap(),
         serde_json::json!({"expected_governance_generation":"0",
             "expected_realm_stream_commit_id":accepted.authority_commit.commit.commit_id,
             "new_governance_station_id":incoming}),

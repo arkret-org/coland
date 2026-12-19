@@ -351,7 +351,7 @@ pub(crate) async fn consume(
     let controller = method.split(['#', '?']).next().unwrap_or("");
     let account_method = arkret_wire::Did::new(controller.to_owned())
         .and_then(|did| arkret_wire::project_did_to_core_id(&did))
-        .is_ok_and(|core| &core == authority.actor_id.signing_principal_id());
+        .is_ok_and(|core| Some(&core) == authority.actor_id.signing_principal_id());
     if !(method == key_did
         || method
             .strip_prefix(&key_did)
@@ -382,7 +382,7 @@ pub(crate) async fn consume(
             .bind::<Text,_>(receipt.keypackage_ref.as_str()).get_result::<MlsKeyPackagePgRow>(&mut *conn).await.optional()?.map(validated_keypackage_row).transpose()?
             .ok_or_else(||conflict("consume package is unavailable"))?;
         if package.owner_actor_id!=authority.actor_id
-            || package.actor_id!=authority.actor_id.signing_principal_id().as_str()
+            || package.actor_id!=authority.actor_id.require_signing_principal_id()?.as_str()
             || package.device_id.as_deref()!=Some(authority.device_id.as_str())
             || package.device_authorize_event_id.as_deref()!=Some(authority.authorization_ref.event_id.as_str())
             || package.agent_key_authorize_event_id.is_some() || package.endpoint_verification_method.is_some()

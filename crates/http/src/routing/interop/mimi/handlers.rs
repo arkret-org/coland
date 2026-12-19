@@ -711,7 +711,7 @@ async fn verify_mimi_consent_requester_proof(
             )
             .map_err(|_| mimi_consent_proof_invalid())?;
         if actor.as_account_id() != Some(&grant.account_id)
-            || agent_id != actor.signing_principal_id()
+            || agent_id != actor.require_signing_principal_id()?
             || session.agent_session().is_none_or(|agent| {
                 !agent.metadata.scopes.iter().any(|scope| {
                     scope == arkret_wire::ServiceOperationId::PEER_MIMI_CONSENT_COMMAND_REQUEST_V1

@@ -209,7 +209,7 @@ pub(crate) fn current_agent_evidence_delivery(
 ) -> Result<(SignerEvidenceRef, AuthenticatedSignerResolutionEvidence), AppError> {
     if !dependencies.is_empty()
         || root.signer_kind != AuthenticatedSignerKind::Agent
-        || actor.signing_principal_id() != &root.subject_id
+        || actor.require_signing_principal_id()? != &root.subject_id
         || verification_method != root.verification_method
     {
         return Err(AppError::internal(

@@ -125,7 +125,7 @@ async fn realm_directory_entry_replays_only_its_committed_realm() {
     assert!(
         expected
             .members
-            .contains(target.transactions[0].event.actor_id.signing_principal_id())
+            .contains(target.transactions[0].event.actor_id.signing_principal_id().unwrap())
     );
     assert_eq!(
         expected.source_refs,

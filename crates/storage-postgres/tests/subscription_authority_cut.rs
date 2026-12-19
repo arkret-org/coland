@@ -36,7 +36,7 @@ async fn accepted_append_preserves_digest_policy_change_rebinds_and_missing_sour
     let message = ordinary_realm::next_request(
         head,
         EventKind::MessageCreate,
-        head.event.actor_id.signing_principal_id(),
+        head.event.actor_id.signing_principal_id().unwrap(),
         ordinary_realm::message_payload(&discussion.strand_id, "only new accepted tail"),
         head.commit.committed_at,
     );
@@ -52,7 +52,7 @@ async fn accepted_append_preserves_digest_policy_change_rebinds_and_missing_sour
     let policy = ordinary_realm::next_request(
         &message.authority_commit,
         EventKind::RealmHistoryAccess,
-        head.event.actor_id.signing_principal_id(),
+        head.event.actor_id.signing_principal_id().unwrap(),
         serde_json::json!({"from":"all_history_for_current_members","to":"since_join"}),
         head.commit.committed_at,
     );
@@ -67,7 +67,7 @@ async fn accepted_append_preserves_digest_policy_change_rebinds_and_missing_sour
     let reversal = ordinary_realm::next_request(
         &policy.authority_commit,
         EventKind::RealmHistoryAccess,
-        head.event.actor_id.signing_principal_id(),
+        head.event.actor_id.signing_principal_id().unwrap(),
         serde_json::json!({"from":"since_join","to":"all_history_for_current_members"}),
         head.commit.committed_at,
     );

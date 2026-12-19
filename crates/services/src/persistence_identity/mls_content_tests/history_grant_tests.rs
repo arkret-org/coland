@@ -38,7 +38,7 @@ async fn request(
     let value = ordinary_realm::next_request(
         previous,
         EventKind::MlsHistoryRequest,
-        prepared.endpoint.actor_id.signing_principal_id(),
+        prepared.endpoint.actor_id.signing_principal_id().unwrap(),
         json!({"recipient":prepared.endpoint,"recipient_hpke_key_base64url":arkret_canonical::base64url_encode(key.public_key()),"history_cut":reference(cut),"expires_at":arkret_canonical::format_timestamp_canonical(at+jiff::SignedDuration::from_secs(600))}),
         at,
     );
@@ -73,7 +73,7 @@ async fn grant_event(
     let value = ordinary_realm::next_request(
         previous,
         EventKind::MlsHistoryGrant,
-        previous.event.actor_id.signing_principal_id(),
+        previous.event.actor_id.signing_principal_id().unwrap(),
         serde_json::to_value(grant).unwrap(),
         arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
     );
@@ -156,7 +156,7 @@ async fn native_current_list_titles_commit_as_one_recipient_only_grant() {
         let request = ordinary_realm::next_request(
             &source.authority_commit,
             EventKind::MlsHistoryRequest,
-            prepared.endpoint.actor_id.signing_principal_id(),
+            prepared.endpoint.actor_id.signing_principal_id().unwrap(),
             serde_json::to_value(&payload).unwrap(),
             at,
         );
@@ -530,7 +530,7 @@ async fn native_history_root_requires_a_real_closed_epoch_and_full_authorized_in
         let mut closure = ordinary_realm::next_request(
             &source.authority_commit,
             EventKind::MlsCommit,
-            prepared.endpoint.actor_id.signing_principal_id(),
+            prepared.endpoint.actor_id.signing_principal_id().unwrap(),
             serde_json::to_value(payload).unwrap(),
             arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
         );
@@ -626,7 +626,7 @@ async fn expired_history_request_refuses_new_grants_but_preserves_exact_accepted
         let request = ordinary_realm::next_request(
             &source.authority_commit,
             EventKind::MlsHistoryRequest,
-            prepared.endpoint.actor_id.signing_principal_id(),
+            prepared.endpoint.actor_id.signing_principal_id().unwrap(),
             json!({
                 "recipient": prepared.endpoint,
                 "recipient_hpke_key_base64url": arkret_canonical::base64url_encode(hpke.public_key()),

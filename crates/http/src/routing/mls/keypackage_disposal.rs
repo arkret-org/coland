@@ -39,7 +39,7 @@ pub(super) async fn read(req: &mut Request, depot: &mut Depot) -> JsonResult<ser
                     authorization_event_ref:arkret_wire::EventId::new(original).map_err(|error| AppError::internal(error.to_string()))?,verification_method:method}
             }
             ClaimReader::Agent{agent_id,verification_method,authorize_event_id}=>{
-                if actor.signing_principal_id().as_str()!=agent_id{return json_ok(pending())}
+                if actor.require_signing_principal_id()?.as_str()!=agent_id{return json_ok(pending())}
                 let method=arkret_wire::DidUrl::new(verification_method).map_err(|error| AppError::internal(error.to_string()))?;
                 MlsJoinSigner{actor_id:actor, endpoint:EndpointId::AgentRuntime{verification_method:method.clone()},
                     authorization_event_ref:arkret_wire::EventId::new(authorize_event_id).map_err(|error| AppError::internal(error.to_string()))?,verification_method:method}

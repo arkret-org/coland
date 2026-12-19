@@ -146,7 +146,7 @@ async fn prepare_placement_setup(pool: &PgPool) -> PlacementSetup {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             space_payload(&realm, &actor, at, "board", "Board", None, json!({})),
             at,
         ),
@@ -164,7 +164,7 @@ async fn prepare_placement_setup(pool: &PgPool) -> PlacementSetup {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             space_payload(
                 &realm,
                 &actor,
@@ -190,7 +190,7 @@ async fn prepare_placement_setup(pool: &PgPool) -> PlacementSetup {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             space_payload(&realm, &actor, at, "list", "B", Some(&board_id), json!({})),
             at,
         ),
@@ -235,7 +235,7 @@ async fn exercise_placement_cas_and_reorder(
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"board_space_id":board_id,"strand_id":opened.strand_id,
             "target_space_id":list_a_id,"rank":"a"}),
             at,
@@ -283,7 +283,7 @@ async fn exercise_placement_cas_and_reorder(
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"board_space_id":board_id,"strand_id":opened.strand_id,
             "space_id":list_a_id,"rank":"b",
             "expected_position":{"list_space_id":list_a_id,"rank":"stale"}}),
@@ -372,7 +372,7 @@ async fn exercise_placement_cas_and_reorder(
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"board_space_id":board_id,"strand_id":opened.strand_id,
             "space_id":list_a_id,"rank":"b",
             "expected_position":{"list_space_id":list_a_id,"rank":"a"}}),
@@ -443,7 +443,7 @@ async fn exercise_placement_wip_postimage(
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"object":{"schema":"ak.schema.strand.v1","realm_id":realm,
             "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Second"},"state":"active","created_by":actor,
@@ -465,7 +465,7 @@ async fn exercise_placement_wip_postimage(
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"board_space_id":board_id,"strand_id":second_id,
             "target_space_id":list_a_id,"rank":"c"}),
             at,
@@ -501,7 +501,7 @@ async fn exercise_placement_wip_postimage(
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"board_space_id":board_id,"strand_id":opened.strand_id,
             "from_space_id":list_a_id,"target_space_id":list_b_id,"rank":"a",
             "expected_position":{"list_space_id":list_a_id,"rank":"b"}}),
@@ -520,7 +520,7 @@ async fn exercise_placement_wip_postimage(
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"board_space_id":board_id,"strand_id":second_id,
             "target_space_id":list_a_id,"rank":"a"}),
             at,
@@ -573,7 +573,7 @@ async fn prepare_wip_warn_setup(pool: &PgPool) -> WipWarnSetup {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             space_payload(&realm, &actor, at, "board", "Board", None, json!({})),
             at,
         ),
@@ -591,7 +591,7 @@ async fn prepare_wip_warn_setup(pool: &PgPool) -> WipWarnSetup {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             space_payload(
                 &realm,
                 &actor,
@@ -617,7 +617,7 @@ async fn prepare_wip_warn_setup(pool: &PgPool) -> WipWarnSetup {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             space_payload(
                 &realm,
                 &actor,
@@ -644,7 +644,7 @@ async fn prepare_wip_warn_setup(pool: &PgPool) -> WipWarnSetup {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"object":{"schema":"ak.schema.strand.v1","realm_id":realm,
             "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Second"},"state":"active","created_by":actor,
@@ -692,7 +692,7 @@ async fn exercise_wip_warn_and_review(pool: &PgPool, setup: &WipWarnSetup) {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"board_space_id":board_id,"strand_id":opened.strand_id,
             "target_space_id":warn_id,"rank":"a"}),
             at,
@@ -710,7 +710,7 @@ async fn exercise_wip_warn_and_review(pool: &PgPool, setup: &WipWarnSetup) {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"board_space_id":board_id,"strand_id":second_id,
             "target_space_id":warn_id,"rank":"b"}),
             at,
@@ -733,7 +733,7 @@ async fn exercise_wip_warn_and_review(pool: &PgPool, setup: &WipWarnSetup) {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"board_space_id":board_id,"strand_id":opened.strand_id,
             "from_space_id":warn_id,"target_space_id":review_id,"rank":"a",
             "expected_position":{"list_space_id":warn_id,"rank":"a"}}),
@@ -752,7 +752,7 @@ async fn exercise_wip_warn_and_review(pool: &PgPool, setup: &WipWarnSetup) {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"board_space_id":board_id,"strand_id":second_id,
             "from_space_id":warn_id,"target_space_id":review_id,"rank":"b",
             "expected_position":{"list_space_id":warn_id,"rank":"b"}}),
@@ -822,7 +822,7 @@ async fn prepare_wip_override_setup(pool: &PgPool) -> WipOverrideSetup {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             space_payload(&realm, &actor, at, "board", "Board", None, json!({})),
             at,
         ),
@@ -840,7 +840,7 @@ async fn prepare_wip_override_setup(pool: &PgPool) -> WipOverrideSetup {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             space_payload(
                 &realm,
                 &actor,
@@ -866,7 +866,7 @@ async fn prepare_wip_override_setup(pool: &PgPool) -> WipOverrideSetup {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             space_payload(
                 &realm,
                 &actor,
@@ -892,7 +892,7 @@ async fn prepare_wip_override_setup(pool: &PgPool) -> WipOverrideSetup {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"object":{"schema":"ak.schema.strand.v1","realm_id":realm,
             "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Second"},"state":"active","created_by":actor,
@@ -914,7 +914,7 @@ async fn prepare_wip_override_setup(pool: &PgPool) -> WipOverrideSetup {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"board_space_id":board_id,"strand_id":opened.strand_id,
             "target_space_id":list_a_id,"rank":"a"}),
             at,
@@ -932,7 +932,7 @@ async fn prepare_wip_override_setup(pool: &PgPool) -> WipOverrideSetup {
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"board_space_id":board_id,"strand_id":second_id,
             "target_space_id":list_b_id,"rank":"a"}),
             at,
@@ -1007,7 +1007,7 @@ async fn exercise_wip_override_resource_grants(
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             conflicting_payload,
             at,
         ),
@@ -1024,7 +1024,7 @@ async fn exercise_wip_override_resource_grants(
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"board_space_id":board_id,"strand_id":second_id,
             "from_space_id":list_b_id,"target_space_id":list_a_id,"rank":"b",
             "expected_position":{"list_space_id":list_b_id,"rank":"a"}}),
@@ -1060,7 +1060,7 @@ async fn exercise_wip_override_resource_grants(
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             grant_payload.clone(),
             at,
         ),
@@ -1080,7 +1080,7 @@ async fn exercise_wip_override_resource_grants(
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"board_space_id":board_id,"strand_id":opened.strand_id,
             "from_space_id":list_a_id,"target_space_id":list_b_id,"rank":"b",
             "expected_position":{"list_space_id":list_a_id,"rank":"a"}}),
@@ -1165,7 +1165,7 @@ async fn exercise_wip_override_global_deny(
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             denial_payload,
             at,
         ),
@@ -1182,7 +1182,7 @@ async fn exercise_wip_override_global_deny(
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"board_space_id":board_id,"strand_id":second_id,
             "from_space_id":list_b_id,"target_space_id":list_a_id,"rank":"b",
             "expected_position":{"list_space_id":list_b_id,"rank":"a"}}),
@@ -1218,7 +1218,7 @@ async fn exercise_wip_override_global_deny(
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"grant_id":arkret_wire::GrantId::from_event_id(
             &denial_grant.authority_commit.event.event_id),
             "expected_commit_id":denial_grant.authority_commit.commit.commit_id}),
@@ -1238,7 +1238,7 @@ async fn exercise_wip_override_global_deny(
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"board_space_id":board_id,"strand_id":second_id,
             "from_space_id":list_b_id,"target_space_id":list_a_id,"rank":"b",
             "expected_position":{"list_space_id":list_b_id,"rank":"a"}}),
@@ -1284,7 +1284,7 @@ async fn exercise_wip_after_override_revocation(
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"grant_id":arkret_wire::GrantId::from_event_id(
                 &override_grant.authority_commit.event.event_id),
             "expected_commit_id":override_grant.authority_commit.commit.commit_id}),
@@ -1303,7 +1303,7 @@ async fn exercise_wip_after_override_revocation(
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"board_space_id":board_id,"strand_id":second_id,
             "from_space_id":list_a_id,"target_space_id":list_b_id,"rank":"a",
             "expected_position":{"list_space_id":list_a_id,"rank":"b"}}),
@@ -1322,7 +1322,7 @@ async fn exercise_wip_after_override_revocation(
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"board_space_id":board_id,"strand_id":second_id,
             "from_space_id":list_b_id,"target_space_id":list_a_id,"rank":"c",
             "expected_position":{"list_space_id":list_b_id,"rank":"a"}}),
@@ -1399,7 +1399,7 @@ async fn terminal_target_keeps_canonical_position_without_breaking_the_joined_re
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             space_payload(&realm, &actor, at, "board", "Board", None, json!({})),
             at,
         ),
@@ -1417,7 +1417,7 @@ async fn terminal_target_keeps_canonical_position_without_breaking_the_joined_re
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             space_payload(
                 &realm,
                 &actor,
@@ -1443,7 +1443,7 @@ async fn terminal_target_keeps_canonical_position_without_breaking_the_joined_re
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             space_payload(&realm, &actor, at, "list", "B", Some(&board_id), json!({})),
             at,
         ),
@@ -1461,7 +1461,7 @@ async fn terminal_target_keeps_canonical_position_without_breaking_the_joined_re
                 .authority_commit
                 .event
                 .actor_id
-                .signing_principal_id(),
+                .signing_principal_id().unwrap(),
             json!({"board_space_id":board_id,"strand_id":opened.strand_id,
             "target_space_id":list_a_id,"rank":"a"}),
             at,
@@ -1483,7 +1483,7 @@ async fn terminal_target_keeps_canonical_position_without_breaking_the_joined_re
             .authority_commit
             .event
             .actor_id
-            .signing_principal_id()
+            .signing_principal_id().unwrap()
             .clone(),
         ordinary_realm::station(),
     ));
@@ -1591,7 +1591,7 @@ async fn clearing_and_replacing_a_card_preserves_the_versioned_empty_position() 
                     .authority_commit
                     .event
                     .actor_id
-                    .signing_principal_id(),
+                    .signing_principal_id().unwrap(),
                 payload,
                 setup.opened.head.authority_commit.commit.committed_at,
             ),
@@ -1624,7 +1624,7 @@ async fn exhausted_head_rebalances_the_confirmed_list_under_one_commit() {
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id();
+        .signing_principal_id().unwrap();
     let at = setup.opened.head.authority_commit.commit.committed_at;
     let placed = Box::pin(ordinary_realm::source_request(
         &pool,

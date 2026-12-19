@@ -150,7 +150,7 @@ mod tests {
         operation.context.sender = actor.clone();
         project_account_data_set(
             &state,
-            actor.signing_principal_id().as_str(),
+            actor.signing_principal_id().unwrap().as_str(),
             "",
             &operation,
         )

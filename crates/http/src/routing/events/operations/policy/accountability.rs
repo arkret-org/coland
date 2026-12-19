@@ -45,7 +45,7 @@ pub(super) async fn validate_accountability_profile_policy(
             let update: arkret_models_kernel::events_payloads::actor_profile::ActorProfileUpdatePayload =
                 serde_json::from_value(operation.payload.clone())
                     .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION)?;
-            let subject = operation.context.sender.signing_principal_id().clone();
+            let subject = operation.context.sender.signing_principal_id().ok_or("capability_denied")?.clone();
             let issuers = match update
                 .patch
                 .iter()

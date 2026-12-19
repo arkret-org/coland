@@ -747,7 +747,7 @@ mod tests {
         let founder = discussion.unit.transactions[0]
             .event
             .actor_id
-            .signing_principal_id();
+            .signing_principal_id().unwrap();
         let uow = crate::PgEventCommitUnitOfWork::new(pool.clone());
         for value in ["public", "invite"] {
             let request = ordinary_realm::next_request(
@@ -920,7 +920,7 @@ mod tests {
         let founder = discussion.unit.transactions[0]
             .event
             .actor_id
-            .signing_principal_id();
+            .signing_principal_id().unwrap();
         let request = ordinary_realm::next_request(
             &previous,
             arkret_wire::EventKind::RealmJoinRule,
@@ -958,7 +958,7 @@ mod tests {
         let founder = discussion.unit.transactions[0]
             .event
             .actor_id
-            .signing_principal_id();
+            .signing_principal_id().unwrap();
         let uow = crate::PgEventCommitUnitOfWork::new(pool.clone());
         let mut first = None;
         for value in [
@@ -1138,7 +1138,7 @@ mod tests {
         let founder = discussion.unit.transactions[0]
             .event
             .actor_id
-            .signing_principal_id();
+            .signing_principal_id().unwrap();
         let uow = crate::PgEventCommitUnitOfWork::new(pool.clone());
         let mut first = None;
         for value in [
@@ -1320,7 +1320,7 @@ mod tests {
         let founder = discussion.unit.transactions[0]
             .event
             .actor_id
-            .signing_principal_id();
+            .signing_principal_id().unwrap();
         for payload in [
             serde_json::json!({"disclosure":"disabled","visibility":"private"}),
             serde_json::json!({"disclosure":"required"}),

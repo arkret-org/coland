@@ -255,7 +255,7 @@ pub(super) async fn security_transaction_create(
         }
         SecurityTransaction::SecurityRotation(rotation) => {
             arkret_models_crypto::SecurityTransactionCreateResponseBody::SecurityRotation(Box::new(
-                rotation,
+                rotation.into(),
             ))
         }
     };

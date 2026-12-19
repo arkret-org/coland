@@ -75,20 +75,31 @@ pub struct AgentScopeAcceptedBinding {
 /// be deserialized from a request or serialized into a public response.
 #[derive(Clone)]
 pub struct VerifiedAgentScopeEvidence {
-    custody_ref: AgentScopeCustodyRef,
-    command: crate::legacy_agent_pairing::AgentKeyPairRequestBody,
+    source: AgentScopeEvidenceSource,
     accepted_binding: AgentScopeAcceptedBinding,
-    runtime_key_binding_digest: String,
-    request_digest: String,
     accepted_authorization_ref: arkret_wire::CommittedEventRef,
 }
+
+#[derive(Clone)]
+enum AgentScopeEvidenceSource {
+    Legacy(LegacyAgentScopeEvidence),
+    Direct { agent_id: arkret_wire::DidCoreId, authorization: arkret_wire::Event },
+}
+
+#[derive(Clone)]
+pub struct LegacyAgentScopeEvidence {
+    pub custody_ref: AgentScopeCustodyRef,
+    pub command: crate::legacy_agent_pairing::AgentKeyPairRequestBody,
+    pub runtime_key_binding_digest: String,
+    pub request_digest: String,
+}
+
 impl std::fmt::Debug for VerifiedAgentScopeEvidence {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("VerifiedAgentScopeEvidence([REDACTED])")
     }
 }
 impl VerifiedAgentScopeEvidence {
-    /// Called only after vault integrity and the durable exact receipt match.
     pub fn from_verified_custody(
         custody_ref: AgentScopeCustodyRef,
         command: crate::legacy_agent_pairing::AgentKeyPairRequestBody,
@@ -98,31 +109,56 @@ impl VerifiedAgentScopeEvidence {
         accepted_authorization_ref: arkret_wire::CommittedEventRef,
     ) -> Self {
         Self {
-            custody_ref,
-            command,
+            source: AgentScopeEvidenceSource::Legacy(LegacyAgentScopeEvidence {
+                custody_ref, command, runtime_key_binding_digest, request_digest,
+            }),
             accepted_binding,
-            runtime_key_binding_digest,
-            request_digest,
             accepted_authorization_ref,
         }
     }
+
+    /// This is the current direct authorization source, verified together with
+    /// the independently accepted birth facts by the owning Station. The
+    /// receiving transaction re-reads the original and its current endpoint.
+    pub fn from_direct_authorization(
+        agent_id: arkret_wire::DidCoreId,
+        authorization: arkret_wire::Event,
+        accepted_binding: AgentScopeAcceptedBinding,
+        accepted_authorization_ref: arkret_wire::CommittedEventRef,
+    ) -> Self {
+        Self {
+            source: AgentScopeEvidenceSource::Direct { agent_id, authorization },
+            accepted_binding,
+            accepted_authorization_ref,
+        }
+    }
+
+    pub fn legacy(&self) -> Option<&LegacyAgentScopeEvidence> {
+        match &self.source {
+            AgentScopeEvidenceSource::Legacy(evidence) => Some(evidence),
+            AgentScopeEvidenceSource::Direct { .. } => None,
+        }
+    }
+
+    pub fn agent_id(&self) -> &arkret_wire::DidCoreId {
+        match &self.source {
+            AgentScopeEvidenceSource::Legacy(evidence) => &evidence.command.requested_scope_disclosure.agent_id,
+            AgentScopeEvidenceSource::Direct { agent_id, .. } => agent_id,
+        }
+    }
+
+    pub fn authorization_event(&self) -> &arkret_wire::Event {
+        match &self.source {
+            AgentScopeEvidenceSource::Legacy(evidence) => &evidence.command.authorize_event.event,
+            AgentScopeEvidenceSource::Direct { authorization, .. } => authorization,
+        }
+    }
+
     pub fn accepted_authorization_ref(&self) -> &arkret_wire::CommittedEventRef {
         &self.accepted_authorization_ref
     }
-    pub fn custody_ref(&self) -> &AgentScopeCustodyRef {
-        &self.custody_ref
-    }
-    pub fn command(&self) -> &crate::legacy_agent_pairing::AgentKeyPairRequestBody {
-        &self.command
-    }
     pub fn accepted_binding(&self) -> &AgentScopeAcceptedBinding {
         &self.accepted_binding
-    }
-    pub fn runtime_key_binding_digest(&self) -> &str {
-        &self.runtime_key_binding_digest
-    }
-    pub fn request_digest(&self) -> &str {
-        &self.request_digest
     }
 }
 

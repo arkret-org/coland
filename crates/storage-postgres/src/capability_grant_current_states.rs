@@ -986,7 +986,7 @@ async fn require_agent_current_key_ceiling_in_connection(
     };
     let binding = evidence.accepted_binding();
     if binding.controller_account.station_id != account.station_id
-        || evidence.command().requested_scope_disclosure.agent_id != account.principal_id
+        || evidence.agent_id() != &account.principal_id
         || binding.verified_at > commit.committed_at
     {
         return Err(conflict("agent_requested_scope_commitment_invalid"));
@@ -1126,7 +1126,7 @@ async fn require_disclosed_grant_scope(
     let binding = evidence.accepted_binding();
     let authorization =
         arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(
-            &evidence.command().authorize_event.event,
+            evidence.authorization_event(),
         )
         .map_err(|error| schema_violation(error.to_string()))?;
     let endpoint = coland_storage::AgentEndpointGuard {
@@ -1224,7 +1224,7 @@ pub(crate) async fn require_home_owned_grant(
         .await;
     };
     if evidence.accepted_binding().controller_account != *controller_account_id
-        || evidence.command().requested_scope_disclosure.agent_id != agent.principal_id
+        || evidence.agent_id() != &agent.principal_id
         || evidence.accepted_binding().verified_at > at
     {
         return Err(invalid());

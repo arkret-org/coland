@@ -6094,16 +6094,16 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
     );
     input.qualified_agent_scope_evidence = Some(evidence.clone());
     let mut wrong_custody = input.clone();
-    let mut different_ref = evidence.custody_ref().clone();
+    let mut different_ref = (&evidence.legacy().expect("legacy custody fixture").custody_ref).clone();
     different_ref.content_digest =
         arkret_wire::Hash::new(format!("sha256:{}", "f".repeat(64))).unwrap();
     wrong_custody.qualified_agent_scope_evidence = Some(
         coland_storage::VerifiedAgentScopeEvidence::from_verified_custody(
             different_ref,
-            evidence.command().clone(),
+            (&evidence.legacy().expect("legacy custody fixture").command).clone(),
             evidence.accepted_binding().clone(),
-            evidence.runtime_key_binding_digest().to_owned(),
-            evidence.request_digest().to_owned(),
+            (&evidence.legacy().expect("legacy custody fixture").runtime_key_binding_digest).to_owned(),
+            (&evidence.legacy().expect("legacy custody fixture").request_digest).to_owned(),
             evidence.accepted_authorization_ref().clone(),
         ),
     );
@@ -9719,7 +9719,9 @@ async fn owned_consumer_http_for_endpoint_with_storage(
         .await
         .unwrap();
     let scope = &evidence
-        .command()
+        .legacy()
+        .expect("legacy custody fixture")
+        .command
         .requested_scope_disclosure
         .requested_scope;
     let key = ed25519_dalek::SigningKey::from_bytes(&[0x61; 32]);
@@ -11847,7 +11849,9 @@ async fn owned_consumer_remote_barrier_scenario() {
         .await
         .unwrap();
     let scope = &evidence
-        .command()
+        .legacy()
+        .expect("legacy custody fixture")
+        .command
         .requested_scope_disclosure
         .requested_scope;
     let details=serde_json::from_value(serde_json::json!({"controller_principal_id":fixture.controller.history.account.principal_id,
@@ -12067,11 +12071,13 @@ async fn owned_consumer_remote_barrier_scenario() {
         arkret_canonical::canonical_json_bytes(&fixture.head.event).unwrap(),
         arkret_canonical::canonical_json_bytes(&fixture.head.commit).unwrap(),
         arkret_canonical::canonical_json_bytes(
-            input
+            &input
                 .qualified_agent_scope_evidence
                 .as_ref()
                 .unwrap()
-                .command(),
+                .legacy()
+                .expect("legacy custody fixture")
+                .command,
         )
         .unwrap(),
     ] {

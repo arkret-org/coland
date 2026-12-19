@@ -1786,6 +1786,38 @@ pub(crate) async fn qualified_agent_scope_evidence(
         .await
         .map_err(|_| AppError::internal("Agent custody lookup failed"))?
         .ok_or_else(|| AppError::capability_denied("Agent custody is unavailable"))?;
+    if record.paired_pairing_request_id.is_none() && record.paired_request_digest.is_none() {
+        // Direct authorizations have no server-side pairing receipt. Verify
+        // the accepted birth and the exact current authorization instead.
+        let now = crate::wire::now();
+        let binding = crate::routing::identity::agent_pcr::qualified_agent_scope_binding_at(
+            state,
+            &record,
+            &crate::routing::identity::agent_pcr::requested_scope_digest_for_record(&record)?,
+            now,
+        ).await?;
+        let actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+            guard.agent_id.clone(), state.service_core_id().clone(),
+        ));
+        let (_, current) = crate::routing::identity::current_signer_evidence::current_agent_endpoint_key(
+            state, &actor, &guard.verification_method,
+        ).await.map_err(|_| AppError::capability_denied("Agent current scope source is unavailable"))?;
+        let source = state.authority_commits().committed_event(&guard.authorization_ref.event_id)
+            .await.map_err(|_| AppError::internal("Agent direct scope source lookup failed"))?
+            .ok_or_else(|| AppError::capability_denied("Agent direct scope source is unavailable"))?;
+        let key = arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(&source.event)
+            .map_err(|_| AppError::capability_denied("Agent direct scope source is invalid"))?;
+        if current != guard.authorization_ref || source.commit.commit_id != current.commit_id
+            || source.commit.stream_position != current.stream_position
+            || source.commit.stream_ref != current.stream_ref
+            || source.event.actual_signer().as_account_id() != Some(&binding.controller_account)
+            || key.agent_id != guard.agent_id || key.verification_method != guard.verification_method {
+            return Err(AppError::capability_denied("Agent direct scope source differs from the current key"));
+        }
+        return Ok(coland_storage::VerifiedAgentScopeEvidence::from_direct_authorization(
+            guard.agent_id.clone(), source.event, binding, current,
+        ));
+    }
     // A same-key current authorization can retain the original immutable
     // qualified presentation. It cannot create a receipt or replace its bytes.
     let source_id = record

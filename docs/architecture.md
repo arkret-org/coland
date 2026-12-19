@@ -39,11 +39,11 @@ A successful `POST /_arkret/self/events` follows this path:
 3. Reducers in `crates/domain/src/reducer` calculate projection changes without
    HTTP, SQL, or runtime dependencies.
 4. Ports in `coland-storage` preserve the event/projection/idempotency/outbox
-   transaction boundary. Memory and PostgreSQL adapters implement the same
-   contract tests.
-5. Runtime loops dispatch durable federation outbox entries, notary work,
-   compaction, and garbage collection. Their reusable single-step operations
-   live below the process layer.
+   transaction boundary. PostgreSQL provides the production persistence
+   adapter; the test-support crate provides a fault-injection wrapper.
+5. Runtime loops dispatch durable federation outbox entries. The dedicated
+   outbox worker is composed in
+   [coland-federation-outbox](../crates/server/src/bin/coland-federation-outbox.rs).
 
 The signed event log and durable projection tables are the truth. In-process
 projection and directory views are rebuilt during startup; correctness must not
@@ -109,9 +109,8 @@ fanout layer when subscribers must observe changes accepted by every replica.
   fleet limits belong at the gateway.
 - Durable caches and projections are hydrated on startup and updated from
   persisted operations. Ephemeral caches are bounded and have explicit expiry.
-- Federation, notary, compaction, and GC loops may run on selected replicas;
-  durable claims and idempotency prevent correctness from depending on a
-  single process.
+- Federation outbox workers use durable claims and idempotency so delivery
+  does not depend on a single process.
 
 ## Source pointers
 

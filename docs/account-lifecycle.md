@@ -49,7 +49,8 @@ request, using durable application/storage ports:
    Downstream consumers honour this marker when rendering the actor's
    audit trail.
 9. Mint a `ak.schema.erasure_receipt.v1` proof, sign it with the
-   notary signing key, and append `ak.audit.erasure_receipt`.
+   Station signing key, and append `ak.audit.erasure_receipt`. The proof
+   signer is implemented in [account lifecycle](../crates/http/src/routing/identity/account/lifecycle.rs).
 10. Mint a per-realm `ak.schema.erasure_receipt.realm.v1` proof for
     every realm the actor was active in (`affected_erasure_realms_for_actor`)
     and emit each as a realm-scoped operation (best-effort fanout —

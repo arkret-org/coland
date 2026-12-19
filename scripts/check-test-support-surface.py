@@ -54,6 +54,23 @@ HARNESS_STATEMENTS = {
 }
 
 
+PROBE_CFG = '#[cfg(feature = "conformance-harness")]'
+PROBE_STATEMENTS = {
+    "crates/http/src/routing/invites.rs": ("mod delivery_probe;", "delivery_probe::pause("),
+    "crates/http/src/routing/interop/webrtc.rs": ("mod release_probe;", "release_probe::pause("),
+    "crates/http/src/routing/events/sync/signal.rs": (
+        "mod emission_probe;", "let probe = emission_probe::pause(", "emission_probe::record("
+    ),
+    "crates/http/src/routing/events/sync/websocket.rs": (
+        "mod cursor_emission_probe;", "if let PendingFrame::Ready(ready_frame)=&frame"
+    ),
+    "crates/http/src/routing/consent_private.rs": (
+        'if state.config().development_mode\n'
+        '        && let Some(path) = std::env::var_os("COLAND_CONFORMANCE_PRIVATE_EFFECTS_PAUSE_FILE")',
+    ),
+}
+
+
 def harness_surface_errors(root: Path) -> list[str]:
     failures = []
     for relative, names in HARNESS_ITEMS.items():
@@ -71,6 +88,12 @@ def harness_surface_errors(root: Path) -> list[str]:
         match = re.search(pattern, source)
         if match is None or not source[:match.start()].rstrip().endswith(HARNESS_CFG):
             failures.append(f"{relative}: synthetic branch must be directly harness-gated")
+    for relative, statements in PROBE_STATEMENTS.items():
+        source = (root / relative).read_text(encoding="utf-8")
+        for statement in statements:
+            starts = list(re.finditer(r"(?m)^[ 	]*" + re.escape(statement), source))
+            if len(starts) != 1 or not source[:starts[0].start()].rstrip().endswith(PROBE_CFG):
+                failures.append(f"{relative}: {statement!r} must be directly conformance-feature-gated")
     source = (root / "crates/http/src/config.rs").read_text(encoding="utf-8")
     if 'cfg!(any(test, feature = "conformance-harness")) && self.development_mode' not in source:
         failures.append("config.rs: runtime development mode must not enable synthetic trust in a normal build")

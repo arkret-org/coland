@@ -14,7 +14,7 @@ class HarnessSurfaceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             # Clone only the exact current gate inputs, not the whole repository.
-            relatives = set(gate.HARNESS_ITEMS) | set(gate.HARNESS_STATEMENTS) | {
+            relatives = set(gate.HARNESS_ITEMS) | set(gate.HARNESS_STATEMENTS) | set(gate.PROBE_STATEMENTS) | {
                 "crates/http/src/config.rs", "crates/server/src/bootstrap.rs",
             }
             for relative in relatives:
@@ -27,6 +27,12 @@ class HarnessSurfaceTests(unittest.TestCase):
                 original = target.read_text(encoding="utf-8")
                 target.write_text(original.replace(gate.HARNESS_CFG + "\nfn initial_session_device_verification_state", "fn initial_session_device_verification_state", 1) if relative.endswith("login.rs") else original.replace(gate.HARNESS_CFG, "", 1), encoding="utf-8")
                 self.assertTrue(gate.harness_surface_errors(root))
+                target.write_text(original, encoding="utf-8")
+            for relative in gate.PROBE_STATEMENTS:
+                target = root / relative
+                original = target.read_text(encoding="utf-8")
+                target.write_text(original.replace(gate.PROBE_CFG, ""), encoding="utf-8")
+                self.assertTrue(gate.harness_surface_errors(root), relative)
                 target.write_text(original, encoding="utf-8")
             target = root / "crates/http/src/config.rs"
             original = target.read_text(encoding="utf-8")

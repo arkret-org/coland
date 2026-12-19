@@ -18,18 +18,9 @@ const DEVICE_PAIRING_HANDOFF_MAX_PER_DEVICE_WINDOW: u32 = 10;
 const DEVICE_PAIRING_HANDOFF_MAX_PER_ACCOUNT_WINDOW: u32 = 30;
 const DEVICE_PAIRING_HANDOFF_MAX_PER_SERVICE_WINDOW: u32 = 600;
 const DEVICE_PAIRING_HANDOFF_TRACKER_MAX_ENTRIES: usize = 32_768;
-const KEY_BACKUP_DOWNLOAD_WINDOW: SignedDuration = SignedDuration::from_hours(24);
-const KEY_BACKUP_DOWNLOAD_TRACKER_MAX_ENTRIES: usize = 16_384;
 pub const KEY_BACKUP_DAILY_DOWNLOAD_LIMIT_DEFAULT: u32 = 64;
 pub const KEY_BACKUP_DAILY_DOWNLOAD_LIMIT_MIN: u32 = 16;
 pub const KEY_BACKUP_DAILY_DOWNLOAD_LIMIT_MAX: u32 = 256;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KeyBackupDownloadOutcome {
-    pub rate_limited: bool,
-    pub count: u32,
-    pub retry_after_ms: i64,
-}
 
 #[derive(Clone)]
 pub struct RuntimeGuardService {
@@ -39,7 +30,6 @@ pub struct RuntimeGuardService {
 struct RuntimeGuards {
     realm_join_bootstraps: Mutex<BTreeMap<(String, String), WindowRecord>>,
     device_pairing_handoffs: Mutex<BTreeMap<String, WindowRecord>>,
-    key_backup_downloads: Mutex<BTreeMap<String, WindowRecord>>,
     peer_device_lookups: Mutex<BTreeMap<String, WindowRecord>>,
     consent_requests: Mutex<BTreeMap<String, WindowRecord>>,
 }
@@ -57,7 +47,6 @@ impl Default for RuntimeGuardService {
             inner: Arc::new(RuntimeGuards {
                 realm_join_bootstraps: Mutex::new(BTreeMap::new()),
                 device_pairing_handoffs: Mutex::new(BTreeMap::new()),
-                key_backup_downloads: Mutex::new(BTreeMap::new()),
                 peer_device_lookups: Mutex::new(BTreeMap::new()),
                 consent_requests: Mutex::new(BTreeMap::new()),
             }),
@@ -151,38 +140,6 @@ impl RuntimeGuardService {
             REALM_JOIN_BOOTSTRAP_TRACKER_MAX_ENTRIES,
         ) > REALM_JOIN_BOOTSTRAP_MAX_PER_WINDOW
     }
-
-    pub fn record_key_backup_download(
-        &self,
-        principal_id: &str,
-        limit: u32,
-    ) -> KeyBackupDownloadOutcome {
-        let mut records = self.inner.key_backup_downloads.lock();
-        let now = arkret_canonical::Timestamp::now();
-        prune_window_records(&mut records, now - KEY_BACKUP_DOWNLOAD_WINDOW);
-        let count = record_window_attempt(
-            &mut records,
-            principal_id.to_owned(),
-            now,
-            KEY_BACKUP_DOWNLOAD_WINDOW,
-            KEY_BACKUP_DOWNLOAD_TRACKER_MAX_ENTRIES,
-        );
-        let rate_limited = count > limit;
-        let retry_after_ms = records
-            .get(principal_id)
-            .filter(|_| rate_limited)
-            .map(|record| {
-                (record.window_started_at + KEY_BACKUP_DOWNLOAD_WINDOW - now)
-                    .as_millis()
-                    .max(0)
-            })
-            .unwrap_or_default();
-        KeyBackupDownloadOutcome {
-            rate_limited,
-            count,
-            retry_after_ms: i64::try_from(retry_after_ms).unwrap_or(i64::MAX),
-        }
-    }
 }
 
 pub fn clamp_key_backup_daily_download_limit(configured: Option<u32>) -> u32 {
@@ -249,26 +206,6 @@ fn evict_oldest_entries<K: Ord + Clone, V>(
 #[cfg(test)]
 mod tests {
     use super::RuntimeGuardService;
-
-    #[test]
-    fn key_backup_download_quota_is_scoped_per_principal() {
-        let service = RuntimeGuardService::default();
-        for count in 1..=4 {
-            let outcome = service.record_key_backup_download("did:web:alice.example", 4);
-            assert!(!outcome.rate_limited);
-            assert_eq!(outcome.count, count);
-        }
-        assert!(
-            service
-                .record_key_backup_download("did:web:alice.example", 4)
-                .rate_limited
-        );
-        assert!(
-            !service
-                .record_key_backup_download("did:web:bob.example", 4)
-                .rate_limited
-        );
-    }
 
     #[test]
     fn realm_join_bootstrap_quota_is_scoped_per_realm_and_applicant() {

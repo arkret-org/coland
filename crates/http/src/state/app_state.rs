@@ -37,7 +37,7 @@ use coland_services::persistence_events::PersistenceEventServices;
 use coland_services::persistence_identity::PersistenceIdentityServices;
 use coland_services::persistence_operations::PersistenceOperationalServices;
 use coland_services::projection::{ProjectionService, ServiceClock};
-use coland_services::runtime_guards::{KeyBackupDownloadOutcome, RuntimeGuardService};
+use coland_services::runtime_guards::RuntimeGuardService;
 use coland_services::service_route::ServiceRouteResolver;
 use coland_services::sync::SyncService;
 use ed25519_dalek::{SigningKey, VerifyingKey};
@@ -1814,22 +1814,6 @@ impl AppState {
             jiff::SignedDuration::try_from(policy.window)
                 .unwrap_or_else(|_| jiff::SignedDuration::from_secs(60)),
         )
-    }
-
-    /// Spec `identity/key-management.md` §7.8 — record a full-ciphertext
-    /// key-backup download for `principal_id` and report whether the rolling
-    /// 24h quota ([`KEY_BACKUP_DOWNLOAD_WINDOW`]) is exhausted. Once
-    /// `count > limit` the caller MUST withhold the ciphertext (HTTP 429)
-    /// and write the `access_kind="key_backup_read"` audit entry — encrypted
-    /// backups are offline-KDF-cracking ammunition, so bulk dumps must be
-    /// throttled even for the legitimate owner session.
-    pub fn record_key_backup_download(
-        &self,
-        principal_id: &str,
-        limit: u32,
-    ) -> KeyBackupDownloadOutcome {
-        self.runtime_guards
-            .record_key_backup_download(principal_id, limit)
     }
 }
 

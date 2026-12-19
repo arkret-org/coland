@@ -169,11 +169,7 @@ async fn run(raw_args: Vec<String>) -> anyhow::Result<()> {
     // tracing so the healthcheck process stays quiet (no startup chatter,
     // no opening of COLAND_LOG_FILE), exits with status 0 on probe
     // success and 1 on failure, and never starts the Salvo listener.
-    if raw_args
-        .iter()
-        .skip(1)
-        .any(|arg| arg == "healthcheck" || arg == "--healthcheck")
-    {
+    if raw_args.get(1).map(String::as_str) == Some("healthcheck") {
         return run_healthcheck(&raw_args).await;
     }
 
@@ -1393,13 +1389,20 @@ async fn run_healthcheck(args: &[String]) -> anyhow::Result<()> {
         .windows(2)
         .find(|pair| pair[0] == "--url")
         .map(|pair| pair[1].clone());
+    let config = coland::process_config::load(args)?;
     let url = url_override
-        .or_else(|| std::env::var("COLAND_HEALTHCHECK_URL").ok())
+        .or_else(|| config.get("COLAND_HEALTHCHECK_URL").cloned())
         .unwrap_or_else(|| {
-            let bind = std::env::var("COLAND_BIND").unwrap_or_else(|_| "127.0.0.1:8698".to_owned());
-            // COLAND_BIND uses a `host:port` shape — assume plain HTTP on
-            // loopback, which matches the in-container HEALTHCHECK call
-            // pattern (TLS termination lives at the reverse proxy).
+            let bind = config
+                .get("COLAND_BIND")
+                .map_or("127.0.0.1:8698", String::as_str);
+            let bind = match bind.parse::<std::net::SocketAddr>() {
+                Ok(addr) if addr.ip().is_unspecified() && addr.is_ipv4() => {
+                    format!("127.0.0.1:{}", addr.port())
+                }
+                Ok(addr) if addr.ip().is_unspecified() => format!("[::1]:{}", addr.port()),
+                _ => bind.to_owned(),
+            };
             format!("http://{bind}/health")
         });
 

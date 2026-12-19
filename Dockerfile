@@ -23,9 +23,10 @@ WORKDIR /workspace/arkret-org/coland
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,id=coland-target-${TARGETARCH},target=/workspace/cargo-target \
-    cargo build --locked --release --bin coland && \
+    cargo build --locked --release --bin coland --bin coland-federation-outbox && \
     cargo build --locked --release -p coland-keystore-keygen && \
     target_dir="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.target_directory')" && \
+    cp "$target_dir/release/coland-federation-outbox" /usr/local/bin/coland-federation-outbox && \
     cp "$target_dir/release/coland" /usr/local/bin/coland && \
     cp "$target_dir/release/coland-keystore-keygen" /usr/local/bin/coland-keystore-keygen
 
@@ -44,6 +45,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /usr/local/bin/coland /usr/local/bin/coland
+COPY --from=builder /usr/local/bin/coland-federation-outbox /usr/local/bin/coland-federation-outbox
 COPY --from=builder /usr/local/bin/coland-keystore-keygen /usr/local/bin/coland-keystore-keygen
 
 RUN install -d -o 10001 -g 10001 /var/lib/coland
@@ -52,10 +54,10 @@ USER 10001:10001
 WORKDIR /var/lib/coland
 
 ENV COLAND_BIND=0.0.0.0:8698
-ENV COLAND_METRICS_BIND=0.0.0.0:9698
+ENV COLAND_METRICS_BIND=127.0.0.1:9698
 ENV COLAND_OBJECT_STORAGE_BACKEND=filesystem
 ENV COLAND_OBJECT_STORAGE_LOCAL_ROOT=/var/lib/coland/objects
-EXPOSE 8698 9698
+EXPOSE 8698
 
 # P5 (5.5) — liveness probe via the bundled `coland healthcheck`
 # subcommand. The probe reads `COLAND_BIND` (or `COLAND_HEALTHCHECK_URL`)

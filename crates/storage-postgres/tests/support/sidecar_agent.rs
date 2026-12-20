@@ -30,8 +30,11 @@ pub(super) async fn controller_recovery_recipient(
         serde_json::from_value::<arkret_models_crypto::RecoveryPolicy>(accepted.raw_payload)
             .unwrap()
     } else {
+        // An accepted runtime can already have advanced the endpoint ledger
+        // beyond the controller PCR head. Publish at the current cut.
         let at = arkret_canonical::normalize_timestamp_canonical(
-            head.committed_at + jiff::SignedDuration::from_secs(1),
+            arkret_canonical::Timestamp::now()
+                .max(head.committed_at + jiff::SignedDuration::from_millis(1)),
         );
         let policy = principal.history.initial_policy.clone();
         let method = &principal.history.device_verification_method;
@@ -51,7 +54,7 @@ pub(super) async fn controller_recovery_recipient(
             method.clone(),
             seed,
         );
-        let commit = station_successor(&head, &event, &principal.history.station_did, 1);
+        let commit = station_successor_at(&head, &event, &principal.history.station_did, at);
         policies
             .commit_publication(coland_storage::RecoveryPolicyPublicationWrite {
                 approval: None,
@@ -85,14 +88,25 @@ pub(super) fn station_successor(
     station_did: &arkret_wire::Did,
     offset_seconds: i64,
 ) -> arkret_wire::StreamCommit {
+    station_successor_at(
+        previous,
+        event,
+        station_did,
+        previous.committed_at + jiff::SignedDuration::from_secs(offset_seconds),
+    )
+}
+
+fn station_successor_at(
+    previous: &arkret_wire::StreamCommit,
+    event: &arkret_wire::Event,
+    station_did: &arkret_wire::Did,
+    committed_at: arkret_canonical::Timestamp,
+) -> arkret_wire::StreamCommit {
     let mut commit = previous.clone();
-    commit.commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
-        format!("{}:{}:successor", event.event_id, previous.commit_id).as_bytes(),
-    ));
     commit.stream_position = previous.stream_position + 1;
     commit.previous_commit_ref = Some(previous.commit_id.clone());
     commit.event_ref = event.event_id.clone();
-    commit.committed_at = previous.committed_at + jiff::SignedDuration::from_secs(offset_seconds);
+    commit.committed_at = committed_at;
     commit.producer_signer_fact_digest = None;
     let identity =
         arkret_canonical::canonical::unsigned_value(&commit, &["commit_id", "signature"]).unwrap();
@@ -183,9 +197,10 @@ pub(super) fn agent_control_event(
     agent: &AccountId,
     agent_pcr: &RealmId,
     authorization_ref: &str,
-    payload: serde_json::Value,
+    mut payload: serde_json::Value,
     at: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
+    certify_runtime(&mut payload, controller);
     let mut event = arkret_wire::test_support::raw_event_for_actor_at(
         EventKind::AgentKeyAuthorize.as_str(),
         arkret_wire::ScopeRef::Realm {
@@ -231,7 +246,7 @@ pub(super) fn runtime_key_authorization(
 
 /// Authorize this exact runtime scope with the actor's own key and the
 /// controller's admitted founding Device, before the Event itself is signed.
-pub(super) fn certify_runtime(
+fn certify_runtime(
     authorization: &mut serde_json::Value,
     controller: &device_authorization_history::DeviceHistoryFixture,
 ) {
@@ -240,7 +255,9 @@ pub(super) fn certify_runtime(
         capability_candidate_pop_input, countersign_endpoint_capability, sign_endpoint_input,
     };
     let payload: AgentKeyAuthorizePayload = serde_json::from_value(authorization.clone()).unwrap();
-    let expires_at = payload.issued_at + jiff::SignedDuration::from_hours((7) * 24);
+    let expires_at = payload
+        .expires_at
+        .unwrap_or_else(|| payload.issued_at + jiff::SignedDuration::from_hours(7 * 24));
     let empty =
         arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([0; 64])).unwrap();
     let mut cert = arkret_wire::EndpointCapabilityCert {

@@ -78,9 +78,6 @@ pub(super) async fn acquire(
     let home =
         crate::human_account_identity::human_realm_in_connection(guard.connection(), owner).await?;
     let project = crate::sidecar_access::session_project(input)?;
-    if input.realms.iter().any(|realm| realm != project) {
-        return Err(denied());
-    }
     let actor = ActorId::account(account.clone());
     let mut scopes = std::collections::BTreeSet::new();
     for scope in input
@@ -106,6 +103,13 @@ pub(super) async fn acquire(
             return Err(denied());
         };
         scopes.insert(sidecar_id);
+    }
+    // Device-message pages declare the physical private streams. The issuer
+    // session remains bound to the source project, checked separately below.
+    if input.realms.iter().any(|realm| {
+        !scopes.contains(realm) && (realm != project || !input.future_materials.is_empty())
+    }) {
+        return Err(denied());
     }
     crate::realm_authorization_cut::lock_realm_authorization_cut(guard.connection(), &home).await?;
     let mut ready = std::collections::BTreeSet::new();

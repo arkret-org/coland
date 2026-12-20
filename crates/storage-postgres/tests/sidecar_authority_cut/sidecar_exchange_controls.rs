@@ -103,6 +103,12 @@ pub(super) async fn assert_current(
         .into_iter()
         .filter_map(|wire| serde_json::from_value(wire).ok())
         .collect::<Vec<_>>();
+    // Publishing the recovery recipient can advance the controller PCR.
+    // Admission must observe that revision even when the private head has
+    // not moved since the earlier MLS Commit.
+    let admission_at = arkret_canonical::normalize_timestamp_canonical(
+        arkret_canonical::Timestamp::now().max(head.commit.committed_at),
+    );
     let mut encrypt = |kind: EventKind,
                        content_type: &str,
                        plaintext: &[u8],
@@ -113,7 +119,7 @@ pub(super) async fn assert_current(
             scope.clone(),
             ActorId::account(controller.clone()),
             serde_json::json!({}),
-            head.commit.committed_at,
+            admission_at,
         );
         original.semantic_refs = after;
         let material = coland_test_support::mls_content::retained_material(
@@ -168,7 +174,7 @@ pub(super) async fn assert_current(
             scope.clone(),
             ActorId::account(controller.clone()),
             payload,
-            head.commit.committed_at,
+            admission_at,
         );
         event.semantic_refs = after;
         let event = device_authorization_history::sign_event(
@@ -176,13 +182,14 @@ pub(super) async fn assert_current(
             principal.history.device_verification_method.clone(),
             principal.history.founding_device_signing_seed,
         );
-        let request = ordinary_realm::request_for_event(previous, event, head.commit.committed_at);
+        let request = ordinary_realm::request_for_event(previous, event, admission_at);
         ordinary_realm::source_pcr_request(pool, request).await
     };
     let request = make(
         head,
         EventKind::MessageCreate,
-        serde_json::json!({"encrypted_content":content,"encrypted_metadata":metadata}),
+        serde_json::json!({"strand_id":target_strand,"track_name":"discussion",
+            "encrypted_content":content,"encrypted_metadata":metadata}),
         Vec::new(),
     )
     .await;

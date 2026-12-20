@@ -136,7 +136,7 @@ pub(crate) async fn retain_delivery_scope_with_runtime_seed(
     DeliveryScopeVault,
     coland_storage::VerifiedAgentScopeEvidence,
 ) {
-    retain_delivery_scope_with_receipt_probe(fixture, activate_runtime, runtime_seed, false).await
+    retain_delivery_scope_with_receipt_probe(fixture, activate_runtime, runtime_seed, None).await
 }
 
 pub(crate) async fn retain_delivery_scope_for_receipt_probe(
@@ -145,7 +145,26 @@ pub(crate) async fn retain_delivery_scope_for_receipt_probe(
     DeliveryScopeVault,
     coland_storage::VerifiedAgentScopeEvidence,
 ) {
-    retain_delivery_scope_with_receipt_probe(fixture, true, &[0x61; 32], true).await
+    use coland_test_support::device_authorization_history::DeviceHistoryFixtureOptions;
+
+    let other = coland_test_support::pcr_genesis::PcrGenesisFixture::new_with(
+        fixture.station.did.clone(),
+        DeviceHistoryFixtureOptions {
+            local_id: "other-controller".into(),
+            root_seed: [101; 32],
+            next_root_seed: [102; 32],
+            founding_device_id: device_authorization_history::device(97),
+            founding_device_signing_seed: [103; 32],
+            founding_device_hpke_seed: [104; 32],
+            ..Default::default()
+        },
+    );
+    assert_ne!(other.history.account, fixture.principal.account);
+    Box::pin(other.admit_founding_device(&PgPersistenceStore::new(fixture.pool.clone())))
+        .await
+        .unwrap();
+    let signer = ed25519_dalek::SigningKey::from_bytes(&other.history.founding_device_signing_seed);
+    retain_delivery_scope_with_receipt_probe(fixture, true, &[0x61; 32], Some(signer)).await
 }
 
 async fn prepare_delivery_scope_custody(
@@ -494,7 +513,7 @@ async fn retain_delivery_scope_with_receipt_probe(
     fixture: DeliveryScopeFixture<'_>,
     activate_runtime: bool,
     runtime_seed: &[u8; 32],
-    receipt_probe: bool,
+    other_controller: Option<ed25519_dalek::SigningKey>,
 ) -> (
     DeliveryScopeVault,
     coland_storage::VerifiedAgentScopeEvidence,
@@ -551,7 +570,13 @@ async fn retain_delivery_scope_with_receipt_probe(
         drop(conn);
     }
     if activate_runtime {
-        if receipt_probe {
+        if let Some(other) = other_controller {
+            let owner =
+                ed25519_dalek::SigningKey::from_bytes(&principal.founding_device_signing_seed);
+            Box::pin(probe_disclosure_admission(
+                &state, &store, &body, &intent, &owner, &other,
+            ))
+            .await;
             reference = probe_original_receipt_transaction(pool, &state, &body, &intent).await;
         } else {
             assert!(
@@ -668,6 +693,87 @@ pub(crate) fn protect_owned_test_path(path: &std::path::Path, mode: u32) {
         assert!(
             protection.status.success(),
             "owned test ACL protection failed"
+        );
+    }
+}
+
+async fn probe_disclosure_admission(
+    state: &coland_http::state::AppState,
+    store: &coland_storage_postgres::PgAgentStore,
+    body: &coland_storage::legacy_agent_pairing::AgentKeyPairRequestBody,
+    intent: &coland_storage::AgentPairingCommitIntent,
+    owner: &ed25519_dalek::SigningKey,
+    other: &ed25519_dalek::SigningKey,
+) {
+    use arkret_signatures::agent::verify_requested_scope_disclosure_proof;
+    use arkret_signatures::proof::{PublicKeyMaterial, sign_ed25519_detached_jws};
+    use coland_storage::AgentStore as _;
+
+    assert_ne!(owner.verifying_key(), other.verifying_key());
+    let original = &body.requested_scope_disclosure;
+    let original_bytes = original
+        .canonical_proof_binding_bytes(&original.proofs[0])
+        .unwrap();
+    let mut audience = body.clone();
+    audience.requested_scope_disclosure.audience =
+        arkret_wire::NonEmptyString::new("another.operation").unwrap();
+    let mut expired = body.clone();
+    let shift = jiff::SignedDuration::from_secs(60);
+    expired.requested_scope_disclosure.issued_at = original.issued_at - shift;
+    expired.requested_scope_disclosure.expires_at = original.expires_at - shift;
+    expired.requested_scope_disclosure.proofs[0].created_at = original.proofs[0].created_at - shift;
+    for (mut candidate, signer, rejection) in [
+        (
+            body.clone(),
+            other,
+            "requested scope controller proof is invalid",
+        ),
+        (
+            audience,
+            owner,
+            "requested_scope_disclosure verifier or audience does not match this operation",
+        ),
+        (
+            expired,
+            owner,
+            "requested_scope_disclosure presentation window is not active",
+        ),
+    ] {
+        let disclosure = &mut candidate.requested_scope_disclosure;
+        let bytes = disclosure
+            .canonical_proof_binding_bytes(&disclosure.proofs[0])
+            .unwrap();
+        if signer.verifying_key() == other.verifying_key() {
+            assert_eq!(bytes, original_bytes);
+        }
+        disclosure.proofs[0].jws = sign_ed25519_detached_jws(signer, &bytes).unwrap();
+        verify_requested_scope_disclosure_proof(
+            disclosure,
+            &PublicKeyMaterial::Ed25519Raw {
+                bytes: signer.verifying_key().to_bytes().to_vec(),
+            },
+        )
+        .unwrap();
+        let error = Box::pin(state.prepare_agent_scope_custody(&candidate))
+            .await
+            .err()
+            .expect("invalid admission must not prepare custody");
+        assert_eq!(error.message.as_ref(), rejection);
+        assert!(
+            store
+                .pairing_receipt(&intent.authorize_event_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .get(&intent.agent_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .pending_pairing_commit_intent
+                .is_none()
         );
     }
 }

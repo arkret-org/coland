@@ -431,8 +431,10 @@ async fn case_scope_custody_disconnected_first_writer() {
     // Preparation includes the actual accepted controller/Agent source,
     // signature-verified runtime PoP and freshly sealed original ciphertext.
     // It stops before the production first receipt transaction or activation.
-    let (fixture, prepared) =
-        fixture_future(|| owned_consumer_fixture_with_prepared_scope(1, false, true)).await;
+    let (fixture, prepared) = fixture_future(|| {
+        owned_consumer_fixture_with_prepared_scope(1, false, true, Default::default())
+    })
+    .await;
     assert!(fixture.agents.is_empty());
     let (vault, intent, activation) = *prepared.unwrap();
     assert_eq!(intent.authorize_event_id, activation.authorized_event_ref);

@@ -2808,7 +2808,23 @@ async fn acquire_with_native_reply(
         )
         .cloned()
         .collect::<std::collections::BTreeSet<_>>();
+    let private_delivery = input.agent_endpoint.is_some()
+        && personal_sidecar::requested(guard.connection(), &input).await?;
     for realm in &candidates {
+        // A private Realm has its own stream. It is not an additional project
+        // delivery merely because its recipient is also an owned Agent.
+        if private_delivery
+            && crate::sidecar_authority_cut::private_id(
+                guard.connection(),
+                &arkret_wire::ScopeRef::Realm {
+                    realm_id: realm.clone(),
+                },
+            )
+            .await?
+            .is_some()
+        {
+            continue;
+        }
         let purpose = crate::account_stream_scan::realm_purpose(guard.connection(), realm).await?;
         use arkret_models_kernel::events_payloads::realm::RealmPurpose;
         if purpose == Some(RealmPurpose::Sidecar) {
@@ -2845,9 +2861,7 @@ async fn acquire_with_native_reply(
             realms.insert(realm.clone());
         }
     }
-    if input.agent_endpoint.is_some()
-        && personal_sidecar::requested(guard.connection(), &input).await?
-    {
+    if private_delivery {
         if !realms.is_empty() || reply.is_some() {
             return Err(unavailable(
                 "mixed project and private delivery requires independent authority cuts",

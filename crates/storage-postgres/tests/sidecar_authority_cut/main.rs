@@ -21,6 +21,7 @@ mod ordinary_realm;
 #[allow(dead_code)]
 mod pcr_genesis;
 mod pending_sidecar_handshake;
+mod project_resume;
 mod scope_custody_receipt;
 #[path = "../support/sidecar_agent.rs"]
 mod sidecar_agent;
@@ -734,7 +735,7 @@ async fn case_sidecar_cut_requires_exact_controller_and_survives_source_project_
         last,
         EventKind::MemberState,
         &controller.principal_id,
-        serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(controller.clone()),"membership":"join"}),
+        serde_json::json!({"realm_id":last.event.require_realm_id().unwrap(),"member_actor_id":arkret_wire::ActorId::account(controller.clone()),"membership":"join"}),
         last.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let join = Box::pin(ordinary_realm::source_request(&pool, join)).await;
@@ -1028,7 +1029,7 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
         &project_strand.authority_commit,
         EventKind::MemberState,
         &controller.principal_id,
-        serde_json::json!({"member_actor_id": arkret_wire::ActorId::account(agent.clone()), "membership":"join",
+        serde_json::json!({"realm_id":project_strand.authority_commit.event.require_realm_id().unwrap(),"member_actor_id": arkret_wire::ActorId::account(agent.clone()), "membership":"join",
             "agent_controller_binding": {"controller_account_id":controller,
                 "controller_membership_generation_event_id":parent.event.event_id}}),
         key_commit.committed_at.max(parent.commit.committed_at)
@@ -1172,7 +1173,7 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
         &controller_leave.authority_commit,
         EventKind::MemberState,
         &controller.principal_id,
-        serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(controller.clone()),"membership":"join"}),
+        serde_json::json!({"realm_id":controller_leave.authority_commit.event.require_realm_id().unwrap(),"member_actor_id":arkret_wire::ActorId::account(controller.clone()),"membership":"join"}),
         controller_leave.authority_commit.commit.committed_at
             + jiff::SignedDuration::from_millis(1),
     );
@@ -1248,7 +1249,7 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
         &controller_rejoin.authority_commit,
         EventKind::MemberState,
         &controller.principal_id,
-        serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
+        serde_json::json!({"realm_id":controller_rejoin.authority_commit.event.require_realm_id().unwrap(),"member_actor_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
             "agent_controller_binding":{"controller_account_id":controller,
                 "controller_membership_generation_event_id":controller_rejoin.authority_commit.event.event_id}}),
         controller_rejoin.authority_commit.commit.committed_at
@@ -1377,30 +1378,35 @@ async fn confirm_welcome_audience(
     pool: &coland_storage_postgres::PgPool,
     head: &coland_storage::AuthorityCommitTransaction,
     cut: &coland_storage_postgres::sidecar_authority_cut::SidecarParticipantAuthorityCut,
+    device: &arkret_wire::DeviceId,
     genesis: &arkret_wire::EventId,
 ) -> coland_storage::AuthorityCommitTransaction {
     use arkret_models_collaboration::events_payloads::sidecar::SidecarAudienceConfirmPayload;
     use arkret_models_collaboration::sidecar::{
-        SIDECAR_PARTICIPANT_AUTHORITY_DOMAIN, SidecarParticipantAuthorityPreimage,
+        SIDECAR_PARTICIPANT_AUTHORITY_DOMAIN, SidecarAudienceUnsigned,
+        SidecarParticipantAuthorityPreimage,
     };
     use arkret_models_kernel::sidecar_types::SidecarEncryptionMode;
-    let expected_audience_revision = {
-        use diesel_async::RunQueryDsl;
-        #[derive(diesel::QueryableByName)]
-        struct Revision {
-            #[diesel(sql_type = diesel::sql_types::Text)]
-            revision: String,
-        }
-        let mut conn = pool.get().await.unwrap();
-        diesel::sql_query("SELECT public.sidecar_revision($1,clock_timestamp())::text AS revision")
-            .bind::<diesel::sql_types::Text, _>(cut.realm_id.as_str())
-            .get_result::<Revision>(&mut *conn)
-            .await
-            .unwrap()
-            .revision
-            .parse()
-            .unwrap()
+    // The public projection also accounts for interruptions since the last
+    // confirmation that are invisible in the raw SQL revision.
+    let sign = |unsigned: SidecarAudienceUnsigned| {
+        unsigned
+            .into_authenticated_view(&cut.controller_account_id.station_id)
+            .map_err(coland_storage::PersistenceError::wire_validation)
     };
+    let view = PgAuthorityCommitStore { pool: pool.clone() }
+        .sidecar_views_for_controller(
+            &cut.controller_account_id,
+            Some(&cut.source_realm_id),
+            device,
+            &sign,
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|view| view.participant_authority.realm_id == cut.realm_id)
+        .expect("current private audience");
+    let expected_audience_revision = view.audience_state.audience_revision;
     let payload = SidecarAudienceConfirmPayload {
         epoch: None,
         expected_audience_revision,
@@ -1687,6 +1693,8 @@ async fn owned_welcome_held_delivery_scenario(
         return;
     }
 
+    let mut mixed = input.clone();
+    mixed.realms.push(realm.clone());
     let mut missing = input.clone();
     missing.qualified_agent_scope_evidence = None;
     let mut recipient = input.clone();
@@ -1726,6 +1734,7 @@ async fn owned_welcome_held_delivery_scenario(
     scope.resources.realm_ids = vec![foreign_realm.clone()];
     scope.resources.strand_ids.clear();
     for (label, rejected) in [
+        ("mixed project and private delivery", mixed),
         ("missing verified custody", missing),
         ("wrong recipient", recipient),
         (
@@ -1825,7 +1834,7 @@ async fn owned_welcome_held_delivery_scenario(
     let mut previous = realm_parent.clone();
     let mut revision = None;
     for operation in ["read", "deliver"] {
-        previous = Box::pin(import_agent_management_policy(
+        previous = Box::pin(commit_agent_management_policy(
             pool, &previous, controller, revision, "deny", operation,
         ))
         .await;
@@ -1860,7 +1869,7 @@ async fn owned_welcome_held_delivery_scenario(
         );
     }
     // Consecutive read and delivery restrictions constitute one interruption.
-    Box::pin(import_agent_management_policy(
+    Box::pin(commit_agent_management_policy(
         pool, &previous, controller, revision, "allow", "deliver",
     ))
     .await;
@@ -1873,6 +1882,7 @@ async fn owned_welcome_held_delivery_scenario(
         pool,
         sidecar_head,
         &resumed,
+        &principal.history.founding_device_id,
         mls_genesis,
     ))
     .await;
@@ -2090,7 +2100,9 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             .unwrap();
         let groups = coland_storage_postgres::PgMlsGroupCurrentStore { pool: pool.clone() };
         let base = groups.current(&scope).await.unwrap().unwrap().value;
-        let head = fixture_future(|| confirm_welcome_audience(&pool, &head, &cut, &base.genesis_event_ref)).await;
+        let head = fixture_future(|| confirm_welcome_audience(
+            &pool, &head, &cut, &principal.history.founding_device_id, &base.genesis_event_ref,
+        )).await;
         let actor = ActorId::account(agent.clone());
         let method = arkret_wire::DidUrl::new(format!("{agent_did}#runtime-1")).unwrap();
         let identity = arkret_mls::ArkretMlsIdentity::new_agent(
@@ -2187,105 +2199,11 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         .unwrap();
         let request_id =
             arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([39; 32])).unwrap();
-        let requester_method = principal.history.device_verification_method.clone();
-        let requester_authorize = principal.history.events.iter()
-            .find(|event| event.kind == EventKind::DeviceAuthorize).unwrap().event_id.clone();
-        let mut claim_command = arkret_models_crypto::KeyPackagesClaimRequestBody {
-            leaf_allocation: None,
-            mls_join_admission_receipt: None,
-            target_membership_commit_id: None,
-            claim_request_id: request_id.clone(), target_account_id: None, target_actor_id: None,
-            requester_account_id: Some(controller.clone()), requester_actor_id: None,
-            intended_scope: scope.clone(),
-            mls_group_id: scope.canonical_mls_group_id().unwrap(),
-            claim_purpose: arkret_models_crypto::PeerKeyPackageClaimPurpose::RealmMembership,
-            required_capabilities: package.capabilities.iter()
-                .map(|capability| arkret_wire::NonEmptyString::new(capability).unwrap()).collect(),
-            expires_at: now + jiff::SignedDuration::from_mins(4), target_device_ids: vec![],
-            target_keypackage_ref: Some(arkret_wire::KeyPackageRef::new(package.keypackage_ref.to_string()).unwrap()),
-            target_agent_id: Some(agent.principal_id.clone()),
-            target_agent_verification_method: Some(method.clone()),
-            target_agent_key_authorize_event_id: Some(key_event.event_id.clone()),
-            timeout_ms: None, strand_id: None, pair_key: None, last_resort_allowed: None,
-            service_binding: arkret_models_crypto::KeyPackagesClaimServiceBinding {
-                source_id: controller.station_id.clone(), destination_id: agent.station_id.clone(),
-            },
-            requester_authorization: arkret_models_crypto::PeerKeyPackageRequesterAuthorization::Device {
-                verification_method: requester_method.clone(),
-                requester_device_id: principal.history.founding_device_id.clone(),
-                device_authorize_event_id: requester_authorize, signed_at: now,
-                signature: KeyOperationSignature {
-                    kid: arkret_wire::NonEmptyString::new(requester_method.to_string()).unwrap(),
-                    signature_algorithm: None,
-                    signature: arkret_wire::Base64UrlString::new("AA").unwrap(),
-                },
-            },
-        };
-        let claim_bytes = arkret_models_crypto::keypackage_claim_authorization_signing_bytes(
-            &claim_command.unsigned_request(), &claim_command.service_binding,
-            &claim_command.requester_authorization,
-        ).unwrap();
-        let arkret_models_crypto::PeerKeyPackageRequesterAuthorization::Device { signature, .. } =
-            &mut claim_command.requester_authorization else { unreachable!() };
-        *signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-            &principal.history.founding_device_signing_seed, requester_method.as_str(), &claim_bytes,
-        ).unwrap();
-        claim_command.validate_shape().unwrap();
-        let command_digest = arkret_canonical::canonical_sha256(&claim_command).unwrap();
-        let claim_outcome = sidecar_readiness::claim_outcome(
-            &station_did,
-            &package,
-            &claim_id,
-            &request_id,
-            controller,
-            &agent,
-            &method,
-            &key_event.event_id,
-            &scope,
-            now,
-            Some(&claim_command),
-        );
-        assert_eq!(packages.record_peer_claim_attempt(&claim_command).await.unwrap(),
-            coland_storage::PeerKeyPackageClaimRateDecision::Allowed);
-        let ledger = coland_storage::PeerKeyPackageClaimLedgerRecord {
-            source_id: controller.station_id.to_string(),
-            claim_request_id: request_id.to_string(),
-            request_digest: command_digest,
-            key_package_use: "single_use".into(),
-            keypackage_id: Some(package.keypackage_id.clone()),
-            outcome: Some(serde_json::to_value(&claim_outcome).unwrap()),
-            terminal_receipt: None,
-            consume_receipt: None,
-            claim_expires_at_unix_ms: Some(claim_command.expires_at.as_millisecond()),
-            expires_at: now.as_second() + 86400,
-            state: "claimed".into(),
-            updated_at: now.as_second(),
-        };
-        let claim_admission = std::sync::Arc::new(coland_storage::MlsKeyPackageClaimAdmission {
-            sign_claim: std::sync::Arc::new(|bytes| ed25519_dalek::Signer::sign(&ed25519_dalek::SigningKey::from_bytes(&[83;32]), bytes).to_bytes()),
-            post_join: None,
-            request: claim_command, requester: None, mimi_room_uri: None, claim_issuer_resolution: Some(resolution.clone()),
-        });
+        let (claim_outcome, ledger) = Box::pin(claim_owned_welcome_package(
+            &packages, &historical_station, &principal, &agent, &key_event, &method, &package,
+            &scope, &request_id, &claim_id, now,
+        )).await;
         let group_id = scope.canonical_mls_group_id().unwrap();
-        assert!(matches!(
-            packages
-                .try_claim_peer(coland_storage::PeerKeyPackageClaimAttempt {
-                welcome_queue_capacity: 10_000,
-                admission: Some(claim_admission.clone()),
-                applet_device_scope_guard: None,
-                    keypackage_id: &package.keypackage_id,
-                    mls_group_id: group_id.as_str(),
-                    device_authorize_event_id: None,
-                    agent_key_authorize_event_id: Some(key_event.event_id.as_str()),
-                    device_revocation_gate: None,
-                    claimed_at_unix_ms: now.as_millisecond(),
-                    claim_expires_at_unix_ms: claim_admission.request.expires_at.as_millisecond(),
-                    ledger: &ledger,
-                })
-                .await
-                .unwrap(),
-            coland_storage::PeerKeyPackageClaimAttemptResult::Claimed(..)
-        ));
         package.state = arkret_models_crypto::MlsKeyPackageState::Claimed;
         package.claim_id = Some(claim_id.to_string());
         let binding = MlsGovernanceBindingPayload::sidecar(
@@ -2368,13 +2286,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
                     target_after: p.target_after.map(leaf),
                 })
                 .collect(),
-            public_blobs: [&add_info, &add_tree].into_iter().map(|bytes| {
-                let digest = arkret_canonical::sha256_digest(bytes);
-                coland_storage::MlsPublicBlob {
-                blob_ref: arkret_wire::BlobRef::new(format!("ak:blob:{digest}")).unwrap(),
-                bytes: bytes.to_vec(),
-                }
-            }).collect(),
+            public_blobs: welcome_public_blobs(&add_info, &add_tree),
         });
         let placeholder = arkret_wire::DetachedObjectSignature {
             verification_method: principal.history.device_verification_method.clone(),
@@ -2741,15 +2653,31 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         // The claim proof remains intact. A different signing history under
         // the terminal binding must not fall back to the claim-time method.
         let replace_history = "UPDATE keypackage_claim_welcome_bindings SET consume_issuer_resolution=$1 WHERE claim_id=$2";
-        for (history, ready) in [(claim_history, false), (&missing_history, false), (&resolution, true)] {
+        // Corrupt the persisted JSON directly. An empty WebVH log is no
+        // longer a serializable SDK value.
+        let mut missing_log = serde_json::json!(resolution);
+        missing_log["method_history_evidence"]["log_entries"] = serde_json::json!([]);
+        for (history, ready) in [
+            (serde_json::json!(claim_history), Some(false)),
+            (missing_log, None),
+            (serde_json::json!(resolution), Some(true)),
+        ] {
             let count = diesel::sql_query(replace_history)
-                .bind::<Jsonb, _>(serde_json::json!(history))
+                .bind::<Jsonb, _>(history)
                 .bind::<Text, _>(consume.claim_id.as_str())
                 .execute(&mut conn).await.unwrap();
             assert_eq!(count, 1);
             drop(conn);
-            let expected = if ready { vec![agent.principal_id.clone()] } else { Vec::new() };
-            assert_eq!(status().await.unwrap().unwrap().1, expected);
+            let observed = status().await;
+            match ready {
+                Some(true) => assert_eq!(observed.unwrap().unwrap().1, vec![agent.principal_id.clone()]),
+                Some(false) => assert!(observed.unwrap().unwrap().1.is_empty()),
+                None => assert!(matches!(
+                    observed,
+                    Err(coland_storage::PersistenceError::Database(reason))
+                        if reason.contains("invalid WebVH log length")
+                )),
+            }
             conn = pool.get().await.unwrap();
         }
         for digest in [
@@ -3075,7 +3003,7 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
         &strand.authority_commit,
         EventKind::MemberState,
         ActorId::account(foreign.clone()),
-        serde_json::json!({"member_actor_id":ActorId::account(foreign.clone()),"membership":"join"}),
+        serde_json::json!({"realm_id":strand.authority_commit.event.require_realm_id().unwrap(),"member_actor_id":ActorId::account(foreign.clone()),"membership":"join"}),
         strand.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let join = Box::pin(ordinary_realm::source_request(&pool, join)).await;
@@ -3866,7 +3794,7 @@ async fn ordinary_member_owned_agent_join_scenario() {
         parent,
         EventKind::MemberState,
         arkret_wire::ActorId::account(controller.clone()),
-        serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(controller.clone()),"membership":"join"}),
+        serde_json::json!({"realm_id":parent.event.require_realm_id().unwrap(),"member_actor_id":arkret_wire::ActorId::account(controller.clone()),"membership":"join"}),
         parent.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let member_join = ordinary_realm::source_request(&pool, member_join).await;
@@ -3883,7 +3811,7 @@ async fn ordinary_member_owned_agent_join_scenario() {
         &member_join.authority_commit,
         EventKind::MemberState,
         arkret_wire::ActorId::account(controller.clone()),
-        serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(outsider.clone()),"membership":"join"}),
+        serde_json::json!({"realm_id":member_join.authority_commit.event.require_realm_id().unwrap(),"member_actor_id":arkret_wire::ActorId::account(outsider.clone()),"membership":"join"}),
         member_join.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let human_add = ordinary_realm::source_request(&pool, human_add).await;
@@ -3897,7 +3825,7 @@ async fn ordinary_member_owned_agent_join_scenario() {
         &member_join.authority_commit,
         EventKind::MemberState,
         arkret_wire::ActorId::account(controller.clone()),
-        serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
+        serde_json::json!({"realm_id":member_join.authority_commit.event.require_realm_id().unwrap(),"member_actor_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
             "agent_controller_binding":{"controller_account_id":controller,
             "controller_membership_generation_event_id":member_join.authority_commit.event.event_id}}),
         genesis
@@ -3980,7 +3908,7 @@ async fn ordinary_member_owned_agent_join_scenario() {
             previous,
             EventKind::MemberState,
             arkret_wire::ActorId::account(controller.clone()),
-            serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
+            serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_actor_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
                 "agent_controller_binding":{"controller_account_id":controller,
                 "controller_membership_generation_event_id":member_join.authority_commit.event.event_id}}),
             previous.commit.committed_at + jiff::SignedDuration::from_millis(1),
@@ -4070,7 +3998,7 @@ async fn case_administrator_can_remove_agent_without_controller_join_binding() {
         parent,
         EventKind::MemberState,
         &controller.principal_id,
-        serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(agent.clone()),
+        serde_json::json!({"realm_id":parent.event.require_realm_id().unwrap(),"member_actor_id":arkret_wire::ActorId::account(agent.clone()),
             "membership":"join","agent_controller_binding":{
                 "controller_account_id":controller,
                 "controller_membership_generation_event_id":parent.event.event_id}}),
@@ -4089,7 +4017,7 @@ async fn case_administrator_can_remove_agent_without_controller_join_binding() {
         &join.authority_commit,
         EventKind::MemberState,
         arkret_wire::ActorId::account(outsider.clone()),
-        serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(outsider.clone()),"membership":"join"}),
+        serde_json::json!({"realm_id":join.authority_commit.event.require_realm_id().unwrap(),"member_actor_id":arkret_wire::ActorId::account(outsider.clone()),"membership":"join"}),
         join.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let outsider_join = ordinary_realm::source_request(&pool, outsider_join).await;
@@ -4292,7 +4220,7 @@ async fn case_encrypted_agent_join_rechecks_claimability_and_writes_nothing_on_r
         EventKind::MemberState,
         &controller.principal_id,
         serde_json::json!({
-            "member_actor_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
+            "realm_id":group.authority_commit.event.require_realm_id().unwrap(),"member_actor_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
             "agent_controller_binding":{"controller_account_id":controller,
                 "controller_membership_generation_event_id":parent.event.event_id}
         }),
@@ -4737,7 +4665,7 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         &project_strand.authority_commit,
         EventKind::MemberState,
         &controller.principal_id,
-        serde_json::json!({"member_actor_id": arkret_wire::ActorId::account(agent.clone()), "membership":"join",
+        serde_json::json!({"realm_id":project_strand.authority_commit.event.require_realm_id().unwrap(),"member_actor_id": arkret_wire::ActorId::account(agent.clone()), "membership":"join",
             "agent_controller_binding": {"controller_account_id":controller,
                 "controller_membership_generation_event_id":parent.event.event_id}}),
         key_commit
@@ -5160,7 +5088,7 @@ async fn agent_publish_policy_scenario<F>(
     let mut previous = initial.clone();
     let mut policy_revision = None;
     for effect in ["deny", "require_review", "allow"] {
-        previous = import_agent_management_policy(
+        previous = commit_agent_management_policy(
             pool,
             &previous,
             controller,
@@ -5201,7 +5129,7 @@ async fn agent_publish_policy_scenario<F>(
                 commit_id: previous.commit.commit_id.clone(),
                 stream_position: previous.commit.stream_position,
             };
-            previous = import_agent_management_policy(
+            previous = commit_agent_management_policy(
                 pool,
                 &previous,
                 controller,
@@ -5955,7 +5883,7 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
         parent,
         EventKind::MemberState,
         ActorId::account(controller.clone()),
-        serde_json::json!({"member_actor_id":ActorId::account(controller.clone()),"membership":"join"}),
+        serde_json::json!({"realm_id":parent.event.require_realm_id().unwrap(),"member_actor_id":ActorId::account(controller.clone()),"membership":"join"}),
         parent.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let controller_join = ordinary_realm::source_request(&pool, controller_join).await;
@@ -6046,7 +5974,7 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
         &controller_join.authority_commit,
         EventKind::MemberState,
         ActorId::account(controller.clone()),
-        serde_json::json!({"member_actor_id":ActorId::account(agent.clone()),"membership":"join",
+        serde_json::json!({"realm_id":controller_join.authority_commit.event.require_realm_id().unwrap(),"member_actor_id":ActorId::account(agent.clone()),"membership":"join",
         "agent_controller_binding":{"controller_account_id":controller,"controller_membership_generation_event_id":controller_join.authority_commit.event.event_id}}),
         key_commit
             .committed_at
@@ -6463,9 +6391,8 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
     assert_eq!(agent_mode_footprint(&pool, realm_id).await, terminal);
 }
 
-// Complete accepted policy-history import used by native consumer tests;
-// it does not claim the management configuration HTTP admission is enabled.
-async fn import_agent_management_policy(
+// Persist the policy and its signed producer source through the same transaction.
+async fn commit_agent_management_policy(
     pool: &coland_storage_postgres::PgPool,
     previous: &coland_storage::AuthorityCommitTransaction,
     controller: &AccountId,
@@ -6473,8 +6400,6 @@ async fn import_agent_management_policy(
     effect: &str,
     operation: &str,
 ) -> coland_storage::AuthorityCommitTransaction {
-    use diesel::sql_types::{BigInt, Binary, Jsonb, Nullable, Text, Timestamptz};
-    use diesel_async::{AsyncConnection, RunQueryDsl};
     let mut payload: arkret_models_kernel::governance::operation_wire::PolicySetStatePayload =
         serde_json::from_value(serde_json::json!({
             "policy_id":"ak:policy:0198ff00-0000-7000-8000-000000000001",
@@ -6513,37 +6438,9 @@ async fn import_agent_management_policy(
         previous.commit.committed_at + jiff::SignedDuration::from_millis(1),
     );
     let request = ordinary_realm::source_request(pool, request).await;
-    if operation == "publish" {
-        let transaction = request.authority_commit.clone();
-        fixture_commit_step(pool, request).await.unwrap();
-        return transaction;
-    }
-    let tx = request.authority_commit;
-    let event = &tx.event;
-    let commit = &tx.commit;
-    let mut conn = pool.get().await.unwrap();
-    (*conn).transaction::<(), diesel::result::Error, _>(async move |conn| {
-        diesel::sql_query("INSERT INTO canonical_events(id,digest_suite,digest,actor_id,realm_id,scope_ref,kind,canonical_bytes,envelope,state,committed_at) VALUES($1,1,$2,$3,$4,$5,$6,$7,$8,'committed',$9)")
-            .bind::<Binary,_>(event.event_id.token_bytes().to_vec()).bind::<Binary,_>(event.event_id.digest_bytes().to_vec())
-            .bind::<Text,_>(event.actor_id.to_string()).bind::<Text,_>(event.require_realm_id().expect("Realm fixture").as_str())
-            .bind::<Jsonb,_>(serde_json::json!(event.scope_ref)).bind::<Text,_>(event.kind.as_str())
-            .bind::<Binary,_>(arkret_canonical::canonical_json_bytes(event).unwrap()).bind::<Jsonb,_>(serde_json::json!(event))
-            .bind::<Timestamptz,_>(commit.committed_at).execute(&mut *conn).await?;
-        diesel::sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) SELECT $1,$2,$3,$4,$5,$6,pk,0,$7,$8 FROM canonical_events WHERE id=$9")
-            .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(commit.require_realm_id().expect("Realm fixture").as_str())
-            .bind::<Text,_>(arkret_canonical::canonical_json_string(&commit.stream_ref).unwrap())
-            .bind::<Jsonb,_>(serde_json::json!(commit.stream_ref)).bind::<BigInt,_>(commit.stream_position as i64)
-            .bind::<Nullable<Text>,_>(commit.previous_commit_ref.as_ref().map(|id| id.as_str()))
-            .bind::<Jsonb,_>(serde_json::json!(commit)).bind::<Timestamptz,_>(commit.committed_at)
-            .bind::<Binary,_>(event.event_id.token_bytes().to_vec()).execute(&mut *conn).await?;
-        diesel::sql_query("INSERT INTO policy_current_states(realm_id,policy_id,current_commit_id,current_stream_position,current_event_id,value,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(policy_id) DO UPDATE SET current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position,current_event_id=EXCLUDED.current_event_id,value=EXCLUDED.value,updated_at=EXCLUDED.updated_at")
-            .bind::<Text,_>(event.require_realm_id().expect("Realm fixture").as_str()).bind::<Text,_>(payload.policy_id.as_str())
-            .bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(commit.stream_position as i64)
-            .bind::<Text,_>(event.event_id.as_str()).bind::<Jsonb,_>(serde_json::json!(payload.value))
-            .bind::<Timestamptz,_>(commit.committed_at).execute(&mut *conn).await?;
-        Ok(())
-    }).await.unwrap();
-    tx
+    let transaction = request.authority_commit.clone();
+    fixture_commit_step(pool, request).await.unwrap();
+    transaction
 }
 
 #[tokio::test]
@@ -6598,7 +6495,7 @@ async fn owned_agent_incomplete_binding_scenario() {
         EventKind::MemberState,
         arkret_wire::ActorId::account(controller.clone()),
         serde_json::json!({
-            "member_actor_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
+            "realm_id":parent.event.require_realm_id().unwrap(),"member_actor_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
             "agent_controller_binding":{"controller_account_id":controller,"controller_membership_generation_event_id":joined.event["event_id"]}
         }),
         genesis.commit.committed_at.max(parent.commit.committed_at)
@@ -7039,7 +6936,7 @@ async fn management_review_atomic_join_scenario(
     let parent = bootstrap.transactions.last().unwrap();
     let join=Box::pin(ordinary_realm::source_request(&pool,ordinary_realm::next_request_for_actor(
         parent,EventKind::MemberState,ActorId::account(controller.clone()),
-        serde_json::json!({"member_actor_id":ActorId::account(controller.clone()),"membership":"join"}),
+        serde_json::json!({"realm_id":parent.event.require_realm_id().unwrap(),"member_actor_id":ActorId::account(controller.clone()),"membership":"join"}),
         parent.commit.committed_at+jiff::SignedDuration::from_millis(1),
     ))).await;
     fixture_commit_step(&pool, join.clone()).await.unwrap();
@@ -7111,7 +7008,7 @@ async fn management_review_atomic_join_scenario(
             &policy.authority_commit,
             EventKind::MemberState,
             ActorId::account(controller.clone()),
-            serde_json::json!({"member_actor_id":ActorId::account(agent.clone()),"membership":"join",
+            serde_json::json!({"realm_id":policy.authority_commit.event.require_realm_id().unwrap(),"member_actor_id":ActorId::account(agent.clone()),"membership":"join",
             "agent_controller_binding":{"controller_account_id":controller,
                 "controller_membership_generation_event_id":join.authority_commit.event.event_id}}),
             policy.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1),
@@ -8921,6 +8818,7 @@ async fn owned_consumer_fixture_with_receipt_probe(
         count,
         receipt_probe,
         false,
+        Default::default(),
     ))
     .await
     .0
@@ -8930,6 +8828,9 @@ async fn owned_consumer_fixture_with_prepared_scope(
     count: usize,
     receipt_probe: bool,
     prepare_only: bool,
+    constraints: arkret_canonical::OptionalField<
+        Vec<arkret_models_kernel::governance::grant_constraint::GrantConstraint>,
+    >,
 ) -> (
     OwnedConsumerFixture,
     Option<
@@ -9006,6 +8907,7 @@ async fn owned_consumer_fixture_with_prepared_scope(
         .unwrap();
     scope.actions =
         arkret_schema::agent_runtime_scope::complete_agent_runtime_scope(&scope.actions).unwrap();
+    scope.constraints = constraints;
     let device_guard =
         Box::pin(controller.admit_founding_device(&PgPersistenceStore::new(pool.clone())))
             .await
@@ -9045,7 +8947,6 @@ async fn owned_consumer_fixture_with_prepared_scope(
         );
         authorization["agent_key_scope"] = serde_json::to_value(&scope).unwrap();
         authorization["audience"] = serde_json::json!([station.core]);
-        sidecar_agent::certify_runtime(&mut authorization, &controller.history);
         let key = sidecar_agent::agent_control_event(
             &controller.history,
             &account,
@@ -9304,7 +9205,7 @@ async fn owned_consumer_root_grant(
     constraints: Option<serde_json::Value>,
 ) -> coland_storage::EventCommitRequest {
     let mut grant = serde_json::json!({"schema":"ak.schema.capability.v1",
-        "realm_id":previous.event.require_realm_id().expect("Realm fixture"),"issuer_id":arkret_wire::ActorId::account(fixture.founder.clone()),
+        "realm_id":previous.event.require_realm_id().expect("Realm fixture"),"issuer_actor_id":arkret_wire::ActorId::account(fixture.founder.clone()),
         "subject":subject,"actions":actions,"resources":resources,
         "issuer_authority_refs":[{"kind":"realm_root","realm_id":previous.event.require_realm_id().expect("Realm fixture"),
             "authority_event_id":fixture.root_event_ref,"authority_generation":"0"}],
@@ -9428,7 +9329,7 @@ async fn owned_consumer_quota_scenario() {
             EventKind::CapabilityGrant,
             controller.clone(),
             serde_json::json!({"grant":{"schema":"ak.schema.capability.v1",
-                "realm_id":realm,"issuer_id":controller,"subject":ActorId::account(agent.account.clone()),
+                "realm_id":realm,"issuer_actor_id":controller,"subject":ActorId::account(agent.account.clone()),
                 "actions":["ak.message.create"],"resources":[{"kind":"realm","realm_id":realm}],
                 "constraints":[{"constraint_kind":"authority_control","effect":"allow","max_authority_depth":0,"authority_regrant_allowed":false}],
                 "issuer_authority_refs":[source],"issued_at":arkret_canonical::format_timestamp_canonical(issued)}}),
@@ -10433,10 +10334,7 @@ async fn owned_consumer_policy_event(
     let policy_id = previous
         .map(|row| row.event.payload["policy_id"].as_str().unwrap().to_owned())
         .unwrap_or_else(|| format!("ak:policy:{}", uuid::Uuid::now_v7()));
-    let expected = previous.map(|row| {
-        serde_json::json!({"commit_id":row.commit.commit_id,
-        "stream_position":row.commit.stream_position})
-    });
+    let expected = previous.map(|row| &row.commit.commit_id);
     let request = ordinary_realm::next_request_for_actor(
         head,
         EventKind::PolicySet,
@@ -11194,7 +11092,7 @@ async fn owned_consumer_device_messages_refusal(
     parent.mls_state = None;
     parent.welcomes.clear();
     if policy_deny {
-        Box::pin(import_agent_management_policy(
+        Box::pin(commit_agent_management_policy(
             pool, &parent, controller, None, "deny", "deliver",
         ))
         .await;
@@ -11724,7 +11622,7 @@ async fn owned_consumer_websocket_scenario(policy_deny: bool) {
         .await
         .unwrap();
     ws.deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(40);
-    let cursor = loop {
+    loop {
         assert!(
             tokio::time::Instant::now() < ws.deadline,
             "actual socket delivered accepted full Event"
@@ -11755,19 +11653,29 @@ async fn owned_consumer_websocket_scenario(policy_deny: bool) {
                     full.event == allow.authority_commit.event
                         && full.commit == allow.authority_commit.commit
                 );
-                break frame.cursor.clone().unwrap();
+                assert!(frame.cursor.is_none());
+                break;
             }
             _ => panic!("unexpected original socket delivery rail"),
         }
-    };
-    assert!(!cursor.is_empty());
-    // Consume the normal checkpoint; the same open channel remains authenticated.
-    let checkpoint = owned_consumer_ws_non_ping(&mut ws).await;
-    owned_consumer_ws_diagnostic("events_checkpoint", &checkpoint);
-    assert!(
-        matches!(checkpoint,WebSocketServerFrame::ChannelControl{channel_id,payload:WebSocketChannelControlPayload::Events(frame),..}
-        if channel_id==channel && frame.kind==Kind::Checkpoint)
-    );
+    }
+    // The first HTTP response ends after the delivered Event. The socket
+    // worker resumes from its cursor and emits a second checkpoint at the
+    // idle head. Complete that handoff before revoking permission so no
+    // pre-revocation checkpoint is mistaken for the terminal control.
+    for stage in ["after_delivery", "resumed_idle_head"] {
+        let checkpoint = owned_consumer_ws_non_ping(&mut ws).await;
+        owned_consumer_ws_diagnostic(stage, &checkpoint);
+        assert!(
+            matches!(checkpoint, WebSocketServerFrame::ChannelControl {
+                channel_id,
+                payload: WebSocketChannelControlPayload::Events(frame), ..
+            } if channel_id == channel && frame.kind == Kind::Checkpoint
+                && frame.payload.is_none()
+                && frame.cursor.as_ref().is_some_and(|cursor| !cursor.is_empty())),
+            "expected a payload-free checkpoint at {stage}"
+        );
+    }
     let changed = if policy_deny {
         Box::pin(owned_consumer_policy_event(
             &fixture,
@@ -12170,6 +12078,183 @@ async fn owned_agent_remote_receiver_without_current_governing_barrier_yields_no
     fixture_step(Box::pin(owned_consumer_remote_barrier_scenario())).await;
 }
 
+fn welcome_public_blobs(info: &[u8], tree: &[u8]) -> Vec<coland_storage::MlsPublicBlob> {
+    [info, tree]
+        .into_iter()
+        .map(|bytes| {
+            let digest = arkret_canonical::sha256_digest(bytes);
+            coland_storage::MlsPublicBlob {
+                blob_ref: arkret_wire::BlobRef::new(format!("ak:blob:{digest}")).unwrap(),
+                bytes: bytes.to_vec(),
+            }
+        })
+        .collect()
+}
+
+/// Both the initial Add and the later replacement must claim a real package
+/// with the controller's complete signed request and the Station's receipt.
+async fn claim_owned_welcome_package(
+    packages: &coland_storage_postgres::PgMlsKeyPackageStore,
+    station: &historical_control_source::HistoricalControlStation,
+    principal: &pcr_genesis::PcrGenesisFixture,
+    agent: &AccountId,
+    key_event: &arkret_wire::Event,
+    method: &arkret_wire::DidUrl,
+    package: &arkret_models_crypto::MlsKeyPackageRecord,
+    scope: &arkret_wire::ScopeRef,
+    request_id: &arkret_wire::Base64UrlString,
+    claim_id: &arkret_wire::KeypackageClaimId,
+    now: arkret_canonical::Timestamp,
+) -> (
+    arkret_models_crypto::KeyPackagesClaimResponseBody,
+    coland_storage::PeerKeyPackageClaimLedgerRecord,
+) {
+    use arkret_models_crypto::KeyOperationSignature;
+    use coland_storage::MlsKeyPackageStore;
+
+    let controller = &principal.history.account;
+    let requester_method = principal.history.device_verification_method.clone();
+    let requester_authorize = principal
+        .history
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::DeviceAuthorize)
+        .unwrap()
+        .event_id
+        .clone();
+    let mut claim_command = arkret_models_crypto::KeyPackagesClaimRequestBody {
+        leaf_allocation: None,
+        mls_join_admission_receipt: None,
+        target_membership_commit_id: None,
+        claim_request_id: request_id.clone(),
+        target_account_id: None,
+        target_actor_id: None,
+        requester_account_id: Some(controller.clone()),
+        requester_actor_id: None,
+        intended_scope: scope.clone(),
+        mls_group_id: scope.canonical_mls_group_id().unwrap(),
+        claim_purpose: arkret_models_crypto::PeerKeyPackageClaimPurpose::RealmMembership,
+        required_capabilities: package
+            .capabilities
+            .iter()
+            .map(|capability| arkret_wire::NonEmptyString::new(capability).unwrap())
+            .collect(),
+        expires_at: now + jiff::SignedDuration::from_mins(4),
+        target_device_ids: vec![],
+        target_keypackage_ref: Some(
+            arkret_wire::KeyPackageRef::new(package.keypackage_ref.to_string()).unwrap(),
+        ),
+        target_agent_id: Some(agent.principal_id.clone()),
+        target_agent_verification_method: Some(method.clone()),
+        target_agent_key_authorize_event_id: Some(key_event.event_id.clone()),
+        timeout_ms: None,
+        strand_id: None,
+        pair_key: None,
+        last_resort_allowed: None,
+        service_binding: arkret_models_crypto::KeyPackagesClaimServiceBinding {
+            source_id: controller.station_id.clone(),
+            destination_id: agent.station_id.clone(),
+        },
+        requester_authorization:
+            arkret_models_crypto::PeerKeyPackageRequesterAuthorization::Device {
+                verification_method: requester_method.clone(),
+                requester_device_id: principal.history.founding_device_id.clone(),
+                device_authorize_event_id: requester_authorize,
+                signed_at: now,
+                signature: KeyOperationSignature {
+                    kid: arkret_wire::NonEmptyString::new(requester_method.to_string()).unwrap(),
+                    signature_algorithm: None,
+                    signature: arkret_wire::Base64UrlString::new("AA").unwrap(),
+                },
+            },
+    };
+    let claim_bytes = arkret_models_crypto::keypackage_claim_authorization_signing_bytes(
+        &claim_command.unsigned_request(),
+        &claim_command.service_binding,
+        &claim_command.requester_authorization,
+    )
+    .unwrap();
+    let arkret_models_crypto::PeerKeyPackageRequesterAuthorization::Device { signature, .. } =
+        &mut claim_command.requester_authorization
+    else {
+        unreachable!()
+    };
+    *signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
+        &principal.history.founding_device_signing_seed,
+        requester_method.as_str(),
+        &claim_bytes,
+    )
+    .unwrap();
+    claim_command.validate_shape().unwrap();
+    let command_digest = arkret_canonical::canonical_sha256(&claim_command).unwrap();
+    let claim_outcome = sidecar_readiness::claim_outcome(
+        &station.did,
+        package,
+        claim_id,
+        request_id,
+        controller,
+        agent,
+        method,
+        &key_event.event_id,
+        scope,
+        now,
+        Some(&claim_command),
+    );
+    assert_eq!(
+        packages
+            .record_peer_claim_attempt(&claim_command)
+            .await
+            .unwrap(),
+        coland_storage::PeerKeyPackageClaimRateDecision::Allowed
+    );
+    let ledger = coland_storage::PeerKeyPackageClaimLedgerRecord {
+        source_id: controller.station_id.to_string(),
+        claim_request_id: request_id.to_string(),
+        request_digest: command_digest,
+        key_package_use: "single_use".into(),
+        keypackage_id: Some(package.keypackage_id.clone()),
+        outcome: Some(serde_json::to_value(&claim_outcome).unwrap()),
+        terminal_receipt: None,
+        consume_receipt: None,
+        claim_expires_at_unix_ms: Some(claim_command.expires_at.as_millisecond()),
+        expires_at: now.as_second() + 86400,
+        state: "claimed".into(),
+        updated_at: now.as_second(),
+    };
+    let claim_admission = std::sync::Arc::new(coland_storage::MlsKeyPackageClaimAdmission {
+        sign_claim: std::sync::Arc::new(|bytes| {
+            ed25519_dalek::Signer::sign(&ed25519_dalek::SigningKey::from_bytes(&[83; 32]), bytes)
+                .to_bytes()
+        }),
+        post_join: None,
+        request: claim_command,
+        requester: None,
+        mimi_room_uri: None,
+        claim_issuer_resolution: Some(station.history.clone()),
+    });
+    let group_id = scope.canonical_mls_group_id().unwrap();
+    assert!(matches!(
+        packages
+            .try_claim_peer(coland_storage::PeerKeyPackageClaimAttempt {
+                welcome_queue_capacity: 10_000,
+                admission: Some(claim_admission.clone()),
+                applet_device_scope_guard: None,
+                keypackage_id: &package.keypackage_id,
+                mls_group_id: group_id.as_str(),
+                device_authorize_event_id: None,
+                agent_key_authorize_event_id: Some(key_event.event_id.as_str()),
+                device_revocation_gate: None,
+                claimed_at_unix_ms: now.as_millisecond(),
+                claim_expires_at_unix_ms: claim_admission.request.expires_at.as_millisecond(),
+                ledger: &ledger,
+            })
+            .await
+            .unwrap(),
+        coland_storage::PeerKeyPackageClaimAttemptResult::Claimed(..)
+    ));
+    (claim_outcome, ledger)
+}
+
 // The existing accepted Sidecar's actual private controller group replaces
 // the same Agent endpoint with a fresh claimed KeyPackage. Its one real
 // Remove+Add Commit produces the later signed Welcome without another singleton
@@ -12191,7 +12276,6 @@ async fn owned_consumer_queue_later_welcome(
     let scope = &delivery.effective_scope;
     use coland_storage::AuthorityCommitStore;
     let controller = &principal.history.account;
-    let station_did = station.did.clone();
     let resolution = station.history.clone();
     let authorization =
         arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(
@@ -12418,53 +12502,11 @@ async fn owned_consumer_queue_later_welcome(
     .unwrap();
     let request_id =
         arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([41; 32])).unwrap();
-    let claim_outcome = sidecar_readiness::claim_outcome(
-        &station_did,
-        &package,
-        &claim_id,
-        &request_id,
-        controller,
-        agent,
-        &method,
-        &key_event.event_id,
-        scope,
-        now,
-        None,
-    );
-    let ledger = coland_storage::PeerKeyPackageClaimLedgerRecord {
-        source_id: controller.station_id.to_string(),
-        claim_request_id: request_id.to_string(),
-        request_digest: format!("sha256:{}", "7".repeat(64)),
-        key_package_use: "single_use".into(),
-        keypackage_id: Some(package.keypackage_id.clone()),
-        outcome: Some(serde_json::to_value(&claim_outcome).unwrap()),
-        terminal_receipt: None,
-        consume_receipt: None,
-        claim_expires_at_unix_ms: Some(now.as_millisecond() + 3_000_000),
-        expires_at: now.as_second() + 86400,
-        state: "claimed".into(),
-        updated_at: now.as_second(),
-    };
-    let group_id = scope.canonical_mls_group_id().unwrap();
-    assert!(matches!(
-        packages
-            .try_claim_peer(coland_storage::PeerKeyPackageClaimAttempt {
-                welcome_queue_capacity: 10_000,
-                admission: None,
-                applet_device_scope_guard: None,
-                keypackage_id: &package.keypackage_id,
-                mls_group_id: group_id.as_str(),
-                device_authorize_event_id: None,
-                agent_key_authorize_event_id: Some(key_event.event_id.as_str()),
-                device_revocation_gate: None,
-                claimed_at_unix_ms: now.as_millisecond(),
-                claim_expires_at_unix_ms: now.as_millisecond() + 3_000_000,
-                ledger: &ledger,
-            })
-            .await
-            .unwrap(),
-        coland_storage::PeerKeyPackageClaimAttemptResult::Claimed(..)
-    ));
+    let (claim_outcome, ledger) = Box::pin(claim_owned_welcome_package(
+        &packages, station, principal, agent, key_event, &method, &package, scope, &request_id,
+        &claim_id, now,
+    ))
+    .await;
     package.state = arkret_models_crypto::MlsKeyPackageState::Claimed;
     package.claim_id = Some(claim_id.to_string());
     let groups = coland_storage_postgres::PgMlsGroupCurrentStore { pool: pool.clone() };
@@ -12491,6 +12533,9 @@ async fn owned_consumer_queue_later_welcome(
     let prior_bindings = group.verified_leaf_bindings().unwrap();
     let add = group
         .replace_member_endpoint(&package, &actor, Some(&binding))
+        .unwrap();
+    let (add_info, add_tree) = group
+        .pending_public_group_state_bytes(&add.commit, &binding)
         .unwrap();
     let transition = tracker
         .process_public_handshake(&arkret_canonical::base64url_decode(&add.commit.commit).unwrap())
@@ -12549,11 +12594,7 @@ async fn owned_consumer_queue_later_welcome(
     request.authority_commit.commit.stream_ref = head.commit.stream_ref.clone();
     request.authority_commit.commit.stream_position = head.commit.stream_position + 1;
     request.authority_commit.commit.previous_commit_ref = Some(head.commit.commit_id.clone());
-    let tree = tracker.ratchet_tree_bytes().unwrap();
-    let sha256 = arkret_canonical::sha256_digest(&tree)
-        .strip_prefix("sha256:")
-        .unwrap()
-        .to_owned();
+    assert_eq!(tracker.ratchet_tree_bytes().unwrap(), add_tree);
     let leaf = |l: arkret_mls::MlsPublicEndpointLeaf| coland_storage::MlsProposalLeafProvenance {
         leaf_index: l.leaf_index,
         actor_id: l.actor_id,
@@ -12586,10 +12627,7 @@ async fn owned_consumer_queue_later_welcome(
                 target_after: p.target_after.map(leaf),
             })
             .collect(),
-        public_blobs: vec![coland_storage::MlsPublicBlob {
-            blob_ref: arkret_wire::BlobRef::new(format!("ak:blob:sha256:{sha256}")).unwrap(),
-            bytes: tree.to_vec(),
-        }],
+        public_blobs: welcome_public_blobs(&add_info, &add_tree),
     });
     let placeholder = arkret_wire::DetachedObjectSignature {
         verification_method: principal.history.device_verification_method.clone(),
@@ -12648,8 +12686,8 @@ async fn owned_consumer_queue_later_welcome(
     }];
     request.authority_commit.recipient_queue_capacity = 8;
     source_candidate(pool, &mut request).await;
-    let request = Box::pin(ordinary_realm::source_request(pool, request)).await;
-    fixture_commit_step(pool, request.clone()).await.unwrap();
+    let request = Box::pin(ordinary_realm::source_pcr_request(pool, request)).await;
+    Box::pin(submit_sidecar_mls(pool, &request)).await;
     let accepted = arkret_wire::CommittedEventFullView {
         event: request.authority_commit.event.clone(),
         commit: request.authority_commit.commit.clone(),
@@ -13917,6 +13955,34 @@ async fn expect_content_session_current_denial(
 }
 
 #[tokio::test]
+async fn agent_content_session_preserves_explicit_empty_key_constraints() {
+    fixture_step(fixture_future(|| async {
+        let (fixture, _) = fixture_future(|| {
+            owned_consumer_fixture_with_prepared_scope(1, false, false, Vec::new().into())
+        })
+        .await;
+        let request = content_session_request(&fixture, None);
+        let store = coland_storage_postgres::PgAgentStore {
+            pool: fixture.pool.clone(),
+        };
+        let provision = coland_storage::AgentStore::get(
+            &store,
+            request.agent_account_id.principal_id.as_str(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .requested_scope
+        .unwrap();
+        assert_eq!(provision["constraints"], serde_json::json!([]));
+        let source = content_session_source(&fixture.pool, &request).await.unwrap();
+        assert_eq!(source.granted_scope, request.requested_scope);
+        assert!(source.matches_request(&request));
+    }))
+    .await;
+}
+
+#[tokio::test]
 async fn agent_content_session_membership_needs_no_literal_grant_and_rechecks_withdrawal() {
     fixture_step(fixture_future(|| async {
         let fixture = boxed_owned_consumer_fixture(1).await;
@@ -13933,6 +13999,7 @@ async fn agent_content_session_membership_needs_no_literal_grant_and_rechecks_wi
             use diesel_async::RunQueryDsl;
             let agent_store = coland_storage_postgres::PgAgentStore { pool: pool.clone() };
             let original = coland_storage::AgentStore::get(&agent_store, request.agent_account_id.principal_id.as_str()).await.unwrap().unwrap().requested_scope.unwrap();
+            assert!(original.get("constraints").is_none());
             let mut changed = original.clone();
             changed["actions"].as_array_mut().unwrap().push(serde_json::json!("ak.object.read_history"));
             let mut conn = pool.get().await.unwrap();
@@ -14215,7 +14282,7 @@ async fn agent_content_session_owned_grant_requires_current_source_and_never_rev
             controller_join_event_id: fixture.controller_join.event.event_id.clone(), agent_join_event_id: agent.join.event.event_id.clone(),
         };
         let granted = ordinary_realm::next_request_for_actor(&parent.authority_commit, EventKind::CapabilityGrant, controller.clone(),
-            serde_json::json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":realm,"issuer_id":controller,
+            serde_json::json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":realm,"issuer_actor_id":controller,
                 "subject":ActorId::account(agent.account.clone()),"actions":["ak.message.create"],"resources":target,
                 "constraints":[{"constraint_kind":"authority_control","effect":"allow","max_authority_depth":0,"authority_regrant_allowed":false}],
                 "issuer_authority_refs":[source],"issued_at":arkret_canonical::format_timestamp_canonical(at)}}), at);
@@ -14233,7 +14300,7 @@ async fn agent_content_session_owned_grant_requires_current_source_and_never_rev
         expect_content_session_current_denial(pool, &request).await;
         at += jiff::SignedDuration::from_millis(1);
         let rejoin = ordinary_realm::next_request_for_actor(&leave.authority_commit, EventKind::MemberState, controller.clone(),
-            serde_json::json!({"member_actor_id":controller,"membership":"join"}), at);
+            serde_json::json!({"realm_id":leave.authority_commit.event.require_realm_id().unwrap(),"member_actor_id":controller,"membership":"join"}), at);
         let rejoin = Box::pin(ordinary_realm::source_request(pool, rejoin)).await;
         fixture_commit_step(pool, rejoin).await.unwrap();
         expect_content_session_current_denial(pool, &request).await;
@@ -14292,7 +14359,7 @@ async fn owned_agent_signed_current_source_journey() {
         agent_join_event_id: agent.join.event.event_id.clone(),
     };
     let body = serde_json::json!({"schema":"ak.schema.capability.v1","realm_id":realm,
-        "issuer_id":ActorId::account(controller.clone()),"subject":ActorId::account(agent.account.clone()),
+        "issuer_actor_id":ActorId::account(controller.clone()),"subject":ActorId::account(agent.account.clone()),
         "actions":[CapabilityActionId::EventRead],"resources":[{"kind":"realm","realm_id":realm}],
         "constraints":[{"constraint_kind":"authority_control","effect":"allow",
             "max_authority_depth":0,"authority_regrant_allowed":false}],

@@ -983,11 +983,10 @@ async fn read_at_cut(
     if !evidence_grants.is_subset(&grant_refs) {
         return Ok(empty(request));
     }
-    let mut selected: AgentKeyScope = serde_json::from_value(serde_json::json!({
-        "actions":granted_scope,"resources":key.agent_key_scope.resources,
-        "constraints":key.agent_key_scope.constraints,
-    }))
-    .map_err(unavailable)?;
+    // Preserve absent optional constraints. Serializing that field in isolation
+    // turns absence into null, which is not a valid constraint list.
+    let mut selected = key.agent_key_scope.clone();
+    selected.actions = granted_scope.clone();
     selected.resources.retain(|entry|entry.kind==arkret_models_collaboration::events_payloads::agent::AgentKeyScopeResourceKind::Operation);
     selected.resources.push(
         serde_json::from_value(match &target.resource.strand_id {

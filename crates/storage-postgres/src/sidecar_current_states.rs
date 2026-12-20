@@ -735,6 +735,92 @@ pub(crate) async fn control(
     if c.authority_ref != previous.authority_ref {
         return Err(denied("private stream authority changed").into());
     }
+    use crate::sidecar_authority_cut::solo;
+    let transition = solo::current(conn, sidecar_id).await?;
+    if matches!(
+        event.kind,
+        EventKind::SidecarAudienceConfirm | EventKind::SidecarSoloBegin
+    ) {
+        let expected = match event.kind {
+            EventKind::SidecarSoloBegin => {
+                event
+                    .as_sidecar_solo_begin()
+                    .map_err(PersistenceError::wire_validation)?
+                    .expected_audience_revision
+            }
+            _ => {
+                event
+                    .as_sidecar_audience_confirm()
+                    .map_err(PersistenceError::wire_validation)?
+                    .expected_audience_revision
+            }
+        };
+        let revision = match &transition {
+            Some(s) => s.revision,
+            None => {
+                crate::sidecar_authority_cut::project_revision(
+                    conn,
+                    sidecar_id,
+                    &sidecar.source_realm_id,
+                    owner,
+                    arkret_canonical::Timestamp::now(),
+                )
+                .await?
+            }
+        };
+        check_revision(expected, revision)?;
+    }
+    // Only an authenticated Station closure can outlive the call's audience.
+    // A controller CallState cannot use that path to bypass the freeze.
+    let station_closure = position.guard.call_station_signer().is_some();
+    if let Some(solo) = &transition {
+        let maintenance = matches!(event.kind, EventKind::MlsGenesis | EventKind::MlsCommit)
+            && !call_mls
+            && event.actor_id.as_account_id() == Some(owner);
+        if maintenance {
+            if !position.welcomes.is_empty()
+                || position
+                    .mls_state
+                    .as_ref()
+                    .is_some_and(|s| s.consumed_proposals.iter().any(|p| p.proposal_type == 1))
+            {
+                return Err(conflict(
+                    ConflictCode::FailedPrecondition,
+                    "solo maintenance cannot add a leaf",
+                )
+                .into());
+            }
+        } else if !station_closure
+            && !matches!(
+                event.kind,
+                EventKind::SidecarAudienceConfirm | EventKind::SidecarSoloBegin
+            )
+            && !(solo.confirmed
+                && event.kind == EventKind::MessageCreate
+                && event.actor_id.as_account_id() == Some(owner))
+        {
+            return Err(denied("solo audience cannot use project operations").into());
+        }
+    } else if !station_closure
+        && matches!(
+            event.kind,
+            EventKind::SidecarExchangeControl
+                | EventKind::MessageCreate
+                | EventKind::SidecarContextAttach
+                | EventKind::CallCreate
+                | EventKind::CallRecordingStart
+                | EventKind::CallState
+                | EventKind::SidecarSoloBegin
+        )
+        && solo::has_prior_intent(conn, sidecar_id).await?
+    {
+        Box::pin(require_resumed_audience(
+            conn,
+            &sidecar,
+            event.kind == EventKind::SidecarSoloBegin,
+        ))
+        .await?;
+    }
     let mut encrypted_content = false;
     match event.kind {
         EventKind::CallCreate | EventKind::CallState | EventKind::CallRecordingStart => {}
@@ -795,29 +881,115 @@ pub(crate) async fn control(
             }
             crate::sidecar_exchange_controls::commit_in_connection(conn, event, c, true).await?
         }
+        EventKind::SidecarSoloBegin => {
+            let begin = event
+                .as_sidecar_solo_begin()
+                .map_err(PersistenceError::wire_validation)?;
+            if transition.is_some() {
+                return Err(conflict(
+                    ConflictCode::FailedPrecondition,
+                    "Sidecar already solo or closing",
+                )
+                .into());
+            }
+            // End all old admissions once. Reading the candidate never reserves a generation.
+            sql_query("UPDATE sidecar_admission_generations SET generation=generation+1 WHERE sidecar_id=$1")
+                .bind::<Text,_>(sidecar_id.as_str()).execute(conn).await?;
+            sql_query("UPDATE sidecar_admission_generations SET confirmed_at=NULL,confirmed_project_position=NULL WHERE sidecar_id=$1")
+                .bind::<Text,_>(sidecar_id.as_str()).execute(conn).await?;
+            advance_switch(conn, sidecar_id, begin.expected_audience_revision).await?;
+        }
         EventKind::SidecarPermissionSet
         | EventKind::SidecarAudienceConfirm
         | EventKind::SidecarEndpointConfirm => {
-            let (cut, checked_at) = crate::sidecar_authority_cut::locked_cut_with_time(
-                conn,
-                &sidecar.source_realm_id,
-                sidecar_id,
-                owner,
-            )
-            .await?;
-            let cut = cut.ok_or_else(|| denied("current project participants unavailable"))?;
-            // The snapshot definition always reproduces the signed creation.
-            // Derive the effective protection from the installed chat group.
-            let mut active = sidecar.clone();
             let key = crate::mls_group_current_states::scope_key(&event.scope_ref)?;
-            if crate::mls_group_current_states::locked_group(conn, &key)
-                .await?
-                .is_some()
-            {
+            let group = crate::mls_group_current_states::locked_group(conn, &key).await?;
+            let mut active = sidecar.clone();
+            if group.is_some() {
                 active.encryption_mode = SidecarEncryptionMode::MlsRequired;
             }
-            let admissions =
-                validate_control(conn, event, position, &active, &cut, checked_at).await?;
+            let (cut, checked_at, solo_confirmed) = if let Some(solo) = &transition {
+                let audience = event
+                    .as_sidecar_audience_confirm()
+                    .map_err(PersistenceError::wire_validation)?;
+
+                let reject = || {
+                    conflict(
+                        ConflictCode::FailedPrecondition,
+                        "Sidecar switch requires a fresh matching authority and MLS epoch",
+                    )
+                };
+                let group = group.as_ref().ok_or_else(reject)?;
+                let current = &group.value;
+                if audience.encryption_mode != SidecarEncryptionMode::MlsRequired
+                    || audience.genesis_event_ref.as_ref() != Some(&current.genesis_event_ref)
+                {
+                    return Err(reject().into());
+                }
+                let cut = solo
+                    .cut(conn, &sidecar.source_realm_id, sidecar_id, owner)
+                    .await?
+                    .ok_or_else(reject)?;
+                let device = &position.fact.as_ref().ok_or_else(reject)?.device_id;
+                if current.current_key_access_revision != current.covered_key_access_revision
+                    || !crate::sidecar_mls_readiness::controller_device_ready_in_connection(
+                        conn, &cut, current, device,
+                    )
+                    .await?
+                {
+                    return Err(reject().into());
+                }
+                if audience.participant_authority.mode
+                    == arkret_models_collaboration::sidecar::SidecarAudienceMode::Solo
+                {
+                    if solo.confirmed
+                        || audience.epoch != Some(current.epoch)
+                        || audience.participant_authority != solo::preimage(&cut, Some(solo))
+                    {
+                        return Err(reject().into());
+                    }
+                    (cut, arkret_canonical::Timestamp::now(), true)
+                } else {
+                    if !solo.confirmed || audience.epoch.is_some() {
+                        return Err(reject().into());
+                    }
+                    let (target, at) = crate::sidecar_authority_cut::locked_project(
+                        conn,
+                        &sidecar.source_realm_id,
+                        sidecar_id,
+                        owner,
+                    )
+                    .await
+                    .map_err(|e| match e {
+                        PersistenceError::Conflict(_) => reject(),
+                        other => other,
+                    })?;
+                    let target = target.ok_or_else(reject)?;
+                    if audience.participant_authority != solo::preimage(&target, None) {
+                        return Err(reject().into());
+                    }
+                    advance_switch(conn, sidecar_id, solo.revision).await?;
+                    (target, at, false)
+                }
+            } else {
+                let (cut, at) = crate::sidecar_authority_cut::locked_cut_with_time(
+                    conn,
+                    &sidecar.source_realm_id,
+                    sidecar_id,
+                    owner,
+                )
+                .await?;
+                (
+                    cut.ok_or_else(|| denied("current project participants unavailable"))?,
+                    at,
+                    false,
+                )
+            };
+            let admissions = if solo_confirmed {
+                &[][..]
+            } else {
+                validate_control(conn, event, position, &active, &cut, checked_at).await?
+            };
             if !admissions.is_empty() {
                 // Anchor the signed generation to H's verified project cut, not
                 // the producer's clock. Replays return before this transaction.
@@ -1050,6 +1222,78 @@ pub(crate) async fn control(
     })
 }
 
+/// A healthy resumption must finish its new epoch and durable delivery.
+/// Loss of source authority or an obsolete roster may be closed explicitly
+/// by the owner with a new begin, never by an implicit rollback.
+async fn require_resumed_audience(
+    conn: &mut AsyncPgConnection,
+    sidecar: &Sidecar,
+    begin: bool,
+) -> PersistenceResult<()> {
+    let project = crate::sidecar_authority_cut::locked_project(
+        conn,
+        &sidecar.source_realm_id,
+        &sidecar.id,
+        &sidecar.controller_account_id,
+    )
+    .await;
+    let (cut, at) = match project {
+        Ok((Some(cut), at)) => (cut, at),
+        Ok((None, _)) | Err(PersistenceError::Conflict(_)) if begin => return Ok(()),
+        Ok((None, _)) => return Err(denied("restored project membership is unavailable")),
+        Err(error) => return Err(error),
+    };
+    if begin {
+        let row=sql_query("SELECT e.envelope AS value FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
+            WHERE c.stream_ref=$1 AND e.state='committed' AND e.kind='ak.sidecar.audience.confirm'
+            ORDER BY c.stream_position DESC LIMIT 1")
+            .bind::<Jsonb,_>(json!(StreamRef::Realm{realm_id:sidecar.id.clone()})).get_result::<SourceValue>(conn).await.map_err(PersistenceError::database)?;
+        let event: Event = serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+        let prior = event
+            .as_sidecar_audience_confirm()
+            .map_err(PersistenceError::wire_validation)?;
+        if prior.participant_authority != crate::sidecar_authority_cut::solo::preimage(&cut, None) {
+            return Ok(());
+        }
+    }
+    if crate::sidecar_authority_cut::locked_audience(conn, cut, at)
+        .await?
+        .confirmation_pending
+    {
+        return Err(conflict(
+            ConflictCode::FailedPrecondition,
+            "restored audience awaits the new private epoch and effective endpoints",
+        ));
+    }
+    Ok(())
+}
+
+fn check_revision(expected: u64, actual: u64) -> PersistenceResult<()> {
+    if expected != actual {
+        return Err(conflict(
+            ConflictCode::CasConflict,
+            "Sidecar audience revision changed",
+        ));
+    }
+    Ok(())
+}
+
+async fn advance_switch(
+    conn: &mut AsyncPgConnection,
+    id: &RealmId,
+    revision: u64,
+) -> PersistenceResult<()> {
+    let next = revision.checked_add(1).ok_or_else(|| {
+        conflict(
+            ConflictCode::FailedPrecondition,
+            "Sidecar revision exhausted",
+        )
+    })?;
+    sql_query("UPDATE sidecar_current_states SET audience_revision=$2::text::numeric,audience_protection_upgraded=true WHERE sidecar_id=$1")
+        .bind::<Text,_>(id.as_str()).bind::<Text,_>(next.to_string()).execute(conn).await.map_err(PersistenceError::database)?;
+    Ok(())
+}
+
 /// Contraction is immediate. A previous confirmation remains valid only for
 /// the same uninterrupted admissions, owner join and protection choice.
 pub(crate) async fn confirmed_audience(
@@ -1075,6 +1319,18 @@ async fn audience_at(
     genesis: Option<&arkret_wire::EventId>,
     through: i64,
 ) -> PersistenceResult<bool> {
+    if let Some(solo) =
+        crate::sidecar_authority_cut::solo::at_position(conn, &cut.realm_id, through).await?
+    {
+        return Ok(solo.confirmed
+            && genesis.is_some()
+            && genesis == solo.genesis.as_ref()
+            && cut.desired_agents.is_empty()
+            && crate::sidecar_authority_cut::solo::preimage(cut, Some(&solo))
+                .digest()
+                .map_err(PersistenceError::database)?
+                == cut.participant_authority_digest);
+    }
     if cut.desired_agents.is_empty() {
         return Ok(true);
     }
@@ -1164,12 +1420,7 @@ async fn validate_control<'a>(
                 .map_err(PersistenceError::wire_validation)?;
             let revision =
                 crate::sidecar_authority_cut::audience_revision(conn, cut, checked_at).await?;
-            if revision != audience.expected_audience_revision {
-                return Err(conflict(
-                    ConflictCode::CasConflict,
-                    "Sidecar audience revision changed",
-                ));
-            }
+            check_revision(audience.expected_audience_revision, revision)?;
             let p = &audience.participant_authority;
             if sidecar.encryption_mode == SidecarEncryptionMode::PlaintextAllowed {
                 require_unencrypted_source(conn, &sidecar.source_realm_id).await?;

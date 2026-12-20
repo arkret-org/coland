@@ -226,20 +226,14 @@ pub(super) async fn require_governance_change_eligibility(
     Ok(())
 }
 
-/// Supplement an accepted join without submitting the member Event a second
-/// time. Only the current governor may freeze this private evidence.
-pub(super) async fn escrow_join(
-    state: &AppState,
-    submission: &EventAdmissionSubmission,
-) -> ServiceResult<AuthoritySubmitResponseBody> {
-    let commit = state
-        .authority_commits()
-        .escrow_join_compensation(submission, &state.service_core_id())
-        .await?;
-    Ok(AuthoritySubmitResponseBody::Accepted {
-        status: AuthorityCommitStatus::Duplicate,
-        commit,
-    })
+/// A private supplement is never an Event submission, even on exact replay.
+pub(super) fn require_public_admission(submission: &EventAdmissionSubmission) -> ServiceResult<()> {
+    if submission.mls_join_timeout_compensation.is_some() {
+        return Err(ServiceError::SchemaViolation(
+            "post-join escrow is private to the current governor".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The original outcome of an exact duplicate Event, before any producer,

@@ -37,6 +37,20 @@ async fn station_history(
 }
 
 impl AppState {
+    /// Derive H from the target Account, independently of the claimed issuer.
+    pub async fn join_claim_issuer_history(
+        &self,
+        admission: &arkret_wire::EventAdmissionSubmission,
+    ) -> ServiceResult<arkret_models_identity::AuthenticatedServiceResolution> {
+        admission.validate().map_err(invalid)?;
+        let target = admission
+            .mls_join_admission_receipt
+            .as_ref()
+            .and_then(|r| r.reservation.target.actor_id.as_account_id())
+            .ok_or_else(|| invalid("expected a reserved Human membership"))?;
+        station_history(self, &target.station_id).await
+    }
+
     /// Resolve the current governor independently of an operator-supplied receipt.
     pub async fn join_claim_governor_history(
         &self,

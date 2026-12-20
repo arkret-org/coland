@@ -168,6 +168,9 @@ pub(super) async fn require_current_claim_generation(
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
     let generation = sql_query("SELECT jsonb_build_object(
+          'reserved', EXISTS(SELECT 1 FROM mls_join_activations a
+              JOIN member_state_current_states m ON m.realm_id=a.realm_id AND m.current_commit_id=a.join_commit_id
+              WHERE m.realm_id=$3 AND m.member_id=$2 AND m.membership='join' AND a.winning_add IS NULL),
           'departed', EXISTS(SELECT 1 FROM mls_membership_departures WHERE scope_key=$1 AND member_id=$2),
           'current', (SELECT current_commit_id FROM member_state_current_states
                       WHERE realm_id=$3 AND member_id=$2 AND membership='join')) AS payload")
@@ -197,6 +200,17 @@ pub(super) async fn require_current_claim_generation(
         false
     };
     let claimed_join = proof.and_then(|p| p.target_membership_commit_id.as_ref());
+    if generation.payload["reserved"] == true
+        && (!ordinary_device_add
+            || welcome
+                .claim_source
+                .as_ref()
+                .is_none_or(|s| s.leaf_allocation.is_some()))
+    {
+        return Err(failed_precondition(
+            "an outstanding first join cannot use another leaf allocation",
+        ));
+    }
     if claimed_join.is_none() && !ordinary_device_add && generation.payload["departed"] != true {
         return Ok(());
     }
@@ -273,6 +287,12 @@ pub(super) async fn require_current_claim_generation(
                     && leaf.signature_key == proof.leaf_signature_key_base64url
             })
             .ok_or_else(|| failed_precondition("winning Add has no exact RFC leaf"))?;
+        let now = arkret_canonical::Timestamp::now().max(transaction.commit.committed_at);
+        if now >= proof.expires_at || now >= reservation.expires_at {
+            return Err(failed_precondition(
+                "first Add requires live escrow and claim",
+            ));
+        }
         let binding = serde_json::json!({
             "claim_id": proof.claim_id,
             "keypackage_ref": proof.keypackage_ref,
@@ -286,7 +306,7 @@ pub(super) async fn require_current_claim_generation(
             "UPDATE mls_join_activations a SET winning_add=$3
              WHERE realm_id=$1 AND join_commit_id=$2
                AND (winning_add IS NULL OR winning_add=$3)
-               AND (delegation IS NULL OR delegation @> $4)
+               AND delegation IS NOT NULL AND delegation @> $4 AND claim_attestation=$5
                AND NOT EXISTS (SELECT 1 FROM membership_compensation_evidence m
                    WHERE m.delegation_id=a.delegation_id)",
         )
@@ -294,6 +314,7 @@ pub(super) async fn require_current_claim_generation(
         .bind::<Text, _>(join.as_str())
         .bind::<Jsonb, _>(winner)
         .bind::<Jsonb, _>(binding)
+        .bind::<Jsonb, _>(serde_json::json!(proof))
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;

@@ -1,7 +1,8 @@
 use arkret_models_collaboration::events_payloads::message::{ContentBlock, MessageCreatePayload};
 use arkret_models_collaboration::sidecar::{SidecarAudienceMode, SidecarAudienceUnsigned};
 use arkret_wire::{ActorId, ScopeRef};
-use coland_storage::MlsStateInstallation;
+use coland_storage::{AuthorityCommitTransaction, MlsGroupCurrentStore, MlsStateInstallation};
+use coland_storage_postgres::{PgMlsGroupCurrentStore, PgPool};
 use serde_json::json;
 
 use super::*;
@@ -377,6 +378,16 @@ async fn resume(leave_before_confirm: bool) {
                 .to_string()
                 .contains("private Message requires the current MLS state")
         );
+        fixture_future(|| {
+            send_private_note(
+                &pool,
+                &principal,
+                &activate.authority_commit,
+                &initial.main_strand_id,
+                &mut group,
+            )
+        })
+        .await;
         return;
     }
     let mut wrong_genesis = target.clone();
@@ -482,13 +493,82 @@ async fn resume(leave_before_confirm: bool) {
     );
 
     // Even an empty project must advance the private epoch before reopening.
+    let base = PgMlsGroupCurrentStore { pool: pool.clone() }
+        .current(&scope)
+        .await
+        .unwrap()
+        .unwrap()
+        .value;
+    let commit = fixture_future(|| {
+        rotate(
+            &pool,
+            &resume.authority_commit,
+            &controller,
+            &base,
+            &candidate.participant_authority,
+            &mut group,
+            &mut tracker,
+        )
+    })
+    .await;
+    let stable = view().await;
+    assert_eq!(
+        stable.access_readiness,
+        arkret_models_collaboration::sidecar::SidecarAccessReadiness::Ready
+    );
+    assert_eq!(stable.mls_context.unwrap().epoch, 1);
+    assert!(!stable.audience_state.confirmation_pending);
+    let next = request(
+        &commit,
+        EventKind::SidecarSoloBegin,
+        json!({"expected_audience_revision":(revision+2).to_string()}),
+    )
+    .await;
+    Box::pin(ordinary_realm::submit_private(&pool, &next))
+        .await
+        .unwrap();
+    let replay = Box::pin(ordinary_realm::submit_private(&pool, &resume))
+        .await
+        .unwrap();
+    assert!(
+        matches!(replay,arkret_wire::AuthoritySubmitResponseBody::Accepted{status:arkret_wire::AuthorityCommitStatus::Duplicate,commit} if commit==resume.authority_commit.commit)
+    );
+    let still_solo = view().await;
+    assert_eq!(
+        still_solo.participant_authority.solo_intent_event_ref,
+        Some(next.authority_commit.event.event_id)
+    );
+    assert_eq!(still_solo.audience_state.audience_revision, revision + 3);
+    assert!(still_solo.audience_state.confirmation_pending);
+    assert!(still_solo.project_resume_candidate.is_none());
+}
+
+async fn rotate(
+    pool: &PgPool,
+    head: &AuthorityCommitTransaction,
+    controller: &AccountId,
+    base: &arkret_wire::MlsGroupValue,
+    authority: &arkret_models_collaboration::sidecar::SidecarParticipantAuthorityPreimage,
+    group: &mut arkret_mls::ArkretMlsGroup,
+    tracker: &mut arkret_mls::MlsPublicGroupTracker,
+) -> AuthorityCommitTransaction {
+    let scope = group.scope().clone();
+    let actor = ActorId::account(controller.clone());
+    let accepted_bindings = group.verified_leaf_bindings().unwrap();
+    let blob = |bytes: &[u8]| {
+        arkret_wire::BlobRef::new(format!(
+            "ak:blob:{}",
+            arkret_canonical::sha256_digest(bytes)
+        ))
+        .unwrap()
+    };
     let update_binding = arkret_models_crypto::MlsGovernanceBindingPayload::sidecar(
-        sidecar.clone(),
-        Some(candidate.genesis_event_ref.clone()),
-        0,
-        1,
-        0,
-        candidate.participant_authority.digest().unwrap(),
+        authority.realm_id.clone(),
+        Some(base.current_mls_commit_event_ref.clone()),
+        base.epoch,
+        base.epoch + 1,
+        base.current_key_access_revision,
+        authority.digest().unwrap(),
     )
     .unwrap();
     let envelope = group
@@ -506,18 +586,26 @@ async fn resume(leave_before_confirm: bool) {
     };
     assert_eq!(tracker.ratchet_tree_bytes().unwrap(), commit_tree);
     let payload = coland_test_support::mls_content::commit_payload(
-        &group,
-        genesis.authority_commit.event.event_id.clone(),
-        0,
+        group,
+        base.current_mls_commit_event_ref.clone(),
+        base.current_key_access_revision,
         &envelope,
         update_binding,
     )
     .unwrap();
 
-    let mut commit = request(
-        &resume.authority_commit,
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
+        .max(head.commit.committed_at);
+    let event = ordinary_realm::event_for_actor(
         EventKind::MlsCommit,
+        scope.clone(),
+        actor.clone(),
         serde_json::to_value(payload).unwrap(),
+        at,
+    );
+    let mut commit = ordinary_realm::source_pcr_request(
+        pool,
+        ordinary_realm::request_for_event(head, event, at),
     )
     .await;
     let public_blob = |bytes: &[u8]| coland_storage::MlsPublicBlob {
@@ -528,10 +616,10 @@ async fn resume(leave_before_confirm: bool) {
         recovery_source: None,
         effective_scope: scope.clone(),
         base: Some(coland_storage::MlsInstalledBase {
-            current_mls_commit_event_ref: candidate.genesis_event_ref.clone(),
-            epoch: 0,
+            current_mls_commit_event_ref: base.current_mls_commit_event_ref.clone(),
+            epoch: base.epoch,
         }),
-        epoch: 1,
+        epoch: base.epoch + 1,
         public_state: tracker.export_state().unwrap(),
         member_principals: [actor.clone()].into_iter().collect(),
         consumed_proposals: Vec::new(),
@@ -558,35 +646,243 @@ async fn resume(leave_before_confirm: bool) {
         })
         .collect();
 
-    Box::pin(submit_sidecar_mls(&pool, &commit)).await;
-    let stable = view().await;
-    assert_eq!(
-        stable.access_readiness,
-        arkret_models_collaboration::sidecar::SidecarAccessReadiness::Ready
+    Box::pin(submit_sidecar_mls(pool, &commit)).await;
+
+    let tx = commit.authority_commit;
+    group
+        .install_accepted_commit(
+            &arkret_wire::CommittedEventFullView {
+                event: tx.event.clone(),
+                commit: tx.commit.clone(),
+            },
+            base,
+        )
+        .unwrap();
+    group
+        .install_verified_leaf_bindings(accepted_bindings)
+        .unwrap();
+    tx
+}
+
+async fn send_private_note(
+    pool: &PgPool,
+    principal: &pcr_genesis::PcrGenesisFixture,
+    head: &AuthorityCommitTransaction,
+    strand: &arkret_wire::StrandId,
+    group: &mut arkret_mls::ArkretMlsGroup,
+) -> AuthorityCommitTransaction {
+    let scope = group.scope().clone();
+    let (at, _, mut encrypt) =
+        sidecar_exchange_controls::published_epoch(pool, principal, group, head).await;
+    let content = encrypt(
+        EventKind::MessageCreate,
+        arkret_models_collaboration::events_payloads::message::MESSAGE_CONTENT_BLOCK_MLS_CONTENT_TYPE,
+        br#"{"kind":"ak.content.text","body":"private solo note","format":"plain"}"#,
+        vec![],
     );
-    assert_eq!(stable.mls_context.unwrap().epoch, 1);
-    assert!(!stable.audience_state.confirmation_pending);
-    let next = request(
-        &commit.authority_commit,
-        EventKind::SidecarSoloBegin,
-        json!({"expected_audience_revision":(revision+2).to_string()}),
+    let event = ordinary_realm::event_for_actor(
+        EventKind::MessageCreate,
+        scope,
+        ActorId::account(principal.history.account.clone()),
+        json!({"strand_id":strand,"track_name":"discussion","encrypted_content":content}),
+        at,
+    );
+    let event = device_authorization_history::sign_event(
+        event,
+        principal.history.device_verification_method.clone(),
+        principal.history.founding_device_signing_seed,
+    );
+    let note = ordinary_realm::source_pcr_request(
+        pool,
+        ordinary_realm::request_for_event(head, event, at),
     )
     .await;
-    Box::pin(ordinary_realm::submit_private(&pool, &next))
+    Box::pin(ordinary_realm::submit_private(pool, &note))
         .await
         .unwrap();
-    let replay = Box::pin(ordinary_realm::submit_private(&pool, &resume))
+    let duplicate = Box::pin(ordinary_realm::submit_private(pool, &note))
         .await
         .unwrap();
     assert!(
-        matches!(replay,arkret_wire::AuthoritySubmitResponseBody::Accepted{status:arkret_wire::AuthorityCommitStatus::Duplicate,commit} if commit==resume.authority_commit.commit)
+        matches!(duplicate,arkret_wire::AuthoritySubmitResponseBody::Accepted{status:arkret_wire::AuthorityCommitStatus::Duplicate,commit} if commit == note.authority_commit.commit)
     );
-    let still_solo = view().await;
+    let stored = PgAuthorityCommitStore { pool: pool.clone() }
+        .committed_event(&note.authority_commit.event.event_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.event, note.authority_commit.event);
     assert_eq!(
-        still_solo.participant_authority.solo_intent_event_ref,
-        Some(next.authority_commit.event.event_id)
+        stored.commit.stream_position,
+        head.commit.stream_position + 1
     );
-    assert_eq!(still_solo.audience_state.audience_revision, revision + 3);
-    assert!(still_solo.audience_state.confirmation_pending);
-    assert!(still_solo.project_resume_candidate.is_none());
+    let payload = json!(stored.event.payload);
+    assert_eq!(payload["encrypted_content"], json!(content));
+    assert!(!payload.to_string().contains("private solo note"));
+    note.authority_commit
+}
+
+#[tokio::test]
+async fn project_resume_requires_fresh_agent_generation_add_and_signed_consume() {
+    fixture_step(fixture_future(|| {
+        consumed_sidecar_agent_scenario(None, AgentScenario::Resume)
+    }))
+    .await;
+}
+
+pub(super) async fn resume_with_agent(
+    pool: &PgPool,
+    principal: &pcr_genesis::PcrGenesisFixture,
+    head: &AuthorityCommitTransaction,
+    cut: &coland_storage_postgres::sidecar_authority_cut::SidecarParticipantAuthorityCut,
+    base: &arkret_wire::MlsGroupValue,
+    group: &mut arkret_mls::ArkretMlsGroup,
+    tracker: &mut arkret_mls::MlsPublicGroupTracker,
+) -> (AuthorityCommitTransaction, arkret_wire::EventId) {
+    let controller = &principal.history.account;
+    let store = PgAuthorityCommitStore { pool: pool.clone() };
+    let sign = |u: SidecarAudienceUnsigned| {
+        u.into_authenticated_view(&controller.station_id)
+            .map_err(coland_storage::PersistenceError::wire_validation)
+    };
+    let view = || async {
+        store
+            .sidecar_views_for_controller(
+                controller,
+                Some(&cut.source_realm_id),
+                &principal.history.founding_device_id,
+                &sign,
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|v| v.participant_authority.realm_id == cut.realm_id)
+            .unwrap()
+    };
+    let scope = group.scope().clone();
+    let request = |head: &AuthorityCommitTransaction, kind, payload| {
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
+                .max(head.commit.committed_at);
+        let event = ordinary_realm::event_for_actor(
+            kind,
+            scope.clone(),
+            ActorId::account(controller.clone()),
+            payload,
+            at,
+        );
+        ordinary_realm::source_pcr_request(pool, ordinary_realm::request_for_event(head, event, at))
+    };
+    let initial = view().await;
+    assert_eq!(cut.desired_agents.len(), 1);
+    let revision = initial.audience_state.audience_revision;
+    let begin = request(
+        head,
+        EventKind::SidecarSoloBegin,
+        json!({"expected_audience_revision":revision.to_string()}),
+    )
+    .await;
+    Box::pin(ordinary_realm::submit_private(pool, &begin))
+        .await
+        .unwrap();
+    let pending = view().await;
+    assert_eq!(
+        pending.participant_authority.mode,
+        SidecarAudienceMode::Solo
+    );
+    assert!(pending.participant_authority.desired_agents.is_none());
+    assert!(pending.project_resume_candidate.is_none());
+    let update = fixture_future(|| {
+        rotate(
+            pool,
+            &begin.authority_commit,
+            controller,
+            base,
+            &pending.participant_authority,
+            group,
+            tracker,
+        )
+    })
+    .await;
+    let activate = request(
+        &update,
+        EventKind::SidecarAudienceConfirm,
+        json!({
+            "expected_audience_revision":(revision+1).to_string(),
+            "participant_authority":pending.participant_authority,
+            "encryption_mode":"mls_required",
+            "genesis_event_id":base.genesis_event_ref,
+            "epoch":(base.epoch+1).to_string()
+        }),
+    )
+    .await;
+    Box::pin(ordinary_realm::submit_private(pool, &activate))
+        .await
+        .unwrap();
+    let note = fixture_future(|| {
+        send_private_note(
+            pool,
+            principal,
+            &activate.authority_commit,
+            &initial.main_strand_id,
+            group,
+        )
+    })
+    .await;
+    let candidate = view().await.project_resume_candidate.unwrap();
+    let mut expected = initial.participant_authority.clone();
+    expected.desired_agents.as_mut().unwrap()[0].admission_generation += 1;
+    assert_eq!(candidate.participant_authority, expected);
+    let confirm = |authority| {
+        request(
+            &note,
+            EventKind::SidecarAudienceConfirm,
+            json!({
+                "expected_audience_revision":candidate.expected_audience_revision.to_string(),
+                "participant_authority":authority,
+                "encryption_mode":"mls_required",
+                "genesis_event_id":candidate.genesis_event_ref
+            }),
+        )
+    };
+    let mut omitted = expected.clone();
+    omitted.desired_agents = Some(vec![]);
+    for wrong in [initial.participant_authority, omitted] {
+        let attempt = confirm(wrong).await;
+        let reason = Box::pin(ordinary_realm::submit_private(pool, &attempt))
+            .await
+            .unwrap_err();
+        assert!(
+            reason.to_string().contains("failed_precondition"),
+            "{reason:?}"
+        );
+        assert_eq!(
+            view().await.project_resume_candidate.as_ref(),
+            Some(&candidate)
+        );
+    }
+    let resume = confirm(expected.clone()).await;
+    Box::pin(ordinary_realm::submit_private(pool, &resume))
+        .await
+        .unwrap();
+    let resumed = view().await;
+    assert_eq!(resumed.participant_authority, expected);
+    assert!(resumed.audience_state.confirmation_pending);
+    assert!(resumed.project_resume_candidate.is_none());
+    assert_eq!(resumed.audience_state.audience_revision, revision + 2);
+    assert!(
+        store
+            .sidecar_access_cut(
+                &cut.source_realm_id,
+                &cut.realm_id,
+                controller,
+                &principal.history.founding_device_id
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .1
+            .is_empty()
+    );
+    (resume.authority_commit, note.event.event_id)
 }

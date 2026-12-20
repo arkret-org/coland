@@ -11,6 +11,82 @@ use coland_storage_postgres::{PgAuthorityCommitStore, PgPool};
 
 use super::{device_authorization_history, ordinary_realm, pcr_genesis};
 
+pub(super) async fn published_epoch<'a>(
+    pool: &PgPool,
+    principal: &pcr_genesis::PcrGenesisFixture,
+    group: &'a mut arkret_mls::ArkretMlsGroup,
+    head: &coland_storage::AuthorityCommitTransaction,
+) -> (
+    arkret_canonical::Timestamp,
+    u64,
+    impl FnMut(EventKind, &str, &[u8], Vec<SemanticRef>) -> EncryptedEnvelope + 'a,
+) {
+    let scope = group.scope().clone();
+    let controller = principal.history.account.clone();
+    let current = coland_storage_postgres::PgMlsGroupCurrentStore { pool: pool.clone() }
+        .current(&scope)
+        .await
+        .unwrap()
+        .unwrap()
+        .value;
+    publish_human_root(pool, principal, group, &current).await;
+    use coland_storage::KeyBackupStore as _;
+    let backups = coland_storage_postgres::PgKeyBackupStore { pool: pool.clone() }
+        .snapshot_all()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|wire| serde_json::from_value(wire).ok())
+        .collect::<Vec<_>>();
+    // Publishing the recovery recipient can advance the controller PCR.
+    // Admission must observe that revision even when the private head has
+    // not moved since the earlier MLS Commit.
+    let admission_at = arkret_canonical::normalize_timestamp_canonical(
+        arkret_canonical::Timestamp::now().max(head.commit.committed_at),
+    );
+    let epoch = current.epoch;
+    let encrypt = move |kind: EventKind,
+                        content_type: &str,
+                        plaintext: &[u8],
+                        after: Vec<SemanticRef>|
+          -> EncryptedEnvelope {
+        let mut original = ordinary_realm::event_for_actor(
+            kind.clone(),
+            scope.clone(),
+            ActorId::account(controller.clone()),
+            serde_json::json!({}),
+            admission_at,
+        );
+        original.semantic_refs = after;
+        let material = coland_test_support::mls_content::retained_material(
+            group,
+            &original,
+            &current.current_mls_commit_event_ref,
+            &backups,
+        )
+        .expect("Sidecar control waits for its native root publication");
+        let header = arkret_models_crypto::EventContentPreEncryptionHeader::reconstruct(
+            "1.0",
+            content_type,
+            EncryptedPayloadScheme::EpochContentAead,
+            scope.clone(),
+            kind.as_str(),
+            group.epoch(),
+            current.current_mls_commit_event_ref.clone(),
+            group.local_content_sender_domain().unwrap(),
+            arkret_models_crypto::EventContentRoutingContext::None,
+            material,
+        )
+        .unwrap();
+        group
+            .encrypt_payload(header, plaintext)
+            .unwrap()
+            .to_envelope()
+            .unwrap()
+    };
+    (admission_at, epoch, encrypt)
+}
+
 pub(super) async fn assert_current(
     pool: &PgPool,
     historical_station: &super::historical_control_source::HistoricalControlStation,
@@ -88,66 +164,7 @@ pub(super) async fn assert_current(
     let arkret_wire::SidecarContextRef::Strand { strand_id } = &context else {
         panic!("fixture needs a Strand source")
     };
-    let current = coland_storage_postgres::PgMlsGroupCurrentStore { pool: pool.clone() }
-        .current(&scope)
-        .await
-        .unwrap()
-        .unwrap()
-        .value;
-    publish_human_root(pool, principal, group, &current).await;
-    use coland_storage::KeyBackupStore as _;
-    let backups = coland_storage_postgres::PgKeyBackupStore { pool: pool.clone() }
-        .snapshot_all()
-        .await
-        .unwrap()
-        .into_iter()
-        .filter_map(|wire| serde_json::from_value(wire).ok())
-        .collect::<Vec<_>>();
-    // Publishing the recovery recipient can advance the controller PCR.
-    // Admission must observe that revision even when the private head has
-    // not moved since the earlier MLS Commit.
-    let admission_at = arkret_canonical::normalize_timestamp_canonical(
-        arkret_canonical::Timestamp::now().max(head.commit.committed_at),
-    );
-    let mut encrypt = |kind: EventKind,
-                       content_type: &str,
-                       plaintext: &[u8],
-                       after: Vec<SemanticRef>|
-     -> EncryptedEnvelope {
-        let mut original = ordinary_realm::event_for_actor(
-            kind.clone(),
-            scope.clone(),
-            ActorId::account(controller.clone()),
-            serde_json::json!({}),
-            admission_at,
-        );
-        original.semantic_refs = after;
-        let material = coland_test_support::mls_content::retained_material(
-            group,
-            &original,
-            &current.current_mls_commit_event_ref,
-            &backups,
-        )
-        .expect("Sidecar control waits for its native root publication");
-        let header = arkret_models_crypto::EventContentPreEncryptionHeader::reconstruct(
-            "1.0",
-            content_type,
-            EncryptedPayloadScheme::EpochContentAead,
-            scope.clone(),
-            kind.as_str(),
-            group.epoch(),
-            current.current_mls_commit_event_ref.clone(),
-            group.local_content_sender_domain().unwrap(),
-            arkret_models_crypto::EventContentRoutingContext::None,
-            material,
-        )
-        .unwrap();
-        group
-            .encrypt_payload(header, plaintext)
-            .unwrap()
-            .to_envelope()
-            .unwrap()
-    };
+    let (admission_at, epoch, mut encrypt) = published_epoch(pool, principal, group, head).await;
     let content = encrypt(
         EventKind::MessageCreate,
         arkret_models_collaboration::events_payloads::message::MESSAGE_CONTENT_BLOCK_MLS_CONTENT_TYPE,
@@ -360,7 +377,7 @@ pub(super) async fn assert_current(
         let mut wrong = serde_json::to_value(&payload).unwrap();
         if wrong_epoch {
             wrong["encrypted_payload"]["encryption_context"]["epoch"] =
-                serde_json::json!(current.epoch + 1);
+                serde_json::json!(epoch + 1);
         } else {
             wrong["strand_id"] = serde_json::to_value(arkret_wire::StrandId::from_event_id(
                 &arkret_wire::EventId::from_digest(

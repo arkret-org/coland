@@ -1318,13 +1318,13 @@ async fn consumed_sidecar_agent_requires_exact_controller_owner_and_consume_dige
 
 // Construct the large scenario outside the harness Future's poll frame.
 fn boxed_consumed_sidecar_agent() -> Pin<Box<dyn Future<Output = ()> + Send>> {
-    fixture_future(|| consumed_sidecar_agent_scenario(None, false))
+    fixture_future(|| consumed_sidecar_agent_scenario(None, AgentScenario::Consume))
 }
 
 #[tokio::test]
 async fn personal_sidecar_history_requires_current_project_membership_and_endpoint_read_scope() {
     fixture_step(fixture_future(|| {
-        consumed_sidecar_agent_scenario(None, true)
+        consumed_sidecar_agent_scenario(None, AgentScenario::History)
     }))
     .await;
 }
@@ -1909,12 +1909,19 @@ async fn owned_agent_welcome_delivery_rejects_accepted_runtime_key_revocation() 
 }
 
 fn boxed_owned_welcome(case: OwnedWelcomeCase) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-    fixture_future(move || consumed_sidecar_agent_scenario(Some(case), false))
+    fixture_future(move || consumed_sidecar_agent_scenario(Some(case), AgentScenario::Consume))
+}
+
+#[derive(Clone, Copy)]
+enum AgentScenario {
+    Consume,
+    History,
+    Resume,
 }
 
 async fn consumed_sidecar_agent_scenario(
     future_case: Option<OwnedWelcomeCase>,
-    check_history: bool,
+    scenario: AgentScenario,
 ) {
     use coland_storage::AgentControlAdmissionWrite;
     eprintln!("[2135-stage] consumed_scenario_poll_started=1");
@@ -2103,6 +2110,16 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         let head = fixture_future(|| confirm_welcome_audience(
             &pool, &head, &cut, &principal.history.founding_device_id, &base.genesis_event_ref,
         )).await;
+        let (head, cut, base, solo_note) = if matches!(scenario, AgentScenario::Resume) {
+            let (head, note) = fixture_future(|| project_resume::resume_with_agent(
+                &pool, &principal, &head, &cut, &base, &mut group, &mut tracker,
+            )).await;
+            let cut = read(&pool, realm_id, &sidecar, controller).await.unwrap().unwrap();
+            let base = groups.current(&scope).await.unwrap().unwrap().value;
+            (head, cut, base, Some(note))
+        } else {
+            (head, cut, base, None)
+        };
         let actor = ActorId::account(agent.clone());
         let method = arkret_wire::DidUrl::new(format!("{agent_did}#runtime-1")).unwrap();
         let identity = arkret_mls::ArkretMlsIdentity::new_agent(
@@ -2710,6 +2727,15 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             status().await.unwrap().unwrap().1,
             vec![agent.principal_id.clone()]
         );
+        if let Some(note) = solo_note {
+            // A current Agent may read from its Add, never the preceding private epoch.
+            assert!(matches!(
+                store.committed_event_for_member(
+                    &note, &ActorId::account(agent.clone()), &controller.station_id,
+                ).await.unwrap(),
+                coland_storage::MemberCommittedEventRead::NotVisible
+            ));
+        }
         sidecar_exchange_controls::assert_current(
             &pool,
             &historical_station,
@@ -2740,7 +2766,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         )
     })
     .await;
-    if check_history {
+    if matches!(scenario, AgentScenario::History | AgentScenario::Resume) {
         let endpoint = coland_storage::AgentEndpointGuard {
             pcr_realm_id: genesis.event.require_realm_id().expect("Realm fixture"),
             agent_id: agent.principal_id.clone(),

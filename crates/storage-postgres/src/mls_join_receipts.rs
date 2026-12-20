@@ -1,4 +1,4 @@
-//! C's two-stage private join journal. All fresh writes use the same admission slot.
+//! C owns one-use reservations. G alone certifies a committed terminal.
 use arkret_wire::{
     MlsJoinReceiptIssueRequestBody as Request, MlsJoinReceiptIssueResponseBody as Response,
 };
@@ -150,6 +150,9 @@ pub(crate) async fn stage(
                 admission_receipt: receipt,
             }));
         }
+        if !row.payload["claim_terminal_receipt"].is_null() {
+            return Err(refused("reservation has already reached its terminal"));
+        }
         let last = attempts
             .first()
             .ok_or_else(|| refused("reservation attempt unavailable"))?;
@@ -249,97 +252,20 @@ pub(crate) async fn stage(
     Ok(Some(result.clone()))
 }
 
-impl crate::PgAuthorityCommitStore {
-    /// C acknowledges a private import only after its own original receipt, Event and
-    /// immutable timeout compensation are bound in the same locked journal.
-    pub async fn import_join_compensation_delegation(
-        &self,
-        station: &arkret_wire::DidCoreId,
-        submission: &arkret_wire::EventAdmissionSubmission,
-        author_key: &[u8; 32],
-    ) -> coland_storage::PersistenceResult<arkret_wire::Hash> {
-        use diesel_async::AsyncConnection as _;
-        let invalid =
-            |detail: &str| PersistenceError::Conflict(format!("failed_precondition: {detail}"));
-        submission.validate().map_err(|e| invalid(&e.to_string()))?;
-        let receipt = submission
-            .mls_join_admission_receipt
-            .as_deref()
-            .ok_or_else(|| invalid("missing admission receipt"))?;
-        let compensation = submission
-            .mls_join_timeout_compensation
-            .as_deref()
-            .ok_or_else(|| invalid("missing timeout compensation"))?;
-        let reservation = &receipt.reservation;
-        if &reservation.issuer_station_id != station {
-            return Err(invalid("this Station did not issue the reservation"));
-        }
-        let digest = arkret_wire::Hash::new(
-            arkret_canonical::canonical_sha256(compensation)
-                .map_err(|e| invalid(&e.to_string()))?,
-        )
-        .map_err(|e| invalid(&e.to_string()))?;
-        let mut conn = crate::pg_conn(&self.pool).await?;
-        conn.transaction::<_, PgTransactionError, _>(async |conn| {
-            let row = sql_query(
-                "SELECT jsonb_build_object('receipt',receipt,'event',reservation_request->'event',
-                    'delegation',compensation_delegation) AS payload FROM mls_join_receipt_journals
-                    WHERE issuer_station_id=$1 AND admission_id=$2 FOR UPDATE",
-            )
-            .bind::<Text, _>(station.as_str())
-            .bind::<Text, _>(&reservation.admission_id)
-            .get_result::<crate::JsonPayloadRow>(&mut *conn)
-            .await
-            .optional()
-            .map_err(PersistenceError::database)?
-            .ok_or_else(|| invalid("C has no private reservation journal"))?;
-            if row.payload["receipt"] != json!(receipt)
-                || row.payload["event"] != json!(submission.event)
-            {
-                return Err(invalid(
-                    "receipt or signed member Event differs from the issued original",
-                )
-                .into());
-            }
-            let original = json!(compensation);
-            if !row.payload["delegation"].is_null() {
-                return if row.payload["delegation"] == original {
-                    Ok(())
-                } else {
-                    Err(PersistenceError::Conflict(
-                        "duplicate_conflict: another timeout compensation occupies the reservation"
-                            .into(),
-                    )
-                    .into())
-                };
-            }
-            arkret_identity::mls_join_delegation::verify_mls_join_delegation_author(
-                submission,
-                author_key,
-                arkret_canonical::Timestamp::now(),
-            )
-            .map_err(|e| invalid(&e.to_string()))?;
-            sql_query(
-                "UPDATE mls_join_receipt_journals SET compensation_delegation=$3
-                WHERE issuer_station_id=$1 AND admission_id=$2",
-            )
-            .bind::<Text, _>(station.as_str())
-            .bind::<Text, _>(&reservation.admission_id)
-            .bind::<Jsonb, _>(&original)
-            .execute(&mut *conn)
-            .await
-            .map_err(PersistenceError::database)?;
-            Ok(())
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)?;
-        Ok(digest)
-    }
+fn same_terminal(
+    a: &arkret_wire::MlsJoinClaimTerminalReceipt,
+    b: &arkret_wire::MlsJoinClaimTerminalReceipt,
+) -> bool {
+    a.realm_id == b.realm_id
+        && a.join_commit_id == b.join_commit_id
+        && a.claim_id == b.claim_id
+        && a.keypackage_ref == b.keypackage_ref
+        && a.winning_terminal_commit_id == b.winning_terminal_commit_id
+        && a.terminal_outcome == b.terminal_outcome
 }
 
 impl crate::PgAuthorityCommitStore {
-    /// Close C's exact reservation with a governor-signed `MlsJoinClaimTerminalReceipt`
-    /// (`ak.mls_join_claim_terminal_receipt.v1`).
+    /// Certify only an actual winning Add or compensation Commit in G's ledger.
     pub async fn certify_join_compensation(
         &self,
         station: &arkret_wire::DidCoreId,
@@ -354,148 +280,43 @@ impl crate::PgAuthorityCommitStore {
         let mut conn = crate::pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
             crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
+            let authority = crate::authority_commit::locked_authority(conn, realm).await?
+                .filter(|a| &a.service_id == station)
+                .ok_or_else(|| refused("only the current governor can certify a terminal"))?;
             let row = sql_query(
-                "SELECT jsonb_build_object('receipt',receipt,'delegation',compensation_delegation,
-                'certificate',compensation_terminal_certificate) AS payload FROM mls_join_receipt_journals
-                WHERE issuer_station_id=$1 AND admission_id=$2 FOR UPDATE",
-            )
-            .bind::<Text, _>(station.as_str())
-            .bind::<Text, _>(admission_id)
-            .get_result::<crate::JsonPayloadRow>(&mut *conn)
-            .await
-            .optional()
-            .map_err(PersistenceError::database)?
-            .ok_or_else(|| refused("missing private admission original"))?;
-            let receipt: arkret_wire::MlsJoinAdmissionReceipt =
-                serde_json::from_value(row.payload["receipt"].clone())
-                    .map_err(|_| refused("missing private admission receipt"))?;
-            let compensation: arkret_wire::MlsJoinTimeoutCompensation =
-                serde_json::from_value(row.payload["delegation"].clone())
-                    .map_err(|_| refused("original timeout compensation was not imported"))?;
-            let r = &receipt.reservation;
-            if &r.realm_id != realm {
-                return Err(refused("receipt belongs to another Realm"));
-            }
-            if !row.payload["certificate"].is_null() {
-                let old: MlsJoinClaimTerminalReceipt =
-                    serde_json::from_value(row.payload["certificate"].clone())
-                        .map_err(PersistenceError::database)?;
-                if &old.join_commit_id == join {
-                    return Ok(old);
-                }
-                return Err(refused("reservation closed for another membership"));
-            }
-            let scope = crate::mls_group_current_states::scope_key(&r.effective_scope)?;
-            let now =
-                arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-            let admitted_add = sql_query(
-                "SELECT to_jsonb(sc.commit_id) AS payload
-                 FROM stream_commits c
-                 JOIN canonical_events e ON e.pk=c.event_pk
-                 JOIN mls_join_receipt_journals j ON j.issuer_station_id=$3 AND j.admission_id=$4
-                 JOIN mls_consumed_proposal_provenance a ON a.realm_id=c.realm_id
-                     AND a.scope_key=$5 AND a.proposal_type=1
-                     AND a.commit_stream_position>c.stream_position
-                     AND a.target_after_actor_id=$6
-                 JOIN stream_commits sc ON sc.realm_id=a.realm_id
-                     AND sc.stream_position=a.commit_stream_position
-                 WHERE c.realm_id=$1 AND c.commit_id=$2
-                     AND e.envelope=j.reservation_request->'event'
-                 ORDER BY sc.stream_position ASC LIMIT 1",
+                "SELECT jsonb_build_object('receipt',a.receipt,'delegation',a.delegation,
+                     'add',a.winning_add,'certificate',a.terminal_receipt,'generation',a.terminal_generation,
+                     'add_commit',added.commit_id,'remove_commit',removed.commit_id) AS payload
+                 FROM mls_join_activations a
+                 LEFT JOIN stream_commits added ON added.realm_id=a.realm_id
+                     AND added.commit_id=a.winning_add->>'commit_id'
+                 LEFT JOIN membership_compensation_evidence b ON b.delegation_id=a.delegation_id
+                     AND b.admission_id=a.admission_id
+                 LEFT JOIN stream_commits removed ON removed.realm_id=a.realm_id AND removed.event_pk=b.event_pk
+                 WHERE a.realm_id=$1 AND a.admission_id=$2 AND a.join_commit_id=$3
+                 FOR UPDATE OF a",
             )
             .bind::<Text, _>(realm.as_str())
-            .bind::<Text, _>(join.as_str())
-            .bind::<Text, _>(station.as_str())
             .bind::<Text, _>(admission_id)
-            .bind::<Text, _>(&scope)
-            .bind::<Jsonb, _>(json!(r.target.actor_id))
+            .bind::<Text, _>(join.as_str())
             .get_result::<crate::JsonPayloadRow>(&mut *conn)
-            .await
-            .optional()
-            .map_err(PersistenceError::database)?;
-
-            let (terminal_outcome, winning_terminal_commit_id) = if let Some(add_row) = admitted_add
-            {
-                let commit_id: arkret_wire::StreamCommitId =
-                    serde_json::from_value(add_row.payload).map_err(PersistenceError::database)?;
-                (MlsJoinClaimTerminalOutcome::AdmittedAdd, commit_id)
-            } else {
-                crate::mls_keypackage_claim_admission::require_current_generation(
-                    conn,
-                    realm,
-                    &r.target.actor_id,
-                    join,
-                    station,
-                    true,
-                )
-                .await?;
-                if now < r.expires_at {
-                    return Err(refused("reservation can still be fulfilled"));
-                }
-                // The same Realm fence serializes every pre-dispatch C intent. An absent reply,
-                // allocation, consumption or invalidation can never serve as negative finality.
-                let slot = arkret_canonical::canonical_sha256(&json!(["join", station, admission_id]))
-                    .map_err(PersistenceError::database)?;
-                let evidence = sql_query(
-                    "SELECT to_jsonb(EXISTS(
-                        SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
-                        JOIN mls_join_receipt_journals j ON j.issuer_station_id=$3 AND j.admission_id=$4
-                        WHERE c.realm_id=$1 AND c.commit_id=$2 AND e.envelope=j.reservation_request->'event'
-                        AND NOT EXISTS(SELECT 1 FROM mls_consumed_proposal_provenance a WHERE a.realm_id=c.realm_id
-                            AND a.scope_key=$6 AND a.proposal_type=1 AND a.commit_stream_position>c.stream_position AND a.target_after_actor_id=$7))
-                    AND NOT EXISTS(SELECT 1 FROM ordinary_keypackage_claim_sources s LEFT JOIN peer_keypackage_claims p
-                        USING(source_id,claim_request_id,request_digest)
-                        WHERE s.source_id=$3 AND s.allocation_slot=$5 AND (
-                            p.terminal_receipt->>'source_id'=s.source_id
-                            AND p.terminal_receipt->>'destination_id'=s.request_body->'service_binding'->>'destination_id'
-                            AND p.terminal_receipt->>'claim_request_id'=s.claim_request_id
-                            AND p.terminal_receipt->>'request_digest'=s.request_digest AND (
-                                (p.state='claim_failed' AND p.terminal_receipt->>'terminal_state'='never_claimed') OR
-                                (p.state='unaccepted_expired' AND p.terminal_receipt->>'terminal_state'='unaccepted_expired'))
-                        ) IS DISTINCT FROM TRUE)) AS payload",
-                )
-                .bind::<Text, _>(realm.as_str())
-                .bind::<Text, _>(join.as_str())
-                .bind::<Text, _>(station.as_str())
-                .bind::<Text, _>(admission_id)
-                .bind::<Text, _>(&slot)
-                .bind::<Text, _>(&scope)
-                .bind::<Jsonb, _>(json!(r.target.actor_id))
-                .get_result::<crate::JsonPayloadRow>(&mut *conn)
-                .await
-                .map_err(PersistenceError::database)?;
-                if evidence.payload != true {
-                    return Err(refused(
-                        "fulfilment is pending, won, or belongs to a different original",
-                    ));
-                }
-                let remove_commit = sql_query(
-                    "SELECT to_jsonb(sc.commit_id) AS payload
-                     FROM stream_commits c
-                     JOIN stream_commits sc ON sc.realm_id=c.realm_id AND sc.stream_position>c.stream_position
-                     JOIN canonical_events re ON re.pk=sc.event_pk
-                     WHERE c.realm_id=$1 AND c.commit_id=$2
-                         AND re.envelope->>'authorization_ref'=$3
-                     ORDER BY sc.stream_position ASC LIMIT 1",
-                )
-                .bind::<Text, _>(realm.as_str())
-                .bind::<Text, _>(join.as_str())
-                .bind::<Text, _>(arkret_wire::AuthoritySourceId::MLS_JOIN_TIMEOUT_COMPENSATION_V1)
-                .get_result::<crate::JsonPayloadRow>(&mut *conn)
-                .await
-                .optional()
-                .map_err(PersistenceError::database)?;
-                let winning_commit = match remove_commit {
-                    Some(rc) => serde_json::from_value(rc.payload)
-                        .map_err(PersistenceError::database)?,
-                    None => join.clone(),
-                };
-                (
-                    MlsJoinClaimTerminalOutcome::CompensatedTimeoutRemove,
-                    winning_commit,
-                )
+            .await.optional().map_err(PersistenceError::database)?
+            .ok_or_else(|| refused("missing winning admission"))?;
+            let receipt: arkret_wire::MlsJoinAdmissionReceipt =
+                serde_json::from_value(row.payload["receipt"].clone()).map_err(PersistenceError::database)?;
+            if &receipt.reservation.realm_id != realm || authority.generation < receipt.reservation.governance_generation {
+                return Err(refused("wrong governance cut"));
+            }
+            let (terminal_outcome, winner, binding) = match (
+                row.payload["add_commit"].as_str(), row.payload["remove_commit"].as_str(),
+            ) {
+                (Some(id), None) => (MlsJoinClaimTerminalOutcome::AdmittedAdd, id, &row.payload["add"]["binding"]),
+                (None, Some(id)) => (MlsJoinClaimTerminalOutcome::CompensatedTimeoutRemove, id, &row.payload["delegation"]),
+                _ => return Err(refused("expected exactly one accepted terminal Commit")),
             };
-
+            let winning_terminal_commit_id = arkret_wire::StreamCommitId::new(winner.to_owned())
+                .map_err(PersistenceError::database)?;
+            let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
             let placeholder_signature = arkret_wire::Base64UrlString::new(
                 arkret_canonical::base64url_encode([0u8; 64]),
             )
@@ -503,8 +324,8 @@ impl crate::PgAuthorityCommitStore {
             let mut terminal = MlsJoinClaimTerminalReceipt {
                 realm_id: realm.clone(),
                 join_commit_id: join.clone(),
-                keypackage_ref: compensation.keypackage_ref,
-                claim_id: compensation.claim_id,
+                keypackage_ref: serde_json::from_value(binding["keypackage_ref"].clone()).map_err(PersistenceError::database)?,
+                claim_id: serde_json::from_value(binding["claim_id"].clone()).map_err(PersistenceError::database)?,
                 terminal_outcome,
                 winning_terminal_commit_id,
                 governor_service_id: station.clone(),
@@ -512,6 +333,22 @@ impl crate::PgAuthorityCommitStore {
                 created_at: now,
                 signature: placeholder_signature,
             };
+            if !row.payload["certificate"].is_null() {
+                let old: MlsJoinClaimTerminalReceipt = serde_json::from_value(row.payload["certificate"].clone())
+                    .map_err(PersistenceError::database)?;
+                let generation = row.payload["generation"].as_u64().ok_or_else(|| refused("missing terminal tenure"))?;
+                if !same_terminal(&old, &terminal) || generation > authority.generation {
+                    return Err(refused("frozen terminal conflicts with the accepted winner"));
+                }
+                if generation == authority.generation {
+                    if &old.governor_service_id != station {
+                        return Err(refused("frozen terminal belongs to another authority"));
+                    }
+                    return Ok(old);
+                }
+            }
+            // After handoff only the signer changes. The winner is immutable.
+            crate::realm_management_archive::require_unfrozen(conn, realm).await?;
             let sig = sign(
                 &terminal
                     .signing_bytes()
@@ -523,12 +360,13 @@ impl crate::PgAuthorityCommitStore {
                 .validate_shape()
                 .map_err(PersistenceError::database)?;
             sql_query(
-                "UPDATE mls_join_receipt_journals SET compensation_terminal_certificate=$3
-                WHERE issuer_station_id=$1 AND admission_id=$2",
+                "UPDATE mls_join_activations SET terminal_receipt=$3, terminal_generation=$4
+                WHERE realm_id=$1 AND join_commit_id=$2",
             )
-            .bind::<Text, _>(station.as_str())
-            .bind::<Text, _>(admission_id)
+            .bind::<Text, _>(realm.as_str())
+            .bind::<Text, _>(join.as_str())
             .bind::<Jsonb, _>(json!(terminal))
+            .bind::<diesel::sql_types::BigInt, _>(i64::try_from(authority.generation).map_err(PersistenceError::database)?)
             .execute(&mut *conn)
             .await
             .map_err(PersistenceError::database)?;
@@ -555,41 +393,66 @@ impl crate::PgAuthorityCommitStore {
         .map_err(|e| PersistenceError::Conflict(format!("failed_precondition: {e}")))?;
         let mut conn = crate::pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
+            crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &terminal.realm_id).await?;
+            let governor = crate::authority_commit::locked_authority(conn, &terminal.realm_id).await?
+                .filter(|a| a.service_id == terminal.governor_service_id)
+                .ok_or_else(|| refused("terminal signer is not the current governor"))?;
             let row = sql_query(
-                "SELECT jsonb_build_object('receipt',receipt,'delegation',compensation_delegation,
-                'certificate',compensation_terminal_certificate) AS payload FROM mls_join_receipt_journals
-                WHERE issuer_station_id=$1 AND admission_id=$2 FOR UPDATE",
+                "SELECT jsonb_build_object('receipt',j.receipt,'certificate',j.claim_terminal_receipt,
+                    'claim',a.claim_attestation,'issuer',COALESCE(s.claim_issuer_resolution,h.claim_issuer_resolution)) AS payload
+                 FROM mls_join_receipt_journals j
+                 JOIN mls_join_receipt_attempts a USING (issuer_station_id,admission_id)
+                 JOIN ordinary_keypackage_claim_sources s
+                    ON s.source_id=j.issuer_station_id AND s.claim_request_id=a.claim_request_id
+                    AND s.request_digest=a.claim_attestation->>'request_digest'
+                    AND s.request_body->'mls_join_admission_receipt'=j.receipt
+                    AND s.request_body->>'target_membership_commit_id'=$5
+                 LEFT JOIN keypackage_claim_sources h
+                    ON h.source_id=s.source_id AND h.claim_request_id=s.claim_request_id
+                    AND h.request_digest=s.request_digest
+                 WHERE j.issuer_station_id=$1 AND j.admission_id=$2
+                    AND a.claim_attestation->>'claim_id'=$3
+                    AND a.claim_attestation->>'keypackage_ref'=$4
+                    AND a.claim_attestation->>'target_membership_commit_id'=$5
+                 FOR UPDATE OF j,a",
             )
             .bind::<Text, _>(station.as_str())
             .bind::<Text, _>(admission_id)
+            .bind::<Text, _>(terminal.claim_id.as_str())
+            .bind::<Text, _>(terminal.keypackage_ref.as_str())
+            .bind::<Text, _>(terminal.join_commit_id.as_str())
             .get_result::<crate::JsonPayloadRow>(&mut *conn)
-            .await
-            .optional()
-            .map_err(PersistenceError::database)?
-            .ok_or_else(|| refused("missing private admission original"))?;
-            let compensation: arkret_wire::MlsJoinTimeoutCompensation =
-                serde_json::from_value(row.payload["delegation"].clone())
-                    .map_err(|_| refused("original timeout compensation was not imported"))?;
-            if compensation.realm_id != terminal.realm_id
-                || compensation.claim_id != terminal.claim_id
-                || compensation.keypackage_ref != terminal.keypackage_ref
+            .await.optional().map_err(PersistenceError::database)?
+            .ok_or_else(|| refused("terminal does not identify an actual one-use claim"))?;
+            let receipt: arkret_wire::MlsJoinAdmissionReceipt =
+                serde_json::from_value(row.payload["receipt"].clone()).map_err(PersistenceError::database)?;
+            let claim: arkret_wire::KeyPackageClaimAttestation =
+                serde_json::from_value(row.payload["claim"].clone()).map_err(PersistenceError::database)?;
+            let r = &receipt.reservation;
+            let issuer = &r.target.actor_id.as_account_id().ok_or_else(|| refused("expected a Human claim"))?.station_id;
+            let history = serde_json::from_value(row.payload["issuer"].clone()).map_err(PersistenceError::database)?;
+            arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation(&claim, issuer, &history)
+                .map_err(|_| refused("original claim signature is invalid"))?;
+            if claim.source_station_id != *station || claim.actor_id != r.target.actor_id
+                || claim.endpoint != r.target.endpoint || claim.authorization_event_ref != r.target.authorization_event_ref
+                || claim.requester_actor_id != r.committer.actor_id || claim.intended_scope != r.effective_scope
+                || terminal.realm_id != r.realm_id || governor.generation < r.governance_generation
+                || terminal.created_at < claim.claimed_at || terminal.winning_terminal_commit_id == terminal.join_commit_id
             {
-                return Err(refused(
-                    "terminal receipt does not match imported timeout compensation",
-                ));
+                return Err(refused("terminal receipt and admitted one-use claim differ"));
             }
             if !row.payload["certificate"].is_null() {
                 let existing: arkret_wire::MlsJoinClaimTerminalReceipt =
                     serde_json::from_value(row.payload["certificate"].clone())
                         .map_err(PersistenceError::database)?;
-                return if &existing == terminal {
+                return if same_terminal(&existing, terminal) {
                     Ok(())
                 } else {
                     Err(refused("reservation closed with a different terminal receipt"))
                 };
             }
             sql_query(
-                "UPDATE mls_join_receipt_journals SET compensation_terminal_certificate=$3
+                "UPDATE mls_join_receipt_journals SET claim_terminal_receipt=$3
                 WHERE issuer_station_id=$1 AND admission_id=$2",
             )
             .bind::<Text, _>(station.as_str())

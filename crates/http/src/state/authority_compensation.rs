@@ -36,6 +36,21 @@ async fn station_history(
         })
 }
 
+impl AppState {
+    /// Resolve the current governor independently of an operator-supplied receipt.
+    pub async fn join_claim_governor_history(
+        &self,
+        terminal: &arkret_wire::MlsJoinClaimTerminalReceipt,
+    ) -> ServiceResult<arkret_models_identity::AuthenticatedServiceResolution> {
+        let governor =
+            super::authority_locator::verified_governor(self, &terminal.realm_id).await?;
+        if governor.service_id != terminal.governor_service_id {
+            return Err(invalid("terminal signer is not the current governor"));
+        }
+        station_history(self, &governor.service_id).await
+    }
+}
+
 async fn require_private_originals(
     state: &AppState,
     unit: &MembershipCompensationUnitSubmission,

@@ -11,6 +11,7 @@ DROP FUNCTION IF EXISTS public.end_sidecar_admission() CASCADE;
 DROP TABLE IF EXISTS sidecar_admission_generations;
 DROP FUNCTION IF EXISTS own_terminal_covers_commit(bigint,jsonb);
 DROP TABLE IF EXISTS public.own_membership_terminal_originals;
+DROP FUNCTION IF EXISTS public.preserve_join_claim_attestation() CASCADE;
 DROP TABLE IF EXISTS public.mls_join_receipt_attempts;
 DROP TABLE IF EXISTS public.mls_join_receipt_journals;
 DROP TABLE IF EXISTS public.mls_leaf_allocations;

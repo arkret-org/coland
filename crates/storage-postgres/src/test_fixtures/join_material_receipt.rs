@@ -1,11 +1,9 @@
 //! Build the one-use signed admission for a post-Genesis membership fixture.
 use arkret_wire::{
-    Base64UrlString, EventAdmissionSubmission, Hash, KeypackageClaimId, MlsGroupValue,
-    MlsJoinAdmissionReceipt, MlsJoinCommitment, MlsJoinReservation, MlsJoinSigner,
-    MlsJoinTimeoutCompensation,
+    EventAdmissionSubmission, Hash, MlsGroupValue, MlsJoinAdmissionReceipt, MlsJoinCommitment,
+    MlsJoinReservation, MlsJoinSigner,
 };
 use coland_storage::AuthorityCommitTransaction;
-use ed25519_dalek::Signer as _;
 
 pub fn signed_submission(
     join: &AuthorityCommitTransaction,
@@ -81,31 +79,8 @@ pub fn signed_submission(
         commitment,
         receipt,
     };
-    let verification_method = event
-        .producer_proof
-        .as_ref()
-        .map(|proof| proof.verification_method.clone())
-        .unwrap_or(target.verification_method);
-    let mut compensation = MlsJoinTimeoutCompensation {
-        realm_id: reservation.realm_id.clone(),
-        join_commit_id: join.commit.commit_id.clone(),
-        allocated_leaf_index: 1,
-        keypackage_ref: digest(serde_json::json!(["keypackage", id])),
-        claim_id: KeypackageClaimId::new(format!("ak:keypackage_claim:{id}")).unwrap(),
-        remove_proposal_or_commit_digest: digest(serde_json::json!(["remove", id])),
-        expires_at: reservation.expires_at,
-        verification_method,
-        signature: Base64UrlString::new(arkret_canonical::base64url_encode([0u8; 64])).unwrap(),
-    };
-    let signing_key = ed25519_dalek::SigningKey::from_bytes(&target_key);
-    let sig_bytes = signing_key
-        .sign(&compensation.signing_bytes().unwrap())
-        .to_bytes();
-    compensation.signature =
-        Base64UrlString::new(arkret_canonical::base64url_encode(sig_bytes)).unwrap();
     let mut source = EventAdmissionSubmission::new(event.clone());
     source.mls_join_admission_receipt = Some(Box::new(receipt));
-    source.mls_join_timeout_compensation = Some(Box::new(compensation));
     source.validate().unwrap();
     source
 }

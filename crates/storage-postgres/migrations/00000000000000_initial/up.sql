@@ -2890,8 +2890,7 @@ CREATE TABLE public.mls_join_receipt_journals (
     issue_request jsonb,
     issue_evidence jsonb,
     receipt jsonb,
-    compensation_delegation jsonb CHECK (compensation_delegation IS NULL OR receipt IS NOT NULL),
-    compensation_terminal_certificate jsonb CHECK (compensation_terminal_certificate IS NULL OR compensation_delegation IS NOT NULL),
+    claim_terminal_receipt jsonb CHECK (claim_terminal_receipt IS NULL OR receipt IS NOT NULL),
     PRIMARY KEY (issuer_station_id, admission_id),
     CHECK ((issue_request IS NULL) = (receipt IS NULL) AND (issue_evidence IS NULL) = (receipt IS NULL))
 );
@@ -2901,19 +2900,66 @@ CREATE TABLE public.mls_join_receipt_attempts (
     admission_id text NOT NULL,
     claim_request_id text NOT NULL,
     checked_evidence jsonb NOT NULL,
+    claim_attestation jsonb,
     registered_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (issuer_station_id, claim_request_id),
     FOREIGN KEY (issuer_station_id, admission_id) REFERENCES public.mls_join_receipt_journals
 );
+
+-- Closing a claim can discard its package bytes. Preserve only the unique
+-- signed attestation needed by the issuing Station to check G's terminal.
+CREATE FUNCTION public.preserve_join_claim_attestation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    original jsonb;
+    proof jsonb;
+BEGIN
+    SELECT j.receipt INTO original
+      FROM mls_join_receipt_attempts a
+      JOIN mls_join_receipt_journals j USING (issuer_station_id,admission_id)
+      JOIN ordinary_keypackage_claim_sources s
+        ON s.source_id=j.issuer_station_id AND s.claim_request_id=a.claim_request_id
+        AND s.request_body->'mls_join_admission_receipt'=j.receipt
+      WHERE a.issuer_station_id=NEW.source_id AND a.claim_request_id=NEW.claim_request_id
+        AND s.request_digest=NEW.request_digest;
+    IF original IS NULL THEN
+        RETURN NEW;
+    END IF;
+    proof := NEW.outcome #> '{claims,0,claim_attestation}';
+    IF proof IS NULL OR jsonb_array_length(NEW.outcome->'claims') <> 1
+        OR proof->>'claim_request_id' IS DISTINCT FROM NEW.claim_request_id
+        OR proof->>'request_digest' IS DISTINCT FROM NEW.request_digest
+        OR proof->>'target_membership_commit_id' IS NULL THEN
+        RAISE EXCEPTION 'one-use join claim lacks its bound attestation';
+    END IF;
+    UPDATE mls_join_receipt_attempts SET claim_attestation=proof
+        WHERE issuer_station_id=NEW.source_id AND claim_request_id=NEW.claim_request_id
+          AND (claim_attestation IS NULL OR claim_attestation=proof);
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'one-use join claim conflicts with its frozen attestation';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER preserve_join_claim_attestation
+    AFTER INSERT OR UPDATE OF outcome ON public.peer_keypackage_claims
+    FOR EACH ROW WHEN (NEW.key_package_use='single_use' AND NEW.outcome IS NOT NULL)
+    EXECUTE FUNCTION public.preserve_join_claim_attestation();
 
 CREATE TABLE public.mls_join_activations (
     realm_id text NOT NULL,
     join_commit_id text NOT NULL,
     issuer_station_id text NOT NULL,
     admission_id text NOT NULL,
-    delegation_id text NOT NULL UNIQUE,
+    submission_digest text NOT NULL,
     receipt jsonb NOT NULL,
-    delegation jsonb NOT NULL,
+    delegation_id text UNIQUE,
+    delegation jsonb,
+    winning_add jsonb,
+    terminal_receipt jsonb,
+    terminal_generation bigint,
+    CHECK ((terminal_receipt IS NULL) = (terminal_generation IS NULL)),
+    CHECK ((delegation IS NULL) = (delegation_id IS NULL)),
     PRIMARY KEY (issuer_station_id, admission_id),
     UNIQUE (realm_id, join_commit_id),
     FOREIGN KEY (realm_id, join_commit_id) REFERENCES public.mls_join_winning_receipts

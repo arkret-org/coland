@@ -253,6 +253,55 @@ pub(super) async fn require_current_claim_generation(
                 "Add differs from the winning join reservation",
             ));
         }
+        // Derive the winning leaf from the installed RFC 9420 state; an
+        // escrowed coordinate is never evidence that a claim actually won.
+        let installed = transaction
+            .mls_state
+            .as_ref()
+            .ok_or_else(|| failed_precondition("winning Add requires verified public state"))?;
+        let leaves = arkret_mls::MlsPublicGroupTracker::restore(
+            &installed.public_state,
+            proof.mls_group_id.as_str(),
+            installed.epoch,
+        )
+        .and_then(|tracker| tracker.leaves())
+        .map_err(PersistenceError::database)?;
+        let leaf = leaves
+            .iter()
+            .find(|leaf| {
+                leaf.actor_id == proof.actor_id
+                    && leaf.signature_key == proof.leaf_signature_key_base64url
+            })
+            .ok_or_else(|| failed_precondition("winning Add has no exact RFC leaf"))?;
+        let binding = serde_json::json!({
+            "claim_id": proof.claim_id,
+            "keypackage_ref": proof.keypackage_ref,
+            "allocated_leaf_index": leaf.leaf_index,
+        });
+        let winner = serde_json::json!({
+            "commit_id": transaction.commit.commit_id,
+            "binding": binding,
+        });
+        let changed = sql_query(
+            "UPDATE mls_join_activations a SET winning_add=$3
+             WHERE realm_id=$1 AND join_commit_id=$2
+               AND (winning_add IS NULL OR winning_add=$3)
+               AND (delegation IS NULL OR delegation @> $4)
+               AND NOT EXISTS (SELECT 1 FROM membership_compensation_evidence m
+                   WHERE m.delegation_id=a.delegation_id)",
+        )
+        .bind::<Text, _>(realm.as_str())
+        .bind::<Text, _>(join.as_str())
+        .bind::<Jsonb, _>(winner)
+        .bind::<Jsonb, _>(binding)
+        .execute(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        if changed != 1 {
+            return Err(failed_precondition(
+                "Add conflicts with the reserved claim or terminal",
+            ));
+        }
     }
     Ok(())
 }

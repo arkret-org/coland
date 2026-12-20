@@ -1,6 +1,17 @@
 use super::*;
 
 impl AuthorityCommitApplication {
+    pub async fn escrow_join_compensation(
+        &self,
+        submission: &arkret_wire::EventAdmissionSubmission,
+        local: &arkret_wire::DidCoreId,
+    ) -> ServiceResult<arkret_wire::StreamCommit> {
+        Ok(self
+            .store()
+            .escrow_join_compensation(submission, local)
+            .await?)
+    }
+
     pub async fn compensation_activation(
         &self,
         realm: &arkret_wire::RealmId,

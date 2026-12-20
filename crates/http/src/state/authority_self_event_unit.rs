@@ -226,6 +226,22 @@ pub(super) async fn require_governance_change_eligibility(
     Ok(())
 }
 
+/// Supplement an accepted join without submitting the member Event a second
+/// time. Only the current governor may freeze this private evidence.
+pub(super) async fn escrow_join(
+    state: &AppState,
+    submission: &EventAdmissionSubmission,
+) -> ServiceResult<AuthoritySubmitResponseBody> {
+    let commit = state
+        .authority_commits()
+        .escrow_join_compensation(submission, &state.service_core_id())
+        .await?;
+    Ok(AuthoritySubmitResponseBody::Accepted {
+        status: AuthorityCommitStatus::Duplicate,
+        commit,
+    })
+}
+
 /// The original outcome of an exact duplicate Event, before any producer,
 /// evidence freshness or admission check runs again.
 pub(super) async fn exact_replay(
@@ -372,10 +388,24 @@ async fn verify_join_admission(
         .map_err(|e| {
             ServiceError::protocol(arkret_wire::ErrorCode::SignatureInvalid, e.to_string())
         })?;
-    let Some(compensation) = &submission.mls_join_timeout_compensation else {
+    if reservation.post_join_claim_max_count != Some(1) {
         return Ok(());
-    };
-    let method = &compensation.verification_method;
+    }
+    let now = arkret_canonical::Timestamp::now();
+    if now < receipt.receipt.issued_at || now >= reservation.expires_at {
+        return Err(ServiceError::protocol(
+            arkret_wire::ErrorCode::FailedPrecondition,
+            "membership admission is outside the reserved window",
+        ));
+    }
+    let method = &submission
+        .event
+        .producer_proof
+        .as_ref()
+        .ok_or_else(|| {
+            ServiceError::SchemaViolation("reserved membership requires its device proof".into())
+        })?
+        .verification_method;
     let key = match producer {
         AdmittedProducer::Forwarded(source) => arkret_signatures::PublicKeyMaterial::Ed25519Raw {
             bytes: arkret_canonical::base64url_decode(
@@ -390,7 +420,7 @@ async fn verify_join_admission(
         AdmittedProducer::Local(_) => {
             let account = submission.event.actor_id.as_account_id().ok_or_else(|| {
                 ServiceError::SchemaViolation(
-                    "timeout compensation needs its original Account author".into(),
+                    "reserved membership needs its original Account author".into(),
                 )
             })?;
             super::authority_producer_validation::account_device_producer_key(
@@ -401,16 +431,15 @@ async fn verify_join_admission(
         }
         _ => {
             return Err(ServiceError::SchemaViolation(
-                "timeout compensation requires the original Human Device".into(),
+                "reserved membership requires the original Human Device".into(),
             ));
         }
     };
     let raw_key = key
         .ed25519_bytes()
         .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
-    arkret_identity::mls_join_delegation::verify_mls_join_timeout_compensation_signature(
-        compensation,
-        &raw_key,
+    arkret_identity::mls_join_delegation::verify_reserved_membership_author(
+        submission, &raw_key, now,
     )
     .map_err(|e| ServiceError::protocol(arkret_wire::ErrorCode::SignatureInvalid, e.to_string()))
 }

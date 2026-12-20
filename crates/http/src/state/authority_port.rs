@@ -762,6 +762,22 @@ impl AuthorityProtocolPort for AppState {
             })
             .await;
         }
+        if request.mls_join_timeout_compensation.is_some() {
+            super::authority_forward::validate_recovery_caller(self, session, event).await?;
+            let realm = event
+                .require_realm_id()
+                .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+            if let Some(governance) = remote_governance(self, &realm).await? {
+                return super::authority_forward::forward_self_event_with_session(
+                    self,
+                    &governance,
+                    request,
+                    session,
+                )
+                .await;
+            }
+            return super::authority_self_event_unit::escrow_join(self, &request).await;
+        }
         if let Some(original) = crate::boxed_future(|| async {
             let submission =
                 arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(

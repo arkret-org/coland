@@ -425,7 +425,12 @@ pub(crate) async fn admit_forwarded_event(
     {
         return super::authority_pcr::admit_forwarded(state, peer, &request).await;
     }
-    if let Some(outcome) = super::authority_self_event_unit::exact_replay(state, event).await? {
+    if request
+        .event_submission
+        .mls_join_timeout_compensation
+        .is_none()
+        && let Some(outcome) = super::authority_self_event_unit::exact_replay(state, event).await?
+    {
         verify_genesis_replay(event, request.mls_group_state_material.as_ref())?;
         return Ok(outcome);
     }
@@ -475,6 +480,14 @@ pub(crate) async fn admit_forwarded_event(
     )
     .await?;
 
+    if request
+        .event_submission
+        .mls_join_timeout_compensation
+        .is_some()
+    {
+        return super::authority_self_event_unit::escrow_join(state, &request.event_submission)
+            .await;
+    }
     if let Some(succ) = request.successor_device_evidence.as_ref()
         && let Some(entry) = request
             .endpoint_auth_bundles
@@ -1572,6 +1585,30 @@ async fn forward_self_event_inner(
     })?;
     validate_recovery_caller(state, session, &submission.event).await?;
     require_live_forward(state, &submission.event, Some((session, governance))).await?;
+    if submission.mls_join_timeout_compensation.is_some() {
+        // The original admission has already won. Do not replace its frozen
+        // forwarding attempt with a private post-join supplement.
+        let (body, key) = forward_http_body(&request)?;
+        let response = crate::routing::federation::outbox::submit_authority_forward_with_key(
+            state,
+            governance.as_str(),
+            &body,
+            key,
+        )
+        .await
+        .map_err(temporarily_unavailable)?;
+        let outcome = relay_mls_approval_result(state, &request, response).await?;
+        if !matches!(&outcome, AuthoritySubmitResponseBody::Accepted {commit, ..}
+            if commit.event_ref == submission.event.event_id
+                && Some(&commit.commit_id) == submission.mls_join_timeout_compensation.as_deref().map(|c| &c.join_commit_id))
+        {
+            return Err(ServiceError::protocol(
+                ErrorCode::MembershipCompensationConflict,
+                "governor did not return the exact reserved join",
+            ));
+        }
+        return Ok(outcome);
+    }
     // Retain the producer's exact signed Event before any forwarding attempt.
     // A transport failure leaves this row queued for an exact replay or a
     // later committed replica; neither path makes it visible as accepted.

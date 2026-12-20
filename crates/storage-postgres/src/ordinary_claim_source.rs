@@ -170,6 +170,16 @@ pub(crate) async fn prepare(
         let actor = serde_json::to_value(actor).map_err(denied)?;
         // Only the authenticated original may be relayed after its execution
         // window. The destination then returns its ledger or refuses allocation.
+        if let Some(receipt) = &request.mls_join_admission_receipt {
+            let r = &receipt.reservation;
+            let registered = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM mls_join_receipt_attempts a
+                JOIN mls_join_receipt_journals j USING(issuer_station_id,admission_id)
+                WHERE a.issuer_station_id=$1 AND a.admission_id=$2 AND a.claim_request_id=$3 AND j.receipt=$4 AND j.claim_terminal_receipt IS NULL)) AS payload")
+                .bind::<Text,_>(r.issuer_station_id.as_str()).bind::<Text,_>(&r.admission_id)
+                .bind::<Text,_>(request.claim_request_id.as_str()).bind::<Jsonb,_>(serde_json::json!(receipt))
+                .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+            if registered.payload != true { return Err(denied("claim differs from its issued journal attempt").into()); }
+        }
         let original = sql_query("SELECT s.actor_id,s.request_digest,s.request_body,e.envelope->>'event_id' AS authorization_event_ref,s.authorization_commit_id FROM ordinary_keypackage_claim_sources s JOIN canonical_events e ON e.pk=s.authorization_event_pk WHERE s.source_id=$1 AND s.claim_request_id=$2 FOR SHARE OF s,e")
             .bind::<Text, _>(station.as_str()).bind::<Text, _>(request.claim_request_id.as_str())
             .get_result::<Source>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
@@ -186,16 +196,6 @@ pub(crate) async fn prepare(
             return Ok(false);
         }
         require_window(request, transport_expires_at)?;
-        if let Some(receipt) = &request.mls_join_admission_receipt {
-            let r = &receipt.reservation;
-            let registered = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM mls_join_receipt_attempts a
-                JOIN mls_join_receipt_journals j USING(issuer_station_id,admission_id)
-                WHERE a.issuer_station_id=$1 AND a.admission_id=$2 AND a.claim_request_id=$3 AND j.receipt=$4 AND j.compensation_terminal_certificate IS NULL)) AS payload")
-                .bind::<Text,_>(r.issuer_station_id.as_str()).bind::<Text,_>(&r.admission_id)
-                .bind::<Text,_>(request.claim_request_id.as_str()).bind::<Jsonb,_>(serde_json::json!(receipt))
-                .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-            if registered.payload != true { return Err(denied("claim differs from its issued journal attempt").into()); }
-        }
         let slot = allocation_slot(request)?;
         if let Some(slot) = slot.as_deref() {
             sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")

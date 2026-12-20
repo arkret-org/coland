@@ -176,11 +176,11 @@ async fn run(raw_args: Vec<String>) -> anyhow::Result<()> {
     if raw_args.get(1).map(String::as_str) == Some("mls-join")
         && matches!(
             raw_args.get(2).map(String::as_str),
-            Some("import-delegation" | "certify-terminal")
+            Some("certify-terminal" | "settle-terminal")
         )
     {
         let input = raw_args.get(3).context(
-            "usage: coland mls-join <import-delegation|certify-terminal> <private-input.json>",
+            "usage: coland mls-join <certify-terminal|settle-terminal> <private-input.json>",
         )?;
         let config = AppConfig::from_values(
             &coland::process_config::load(&raw_args)?,
@@ -201,7 +201,7 @@ async fn run(raw_args: Vec<String>) -> anyhow::Result<()> {
         let result = if raw_args[2] == "certify-terminal" {
             crate::bootstrap::join_delegation::certify(&config, db, input).await?
         } else {
-            crate::bootstrap::join_delegation::import(&config, db, input).await?
+            crate::bootstrap::join_delegation::settle(&config, db, input).await?
         };
         println!("{}", serde_json::to_string(&result)?);
         return Ok(());

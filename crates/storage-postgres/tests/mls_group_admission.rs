@@ -801,6 +801,161 @@ async fn realm_mls_material_read_authorizes_exact_member_and_target_cut() {
 /// A Station hosting a since-join member cannot replicate the prejoin
 /// Genesis Event, but it can request epoch-0 public bytes at a later accepted
 /// MLS Commit cut that it is allowed to replicate.
+/// G freezes the signed claim coordinates, not a fabricated proof of Add.
+/// Until a terminal Commit actually exists the issuer must refuse a receipt.
+async fn assert_post_join_escrow(
+    pool: &PgPool,
+    home: &coland_storage_postgres::PgPersistenceStore,
+    station: &arkret_wire::DidCoreId,
+    join: &EventCommitRequest,
+    author_seed: [u8; 32],
+) {
+    use ed25519_dalek::Signer as _;
+    let store = PgAuthorityCommitStore { pool: pool.clone() };
+    let original = join.realm_fanout_source.as_ref().unwrap();
+    assert!(original.mls_join_timeout_compensation.is_none());
+    let receipt = original.mls_join_admission_receipt.as_deref().unwrap();
+    let r = &receipt.reservation;
+    let commit = &join.authority_commit.commit;
+    assert!(
+        store
+            .compensation_activation(&r.realm_id, &commit.commit_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let key = ed25519_dalek::SigningKey::from_bytes(&author_seed);
+    let arkret_wire::EndpointId::Device { device_id } = &r.target.endpoint else {
+        panic!("Human target");
+    };
+    let bundle = coland_storage::EndpointAuthorityStore::endpoint_auth_bundle(
+        home,
+        r.target.actor_id.as_account_id().unwrap(),
+        &r.target.authorization_event_ref,
+        arkret_canonical::Timestamp::now(),
+    )
+    .await
+    .unwrap();
+    let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
+        r.target.actor_id.clone(),
+        device_id.clone(),
+        arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(key.clone()),
+    )
+    .unwrap()
+    .with_endpoint_auth_bundle(bundle)
+    .unwrap();
+    let package = identity.key_package_record().unwrap();
+    let mut leave = ordinary_realm::event_for_actor(
+        arkret_wire::EventKind::MemberState,
+        r.effective_scope.clone(),
+        original.event.actor_id.clone(),
+        serde_json::json!({"realm_id":r.realm_id,"member_actor_id":r.target.actor_id,"membership":"leave"}),
+        commit.committed_at,
+    );
+    leave.executed_by = Some(r.committer.actor_id.clone());
+    leave.authorization_ref = Some(
+        serde_json::from_value(serde_json::json!(
+            arkret_wire::AuthoritySourceId::MLS_JOIN_TIMEOUT_COMPENSATION_V1
+        ))
+        .unwrap(),
+    );
+    let leave = device_authorization_history::sign_event(
+        leave,
+        r.committer.verification_method.clone(),
+        device_authorization_history::DeviceHistoryFixtureOptions::default()
+            .founding_device_signing_seed,
+    );
+    let mut comp = arkret_wire::MlsJoinTimeoutCompensation {
+        realm_id: r.realm_id.clone(),
+        join_commit_id: commit.commit_id.clone(),
+        allocated_leaf_index: 1, // the fixture has exactly one founding leaf
+        keypackage_ref: package.keypackage_ref,
+        claim_id: arkret_wire::KeypackageClaimId::new(claim_id()).unwrap(),
+        remove_proposal_or_commit_digest: arkret_wire::Hash::new(
+            arkret_canonical::canonical_sha256(&leave).unwrap(),
+        )
+        .unwrap(),
+        expires_at: r.expires_at,
+        verification_method: original
+            .event
+            .producer_proof
+            .as_ref()
+            .unwrap()
+            .verification_method
+            .clone(),
+        signature: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([0; 64]))
+            .unwrap(),
+    };
+    let signed = |mut intent: arkret_wire::MlsJoinTimeoutCompensation| {
+        intent.signature = arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+            key.sign(&intent.signing_bytes().unwrap()).to_bytes(),
+        ))
+        .unwrap();
+        let mut submission = original.clone();
+        submission.mls_join_timeout_compensation = Some(Box::new(intent));
+        submission
+    };
+    let exact = signed(comp.clone());
+    let mut occupied = comp.clone();
+    occupied.allocated_leaf_index = 0;
+    assert!(
+        store
+            .escrow_join_compensation(&signed(occupied), station)
+            .await
+            .is_err()
+    );
+    let mut wrong = comp.clone();
+    wrong.join_commit_id = arkret_wire::StreamCommitId::from_digest([83; 32]);
+    assert!(
+        store
+            .escrow_join_compensation(&signed(wrong), station)
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .compensation_activation(&r.realm_id, &commit.commit_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (first, retry) = tokio::join!(
+        store.escrow_join_compensation(&exact, station),
+        store.escrow_join_compensation(&exact, station),
+    );
+    assert_eq!(&first.unwrap(), commit);
+    assert_eq!(&retry.unwrap(), commit);
+    comp.claim_id = arkret_wire::KeypackageClaimId::new(claim_id()).unwrap();
+    assert!(
+        store
+            .escrow_join_compensation(&signed(comp), station)
+            .await
+            .is_err()
+    );
+    let reopened = PgAuthorityCommitStore { pool: pool.clone() };
+    assert_eq!(
+        &reopened
+            .escrow_join_compensation(&exact, station)
+            .await
+            .unwrap(),
+        commit
+    );
+    assert!(
+        reopened
+            .certify_join_compensation(
+                station,
+                &commit.signature.verification_method,
+                &r.realm_id,
+                &r.admission_id,
+                &commit.commit_id,
+                &|_| panic!("a pending join cannot be certified"),
+            )
+            .await
+            .is_err()
+    );
+}
+
 #[tokio::test]
 async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut() {
     use arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody;
@@ -933,6 +1088,14 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
     ));
     Box::pin(prepare_remote_member_join(&home, &station, &mut join)).await;
     uow.commit_event(join.clone()).await.unwrap();
+    Box::pin(assert_post_join_escrow(
+        &pool,
+        &persistence,
+        &station,
+        &join,
+        target_history.history.founding_device_signing_seed,
+    ))
+    .await;
     let after_join = PgMlsGroupCurrentStore { pool: pool.clone() }
         .current(&realm_scope(&realm_id))
         .await

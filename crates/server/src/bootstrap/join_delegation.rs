@@ -1,45 +1,7 @@
-//! Import material delivered privately to the reservation's issuing Station.
+//! Issue the accepted terminal from the private ledger of the current governor.
 use anyhow::Context as _;
 use coland_http::config::AppConfig;
 use coland_storage_postgres::Db;
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Import {
-    submission: arkret_wire::EventAdmissionSubmission,
-    author_public_key_base64url: arkret_wire::Base64UrlString,
-}
-
-pub async fn import(config: &AppConfig, db: Db, path: &str) -> anyhow::Result<serde_json::Value> {
-    let input: Import = serde_json::from_reader(
-        std::fs::File::open(path).context("open private delegation file")?,
-    )?;
-    let public_key: [u8; 32] =
-        arkret_canonical::base64url_decode(input.author_public_key_base64url.as_str())?
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("expected a 32-byte original author key"))?;
-    let (state, store) = super::operator::load_existing_state(config, db).await?;
-    let digest = store
-        .import_join_compensation_delegation(
-            &state.service_core_id(),
-            &input.submission,
-            &public_key,
-        )
-        .await?;
-    let receipt = input
-        .submission
-        .mls_join_admission_receipt
-        .context("missing admission receipt")?;
-    let compensation = input
-        .submission
-        .mls_join_timeout_compensation
-        .context("missing timeout compensation")?;
-    Ok(serde_json::json!({
-        "admission_id": receipt.reservation.admission_id,
-        "claim_id": compensation.claim_id,
-        "signed_original_digest": digest,
-    }))
-}
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,13 +11,14 @@ struct TerminalRequest {
     join_commit_ref: arkret_wire::StreamCommitId,
 }
 
-/// The original executor receives the output on the same private operator channel.
+/// The committer Station receives the signed terminal, never the escrow itself.
 pub async fn certify(config: &AppConfig, db: Db, path: &str) -> anyhow::Result<serde_json::Value> {
     let input: TerminalRequest =
         serde_json::from_reader(std::fs::File::open(path).context("open terminal request")?)?;
     let (state, store) = super::operator::load_existing_state(config, db).await?;
     let key = state.station_signing_key();
-    let method = arkret_wire::DidUrl::new(format!("{}#station-signing", state.service_did()))
+    let method = state
+        .service_verification_method("station-signing")
         .map_err(anyhow::Error::msg)?;
     let cert = store
         .certify_join_compensation(
@@ -73,4 +36,29 @@ pub async fn certify(config: &AppConfig, db: Db, path: &str) -> anyhow::Result<s
         )
         .await?;
     Ok(serde_json::to_value(cert)?)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settlement {
+    admission_id: String,
+    terminal: arkret_wire::MlsJoinClaimTerminalReceipt,
+}
+
+/// Resolve the signer from C's own authenticated authority view and consume
+/// only the exact matching private claim. No caller-provided keys are used.
+pub async fn settle(config: &AppConfig, db: Db, path: &str) -> anyhow::Result<serde_json::Value> {
+    let input: Settlement =
+        serde_json::from_reader(std::fs::File::open(path).context("open signed terminal")?)?;
+    let (state, store) = super::operator::load_existing_state(config, db).await?;
+    let history = state.join_claim_governor_history(&input.terminal).await?;
+    store
+        .settle_join_claim_terminal_receipt(
+            &state.service_core_id(),
+            &input.admission_id,
+            &input.terminal,
+            &history,
+        )
+        .await?;
+    Ok(serde_json::to_value(input.terminal)?)
 }

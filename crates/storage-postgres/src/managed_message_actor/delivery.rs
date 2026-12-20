@@ -190,7 +190,7 @@ pub(crate) async fn preflight_transaction(
                     "duplicate_conflict: accepted Event bytes differ".into(),
                 ));
             }
-            let fact = crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+            let fact = crate::producer_signer_keys::producer_source_for_commit_in_connection(
                 conn,
                 event,
                 &original.commit,

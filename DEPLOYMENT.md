@@ -124,7 +124,7 @@ COLAND_OBJECT_STORAGE_S3_SECRET_ACCESS_KEY=<secret-key>
 COLAND_OBJECT_STORAGE_S3_FORCE_PATH_STYLE=true
 COLAND_OBJECT_STORAGE_PREFIX=prod
 COLAND_CORS_ALLOW_ORIGIN=https://app.example
-COLAND_MAX_REQUEST_SIZE=1048576
+COLAND_MAX_REQUEST_SIZE=16777216
 DATABASE_URL=postgres://coland:<password>@db.internal:5432/coland?sslmode=verify-full
 
 # `COLAND_DEVELOPMENT_MODE` is unset (defaults to false). Enabling it in
@@ -136,7 +136,7 @@ RUST_LOG=coland=info,salvo=info,warn
 ```
 
 `COLAND_MAX_REQUEST_SIZE` is parsed as bytes. Leave it unset for the default
-1 MiB body cap; requests above the cap return `413 Payload Too Large` before
+16 MiB body cap; requests above the cap return `413 Payload Too Large` before
 the route handler reads JSON or form data.
 
 ### Embedded webvh provider: deployment-profile gate
@@ -195,7 +195,7 @@ and rollout-only switches that should be managed deliberately.
 | --- | --- | --- |
 | `COLAND_ADMIN_PRINCIPAL_IDS` | empty | Comma-separated typed principal ID allowlist (`ak:did_core:…`) for production admin APIs. An empty value closes the admin API outside development mode; browser sessions additionally require the internal Account Authority channel. |
 | `COLAND_ADMIN_PAGE_LIMIT` | `100` | Default admin API page size. |
-| `COLAND_ADMIN_MAX_PAGE_LIMIT` | `1000` | Maximum admin API page size; clamped above the default. |
+| `COLAND_ADMIN_MAX_PAGE_LIMIT` | `1000` | Maximum admin API page size; must be at least the default. |
 | `COLAND_AGENT_PARTICIPATION_CEILING` | all five bits `true` | Closed JSON object with required boolean fields `message_creation_allowed`, `reaction_addition_allowed`, `reaction_removal_allowed`, `third_party_mention_delivery_allowed`, and `acting_on_behalf_allowed`. This deployment ceiling only narrows participation; it does not grant permissions or override management restrictions. Invalid JSON or unknown fields fail startup. |
 | `COLAND_APPLET_TRANSACTION_INFLIGHT_CAPACITY` | `64` | Maximum concurrent applet transactions retained in memory. |
 | `COLAND_CONFORMANCE_CURSOR_EMISSION_PAUSE_FILE` | unset | Development-only Account WebSocket cursor delivery probe path for builds with `conformance-harness`. The file selects input cursor digests; a sibling `.pause` file pauses delivery for at most 15 seconds and `.reached.json` records the pending frame. Unset disables the probe; production mode ignores it. |
@@ -225,7 +225,7 @@ and rollout-only switches that should be managed deliberately.
 | `COLAND_OBJECT_STORAGE_S3_SKIP_SIGNATURE` | `false` | Skip S3 request signing for test-only object stores; do not enable for production S3. |
 | `COLAND_SECURITY_ROTATION_WORKER_INTERVAL_SECONDS` | `5` | Durable SecurityRotation worker sweep interval, an integer in `1..=3600` seconds. An invalid value fails startup. |
 | `COLAND_TRUSTED_PUSH_GATEWAYS` | empty registry | Closed JSON array of entries containing `canonical_origin`, `service_did`, `receipt_verification_method`, and `receipt_public_key_multibase`. Each explicitly onboarded HTTPS origin binds its Gateway DID and canonical Ed25519 receipt key; malformed or duplicate bindings fail startup. Federation peers and user-supplied Gateway URLs do not establish this trust. |
-| `COLAND_WEBSOCKET_MAX_LIFETIME_SECS` | `600` | Physical WebSocket lifetime before bounded drain. Must parse as an unsigned integer and is clamped to `1..=600` seconds; malformed values fail startup. |
+| `COLAND_WEBSOCKET_MAX_LIFETIME_SECS` | `600` | Physical WebSocket lifetime before bounded drain. Must parse as an unsigned integer and is restricted to `1..=600` seconds; malformed values fail startup. |
 | `COLAND_RECEIVE_POLICY_*` | unset | Optional ServiceDescribe receive-policy constraints. See `.env.example` for exact names and accepted values. |
 | `COLAND_RATE_LIMIT_TRUST_X_FORWARDED_FOR` | `false` | Trust `X-Forwarded-For` for rate limiting when behind a trusted proxy. |
 | `COLAND_SEED_DEMO_DATA` | `false` | Seed deterministic demo data. Test/development only; never enable in production. |

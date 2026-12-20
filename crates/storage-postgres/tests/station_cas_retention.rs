@@ -8,7 +8,7 @@ use diesel_async::pooled_connection::AsyncDieselConnectionManager;
 async fn test_pool() -> PgPool {
     let url = support::contract_database_url();
     support::ensure_contract_database(&url).await;
-    Db::connect(Some(&url), Default::default())
+    Db::connect(&url, Default::default())
         .await
         .expect("connect contract database");
     let manager = AsyncDieselConnectionManager::new(&url);

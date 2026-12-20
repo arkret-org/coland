@@ -111,14 +111,7 @@ pub trait SyncCursorStore: Send + Sync {
         &self,
         record: &SyncCursorRecord,
         inputs: &[SyncCursorRecord],
-    ) -> PersistenceResult<()> {
-        if inputs.is_empty() {
-            return self.upsert(record).await;
-        }
-        Err(super::PersistenceError::Internal(
-            "atomic cursor input validation is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<()>;
 
     /// Delete one handle (cursor revoke).
     async fn delete(&self, handle: &str) -> PersistenceResult<bool>;

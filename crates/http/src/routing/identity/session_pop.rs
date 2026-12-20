@@ -374,10 +374,7 @@ mod tests {
 
     #[tokio::test]
     async fn agent_authority_projection_rejects_an_unverified_service_without_a_session() {
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let mut request = salvo::test::TestClient::get(
             "http://localhost/_arkret/self/agents/ak:did_core:web:agent.example",
         )
@@ -392,10 +389,7 @@ mod tests {
 
     #[tokio::test]
     async fn agent_service_dispatch_does_not_exempt_sessions_or_unregistered_routes() {
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         for (method, path, source) in [
             (
                 "GET",
@@ -511,10 +505,7 @@ mod tests {
 
     #[tokio::test]
     async fn lone_signature_never_downgrades_to_an_unsigned_session() {
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let mut req = Request::new();
         *req.uri_mut() = "/_arkret/self/events".parse().unwrap();
         req.headers_mut()
@@ -535,7 +526,7 @@ mod tests {
                 sovereign_enclave_enabled: true,
                 ..crate::config::AppConfig::test_default()
             },
-            coland_storage_postgres::Db { pool: None },
+            None,
         );
         let mut request = Request::new();
         *request.uri_mut() = "/_arkret/self/account/viewer".parse().unwrap();
@@ -544,10 +535,7 @@ mod tests {
 
     #[tokio::test]
     async fn agent_service_claims_are_verified_before_session_pop() {
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let mut request = Request::new();
         *request.uri_mut() = "/_arkret/self/agents/agent".parse().unwrap();
         request
@@ -574,10 +562,7 @@ mod tests {
 
     #[tokio::test]
     async fn signed_agent_user_read_still_requires_its_session_key() {
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let mut request = Request::new();
         *request.uri_mut() = "/_arkret/self/agents/agent".parse().unwrap();
         request

@@ -1,39 +1,18 @@
 //! Actual original admission, immutable source and current-cut regressions.
 //! These fixtures require PostgreSQL; no memory/skip fallback exists.
-#[path = "../../test-support/src/device_authorization_history.rs"]
-#[expect(
-    dead_code,
-    reason = "This integration binary uses only its subset of the shared device history fixture."
-)]
-mod device_history_fixture;
-use device_history_fixture as device_authorization_history;
-#[path = "../../test-support/src/pcr_genesis.rs"]
-#[expect(
-    dead_code,
-    reason = "This integration binary uses only its subset of the shared PCR fixture."
-)]
-mod pcr_genesis_fixture;
-use pcr_genesis_fixture as pcr_genesis;
-#[path = "support/ordinary_realm.rs"]
-#[expect(
-    dead_code,
-    reason = "Bootstrap readers use the signed ordinary Realm admission subset."
-)]
-mod ordinary_realm;
-#[path = "../../test-support/src/agent_origin.rs"]
-#[expect(
-    dead_code,
-    reason = "This integration binary uses a subset of the shared Origin fixture."
-)]
-mod origin_fixture;
 use arkret_wire::{Did, DidUrl, EventKind, RealmId};
 use coland_storage::{
     ActorProfileStore, AgentControlAdmissionWrite, AgentProvisionAdmissionWrite,
     AuthorityCommitStore, AuthorityCommitTransaction, EventCommitUnitOfWork,
 };
+use coland_storage_postgres::test_fixtures::{
+    device_authorization_history as device_history_fixture, ordinary_realm,
+    pcr_genesis as pcr_genesis_fixture,
+};
 use coland_storage_postgres::{
     PgActorProfileStore, PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgPersistenceStore,
 };
+use coland_test_support::agent_origin as origin_fixture;
 use diesel::sql_types::{BigInt, Text};
 use diesel_async::RunQueryDsl;
 use ed25519_dalek::SigningKey;

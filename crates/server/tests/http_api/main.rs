@@ -6,8 +6,7 @@
 //! sibling submodules resolve through plain `mod` declarations (the directory
 //! layout matches Rust's default module resolution — no `#[path]` needed).
 
-#[path = "current_common.rs"]
-mod common;
+use coland_test_support::http_api as common;
 
 mod admin_b_track;
 mod admin_production_queries;

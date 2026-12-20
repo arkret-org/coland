@@ -146,7 +146,7 @@ pub(crate) fn webvh_test_station() -> crate::state::AppState {
     };
     crate::state::AppState::new_with_service_identity(
         config,
-        coland_storage_postgres::Db { pool: Some(pool) },
+        coland_storage_postgres::Db { pool },
         leased.test_persistence(),
         coland_test_support::fixture_service_identity(&external),
         leased.service_resolution_commitment().as_ref().clone(),

@@ -79,9 +79,7 @@ pub async fn resolve_and_build_persistence(
     config: &AppConfig,
     db: &Db,
 ) -> anyhow::Result<ServiceIdentityBootstrap> {
-    let pool = db.pool.as_ref().ok_or_else(|| {
-        anyhow::anyhow!("DATABASE_URL is required: the Coland runtime persists through PostgreSQL")
-    })?;
+    let pool = &db.pool;
     let persistence = PersistenceHandle::new(Arc::new(PgPersistenceStore::new(pool.clone())));
     let key_store: Option<Arc<dyn KeyStore>> = config
         .key_store
@@ -241,7 +239,7 @@ async fn resolve_service_identity(
             anyhow::bail!(
                 "service_identity_first_provisioning_required: no durable service identity, local \
                  registration, or identity bundle was found; if this is a genuinely new class-B \
-                 deployment set COLAND_FIRST_PROVISIONING=1 once, otherwise verify DATABASE_URL \
+                 deployment set COLAND_FIRST_PROVISIONING=true once, otherwise verify DATABASE_URL \
                  and restore the identity bundle"
             );
         }
@@ -3530,19 +3528,6 @@ mod tests {
         validate_stored_service_identity(&restored_persistence, &config, Some(&keys), &latest)
             .await
             .unwrap();
-    }
-
-    #[tokio::test]
-    async fn runtime_bootstrap_rejects_missing_postgres_pool() {
-        let error = resolve_and_build_persistence(&bootstrap_config(), &Db { pool: None })
-            .await
-            .err()
-            .expect("runtime bootstrap must reject memory persistence");
-
-        assert!(
-            error.to_string().contains("DATABASE_URL is required"),
-            "{error}"
-        );
     }
 
     #[tokio::test]

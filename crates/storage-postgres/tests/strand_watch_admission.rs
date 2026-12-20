@@ -1,12 +1,10 @@
 //! Whole-value self watch CAS, durable read and rollback through the production UOW.
-#[path = "support/ordinary_realm.rs"]
-#[allow(dead_code)]
-mod ordinary_realm;
 use coland_storage::{
     AuthorityCommitStore, EventCommitRequest, EventCommitUnitOfWork, SelfExactCurrentRead,
     WatchCellKey, WatchCellRead,
 };
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgPool};
 use diesel::sql_types::{Jsonb, Text};
 use diesel_async::{RunQueryDsl, SimpleAsyncConnection};
@@ -79,7 +77,8 @@ async fn write(
             .authority_commit
             .event
             .actor_id
-            .signing_principal_id().unwrap(),
+            .signing_principal_id()
+            .unwrap(),
         payload,
         discussion.committed_at() + jiff::SignedDuration::from_secs(offset),
     );

@@ -26,7 +26,7 @@ async fn membership(
 #[tokio::test]
 async fn directory_relationship_tracks_native_join_leave_and_exact_station_without_projection() {
     let database = TestDatabase::lease().await;
-    let pool = database.db().pool.unwrap();
+    let pool = database.db().pool;
     let discussion = ordinary_realm::open_discussion_with_history(
         &pool,
         "directory-current-relationship",

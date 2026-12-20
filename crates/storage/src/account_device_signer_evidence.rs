@@ -77,11 +77,7 @@ pub trait AccountDeviceSignerEvidenceStore: Send + Sync {
             arkret_models_crypto::DeviceProjectionAttestationCore,
             CommittedEventRef,
         )>,
-    > {
-        Err(PersistenceError::Conflict(
-            "temporarily_unavailable: owner-transfer native source is unavailable".into(),
-        ))
-    }
+    >;
 
     /// Re-prove the finite purpose and exact current source at the final locked
     /// writer before retaining the complete signed historical root.
@@ -90,11 +86,7 @@ pub trait AccountDeviceSignerEvidenceStore: Send + Sync {
         _evidence: &AccountDeviceSignerEvidence,
         _authorization_ref: &CommittedEventRef,
         _component: &arkret_models_crypto::realm_owner_transfer::RealmOwnerTransferAcceptance,
-    ) -> PersistenceResult<SignerEvidenceRef> {
-        Err(PersistenceError::Conflict(
-            "temporarily_unavailable: owner-transfer native source is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<SignerEvidenceRef>;
 
     async fn prepare_non_managed_forward_current(
         &self,
@@ -108,11 +100,7 @@ pub trait AccountDeviceSignerEvidenceStore: Send + Sync {
         _submission: &arkret_wire::MlsCommitSubmission,
         _public: &arkret_models_kernel::authority_commit::MlsGroupStateMaterial,
         _candidate: &arkret_models_kernel::content_history::ContentRecoverySource,
-    ) -> PersistenceResult<arkret_models_kernel::content_history::ContentRecoverySource> {
-        Err(PersistenceError::Conflict(
-            "failed_precondition: native recovery origin unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_models_kernel::content_history::ContentRecoverySource>;
     async fn prepare_forward_request(
         &self,
         request: &arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody,

@@ -10,22 +10,14 @@
 
 #[path = "../support/accepted_pcr_account.rs"]
 mod accepted_pcr_account;
-#[path = "../../../test-support/src/device_authorization_history.rs"]
-#[allow(dead_code)]
-mod device_authorization_history;
-#[path = "../support/historical_control_source.rs"]
-#[allow(dead_code)]
-mod historical_control_source;
+use coland_storage_postgres::test_fixtures::{device_authorization_history, historical_human};
+use coland_test_support::historical_control_source;
 use historical_control_source::HistoricalControlStation;
-#[path = "../support/historical_human.rs"]
-mod historical_human;
 #[path = "../support/hydration.rs"]
 mod hydration;
+use coland_storage_postgres::test_fixtures::pcr_genesis;
 use coland_test_support::signed_claim;
 use historical_human::ordinary_realm;
-#[path = "../../../test-support/src/pcr_genesis.rs"]
-#[allow(dead_code)]
-mod pcr_genesis;
 mod realm_fanout_authority_cases;
 mod realm_terminal_replica_cases;
 mod space_parent_replica_cases;

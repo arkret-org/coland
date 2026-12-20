@@ -78,7 +78,7 @@ DROP TABLE IF EXISTS agent_origin_forward_evidence;
 DROP TABLE IF EXISTS agent_origin_gate_intents;
 DROP TABLE IF EXISTS replica_direct_mls_public_states;
 DROP TABLE IF EXISTS forwarded_producer_agent_evidence CASCADE;
-DROP TABLE IF EXISTS agent_producer_signer_keys;
+DROP TABLE IF EXISTS producer_signer_keys;
 DROP TABLE IF EXISTS agent_action_approval_current_states;
 DROP TABLE IF EXISTS public.applet_widget_tokens;
 DROP TABLE IF EXISTS call_state_current_states;

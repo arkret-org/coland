@@ -603,32 +603,31 @@ async fn current_delivery(
         } => {
             let account = actor.as_account_id().ok_or(ErrorCode::CapabilityDenied)?;
             let private_detail = account_frame.sidecar_windows.as_deref();
-            let positions = if credential.session.agent_session().is_some()
-                || private_detail.is_some()
-            {
-                let WebSocketOpenParameters::Account(p) = parameters else {
-                    return Err(ErrorCode::SchemaViolation);
-                };
-                let cursor = account_frame
-                    .cursor
-                    .as_deref()
-                    .ok_or(ErrorCode::SchemaViolation)?;
-                let filter = super::subscribe::sync_filter_value(p.filter.as_ref());
-                Some(
-                    super::cursor::parse_account_cursor(
-                        cursor,
-                        state,
-                        Some(&credential.session),
-                        filter.as_ref(),
-                        arkret_canonical::Timestamp::now().as_millisecond(),
-                        false,
+            let positions =
+                if credential.session.agent_session().is_some() || private_detail.is_some() {
+                    let WebSocketOpenParameters::Account(p) = parameters else {
+                        return Err(ErrorCode::SchemaViolation);
+                    };
+                    let cursor = account_frame
+                        .cursor
+                        .as_deref()
+                        .ok_or(ErrorCode::SchemaViolation)?;
+                    let filter = super::subscribe::sync_filter_value(p.filter.as_ref());
+                    Some(
+                        super::cursor::parse_account_cursor(
+                            cursor,
+                            state,
+                            Some(&credential.session),
+                            filter.as_ref(),
+                            arkret_canonical::Timestamp::now().as_millisecond(),
+                            false,
+                        )
+                        .await
+                        .map_err(cursor_channel_error_code)?,
                     )
-                    .await
-                    .map_err(cursor_channel_error_code)?,
-                )
-            } else {
-                None
-            };
+                } else {
+                    None
+                };
             if let (Some([entry]), Some(positions)) = (private_detail, positions) {
                 let WebSocketOpenParameters::Account(p) = parameters else {
                     return Err(ErrorCode::SchemaViolation);
@@ -912,7 +911,10 @@ fn problem_code(response: &Response) -> ErrorCode {
         && let Ok(problem) = serde_json::from_slice::<arkret_wire::Problem>(bytes)
         && let Some(code) = ErrorCode::from_wire(problem.code())
     {
-        let reason = problem.extensions.get("reason_code").and_then(serde_json::Value::as_str);
+        let reason = problem
+            .extensions
+            .get("reason_code")
+            .and_then(serde_json::Value::as_str);
         return channel_problem_code(code, reason);
     }
     match response
@@ -1692,8 +1694,14 @@ mod tests {
             cursor_channel_error_code(super::super::cursor::SyncCursorError::Invalid("bad cursor")),
             ErrorCode::CursorInvalid
         );
-        assert_eq!(channel_problem_code(ErrorCode::ParamInvalid, None), ErrorCode::ParamInvalid);
-        assert_eq!(channel_problem_code(ErrorCode::CursorExpired, None), ErrorCode::CursorExpired);
+        assert_eq!(
+            channel_problem_code(ErrorCode::ParamInvalid, None),
+            ErrorCode::ParamInvalid
+        );
+        assert_eq!(
+            channel_problem_code(ErrorCode::CursorExpired, None),
+            ErrorCode::CursorExpired
+        );
     }
 
     #[test]

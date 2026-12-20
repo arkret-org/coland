@@ -1,21 +1,14 @@
 //! Shared Realm scope membership and target authorization helpers.
 
 use coland_storage::{PersistenceError, PersistenceResult};
-use diesel::sql_types::{BigInt, Bool, Jsonb, Text};
+use diesel::sql_types::{BigInt, Bool, Text};
 use diesel_async::AsyncPgConnection;
 use horme::{OptionalExtension as _, RunQueryDsl};
-use serde_json::Value;
 
 #[derive(diesel::QueryableByName)]
 struct PresentRow {
     #[diesel(sql_type = Bool)]
     present: bool,
-}
-
-#[derive(diesel::QueryableByName)]
-struct StrandScopeRow {
-    #[diesel(sql_type = Jsonb)]
-    value: Value,
 }
 
 /// The single anti-oracle answer for an absent, invisible or scope-mismatched
@@ -98,7 +91,7 @@ pub(crate) async fn ensure_realm_scope_target(
         }
         "strand" => {
             let strand = diesel::sql_query(
-                "SELECT s.value FROM strand_current_states s \
+                "SELECT true AS present FROM strand_current_states s \
                  JOIN stream_commits c ON c.commit_id=s.current_commit_id \
                  WHERE s.realm_id=$1 AND s.strand_id=$2 AND c.stream_position<$3 \
                    AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position \
@@ -108,15 +101,11 @@ pub(crate) async fn ensure_realm_scope_target(
             .bind::<Text, _>(realm_id)
             .bind::<Text, _>(target_ref)
             .bind::<BigInt, _>(before_position)
-            .get_result::<StrandScopeRow>(&mut *conn)
+            .get_result::<PresentRow>(&mut *conn)
             .await
             .optional()
             .map_err(PersistenceError::database)?;
-            strand.is_some_and(|row| {
-                row.value
-                    .get("scope_circle_id")
-                    .is_none_or(Value::is_null)
-            })
+            strand.is_some()
         }
         // Other object families have no same-cut typed current here yet.
         _ => false,

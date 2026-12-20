@@ -1097,11 +1097,7 @@ pub trait CapabilityGrantCurrentStateStore: Send + Sync {
     async fn home_content_queries(
         &self,
         _request: &crate::AgentSessionAuthorityRequest,
-    ) -> PersistenceResult<Option<HomeContentQueries>> {
-        Err(crate::PersistenceError::Database(
-            "home content source unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<HomeContentQueries>>;
 
     /// Current group authority for one authenticated home-Station request.
     async fn governed_agent_content_intent(
@@ -1110,22 +1106,14 @@ pub trait CapabilityGrantCurrentStateStore: Send + Sync {
         _governor: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<
         arkret_models_kernel::governance::realm_join_intake::OwnedAgentContentResponseBody,
-    > {
-        Err(crate::PersistenceError::Database(
-            "governed Agent content source unavailable".into(),
-        ))
-    }
+    >;
 
     /// Deployment-private issuer source supply from one durable current cut.
     async fn agent_session_authority(
         &self,
         _request: &crate::AgentSessionAuthorityRequest,
         _at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<crate::AgentSessionAuthorityView> {
-        Err(crate::PersistenceError::Database(
-            "Agent session authority source is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<crate::AgentSessionAuthorityView>;
 
     async fn get(
         &self,

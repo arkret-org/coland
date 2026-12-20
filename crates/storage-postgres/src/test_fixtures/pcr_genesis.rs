@@ -6,10 +6,6 @@
 //! only through the registered `accepted_device` unit, approved by the founding
 //! device, so every device authorization a test stands on is one the Station
 //! decided.
-//!
-//! This module names its sibling as `super::device_authorization_history`, so a
-//! crate that cannot depend on this one (storage-postgres) can include both
-//! files side by side.
 
 use arkret_models_identity::{
     IdentityBindingPurpose, IdentityCreationControlProofKind, PCR_GENESIS_UNIT_KINDS,

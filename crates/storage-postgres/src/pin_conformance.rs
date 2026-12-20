@@ -1,18 +1,13 @@
 //! Real PostgreSQL executor of the shared Pin admission fixture.
 //! Accepted Human PCR and Profile fixtures exercise the storage admission boundary.
 
-#[cfg(test)]
-use crate::historical_human::ordinary_realm;
-#[cfg(not(test))]
-#[path = "../tests/support/ordinary_realm.rs"]
-#[allow(dead_code)]
-mod ordinary_realm;
 use coland_storage::EventCommitUnitOfWork;
 use diesel::sql_types::{BigInt, Text};
 use horme::RunQueryDsl;
 use ordinary_realm::{next_request, open_discussion};
 use serde_json::{Value, json};
 
+use crate::test_fixtures::ordinary_realm;
 use crate::{PgEventCommitUnitOfWork, PgPool, TestDatabase};
 
 #[derive(diesel::QueryableByName)]

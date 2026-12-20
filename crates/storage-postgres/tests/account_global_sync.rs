@@ -1,6 +1,4 @@
-#[path = "support/ordinary_realm.rs"]
-#[allow(dead_code)]
-mod ordinary_realm;
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 mod support;
 use coland_storage::{AccountDataCasResult, AccountDataRecord, AccountDataStore, SyncCursorStore};
 use coland_storage_postgres::{Db, PgAccountDataStore, PgPool, PgSyncCursorStore};
@@ -10,7 +8,7 @@ use diesel_async::pooled_connection::AsyncDieselConnectionManager;
 async fn pool() -> PgPool {
     let url = support::contract_database_url();
     support::ensure_contract_database(&url).await;
-    Db::connect(Some(&url), Default::default()).await.unwrap();
+    Db::connect(&url, Default::default()).await.unwrap();
     Pool::builder(AsyncDieselConnectionManager::new(&url))
         .build()
         .unwrap()

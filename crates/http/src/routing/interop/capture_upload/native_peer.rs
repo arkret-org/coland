@@ -78,9 +78,7 @@ async fn capture_upload_cadra_native_peer() {
             capture_blob_upload: true,
             ..crate::config::AppConfig::test_default()
         },
-        coland_storage_postgres::Db {
-            pool: Some(pool.clone()),
-        },
+        coland_storage_postgres::Db { pool: pool.clone() },
         Arc::new(PgPersistenceStore::new(pool.clone())),
         coland_test_support::fixture_service_identity(&external),
         leased.service_resolution_commitment().as_ref().clone(),

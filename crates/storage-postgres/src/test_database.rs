@@ -185,7 +185,7 @@ impl TestDatabase {
     #[must_use]
     pub fn db(&self) -> Db {
         Db {
-            pool: Some(self.pool.clone()),
+            pool: self.pool.clone(),
         }
     }
 
@@ -267,7 +267,7 @@ async fn reset(connection: &mut AsyncPgConnection) {
         DROP FUNCTION IF EXISTS public.fail_native_membership();
         DROP TRIGGER IF EXISTS fail_native_profile ON public.actor_profile_current_states;
         DROP FUNCTION IF EXISTS public.fail_native_profile();
-        DROP TRIGGER IF EXISTS fail_native_profile_source ON public.agent_producer_signer_keys;
+        DROP TRIGGER IF EXISTS fail_native_profile_source ON public.producer_signer_keys;
         DROP FUNCTION IF EXISTS public.fail_native_profile_source();
         DROP TRIGGER IF EXISTS fail_native_message ON public.message_revision_current_states;
         DROP FUNCTION IF EXISTS public.fail_native_message();
@@ -426,13 +426,12 @@ pub async fn contract_pool() -> crate::db::PgPool {
     if probe_target.establish_diesel().await.is_err() {
         ensure_database(&admin_url, &database).await;
     }
-    Db::connect(Some(&url), crate::db::PoolTuning::default())
+    Db::connect(&url, crate::db::PoolTuning::default())
         .await
         .unwrap_or_else(|error| {
             panic!("migrating the contract test database {url} failed: {error}")
         })
         .pool
-        .expect("Db::connect with a URL always yields a pool")
 }
 
 /// The database [`contract_pool`] shares, named for the migration it was built
@@ -596,7 +595,7 @@ async fn ensure_migrated(slot_url: &str, slot_database: &str) {
     {
         return;
     }
-    Db::connect(Some(slot_url), crate::db::PoolTuning::default())
+    Db::connect(slot_url, crate::db::PoolTuning::default())
         .await
         .unwrap_or_else(|error| panic!("migrating test database {slot_database} failed: {error}"));
     migrated_slots()
@@ -1017,7 +1016,7 @@ mod tests {
     #[tokio::test]
     async fn lease_blocking_works_inside_a_test_runtime() {
         let leased = super::TestDatabase::lease_blocking();
-        assert!(leased.db().pool.is_some());
+        assert!(crate::database_ready(&leased.pool()).await);
     }
 
     #[test]

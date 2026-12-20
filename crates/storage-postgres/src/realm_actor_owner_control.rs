@@ -103,7 +103,7 @@ pub(crate) async fn admit(
     }
     let fact =
         crate::realm_actor_control_source::signer_fact(conn, event, commit.committed_at).await?;
-    crate::agent_producer_signer_keys::validate_producer_fact_binding(event, commit, Some(&fact))?;
+    crate::producer_signer_keys::validate_producer_fact_binding(event, commit, Some(&fact))?;
     let recovery_selector = json!({"kind":"realm_actor_recovery","actor_id":actor});
     let (recovery, _) = current_source(conn, actor, recovery_selector.clone()).await?;
     let mut recovery: RealmActorRecoveryValue = decode(recovery)?;
@@ -256,10 +256,8 @@ pub(crate) async fn admit(
     ) {
         return Err(invalid("owner control head or governance changed"));
     }
-    crate::agent_producer_signer_keys::retain_prepared_applet_in_connection(
-        conn, event, commit, &fact,
-    )
-    .await?;
+    crate::producer_signer_keys::retain_prepared_applet_in_connection(conn, event, commit, &fact)
+        .await?;
     for (selector, value) in writes {
         write_current(conn, actor, selector, value, commit).await?;
     }

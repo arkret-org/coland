@@ -1,23 +1,11 @@
 //! Real PCR signatures, exact revisions and rollback for Consent admission.
 
-#[path = "../../test-support/src/device_authorization_history.rs"]
-#[expect(
-    dead_code,
-    reason = "This integration binary uses only its subset of the shared device history fixture."
-)]
-mod device_authorization_history;
-#[path = "../../test-support/src/pcr_genesis.rs"]
-#[expect(
-    dead_code,
-    reason = "This integration binary uses only its subset of the shared PCR fixture."
-)]
-mod pcr_genesis;
-
 use arkret_wire::{ActorId, DetachedSignatureContext, Did, DidUrl, Event, EventKind, StreamCommit};
 use coland_storage::{
     AuthorityCommitStore, ConsentAdmissionOutcome, ConsentAdmissionWrite, ConsentCurrentStore,
 };
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::{device_authorization_history, pcr_genesis};
 use coland_storage_postgres::{
     PgAuthorityCommitStore, PgConsentCurrentStore, PgPersistenceStore, PgPool,
 };
@@ -890,7 +878,7 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
         "actor_profile_result_versions",
         "consent_current_states",
         "consent_result_versions",
-        "agent_producer_signer_keys",
+        "producer_signer_keys",
         "account_datas",
         "actor_private_events",
         "account_global_versions",

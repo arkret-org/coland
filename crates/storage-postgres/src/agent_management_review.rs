@@ -372,7 +372,7 @@ async fn producer_pin(
     )
     .await?
     .ok_or_else(hidden)?;
-    let fact = crate::agent_producer_signer_keys::prepare_account_device_source_in_connection(
+    let fact = crate::producer_signer_keys::prepare_account_device_source_in_connection(
         conn, event, at, &selector,
     )
     .await?;
@@ -1617,7 +1617,7 @@ pub(crate) async fn lock_candidate_current_realms_in_connection(
             .await?,
     );
     extra_realms.extend(
-        crate::agent_producer_signer_keys::human_author_candidate_realms_in_connection(conn, event)
+        crate::producer_signer_keys::human_author_candidate_realms_in_connection(conn, event)
             .await?,
     );
     extra_realms.extend(

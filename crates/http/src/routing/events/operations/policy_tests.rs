@@ -1,5 +1,4 @@
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
-use coland_storage_postgres::Db;
 use coland_test_support::agent_origin::OriginFixture;
 use ed25519_dalek::{Signer as _, SigningKey};
 use serde_json::json;
@@ -72,7 +71,7 @@ fn op(
 }
 
 fn test_state() -> AppState {
-    AppState::new(test_config(), Db { pool: None })
+    AppState::new(test_config(), None)
 }
 
 /// Project an accepted ordinary collaboration Realm genesis.

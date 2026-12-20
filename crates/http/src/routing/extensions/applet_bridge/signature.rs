@@ -793,10 +793,7 @@ mod tests {
 
     #[tokio::test]
     async fn development_mode_does_not_derive_an_applet_fallback_key() {
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let error = authority_material_current_service_identity(
             &state,
             "ak:did_core:web:registered-applet.invalid",

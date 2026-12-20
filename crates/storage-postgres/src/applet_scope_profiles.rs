@@ -371,7 +371,7 @@ pub(crate) async fn admit_control(
         });
     }
     let admission = prepare_control(conn, event, commit.committed_at).await?;
-    crate::agent_producer_signer_keys::validate_producer_fact_binding(
+    crate::producer_signer_keys::validate_producer_fact_binding(
         event,
         commit,
         Some(&admission.fact),
@@ -439,7 +439,7 @@ pub(crate) async fn admit_control(
     ) {
         return Err(denied("Profile control head or governance changed").into());
     }
-    crate::agent_producer_signer_keys::retain_prepared_applet_in_connection(
+    crate::producer_signer_keys::retain_prepared_applet_in_connection(
         conn,
         event,
         commit,

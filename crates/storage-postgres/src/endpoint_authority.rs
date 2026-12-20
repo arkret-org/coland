@@ -1449,7 +1449,7 @@ pub(crate) async fn stream_bundles(
         if let arkret_wire::CommittedEventView::Full(full) = view
             && full.commit.producer_signer_fact_digest.is_some()
         {
-            let fact = crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+            let fact = crate::producer_signer_keys::producer_source_for_commit_in_connection(
                 conn,
                 &full.event,
                 &full.commit,

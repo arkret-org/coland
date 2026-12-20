@@ -2832,7 +2832,7 @@ async fn commit_prepared_event_authority(
     };
 
     let self_pcr_outcome = crate::boxed_future(|| {
-        crate::agent_producer_signer_keys::prepare_self_pcr_outcome_in_connection(
+        crate::producer_signer_keys::prepare_self_pcr_outcome_in_connection(
             conn,
             event,
             &request.authority_commit.commit,
@@ -2983,23 +2983,23 @@ async fn commit_prepared_event_authority(
         })
         .await?;
         if let Some(prepared) = self_pcr_outcome {
-            crate::agent_producer_signer_keys::retain_self_outcome_in_connection(
+            crate::producer_signer_keys::retain_self_outcome_in_connection(
                 conn, event, commit, prepared,
             )
             .await?;
         }
         if let Some(fact @ arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::CallService(_)) = prepared_service.as_ref() {
-            crate::agent_producer_signer_keys::retain_prepared_producer_in_connection(
+            crate::producer_signer_keys::retain_prepared_producer_in_connection(
                 conn, event, commit, fact,
             )
             .await?;
         } else if let Some(fact) = prepared_service.as_ref() {
-            crate::agent_producer_signer_keys::retain_prepared_applet_in_connection(
+            crate::producer_signer_keys::retain_prepared_applet_in_connection(
                 conn, event, commit, fact,
             )
             .await?;
         } else if let Some(fact) = prepared_human.as_ref() {
-            crate::agent_producer_signer_keys::retain_prepared_account_device_in_connection(
+            crate::producer_signer_keys::retain_prepared_account_device_in_connection(
                 conn, event, commit, fact,
             )
             .await?;
@@ -3012,9 +3012,9 @@ async fn commit_prepared_event_authority(
             )
             .await?;
         } else if let Some(fact @ (arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::CallService(_) | arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmDevice(_) | arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(_))) = request.authority_commit.producer_signer_fact.as_ref() {
-            crate::agent_producer_signer_keys::retain_prepared_producer_in_connection(conn, event, commit, fact).await?;
+            crate::producer_signer_keys::retain_prepared_producer_in_connection(conn, event, commit, fact).await?;
         } else {
-            crate::agent_producer_signer_keys::retain_in_connection(
+            crate::producer_signer_keys::retain_in_connection(
                 conn,
                 event,
                 commit,
@@ -3024,7 +3024,7 @@ async fn commit_prepared_event_authority(
         }
 
         if let Some(fact @ arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::AgentRuntime(_)) = request.authority_commit.producer_signer_fact.as_ref() {
-            crate::agent_producer_signer_keys::retain_prepared_producer_in_connection(conn, event, commit, fact).await?;
+            crate::producer_signer_keys::retain_prepared_producer_in_connection(conn, event, commit, fact).await?;
         }
         crate::policy_current_states::commit_in_connection(conn, event, commit).await?;
         crate::agent_confirmation_admission::commit_confirmation(conn, event, commit).await?;
@@ -4022,7 +4022,7 @@ async fn commit_one_inner(
         {
             None
         } else {
-            if crate::agent_producer_signer_keys::native_control_target_in_connection(
+            if crate::producer_signer_keys::native_control_target_in_connection(
                 conn,
                 &event
                     .require_realm_id()
@@ -4054,7 +4054,7 @@ async fn commit_one_inner(
                 )
                 .into());
             }
-            crate::agent_producer_signer_keys::validate_account_device_fact_binding(
+            crate::producer_signer_keys::validate_account_device_fact_binding(
                 event,
                 &request.authority_commit.commit,
                 Some(&fact),
@@ -4088,7 +4088,7 @@ async fn commit_one_inner(
             )
             .into());
         }
-        crate::agent_producer_signer_keys::validate_producer_fact_binding(event, commit, fact)?;
+        crate::producer_signer_keys::validate_producer_fact_binding(event, commit, fact)?;
         None
     } else if let Some(host) = request
         .applet_producer_guard
@@ -4110,7 +4110,7 @@ async fn commit_one_inner(
             )
             .into());
         }
-        crate::agent_producer_signer_keys::validate_producer_fact_binding(
+        crate::producer_signer_keys::validate_producer_fact_binding(
             event,
             &request.authority_commit.commit,
             fact,
@@ -4118,7 +4118,7 @@ async fn commit_one_inner(
         None
     } else {
         Box::pin(
-            crate::agent_producer_signer_keys::validate_prepared_local_account_device_in_connection(
+            crate::producer_signer_keys::validate_prepared_local_account_device_in_connection(
                 conn,
                 &request.authority_commit,
             ),
@@ -4211,7 +4211,7 @@ async fn commit_one_inner(
             )
             .into());
         }
-        crate::agent_producer_signer_keys::validate_producer_fact_binding(
+        crate::producer_signer_keys::validate_producer_fact_binding(
             event,
             &request.authority_commit.commit,
             request.authority_commit.producer_signer_fact.as_ref(),

@@ -81,7 +81,7 @@ pub(super) async fn require_source(
         return Err(denied());
     }
     let Some(HistoricalProducerSignerFact::AgentRuntime(fact)) =
-        crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+        crate::producer_signer_keys::producer_source_for_commit_in_connection(
             conn,
             event,
             &original.commit,

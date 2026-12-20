@@ -1116,7 +1116,7 @@ mod tests {
             station_signing_key_seed: Some([9u8; 32]),
             ..crate::config::AppConfig::test_default()
         };
-        AppState::new(config, coland_storage_postgres::Db { pool: None })
+        AppState::new(config, None)
     }
 
     /// Derive a `did:key` DID + its `#`-fragment verification method for an

@@ -65,7 +65,7 @@ const TABLES: &[(&str, &str)] = &[
         "EXISTS(SELECT 1 FROM content_originals o JOIN canonical_events e ON e.pk=o.event_pk WHERE o.event_id=t.event_id AND e.realm_id=$1 AND NOT EXISTS(SELECT 1 FROM sidecar_current_states sc WHERE sc.sidecar_id=e.realm_id) AND e.state='committed')",
     ),
     (
-        "agent_producer_signer_keys",
+        "producer_signer_keys",
         "EXISTS(SELECT 1 FROM stream_commits c WHERE c.realm_id=$1 AND c.stream_ref->>'kind'='realm_control' AND c.commit_id=t.commit_id)",
     ),
     (

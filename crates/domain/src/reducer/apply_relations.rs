@@ -235,9 +235,7 @@ impl ProjectionState {
         relation: &Value,
         relation_kind: &str,
     ) -> Result<(), &'static str> {
-        if relation.get("scope_circle_id").is_some()
-            || relation_kind == "confidential_discussion_of"
-        {
+        if relation_kind == "confidential_discussion_of" {
             return Err("schema_violation");
         }
         Ok(())
@@ -399,12 +397,6 @@ impl ProjectionState {
             // scope still has to satisfy the endpoint scope floor.
             let mut patched = relation.clone();
             if let Some(patch) = patch {
-                if patch
-                    .keys()
-                    .any(|path| path.split('.').next() == Some("scope_circle_id"))
-                {
-                    return Err(arkret_wire::ErrorCode::SCHEMA_VIOLATION);
-                }
                 apply_relation_patch(&mut patched, patch);
             }
             Self::check_relation_direct_write(

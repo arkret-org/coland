@@ -174,7 +174,7 @@ async fn require_source_read(
     }
     // Independently reverify any retained original producer fact and signature;
     // this never promotes a request's endpoint key into content-read authority.
-    crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+    crate::producer_signer_keys::producer_source_for_commit_in_connection(
         conn,
         &source.event,
         &source.commit,

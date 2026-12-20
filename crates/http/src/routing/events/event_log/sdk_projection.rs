@@ -503,10 +503,7 @@ mod refs_limit_tests {
 
     #[tokio::test]
     async fn own_event_visibility_never_crosses_station_accounts() {
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let session = SessionRecord {
             token_hash: "test".into(),
             account_pk: None,
@@ -560,10 +557,7 @@ mod refs_limit_tests {
 
     #[tokio::test]
     async fn accepted_contact_exposes_only_exact_pair_events() {
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let session = SessionRecord {
             token_hash: "contact-visibility".into(),
             account_pk: None,

@@ -8,10 +8,6 @@
 //! recomputed from the row that transaction locks, so a stale, foreign or
 //! rewritten observation refuses the whole unit with zero writes.
 
-#[path = "support/ordinary_realm.rs"]
-#[allow(dead_code)]
-mod ordinary_realm;
-
 use arkret_canonical::Timestamp;
 use arkret_models_collaboration::contact_operations::{
     ContactPeer, ContactProducerSigner, ContactRound, GlareConcurrencyAttestation,
@@ -29,6 +25,7 @@ use coland_storage::{
     ContactStore, EventCommitRequest, EventCommitUnitOfWork,
 };
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{
     PgAuthorityCommitStore, PgContactStore, PgEventCommitUnitOfWork, PgPersistenceStore, PgPool,
 };

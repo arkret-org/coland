@@ -1261,7 +1261,7 @@ mod consent_proof_tests {
     fn state() -> AppState {
         let mut config = crate::config::AppConfig::test_default();
         config.development_mode = true;
-        AppState::new(config, Db { pool: None })
+        AppState::new(config, None)
     }
 
     fn request(state: &AppState) -> MimiUpdateConsentRequestBody {
@@ -1474,7 +1474,7 @@ mod consent_proof_tests {
         config.did_resolver_allow_methods.push("webvh".to_owned());
         let state = AppState::new_with_service_identity(
             config,
-            Db { pool: None },
+            None,
             persistence.clone(),
             external.service_identity_state().as_ref().clone(),
             external.service_resolution_commitment().as_ref().clone(),
@@ -2685,7 +2685,7 @@ mod consent_proof_tests {
         config.public_base_url = external.config().public_base_url.clone();
         let state = AppState::new_with_service_identity(
             config,
-            Db { pool: Some(pool) },
+            Db { pool },
             persistence.clone(),
             external.service_identity_state().as_ref().clone(),
             external.service_resolution_commitment().as_ref().clone(),

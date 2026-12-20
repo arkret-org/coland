@@ -1,16 +1,13 @@
 //! Real PostgreSQL Call genesis and capability admission. These UoW fixtures
 //! are structural TCB inputs; HTTP tests separately prove producer signatures.
-use ordinary_realm::human_profile;
-#[path = "support/ordinary_realm.rs"]
-#[allow(dead_code)]
-mod ordinary_realm;
-
 use arkret_wire::{ActorId, EventKind};
 use coland_storage::{AuthorityCommitStore, EventCommitRequest, EventCommitUnitOfWork};
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgPool};
 use diesel::sql_types::{Jsonb, Text};
 use diesel_async::RunQueryDsl;
+use ordinary_realm::human_profile;
 use serde_json::{Value, json};
 
 #[derive(diesel::QueryableByName)]

@@ -27,7 +27,10 @@ struct Sender {
 async fn accepted_sender() -> Sender {
     let state = coland_test_support::app_state(test_config());
     let fixture = PcrGenesisFixture::new(state.service_did());
-    fixture.admit(&state).await.expect("accepted PCR genesis");
+    fixture
+        .admit_into(coland_test_support::AppStateTestExt::test_persistence(&state).as_ref())
+        .await
+        .expect("accepted PCR genesis");
     let device_id = fixture.history.founding_device_id.to_string();
     let token = dev_token_for_device(
         state.clone(),

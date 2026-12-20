@@ -393,10 +393,8 @@ async fn admit_in_connection(
                 .map_err(coland_storage::PersistenceError::wire_validation)?,
         );
         realms.extend(
-            crate::agent_producer_signer_keys::human_author_candidate_realms_in_connection(
-                conn, event,
-            )
-            .await?,
+            crate::producer_signer_keys::human_author_candidate_realms_in_connection(conn, event)
+                .await?,
         );
     }
     for realm in realms {
@@ -471,7 +469,7 @@ async fn admit_in_connection(
         // the original signer-fact contract. Freeze under this same locked cut,
         // bind it before Commit ID/signature, and archive only with acceptance.
         let producer_signer_fact = Box::pin(
-            crate::agent_producer_signer_keys::prepare_local_account_device_source_in_connection(
+            crate::producer_signer_keys::prepare_local_account_device_source_in_connection(
                 conn,
                 event,
                 input.accepted_at,
@@ -507,7 +505,7 @@ async fn admit_in_connection(
             producer_signer_fact.as_ref(),
             device_evidence.as_ref(),
         )?;
-        crate::agent_producer_signer_keys::validate_account_device_fact_binding(
+        crate::producer_signer_keys::validate_account_device_fact_binding(
             event,
             &commit,
             producer_signer_fact.as_ref(),
@@ -552,7 +550,7 @@ async fn admit_in_connection(
             return Err(rejected("Applet Event was accepted outside this aggregate"));
         }
         if let Some(fact) = producer_signer_fact.as_ref() {
-            crate::agent_producer_signer_keys::retain_prepared_account_device_in_connection(
+            crate::producer_signer_keys::retain_prepared_account_device_in_connection(
                 conn, event, &commit, fact,
             )
             .await?;

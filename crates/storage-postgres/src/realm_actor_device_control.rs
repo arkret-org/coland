@@ -307,7 +307,7 @@ pub(crate) async fn admit(
     }
     let fact =
         crate::realm_actor_control_source::signer_fact(conn, event, commit.committed_at).await?;
-    crate::agent_producer_signer_keys::validate_producer_fact_binding(event, commit, Some(&fact))?;
+    crate::producer_signer_keys::validate_producer_fact_binding(event, commit, Some(&fact))?;
     crate::authority_commit::queue_event_in_connection(conn, event, commit.committed_at).await?;
     match crate::authority_commit::commit_verified_realm_device_in_connection(conn, transaction)
         .await?
@@ -315,10 +315,8 @@ pub(crate) async fn admit(
         AuthorityCommitWriteOutcome::Committed => {}
         _ => return Err(invalid("Realm Device control head moved")),
     }
-    crate::agent_producer_signer_keys::retain_prepared_applet_in_connection(
-        conn, event, commit, &fact,
-    )
-    .await?;
+    crate::producer_signer_keys::retain_prepared_applet_in_connection(conn, event, commit, &fact)
+        .await?;
     crate::realm_actor_control::write_current(conn, actor, selector, json!(value), commit).await?;
     Ok(AcceptedDeviceAuthorizationOutcome::Committed(
         commit.clone(),

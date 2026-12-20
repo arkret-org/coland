@@ -191,35 +191,10 @@ pub(crate) fn peer_trust_domain_for_service_id(
 }
 
 pub(super) fn parse_peer_target(entry: &str) -> Option<FederationPeerTarget> {
-    let entry = entry.trim();
-    if entry.is_empty() {
-        return None;
-    }
-    let parts = entry.split('|').map(str::trim).collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) || !(2..=3).contains(&parts.len()) {
-        return None;
-    }
-    let url = parts
-        .iter()
-        .copied()
-        .find(|part| part.starts_with("https://") || part.starts_with("http://"))?;
-    let service_id = parts
-        .iter()
-        .copied()
-        .find_map(|part| arkret_wire::DidCoreId::new(part.to_owned()).ok())?;
-    let trust_domain = parts
-        .iter()
-        .copied()
-        .find(|part| part.starts_with("ak:trust_domain:"));
-    if parts.len() == 3 && trust_domain.is_none() {
-        return None;
-    }
-    if let Some(trust_domain) = trust_domain {
-        arkret_identifiers::TrustDomainId::new(trust_domain.to_owned()).ok()?;
-    }
+    let (endpoint, service_id, trust_domain) = crate::config::federation_peer_parts(entry)?;
     Some(FederationPeerTarget {
-        url: url.trim_end_matches('/').to_owned(),
-        service_id,
+        url: endpoint.to_owned(),
+        service_id: service_id?,
         trust_domain: trust_domain.map(ToOwned::to_owned),
     })
 }

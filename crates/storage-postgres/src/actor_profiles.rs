@@ -436,7 +436,7 @@ async fn commit_verified(
     queued_at: arkret_canonical::Timestamp,
     what: &str,
 ) -> Result<(), PgTransactionError> {
-    let historical = crate::agent_producer_signer_keys::prepare_admitted_own_pcr_in_connection(
+    let historical = crate::producer_signer_keys::prepare_admitted_own_pcr_in_connection(
         conn,
         &write.event,
         &write.commit,
@@ -447,7 +447,7 @@ async fn commit_verified(
         .await?
     {
         AuthorityCommitWriteOutcome::Committed => {
-            crate::agent_producer_signer_keys::retain_self_outcome_in_connection(
+            crate::producer_signer_keys::retain_self_outcome_in_connection(
                 conn,
                 &write.event,
                 &write.commit,

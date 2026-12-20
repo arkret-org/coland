@@ -219,11 +219,10 @@ async fn signed_resolution_cas_is_atomic_and_survives_cache_eviction_and_reopen(
         current,
         "query-index eviction cannot replace typed current"
     );
-    let reopened = Db::connect(Some(database.url()), Default::default())
+    let reopened = Db::connect(database.url(), Default::default())
         .await
         .unwrap()
-        .pool
-        .unwrap();
+        .pool;
     let reopened = coland_storage_postgres::PgPrincipalResolutionStore { pool: reopened };
     assert_eq!(
         reopened.by_account_id(&account).await.unwrap().unwrap(),

@@ -1,17 +1,15 @@
 //! Real native Org creation precedes each finite change. This is a trusted
 //! storage-port regression, not a peer authentication or native handoff claim.
 
-#[path = "support/organization_origin.rs"]
-mod organization_origin;
+use coland_test_support::organization_origin;
 #[path = "support/sql_fault_matrix.rs"]
 mod sql_fault_matrix;
 
-#[path = "support/organization_change.rs"]
-mod organization_change;
 use arkret_signatures::Ed25519DetachedJwsSigner;
 use arkret_wire::*;
 use coland_storage::AuthorityCommitStore as _;
 use coland_storage_postgres::PgAuthorityCommitStore;
+use coland_test_support::organization_change;
 use diesel_async::RunQueryDsl as _;
 use jiff::SignedDuration;
 use organization_change::{author_change, native_create, prepare, votes};
@@ -77,7 +75,7 @@ async fn finite_service_change_uses_its_real_source_and_keeps_one_atomic_origina
         1
     );
     assert!(
-        before["agent_producer_signer_keys"]
+        before["producer_signer_keys"]
             .as_array()
             .unwrap()
             .is_empty()
@@ -556,11 +554,10 @@ async fn private_command_replay_revalidates_accepted_origin_and_approval_consump
         .private_command(&request, &holder.station_id, &holder.station_id, &quota)
         .await
         .unwrap();
-    let reopened = coland_storage_postgres::Db::connect(Some(lease.url()), Default::default())
+    let reopened = coland_storage_postgres::Db::connect(lease.url(), Default::default())
         .await
         .unwrap()
-        .pool
-        .unwrap();
+        .pool;
     let second = PgConsentCurrentStore { pool: reopened }
         .private_command(&request, &holder.station_id, &holder.station_id, &quota)
         .await
@@ -734,11 +731,10 @@ async fn locator_governance_receipt_loss() {
     assert!(execute(&store, &stale).await.is_err());
     drop(execute(&store, &original).await.unwrap());
     drop(store);
-    let reopened = coland_storage_postgres::Db::connect(Some(lease.url()), Default::default())
+    let reopened = coland_storage_postgres::Db::connect(lease.url(), Default::default())
         .await
         .unwrap()
-        .pool
-        .unwrap();
+        .pool;
     let store = PgConsentCurrentStore {
         pool: reopened.clone(),
     };

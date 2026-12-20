@@ -78,7 +78,7 @@ async fn native_pcr(
     conn: &mut AsyncPgConnection,
     account: &AccountId,
 ) -> PersistenceResult<Option<RealmId>> {
-    let rows = sql_query("SELECT realm_id FROM pcr_genesis_units WHERE principal_id=$1 AND station_id=$2 UNION SELECT c.realm_id FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk JOIN agent_producer_signer_keys s ON s.commit_id=c.commit_id WHERE e.kind='ak.realm.create' AND e.state='committed' AND e.envelope->'actor_id'=$3 AND e.envelope->'payload'->'object'->>'purpose'='agent_control' AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',c.realm_id) AND c.stream_position=0 AND c.governance_generation=0 AND s.self_admission_kind='agent_pcr_genesis'")
+    let rows = sql_query("SELECT realm_id FROM pcr_genesis_units WHERE principal_id=$1 AND station_id=$2 UNION SELECT c.realm_id FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk JOIN producer_signer_keys s ON s.commit_id=c.commit_id WHERE e.kind='ak.realm.create' AND e.state='committed' AND e.envelope->'actor_id'=$3 AND e.envelope->'payload'->'object'->>'purpose'='agent_control' AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',c.realm_id) AND c.stream_position=0 AND c.governance_generation=0 AND s.self_admission_kind='agent_pcr_genesis'")
         .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str())
         .bind::<Jsonb,_>(serde_json::json!(ActorId::account(account.clone())))
         .load::<NativePcr>(&mut *conn).await.map_err(PersistenceError::database)?;

@@ -26,10 +26,6 @@ use arkret_wire::{
     MAX_AUTHORIZED_BY_REFS, MAX_EVENT_ENVELOPE_BYTES, MAX_EVENT_SUBMIT_BATCH, MAX_SEMANTIC_REFS,
     ProfileId,
 };
-pub use coland_contracts::admin::{
-    AuthorizedDeviceSigningKey, DeviceSigningKeyDirectoryQueryRequestBody,
-    DeviceSigningKeyDirectoryView,
-};
 use coland_services::protocol_artifacts as artifacts;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

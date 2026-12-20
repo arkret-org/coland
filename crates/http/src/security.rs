@@ -14,13 +14,6 @@ const DEFAULT_HTTPS_PORT: u16 = 443;
 
 /// Every input that can change an egress or federation verdict, parsed once.
 ///
-/// These used to be eight separate `std::env::var` reads spread across this
-/// file, each with its own parser. `COLAND_SOVEREIGN_ENCLAVE` in particular had
-/// a second parser in `AppConfig` that accepted `on` and was case-insensitive
-/// while this file's did not, so `COLAND_SOVEREIGN_ENCLAVE=on` enforced the
-/// enclave posture at startup while leaving this gate — the one that actually
-/// denies outbound federation — switched off.
-///
 /// The values are installed once at startup by [`install_egress_policy`] and
 /// are immutable afterwards, which is what lets the ~74 call sites of the
 /// functions below stay parameterless.

@@ -2,9 +2,6 @@
 //! the real terminal unit. Factor/session HTTP verification is outside this
 //! fixture; no SQL manufactures a generation, device authorization or Commit.
 
-#[path = "http_api/current_common.rs"]
-mod http_common;
-
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_crypto::*;
 use arkret_models_identity::{
@@ -20,11 +17,11 @@ use coland_storage::{
     RecoveryAuthorityContext, RecoveryPolicyPublicationWrite, RecoverySessionLifecycle,
     RecoverySessionRecord, RecoveryUnitCommitWrite, SecurityTransactionRecord,
 };
-use coland_test_support::AppStateTestExt as _;
 use coland_test_support::device_authorization_history::{
     DeviceAuthorizationSpec, possession_with, sign_event,
 };
 use coland_test_support::pcr_genesis::PcrGenesisFixture;
+use coland_test_support::{AppStateTestExt as _, http_api as http_common};
 use diesel::sql_types::Jsonb;
 use diesel_async::{RunQueryDsl, SimpleAsyncConnection};
 use ed25519_dalek::{Signer, SigningKey};
@@ -1129,7 +1126,7 @@ async fn footprint(fixture: &Fixture) -> Value {
         "realm_authorities",
         "recovery_policies",
         "policy_current_states",
-        "agent_producer_signer_keys",
+        "producer_signer_keys",
         "content_recovery_episodes",
         "content_recovery_census_sources",
         "content_keypackage_signature_history",

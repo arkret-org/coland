@@ -1,14 +1,9 @@
 //! Planned handoff freezing, complete import and historical Snapshot reads on PG.
-#[path = "../../test-support/src/device_authorization_history.rs"]
-#[allow(dead_code)]
-mod device_authorization_history;
-#[path = "support/historical_human.rs"]
-mod historical_human;
-
 use arkret_models_kernel::authority_commit::HistoricalProducerSignerFactEntry;
 use arkret_wire::{ActorId, DetachedSignatureContext, EventKind, StreamCommitAuthorityRef};
 use coland_storage::{AuthorityCommitStore, EventCommitUnitOfWork, SelfProducerCommitGuard};
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::{device_authorization_history, historical_human};
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgPool};
 use historical_human::{HumanFixture, ordinary_realm};
 

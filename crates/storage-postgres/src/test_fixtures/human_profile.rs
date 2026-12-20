@@ -1,20 +1,5 @@
 //! Deterministic full Account fixtures whose PCR and Human Profile are accepted.
 
-#[path = "../../../test-support/src/device_authorization_history.rs"]
-#[allow(
-    dead_code,
-    clippy::duplicate_mod,
-    reason = "This fixture is also compiled by test-support without a circular crate dependency."
-)]
-mod device_authorization_history;
-#[path = "../../../test-support/src/pcr_genesis.rs"]
-#[allow(
-    dead_code,
-    clippy::duplicate_mod,
-    reason = "This fixture is also compiled by test-support without a circular crate dependency."
-)]
-mod pcr_genesis;
-
 use arkret_wire::{
     AccountId, ActorId, DetachedSignatureContext, DidCoreId, DidUrl, EventKind, StreamCommitId,
 };
@@ -23,6 +8,8 @@ use coland_storage_postgres::{PgActorProfileStore, PgPersistenceStore, PgPool};
 use diesel::sql_types::{Jsonb, Text};
 use diesel_async::RunQueryDsl;
 use ed25519_dalek::SigningKey;
+
+use super::{device_authorization_history, pcr_genesis};
 
 // Test signing material only. No authorization, source fact, revision or
 // acceptance result is cached here; each candidate reads its actual PG cut.
@@ -71,7 +58,7 @@ pub fn fixture(station: &DidCoreId, label: &str) -> pcr_genesis::PcrGenesisFixtu
     )
 }
 
-pub(crate) fn fixture_for_did(
+pub fn fixture_for_did(
     station_did: arkret_wire::Did,
     label: &str,
 ) -> pcr_genesis::PcrGenesisFixture {

@@ -1343,7 +1343,7 @@ pub(crate) mod tests {
         let state = AppState::new(
             crate::config::AppConfig::test_default(),
             coland_storage_postgres::Db {
-                pool: Some(database.pool()),
+                pool: database.pool(),
             },
         );
         let key = ed25519_dalek::SigningKey::from_bytes(&[0x72; 32]);
@@ -1450,10 +1450,7 @@ pub(crate) mod tests {
     /// a cached result never satisfies a force-fresh consumer.
     #[test]
     fn request_memo_reuses_only_the_same_token_at_sufficient_freshness() {
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let grant = test_introspection_grant();
         let mut cached = Request::default();
         cached.extensions_mut().insert(RequestAuthoritativeGrant {
@@ -1503,7 +1500,7 @@ pub(crate) mod tests {
         config.session_grant_introspection_url = Some(url.clone());
         config.account_authority_url = Some(url.trim_end_matches("/introspect").to_owned());
         config.register_test_internal_authority_channel("counting-mock-secret");
-        let state = AppState::new(config, coland_storage_postgres::Db { pool: None });
+        let state = AppState::new(config, None);
         let token = secret.into_string();
         let key = introspection_cache_key_for(&state, &token);
         INTROSPECTION_CACHE.lock().remove(&key);
@@ -1548,7 +1545,7 @@ pub(crate) mod tests {
         config.session_grant_introspection_url = Some(url.to_owned());
         config.account_authority_url = Some(url.trim_end_matches("/introspect").to_owned());
         config.register_test_internal_authority_channel("opaque-consumer-test");
-        AppState::new(config, coland_storage_postgres::Db { pool: None })
+        AppState::new(config, None)
     }
 
     fn active_outcome(grant: SessionGrantValidationMetadata) -> SessionGrantValidationResponseBody {
@@ -2092,7 +2089,7 @@ pub(crate) mod tests {
     async fn session_retains_signed_account_and_never_fills_a_missing_station() {
         let mut config = crate::config::AppConfig::test_default();
         config.seed_demo_data = false;
-        let state = AppState::new(config, coland_storage_postgres::Db { pool: None });
+        let state = AppState::new(config, None);
         let mut grant = test_introspection_grant();
         grant.metadata.account_id.station_id =
             DidCoreId::new("ak:did_core:web:origin.example").unwrap();

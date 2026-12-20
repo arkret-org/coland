@@ -401,9 +401,10 @@ pub(crate) async fn guard_delete(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::sql_types;
-    use serde_json::json;
 
     #[test]
     fn mandatory_slot_coverage_checks_each_latest_head_and_predecessor() {

@@ -11,10 +11,7 @@ const CONTROLLER_CORE: &str = "ak:did_core:web:controller.example";
 const SERVICE_CORE: &str = "ak:did_core:webvh:z2dmjYwAPJzv5CZsnAzt8auVZRn1GfuxhpK2t3Q3K3rj4B1x";
 
 fn service_pairing_test_state() -> AppState {
-    AppState::new(
-        crate::config::AppConfig::test_default(),
-        coland_storage_postgres::Db { pool: None },
-    )
+    AppState::new(crate::config::AppConfig::test_default(), None)
 }
 
 async fn save_service_pairing_controller(state: &AppState, account_id: arkret_wire::AccountId) {

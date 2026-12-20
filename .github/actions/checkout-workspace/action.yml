@@ -19,7 +19,7 @@ runs:
       run: |
         node <<'JS'
         const fs = require('node:fs');
-        const names = ['sdk', 'floria', 'spec', 'garth', 'bridges'];
+        const names = ['sdk', 'floria', 'spec', 'garth'];
         let revisions;
         if (process.env.FROZEN === 'true') {
           revisions = JSON.parse(fs.readFileSync(process.env.SOURCE_FILE, 'utf8'));
@@ -60,11 +60,4 @@ runs:
         repository: ${{ github.repository_owner }}/garth
         path: arkret-org/garth
         ref: ${{ steps.revisions.outputs.garth }}
-        token: ${{ inputs.token }}
-    - name: Checkout bridge runtime workspace
-      uses: actions/checkout@v6
-      with:
-        repository: ${{ github.repository_owner }}/bridges
-        path: arkret-org/bridges
-        ref: ${{ steps.revisions.outputs.bridges }}
         token: ${{ inputs.token }}

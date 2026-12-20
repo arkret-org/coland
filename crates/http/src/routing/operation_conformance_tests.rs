@@ -1,6 +1,5 @@
 use arkret_event_draft::ProjectedEventOperation as Operation;
 use arkret_identifiers::OperationId;
-use coland_storage_postgres::Db;
 use serde_json::{Value, json};
 
 use super::*;
@@ -24,7 +23,7 @@ fn test_state() -> AppState {
             seed_demo_data: true,
             ..AppConfig::test_default()
         },
-        Db { pool: None },
+        None,
     )
 }
 

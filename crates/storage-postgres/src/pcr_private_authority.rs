@@ -279,7 +279,7 @@ pub(crate) async fn admit_governance_change(
             .map_err(coland_storage::PersistenceError::wire_validation)?,
     )
     .await?;
-    let historical = crate::agent_producer_signer_keys::prepare_admitted_own_pcr_in_connection(
+    let historical = crate::producer_signer_keys::prepare_admitted_own_pcr_in_connection(
         conn,
         event,
         &transaction.commit,
@@ -297,7 +297,7 @@ pub(crate) async fn admit_governance_change(
     )
     .await?;
     if result == coland_storage::AuthorityCommitWriteOutcome::Committed {
-        crate::agent_producer_signer_keys::retain_self_outcome_in_connection(
+        crate::producer_signer_keys::retain_self_outcome_in_connection(
             conn,
             event,
             &transaction.commit,
@@ -349,7 +349,7 @@ async fn lock_holder_mode(
     expected_acceptor: Option<&DidCoreId>,
     require_frozen: bool,
 ) -> PersistenceResult<PrivateAuthorityCut> {
-    let authority=sql_query("SELECT a.realm_id,a.generation,a.service_id FROM principal_resolutions p JOIN realm_authorities a ON a.realm_id=p.pcr_realm_id JOIN realm_authority_root_current_states root ON root.realm_id=a.realm_id WHERE p.principal_id=$1 AND p.station_id=$2 AND root.controller_actor_id=$3 AND (EXISTS(SELECT 1 FROM pcr_genesis_units g WHERE g.realm_id=p.pcr_realm_id AND g.principal_id=p.principal_id AND g.station_id=p.station_id) OR EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk JOIN agent_producer_signer_keys s ON s.commit_id=c.commit_id WHERE e.envelope->>'event_id'=p.genesis_event_id AND e.state='committed' AND e.kind='ak.realm.create' AND e.envelope->'actor_id'=$3 AND e.envelope->'payload'->'object'->>'purpose'='agent_control' AND c.realm_id=p.pcr_realm_id AND c.stream_position=0 AND c.governance_generation=0 AND s.self_admission_kind='agent_pcr_genesis') OR EXISTS(SELECT 1 FROM organization_pcr_genesis_sources o JOIN canonical_events e ON e.pk=o.event_pk JOIN stream_commits c ON c.commit_id=o.accepted_commit_id AND c.event_pk=e.pk WHERE o.realm_id=p.pcr_realm_id AND o.principal_id=p.principal_id AND o.station_id=p.station_id AND e.envelope->>'event_id'=p.genesis_event_id AND e.envelope->'actor_id'=$3 AND e.state='committed' AND c.stream_position=0 AND c.governance_generation=0)) FOR UPDATE OF a")
+    let authority=sql_query("SELECT a.realm_id,a.generation,a.service_id FROM principal_resolutions p JOIN realm_authorities a ON a.realm_id=p.pcr_realm_id JOIN realm_authority_root_current_states root ON root.realm_id=a.realm_id WHERE p.principal_id=$1 AND p.station_id=$2 AND root.controller_actor_id=$3 AND (EXISTS(SELECT 1 FROM pcr_genesis_units g WHERE g.realm_id=p.pcr_realm_id AND g.principal_id=p.principal_id AND g.station_id=p.station_id) OR EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk JOIN producer_signer_keys s ON s.commit_id=c.commit_id WHERE e.envelope->>'event_id'=p.genesis_event_id AND e.state='committed' AND e.kind='ak.realm.create' AND e.envelope->'actor_id'=$3 AND e.envelope->'payload'->'object'->>'purpose'='agent_control' AND c.realm_id=p.pcr_realm_id AND c.stream_position=0 AND c.governance_generation=0 AND s.self_admission_kind='agent_pcr_genesis') OR EXISTS(SELECT 1 FROM organization_pcr_genesis_sources o JOIN canonical_events e ON e.pk=o.event_pk JOIN stream_commits c ON c.commit_id=o.accepted_commit_id AND c.event_pk=e.pk WHERE o.realm_id=p.pcr_realm_id AND o.principal_id=p.principal_id AND o.station_id=p.station_id AND e.envelope->>'event_id'=p.genesis_event_id AND e.envelope->'actor_id'=$3 AND e.state='committed' AND c.stream_position=0 AND c.governance_generation=0)) FOR UPDATE OF a")
         .bind::<Text,_>(holder.principal_id.as_str()).bind::<Text,_>(holder.station_id.as_str())
         .bind::<Jsonb,_>(serde_json::to_value(ActorId::account(holder.clone())).map_err(PersistenceError::database)?)
         .get_result::<AuthorityRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?

@@ -285,12 +285,12 @@ fn non_governance_receiver_verifies_original_human_fact_and_legacy_is_unavailabl
         assert_ne!(origin.service_core_id(), receiver.service_core_id());
         let foreign_pcr = PcrGenesisFixture::new(origin.service_did());
         foreign_pcr
-            .admit(&origin)
+            .admit_into(coland_test_support::AppStateTestExt::test_persistence(&origin).as_ref())
             .await
             .expect("actual original foreign PCR acceptance");
         let hosted = PcrGenesisFixture::new(receiver.service_did());
         hosted
-            .admit(&receiver)
+            .admit_into(coland_test_support::AppStateTestExt::test_persistence(&receiver).as_ref())
             .await
             .expect("actual hosted PCR acceptance");
         let chain = GovernanceChain::new();

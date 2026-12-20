@@ -3,13 +3,6 @@
 //! value projection and the exact-retry ledger in one transaction, an exact
 //! retry returns the first outcome, and every refusal writes nothing.
 
-#[path = "support/ordinary_realm.rs"]
-#[expect(
-    dead_code,
-    reason = "Each integration binary uses only its subset of the shared Realm fixture."
-)]
-mod ordinary_realm;
-
 use arkret_wire::{
     AccountId, ActorId, ActorPrivateEventSubmitResponseBody, DidCoreId, Event, EventKind,
 };
@@ -18,6 +11,7 @@ use coland_storage::{
     ActorPrivateEventSubmission, ActorPrivateEventSubmitResult,
 };
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{PgActorPrivateEventStore, PgPool};
 use ordinary_realm::{event_for_actor, station};
 use serde_json::json;

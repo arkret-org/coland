@@ -15,7 +15,6 @@ COPY --from=arkret-rust-sdk . ./arkret-rust-sdk
 COPY --from=arkret-spec . ./arkret
 COPY --from=floria . ./floria
 COPY --from=garth . ./garth
-COPY --from=bridges . ./bridges
 COPY . ./coland
 
 WORKDIR /workspace/arkret-org/coland

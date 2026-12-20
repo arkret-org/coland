@@ -2038,11 +2038,10 @@ fn disclose_proved_rows(
         } = row;
         let source_stream_ref = &row_stream(selector);
         let object_scope = |value: &serde_json::Value| -> PersistenceResult<StreamRef> {
-            if value
-                .get("scope_circle_id")
-                .is_some_and(|scope| !scope.is_null())
+            if value.get("realm_id").and_then(serde_json::Value::as_str)
+                != Some(material.realm_id.as_str())
             {
-                return Err(rejected("object contains an unsupported private scope"));
+                return Err(rejected("object does not belong to snapshot Realm"));
             }
             Ok(realm_stream.clone())
         };

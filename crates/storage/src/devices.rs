@@ -74,19 +74,11 @@ pub trait DeviceMessageStore: Send + Sync {
     async fn applet_device_queue(
         &self,
         _input: AppletDeviceQueueRead<'_>,
-    ) -> PersistenceResult<AppletDeviceQueuePage> {
-        Err(crate::PersistenceError::Internal(
-            "native recipient queue is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<AppletDeviceQueuePage>;
     async fn ack_applet_device_queue(
         &self,
         _input: AppletDeviceQueueAck<'_>,
-    ) -> PersistenceResult<Option<usize>> {
-        Err(crate::PersistenceError::Internal(
-            "native recipient ACK is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<usize>>;
 
     async fn append(
         &self,

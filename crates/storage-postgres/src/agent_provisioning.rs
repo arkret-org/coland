@@ -161,10 +161,9 @@ pub(crate) async fn admit_agent_provision_in_connection(
         ));
     }
 
-    let historical = crate::agent_producer_signer_keys::prepare_admitted_own_pcr_in_connection(
-        conn, event, commit,
-    )
-    .await?;
+    let historical =
+        crate::producer_signer_keys::prepare_admitted_own_pcr_in_connection(conn, event, commit)
+            .await?;
     crate::authority_commit::queue_event_in_connection(conn, event, write.queued_at).await?;
     match crate::authority_commit::commit_verified_agent_provision_in_connection(
         conn,
@@ -277,10 +276,8 @@ pub(crate) async fn admit_agent_provision_in_connection(
             "an accepted provision already declares this Agent PCR id",
         ));
     }
-    crate::agent_producer_signer_keys::retain_self_outcome_in_connection(
-        conn, event, commit, historical,
-    )
-    .await?;
+    crate::producer_signer_keys::retain_self_outcome_in_connection(conn, event, commit, historical)
+        .await?;
     Ok(AgentProvisionAdmissionOutcome::Committed(values))
 }
 

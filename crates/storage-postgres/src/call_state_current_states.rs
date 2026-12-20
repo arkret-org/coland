@@ -564,7 +564,7 @@ async fn call_is_first_leg_bootstrap_eligible(
         return Ok(false);
     }
     use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
-    let Some(source) = crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+    let Some(source) = crate::producer_signer_keys::producer_source_for_commit_in_connection(
         conn,
         &original.event,
         &original.commit,
@@ -1687,7 +1687,7 @@ pub(crate) async fn livekit_admission_in_connection(
         return Ok(None);
     };
     let Some(original_device) =
-        crate::agent_producer_signer_keys::account_device_source_for_commit_in_connection(
+        crate::producer_signer_keys::account_device_source_for_commit_in_connection(
             conn, &event, &commit,
         )
         .await?

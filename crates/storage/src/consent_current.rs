@@ -114,37 +114,23 @@ pub trait ConsentCurrentStore: Send + Sync {
         &self,
         _holder: &AccountId,
         _issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Vec<crate::AccountDataRecord>> {
-        Err(crate::PersistenceError::Conflict(
-            "native effect recovery is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Vec<crate::AccountDataRecord>>;
     async fn pending_effect_holders(
         &self,
         _issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Vec<AccountId>> {
-        Ok(Vec::new())
-    }
+    ) -> PersistenceResult<Vec<AccountId>>;
     async fn prepare_effect_publication(
         &self,
         _holder: &AccountId,
         _issuer: &arkret_wire::DidCoreId,
         _nonce: String,
-    ) -> PersistenceResult<Option<PrivateEffectsPublication>> {
-        Err(crate::PersistenceError::Conflict(
-            "temporarily_unavailable: private effect publisher is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<PrivateEffectsPublication>>;
     async fn acknowledge_effect_publication(
         &self,
         _holder: &AccountId,
         _issuer: &arkret_wire::DidCoreId,
         _sequence: u64,
-    ) -> PersistenceResult<()> {
-        Err(crate::PersistenceError::Conflict(
-            "temporarily_unavailable: private effect acknowledgement is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<()>;
     async fn project_effect_publication(
         &self,
         _request:&arkret_models_collaboration::consent_private::ConsentPrivateEffectsPublishRequestBody,
@@ -152,21 +138,13 @@ pub trait ConsentCurrentStore: Send + Sync {
         _receiver: &arkret_wire::DidCoreId,
         _authority: &crate::CurrentRealmAuthority,
         _known_head: &arkret_wire::CommitStreamHead,
-    ) -> PersistenceResult<PrivateEffectsProjection> {
-        Err(crate::PersistenceError::Conflict(
-            "temporarily_unavailable: private effect projection is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<PrivateEffectsProjection>;
     /// A hosting projection can only reject rollback; it never authorizes effects.
     async fn observe_private_cut(
         &self,
         _request: &arkret_models_collaboration::consent_private::ConsentPrivateProxyRequestBody,
         _outcome: &arkret_models_collaboration::consent_private::ConsentPrivateProxyResponseBody,
-    ) -> PersistenceResult<()> {
-        Err(crate::PersistenceError::Conflict(
-            "temporarily_unavailable: private proxy high water is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<()>;
     async fn native_command(
         &self,
         holder: &AccountId,
@@ -192,11 +170,7 @@ pub trait ConsentCurrentStore: Send + Sync {
         _retry: Option<(&crate::IdempotencyRecord, &crate::IdempotencyRecord)>,
     ) -> PersistenceResult<
         arkret_models_collaboration::consent_private::ConsentPrivateCommandResponseBody,
-    > {
-        Err(crate::PersistenceError::Conflict(
-            "native Human commands are unavailable".into(),
-        ))
-    }
+    >;
     async fn private_command_prepared(
         &self,
         request: &arkret_models_collaboration::consent_private::ConsentPrivateProxyRequestBody,
@@ -206,14 +180,7 @@ pub trait ConsentCurrentStore: Send + Sync {
         prepared: Option<&PreparedPrivateInviteDelivery>,
     ) -> PersistenceResult<
         arkret_models_collaboration::consent_private::ConsentPrivateProxyResponseBody,
-    > {
-        if prepared.is_some() {
-            return Err(crate::PersistenceError::Conflict(
-                "temporarily_unavailable: verified private Invite admission is unavailable".into(),
-            ));
-        }
-        self.private_command(request, source, acceptor, quota).await
-    }
+    >;
     /// Execute a closed private command at the current accepting PCR authority.
     async fn private_command(
         &self,
@@ -223,11 +190,7 @@ pub trait ConsentCurrentStore: Send + Sync {
         _quota_constraints: &arkret_wire::NewSourceQuotaConstraints,
     ) -> PersistenceResult<
         arkret_models_collaboration::consent_private::ConsentPrivateProxyResponseBody,
-    > {
-        Err(crate::PersistenceError::Conflict(
-            "temporarily_unavailable: native private command is unavailable".into(),
-        ))
-    }
+    >;
     async fn read_cut(
         &self,
         holder: &AccountId,

@@ -200,11 +200,7 @@ pub trait KeyBackupStore: Send + Sync {
     ) -> PersistenceResult<(
         arkret_models_crypto::SidecarBackupSeriesContextResponseBody,
         Box<dyn crate::AccountContentDeliveryGuard>,
-    )> {
-        Err(crate::PersistenceError::Conflict(
-            "capability_denied: private root preparation unavailable".into(),
-        ))
-    }
+    )>;
 
     async fn prepare_sidecar_capture(
         &self,
@@ -213,22 +209,14 @@ pub trait KeyBackupStore: Send + Sync {
     ) -> PersistenceResult<(
         arkret_models_crypto::realm_actor_content_backup::SidecarCaptureSeriesContextResponseBody,
         Box<dyn crate::AccountContentDeliveryGuard>,
-    )> {
-        Err(crate::PersistenceError::Conflict(
-            "capability_denied: capture preparation unavailable".into(),
-        ))
-    }
+    )>;
 
     async fn put_agent_root_backup(
         &self,
         _writer: AgentRootBackupWriter<'_>,
         _backup: &arkret_models_crypto::KeyBackup,
         _idempotency_key: &str,
-    ) -> PersistenceResult<arkret_models_crypto::KeysBackupsReplaceResponseBody> {
-        Err(crate::PersistenceError::Conflict(
-            "capability_denied: private root admission unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_models_crypto::KeysBackupsReplaceResponseBody>;
 
     async fn issue_native_unlock(
         &self,
@@ -237,11 +225,7 @@ pub trait KeyBackupStore: Send + Sync {
         _request: &arkret_models_crypto::RealmActorBackupIssueUnlockChallengeRequestBody,
         _audience: &str,
         _service_id: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<arkret_models_crypto::RealmActorBackupUnlockChallenge> {
-        Err(crate::PersistenceError::SchemaViolation(
-            "native unlock challenge is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_models_crypto::RealmActorBackupUnlockChallenge>;
     async fn consume_native_unlock(
         &self,
         _reader: &RealmActorBackupReader,
@@ -249,22 +233,14 @@ pub trait KeyBackupStore: Send + Sync {
     ) -> PersistenceResult<(
         arkret_models_applet::KeysBackupsUnlockResponseBody,
         Box<dyn crate::AccountContentDeliveryGuard>,
-    )> {
-        Err(crate::PersistenceError::SchemaViolation(
-            "native unlock is unavailable".into(),
-        ))
-    }
+    )>;
     async fn native_head(
         &self,
         _context: &RealmActorBackupPutContext,
     ) -> PersistenceResult<(
         arkret_models_crypto::RealmActorBackupSeriesHeadResponseBody,
         Box<dyn crate::AccountContentDeliveryGuard>,
-    )> {
-        Err(crate::PersistenceError::SchemaViolation(
-            "native predecessor read is unavailable".into(),
-        ))
-    }
+    )>;
 
     /// Resolve only the accepted originals needed for historical-key material.
     /// This is an internal locator preflight, never a verified inventory or a
@@ -272,48 +248,27 @@ pub trait KeyBackupStore: Send + Sync {
     async fn native_inventory_commits(
         &self,
         _reader: &RealmActorBackupManagerReader,
-    ) -> PersistenceResult<Vec<arkret_wire::StreamCommit>> {
-        Err(crate::PersistenceError::Conflict(format!(
-            "{}: native archive historical-key preflight is unavailable",
-            crate::ConflictCode::TemporarilyUnavailable.as_str(),
-        )))
-    }
+    ) -> PersistenceResult<Vec<arkret_wire::StreamCommit>>;
     async fn native_inventory(
         &self,
         _reader: &RealmActorBackupManagerReader,
-    ) -> PersistenceResult<arkret_models_applet::RealmActorArchiveInventoryManifest> {
-        Err(crate::PersistenceError::SchemaViolation(
-            "native archive inventory is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_models_applet::RealmActorArchiveInventoryManifest>;
     async fn native_inventory_delivery(
         &self,
         _reader: &RealmActorBackupManagerReader,
         _manifest: &arkret_models_applet::RealmActorArchiveInventoryManifest,
-    ) -> PersistenceResult<Box<dyn crate::AccountContentDeliveryGuard>> {
-        Err(crate::PersistenceError::SchemaViolation(
-            "native archive delivery is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Box<dyn crate::AccountContentDeliveryGuard>>;
     async fn put_native(
         &self,
         _backup: &arkret_models_crypto::KeyBackup,
         _context: &RealmActorBackupPutContext,
         _sign: RealmActorBackupAdmissionSigner<'_>,
-    ) -> PersistenceResult<arkret_models_crypto::RealmActorBackupPutResponseBody> {
-        Err(crate::PersistenceError::SchemaViolation(
-            "native root publication is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_models_crypto::RealmActorBackupPutResponseBody>;
     async fn commit_native_active_series_pointer(
         &self,
         _write: KeyBackupActiveSeriesCommitWrite,
         _producer: &crate::AppletEventProducerGuard,
-    ) -> PersistenceResult<KeyBackupActiveSeriesCommitOutcome> {
-        Err(crate::PersistenceError::SchemaViolation(
-            "native manager series admission is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<KeyBackupActiveSeriesCommitOutcome>;
     /// Recover a fixed native PUT before resolving installation, epoch or a new
     /// recipient. This authenticates only the still-valid original Device and
     /// its exact metadata scope; `None` grants no first-PUT authority.
@@ -324,11 +279,7 @@ pub trait KeyBackupStore: Send + Sync {
         _effective_scope: &arkret_wire::ScopeRef,
         _credential_expires_at: arkret_canonical::Timestamp,
         _idempotency_key: &str,
-    ) -> PersistenceResult<Option<arkret_models_crypto::RealmActorBackupPutResponseBody>> {
-        Err(crate::PersistenceError::SchemaViolation(
-            "native PUT fixed-outcome recovery is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<arkret_models_crypto::RealmActorBackupPutResponseBody>>;
     /// Resolve the PCR Realm head and the secret-storage pointer from one
     /// confirmed database cut. `None` means the PCR/current authority could
     /// not be established; it must never be mapped to `Absent` by a caller.
@@ -339,64 +290,40 @@ pub trait KeyBackupStore: Send + Sync {
     async fn confirmed_active_series_basis(
         &self,
         _account_id: &arkret_wire::AccountId,
-    ) -> PersistenceResult<Option<ConfirmedKeyBackupAuthorityBasis>> {
-        Err(crate::PersistenceError::SchemaViolation(
-            "same-cut KeyBackup authority provenance is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<Option<ConfirmedKeyBackupAuthorityBasis>>;
     /// Resolve the human device lifecycle and pointer from one PCR snapshot.
     async fn confirmed_active_series_for_device(
         &self,
         _account_id: &arkret_wire::AccountId,
         _device_id: &arkret_wire::DeviceId,
         _now: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<Option<arkret_models_crypto::BackupActiveSeriesState>> {
-        Err(crate::PersistenceError::SchemaViolation(
-            "same-cut KeyBackup device authority is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<Option<arkret_models_crypto::BackupActiveSeriesState>>;
     /// A verified recovery's immutable membership, with the current active pointers.
     async fn recovery_list_page(
         &self,
         _account_id: &arkret_wire::AccountId,
         _session_id: &str,
         _query: &KeyBackupListQuery,
-    ) -> PersistenceResult<ConfirmedKeyBackupListPage> {
-        Err(crate::PersistenceError::SchemaViolation(
-            "recovery backup snapshot unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<ConfirmedKeyBackupListPage>;
     /// Current account metadata for internal reads only.
     async fn confirmed_list_page_for_account(
         &self,
         _account_id: &arkret_wire::AccountId,
         _query: &KeyBackupListQuery,
-    ) -> PersistenceResult<ConfirmedKeyBackupListPage> {
-        Err(crate::PersistenceError::SchemaViolation(
-            "same-cut KeyBackup account listing is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<ConfirmedKeyBackupListPage>;
     async fn confirmed_list_page_for_device(
         &self,
         _account_id: &arkret_wire::AccountId,
         _device_id: &arkret_wire::DeviceId,
         _now: arkret_canonical::Timestamp,
         _query: &KeyBackupListQuery,
-    ) -> PersistenceResult<ConfirmedKeyBackupListPage> {
-        Err(crate::PersistenceError::SchemaViolation(
-            "same-cut KeyBackup listing is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<ConfirmedKeyBackupListPage>;
     /// Accept one active-series pointer Event, its PCR StreamCommit and the
     /// typed current pointer atomically.
     async fn commit_active_series_pointer(
         &self,
         _write: KeyBackupActiveSeriesCommitWrite,
-    ) -> PersistenceResult<KeyBackupActiveSeriesCommitOutcome> {
-        Err(crate::PersistenceError::Conflict(
-            "key_backup_active_series_current_device_authority_unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<KeyBackupActiveSeriesCommitOutcome>;
     async fn issue_unlock_challenge(
         &self,
         challenge: Value,
@@ -406,11 +333,7 @@ pub trait KeyBackupStore: Send + Sync {
         &self,
         _reader: &crate::HumanPcrHistoryReader,
         _challenge: &arkret_models_crypto::KeysBackupsUnlockChallenge,
-    ) -> PersistenceResult<arkret_models_crypto::KeysBackupsUnlockChallenge> {
-        Err(crate::PersistenceError::Conflict(
-            "PCR history unlock unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_models_crypto::KeysBackupsUnlockChallenge>;
     async fn human_pcr_history_unlock_delivery(
         &self,
         _reader: &crate::HumanPcrHistoryReader,
@@ -419,11 +342,7 @@ pub trait KeyBackupStore: Send + Sync {
     ) -> PersistenceResult<(
         arkret_models_crypto::KeyBackup,
         Box<dyn crate::AccountContentDeliveryGuard>,
-    )> {
-        Err(crate::PersistenceError::Conflict(
-            "PCR history unlock unavailable".into(),
-        ))
-    }
+    )>;
     async fn reserve_recovery_unlock_attempt(
         &self,
         authority_id: &str,

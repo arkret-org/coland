@@ -76,7 +76,7 @@ async fn stored_local_session_cannot_gain_synthetic_admin_scopes_in_a_normal_art
     let state = coland_test_support::app_state(config);
     let fixture = PcrGenesisFixture::new(state.service_did());
     fixture
-        .admit(&state)
+        .admit_into(coland_test_support::AppStateTestExt::test_persistence(&state).as_ref())
         .await
         .expect("accepted real PCR founding device");
     let store = state.test_persistence();

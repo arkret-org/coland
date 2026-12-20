@@ -99,19 +99,13 @@ pub use coland_storage::{
 
 #[async_trait]
 pub trait BlobPort: Send + Sync {
-    #[allow(unused_variables)]
     async fn commit_blob_upload(
         &self,
         reference: &arkret_wire::BlobRef,
         blob: BlobState,
         account_limit: u64,
         scope_limit: u64,
-    ) -> ServiceResult<BlobState> {
-        Err(crate::ServiceError::Internal(
-            "Blob upload persistence unavailable".into(),
-        ))
-    }
-    #[allow(unused_variables)]
+    ) -> ServiceResult<BlobState>;
     async fn complete_resumable_blob_upload(
         &self,
         upload_id: &str,
@@ -121,25 +115,13 @@ pub trait BlobPort: Send + Sync {
         account_limit: u64,
         scope_limit: u64,
         outcome: arkret_models_collaboration::objects::blob::BlobUploadResponseBody,
-    ) -> ServiceResult<arkret_models_collaboration::objects::blob::BlobUploadResponseBody> {
-        Err(crate::ServiceError::Internal(
-            "resumable Blob completion unavailable".into(),
-        ))
-    }
-    #[allow(unused_variables)]
+    ) -> ServiceResult<arkret_models_collaboration::objects::blob::BlobUploadResponseBody>;
     async fn resumable_blob_upload_result(
         &self,
         upload_id: &str,
         actor: &arkret_wire::ActorId,
-    ) -> ServiceResult<Option<arkret_models_collaboration::objects::blob::BlobUploadResponseBody>>
-    {
-        Err(crate::ServiceError::Internal(
-            "resumable Blob receipt unavailable".into(),
-        ))
-    }
-    async fn capture_bytes(&self, _reference: &str) -> ServiceResult<Option<Vec<u8>>> {
-        Ok(None)
-    }
+    ) -> ServiceResult<Option<arkret_models_collaboration::objects::blob::BlobUploadResponseBody>>;
+    async fn capture_bytes(&self, _reference: &str) -> ServiceResult<Option<Vec<u8>>>;
     async fn mls_public_bytes(&self, blob_ref: &str) -> ServiceResult<Option<Vec<u8>>>;
     async fn blob(&self, blob_ref: &str) -> ServiceResult<Option<BlobState>>;
     async fn store_blob(&self, blob_ref: &str, blob: BlobState) -> ServiceResult<()>;
@@ -651,6 +633,39 @@ mod tests {
 
     #[async_trait]
     impl BlobPort for NoBlobs {
+        async fn commit_blob_upload(
+            &self,
+            _reference: &arkret_wire::BlobRef,
+            _blob: BlobState,
+            _account_limit: u64,
+            _scope_limit: u64,
+        ) -> ServiceResult<BlobState> {
+            unreachable!("delivery fixture does not use blob storage")
+        }
+        async fn complete_resumable_blob_upload(
+            &self,
+            _upload_id: &str,
+            _expires_at: arkret_canonical::Timestamp,
+            _blob_ref: &str,
+            _blob: BlobState,
+            _account_limit: u64,
+            _scope_limit: u64,
+            _outcome: arkret_models_collaboration::objects::blob::BlobUploadResponseBody,
+        ) -> ServiceResult<arkret_models_collaboration::objects::blob::BlobUploadResponseBody>
+        {
+            unreachable!("delivery fixture does not use blob storage")
+        }
+        async fn resumable_blob_upload_result(
+            &self,
+            _upload_id: &str,
+            _actor: &arkret_wire::ActorId,
+        ) -> ServiceResult<Option<arkret_models_collaboration::objects::blob::BlobUploadResponseBody>>
+        {
+            unreachable!("delivery fixture does not use blob storage")
+        }
+        async fn capture_bytes(&self, _reference: &str) -> ServiceResult<Option<Vec<u8>>> {
+            unreachable!("delivery fixture does not use blob storage")
+        }
         async fn mls_public_bytes(&self, _: &str) -> ServiceResult<Option<Vec<u8>>> {
             Ok(None)
         }

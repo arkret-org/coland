@@ -480,10 +480,7 @@ mod relation_actor_endpoint_tests {
 
     #[test]
     fn projection_history_and_authorship_do_not_cross_stations() {
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let principal = DidCoreId::new("ak:did_core:web:alice.example").unwrap();
         let local = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
             principal.clone(),

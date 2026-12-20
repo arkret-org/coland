@@ -1,8 +1,6 @@
 //! Real HTTP keys/query over an admitted PCR genesis and retained signer root.
-#[path = "http_api/current_common.rs"]
-mod common;
-
 use arkret_models_crypto::{KeysQueryRequestBody, QueryAccountDeviceSelector};
+use coland_test_support::http_api as common;
 use coland_test_support::pcr_genesis::PcrGenesisFixture;
 use common::*;
 
@@ -15,7 +13,10 @@ fn accepted_device_has_retained_signed_projection() {
     runtime.block_on(async {
         let state = coland_test_support::app_state_with_postgres_governance(test_config());
         let fixture = PcrGenesisFixture::new(state.service_did());
-        fixture.admit(&state).await.expect("accepted PCR genesis");
+        fixture
+            .admit_into(coland_test_support::AppStateTestExt::test_persistence(&state).as_ref())
+            .await
+            .expect("accepted PCR genesis");
         let account = fixture.history.account.clone();
         let device = fixture.history.founding_device_id.clone();
         let token = dev_token_for_device(

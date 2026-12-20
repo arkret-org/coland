@@ -105,7 +105,7 @@ fn build_app_state_with_notifications(
     service_resolution_commitment: arkret_models_identity::ResolutionCommitment,
     resolved_signing_seed: [u8; 32],
     notifications: fn(
-        Option<PgPool>,
+        PgPool,
         Option<String>,
         usize,
         tokio::sync::watch::Receiver<Option<ConnectionDrain>>,
@@ -164,16 +164,14 @@ fn build_app_state_with_notifications(
 }
 
 struct RuntimeSettingsPersistence {
-    pool: Option<PgPool>,
+    pool: PgPool,
 }
 
 struct RuntimeDatabaseHealth(Db);
 #[async_trait::async_trait]
 impl RuntimeSettingsPort for RuntimeSettingsPersistence {
     async fn load_overrides(&self) -> coland_services::ServiceResult<Vec<(String, Value)>> {
-        let Some(pool) = self.pool.as_ref() else {
-            return Ok(Vec::new());
-        };
+        let pool = &self.pool;
         coland_storage_postgres::load_settings_overrides(pool)
             .await
             .map_err(Into::into)
@@ -185,9 +183,7 @@ impl RuntimeSettingsPort for RuntimeSettingsPersistence {
         value: &Value,
         updated_by: &str,
     ) -> coland_services::ServiceResult<()> {
-        let Some(pool) = self.pool.as_ref() else {
-            return Ok(());
-        };
+        let pool = &self.pool;
         coland_storage_postgres::store_settings_override(pool, key, value, updated_by)
             .await
             .map_err(Into::into)
@@ -197,7 +193,7 @@ impl RuntimeSettingsPort for RuntimeSettingsPersistence {
 #[async_trait::async_trait]
 impl RuntimeHealthPort for RuntimeDatabaseHealth {
     async fn database_ready(&self) -> bool {
-        coland_storage_postgres::database_ready(self.0.pool.as_ref()).await
+        coland_storage_postgres::database_ready(&self.0.pool).await
     }
 
     fn storage_mode(&self) -> &'static str {
@@ -205,11 +201,11 @@ impl RuntimeHealthPort for RuntimeDatabaseHealth {
     }
 
     fn migrations_applied(&self) -> bool {
-        self.0.migrations_applied()
+        true
     }
 
     fn database_configured(&self) -> bool {
-        self.0.pool.is_some()
+        true
     }
 
     fn database_pool_in_use(&self) -> u32 {
@@ -218,14 +214,12 @@ impl RuntimeHealthPort for RuntimeDatabaseHealth {
 }
 
 fn event_broadcast(
-    pool: Option<PgPool>,
+    pool: PgPool,
     database_url: Option<String>,
     capacity: usize,
     drain: tokio::sync::watch::Receiver<Option<ConnectionDrain>>,
 ) -> (EventBroadcast, Vec<WorkerTask>) {
-    let Some((pool, database_url)) =
-        pool.zip(database_url.filter(|value| !value.trim().is_empty()))
-    else {
+    let Some(database_url) = database_url.filter(|value| !value.trim().is_empty()) else {
         return (EventBroadcast::new(capacity), Vec::new());
     };
     let mut tasks = Vec::new();

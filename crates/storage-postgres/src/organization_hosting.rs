@@ -176,7 +176,7 @@ pub(crate) async fn fact_for_commit_in_connection(
         #[diesel(sql_type=Jsonb)]
         fact: Value,
     }
-    let row = sql_query("SELECT f.original_submission_json AS original,f.terminal_outcome_json AS terminal,k.producer_source_fact AS fact FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk JOIN authority_forward_attempts f ON f.event_pk=e.pk JOIN agent_producer_signer_keys k ON k.commit_id=c.commit_id WHERE e.envelope=$1 AND e.state='committed' AND c.commit_json=$2 AND current_device_inventory_station()=(e.envelope#>>'{actor_id,account_id,station_id}') AND f.original_submission_json IS NOT NULL AND f.terminal_outcome_json IS NOT NULL AND f.peer_request_json IS NULL AND k.producer_source_fact IS NOT NULL")
+    let row = sql_query("SELECT f.original_submission_json AS original,f.terminal_outcome_json AS terminal,k.producer_source_fact AS fact FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk JOIN authority_forward_attempts f ON f.event_pk=e.pk JOIN producer_signer_keys k ON k.commit_id=c.commit_id WHERE e.envelope=$1 AND e.state='committed' AND c.commit_json=$2 AND current_device_inventory_station()=(e.envelope#>>'{actor_id,account_id,station_id}') AND f.original_submission_json IS NOT NULL AND f.terminal_outcome_json IS NOT NULL AND f.peer_request_json IS NULL AND k.producer_source_fact IS NOT NULL")
         .bind::<Jsonb,_>(serde_json::to_value(event).map_err(invalid)?)
         .bind::<Jsonb,_>(serde_json::to_value(commit).map_err(invalid)?)
         .get_result::<Source>(conn).await.optional().map_err(crate::persistence_query_error)?;
@@ -612,7 +612,7 @@ impl PgAuthorityCommitStore {
             let selector = SignerKeyQuerySelector::HistoricalEvent { sender };
             let unavailable = SignerKeyResolution::Unavailable { selector };
             let source = HistoricalProducerSignerFact::OrganizationGenesis(fact.clone());
-            sql_query("INSERT INTO agent_producer_signer_keys(commit_id,outcome,producer_source_fact) VALUES($1,$2,$3)")
+            sql_query("INSERT INTO producer_signer_keys(commit_id,outcome,producer_source_fact) VALUES($1,$2,$3)")
                 .bind::<Text,_>(commit.commit_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(unavailable).map_err(invalid)?)
                 .bind::<Jsonb,_>(serde_json::to_value(source).map_err(invalid)?).execute(&mut *conn).await?;
             let resolution = event.as_realm_create().map_err(invalid)?.object.initial_resolution.clone().ok_or_else(|| invalid("initial resolution absent"))?;

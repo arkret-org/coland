@@ -558,22 +558,14 @@ pub trait SecurityTransactionStore: Send + Sync {
     async fn prepare_content_recoveries(
         &self,
         _service: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<usize> {
-        Err(PersistenceError::Conflict(
-            "revision_unavailable: native recovery inventory unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<usize>;
 
     async fn read_content_inventory(
         &self,
         _reader: &crate::HumanPcrHistoryReader,
         _authorization: &arkret_wire::EventId,
         _reference: &arkret_wire::BlobRef,
-    ) -> PersistenceResult<crate::HumanPcrHistoryRead<Vec<u8>>> {
-        Err(PersistenceError::Conflict(
-            "revision_unavailable: native recovery inventory unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<crate::HumanPcrHistoryRead<Vec<u8>>>;
 
     /// Observe an existing, current-holder-bound native episode. This read
     /// never creates an episode or accepts caller-provided inventory material.
@@ -591,11 +583,7 @@ pub trait SecurityTransactionStore: Send + Sync {
         _authorization: &arkret_wire::EventId,
     ) -> PersistenceResult<
         crate::HumanPcrHistoryRead<arkret_models_crypto::ContentRecoveryPreparation>,
-    > {
-        Err(crate::PersistenceError::Conflict(
-            "revision_unavailable: native Agent recovery observation unavailable".into(),
-        ))
-    }
+    >;
 
     async fn agent_content_recovery_inventory(
         &self,
@@ -603,11 +591,7 @@ pub trait SecurityTransactionStore: Send + Sync {
         _authorization: &arkret_wire::EventId,
         _reference: &arkret_wire::BlobRef,
         _head: bool,
-    ) -> PersistenceResult<crate::HumanPcrHistoryRead<Vec<u8>>> {
-        Err(crate::PersistenceError::Conflict(
-            "revision_unavailable: native Agent recovery observation unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<crate::HumanPcrHistoryRead<Vec<u8>>>;
 
     async fn human_content_recovery_preparation(
         &self,
@@ -615,11 +599,7 @@ pub trait SecurityTransactionStore: Send + Sync {
         _authorization: &arkret_wire::EventId,
     ) -> PersistenceResult<
         crate::HumanPcrHistoryRead<arkret_models_crypto::ContentRecoveryPreparation>,
-    > {
-        Err(PersistenceError::Conflict(
-            "revision_unavailable: native recovery preparation unavailable".into(),
-        ))
-    }
+    >;
     /// Reconstruct the original completed Human recovery unit for the exact
     /// current credential-bound replacement. This is a planning read, not an
     /// MLS admission token: a later write must repeat qualification under its
@@ -628,11 +608,7 @@ pub trait SecurityTransactionStore: Send + Sync {
     async fn human_content_recovery_source(
         &self,
         _reader: &crate::HumanPcrHistoryReader,
-    ) -> PersistenceResult<arkret_wire::RecoveryCompletionAttestation> {
-        Err(PersistenceError::Conflict(
-            "failed_precondition: native content recovery source unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_wire::RecoveryCompletionAttestation>;
     async fn commit_revoke_command_terminal(
         &self,
         write: RevokeCommandTerminalWrite,

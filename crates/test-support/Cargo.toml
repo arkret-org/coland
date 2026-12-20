@@ -11,6 +11,9 @@ description = "Development-only fixtures and helpers for Coland integration test
 publish = false
 
 [dependencies]
+base64.workspace = true
+hex.workspace = true
+salvo = { workspace = true, features = ["test"] }
 arkret-models-kernel = { workspace = true }
 diesel = { workspace = true, features = ["postgres", "serde_json"] }
 diesel-async = { workspace = true, features = ["postgres", "deadpool"] }
@@ -20,7 +23,7 @@ anyhow.workspace = true
 arkret-canonical.workspace = true
 arkret-event-draft = { workspace = true, features = ["test-support"] }
 arkret-identifiers.workspace = true
-arkret-identity = { workspace = true, features = ["extension-agent"] }
+arkret-identity = { workspace = true, features = ["extension-agent", "extension-submission"] }
 arkret-models-collaboration.workspace = true
 arkret-models-crypto.workspace = true
 arkret-models-identity.workspace = true
@@ -35,6 +38,7 @@ jiff.workspace = true
 ed25519-dalek.workspace = true
 futures-util.workspace = true
 parking_lot.workspace = true
+rand.workspace = true
 rand_chacha = "0.10.0"
 rand_core = "0.10.1"
 rustls.workspace = true

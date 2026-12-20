@@ -27,12 +27,12 @@ CREATE TABLE public.coland_schema_contract (
     contract_version text NOT NULL,
     CONSTRAINT coland_schema_contract_singleton_check CHECK (singleton),
     CONSTRAINT coland_schema_contract_version_check CHECK (
-        contract_version = 'authority-commit-v1'
+        contract_version = 'authority-commit-v1-producer-signers'
     )
 );
 
 INSERT INTO public.coland_schema_contract (singleton, contract_version)
-VALUES (true, 'authority-commit-v1');
+VALUES (true, 'authority-commit-v1-producer-signers');
 
 -- Realm wire identities are event-derived protocol values, not
 -- database primary keys.  Intern them once and use the monotonic `pk` for
@@ -5716,7 +5716,7 @@ CREATE INDEX agent_status_current_state_agent
 
 -- One immutable result captured under the original producer admission locks.
 -- Missing historical results are unavailable, never reconstructed from current keys.
-CREATE TABLE agent_producer_signer_keys (
+CREATE TABLE producer_signer_keys (
  producer_source_fact JSONB CHECK(producer_source_fact IS NULL OR jsonb_typeof(producer_source_fact)='object'),
  commit_id TEXT PRIMARY KEY REFERENCES stream_commits(commit_id),
  outcome JSONB NOT NULL CHECK(jsonb_typeof(outcome)='object'),

@@ -109,7 +109,10 @@ async fn grant_session(slug: &str, configure: impl FnOnce(&mut AppConfig)) -> Gr
     configure(&mut config);
     let state = coland_test_support::app_state(config);
     let fixture = PcrGenesisFixture::new(state.service_did());
-    fixture.admit(&state).await.expect("durable PCR genesis");
+    fixture
+        .admit_into(coland_test_support::AppStateTestExt::test_persistence(&state).as_ref())
+        .await
+        .expect("durable PCR genesis");
     // The Account row the grant's account binding resolves to at this Station.
     state
         .test_persistence()

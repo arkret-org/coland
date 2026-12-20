@@ -479,14 +479,14 @@ pub(crate) async fn materialize_founding_in_connection(
     for transaction in &unit.transactions {
         let event = &transaction.event;
         let commit = &transaction.commit;
-        crate::agent_producer_signer_keys::validate_producer_fact_binding(
+        crate::producer_signer_keys::validate_producer_fact_binding(
             event,
             commit,
             transaction.producer_signer_fact.as_ref(),
         )?;
         store_replica_rows(conn, event, commit, &key, received_at).await?;
         if let Some(fact) = transaction.producer_signer_fact.as_ref() {
-            crate::agent_producer_signer_keys::retain_prepared_producer_in_connection(
+            crate::producer_signer_keys::retain_prepared_producer_in_connection(
                 conn, event, commit, fact,
             )
             .await?;
@@ -1107,7 +1107,7 @@ pub(super) async fn install_registered_replica_in_connection(
     conn: &mut AsyncPgConnection,
     replica: &CommittedReplica,
 ) -> Result<CommittedReplicaOutcome, PgTransactionError> {
-    crate::agent_producer_signer_keys::validate_producer_fact_binding(
+    crate::producer_signer_keys::validate_producer_fact_binding(
         &replica.event,
         &replica.commit,
         replica.producer_signer_fact.as_ref(),
@@ -1116,7 +1116,7 @@ pub(super) async fn install_registered_replica_in_connection(
     match outcome {
         CommittedReplicaOutcome::Stored => {
             if let Some(fact) = replica.producer_signer_fact.as_ref() {
-                crate::agent_producer_signer_keys::retain_prepared_producer_in_connection(
+                crate::producer_signer_keys::retain_prepared_producer_in_connection(
                     conn,
                     &replica.event,
                     &replica.commit,
@@ -1126,13 +1126,12 @@ pub(super) async fn install_registered_replica_in_connection(
             }
         }
         CommittedReplicaOutcome::Duplicate => {
-            let original =
-                crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
-                    conn,
-                    &replica.event,
-                    &replica.commit,
-                )
-                .await?;
+            let original = crate::producer_signer_keys::producer_source_for_commit_in_connection(
+                conn,
+                &replica.event,
+                &replica.commit,
+            )
+            .await?;
             if original != replica.producer_signer_fact {
                 return Err(PersistenceError::Conflict(
                     "replicated producer source differs from frozen original".into(),
@@ -1852,7 +1851,7 @@ pub(crate) async fn retain_bootstrap_genesis_in_connection(
     {
         return Err(invalid("bootstrap Genesis belongs to another Realm").into());
     }
-    crate::agent_producer_signer_keys::validate_producer_fact_binding(
+    crate::producer_signer_keys::validate_producer_fact_binding(
         &original.event,
         &original.commit,
         fact,
@@ -1861,7 +1860,7 @@ pub(crate) async fn retain_bootstrap_genesis_in_connection(
         .await?
         .is_some()
     {
-        let frozen = crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+        let frozen = crate::producer_signer_keys::producer_source_for_commit_in_connection(
             conn,
             &original.event,
             &original.commit,
@@ -1926,7 +1925,7 @@ pub(crate) async fn retain_bootstrap_genesis_in_connection(
         .await?;
     }
     if let Some(fact) = fact {
-        crate::agent_producer_signer_keys::retain_prepared_producer_in_connection(
+        crate::producer_signer_keys::retain_prepared_producer_in_connection(
             conn,
             &original.event,
             &original.commit,

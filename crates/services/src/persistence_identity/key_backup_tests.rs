@@ -9,16 +9,11 @@ use arkret_wire::{BackupId, BackupSeriesId, Hash};
 use coland_storage::{
     AuthorityCommitTransaction, DeliveryPolicyStoreRegistry, RecoveryPolicyPublicationWrite,
 };
+pub(super) use coland_storage_postgres::test_fixtures::device_authorization_history;
+use coland_storage_postgres::test_fixtures::pcr_genesis;
 use coland_storage_postgres::{PgPersistenceStore, PgPool, TestDatabase};
 use ed25519_dalek::{Signer as _, SigningKey};
 use serde_json::json;
-
-#[path = "../../../test-support/src/device_authorization_history.rs"]
-#[expect(dead_code, reason = "Only the native PCR fixture subset is used.")]
-pub(super) mod device_authorization_history;
-#[path = "../../../test-support/src/pcr_genesis.rs"]
-#[expect(dead_code, reason = "Only the native PCR fixture subset is used.")]
-mod pcr_genesis;
 
 fn sign(package: &mut KeyBackup) {
     package.signature_proof.signature =

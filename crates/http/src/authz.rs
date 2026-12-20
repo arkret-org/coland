@@ -83,9 +83,6 @@ pub(crate) fn resource_selector(
         return (resource == realm_id.as_str())
             .then(|| WireResourceSelector::realm(realm_id.clone()));
     }
-    if resource.starts_with("ak:circle:") {
-        return None;
-    }
     let typed = [
         ("ak:space:", "space", "space_id"),
         ("ak:strand:", "strand", "strand_id"),

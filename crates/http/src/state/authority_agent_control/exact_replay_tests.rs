@@ -81,9 +81,7 @@ impl Fixture {
         assert_eq!(local_config.trust_domain, config.trust_domain);
         let state = AppState::new_with_service_identity(
             local_config,
-            coland_storage_postgres::Db {
-                pool: Some(pool.clone()),
-            },
+            coland_storage_postgres::Db { pool: pool.clone() },
             std::sync::Arc::new(PgPersistenceStore::new(pool.clone())),
             identity,
             commitment,
@@ -690,7 +688,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         "actor_profile_result_versions",
         "consent_current_states",
         "consent_result_versions",
-        "agent_producer_signer_keys",
+        "producer_signer_keys",
         "account_datas",
         "actor_private_events",
         "account_global_versions",

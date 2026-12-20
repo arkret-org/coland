@@ -2,8 +2,7 @@
 //! Authenticated peer source is a precondition of this storage port; HTTP
 //! signature and serving-lifecycle coverage belongs to the HTTP regression.
 
-#[path = "support/organization_origin.rs"]
-mod organization_origin;
+use coland_test_support::organization_origin;
 #[path = "support/sql_fault_matrix.rs"]
 mod sql_fault_matrix;
 
@@ -574,10 +573,7 @@ async fn public_bundle_and_cold_reader_project_the_one_atomic_native_source_with
             Some(&projected.digest().unwrap())
         );
         let before = sql_fault_matrix::snapshot(&pool).await;
-        for table in [
-            "agent_producer_signer_keys",
-            "realm_actor_private_signer_facts",
-        ] {
+        for table in ["producer_signer_keys", "realm_actor_private_signer_facts"] {
             assert!(
                 before[table].as_array().unwrap().is_empty(),
                 "second Org source: {table}"

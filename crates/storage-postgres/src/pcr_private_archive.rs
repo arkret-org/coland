@@ -69,7 +69,7 @@ const TABLES: &[(&str, &str)] = &[
         "EXISTS(SELECT 1 FROM stream_commits c WHERE c.realm_id=v.realm_id AND c.commit_id=t.commit_id)",
     ),
     (
-        "agent_producer_signer_keys",
+        "producer_signer_keys",
         "EXISTS(SELECT 1 FROM stream_commits c WHERE c.realm_id=v.realm_id AND c.commit_id=t.commit_id)",
     ),
     (

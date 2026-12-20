@@ -2505,10 +2505,7 @@ mod tests {
 
     #[tokio::test]
     async fn agent_uploaded_realm_blob_cannot_bypass_unavailable_current_reader() {
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let session = SessionRecord {
             token_hash: "blob-agent-current-fixture".into(),
             account_pk: None,
@@ -2541,10 +2538,7 @@ mod tests {
     /// Station never reaches it.
     #[tokio::test]
     async fn blob_membership_needs_a_session_of_this_station() {
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let principal = DidCoreId::new("ak:did_core:web:blob-owner.example").unwrap();
         let session = SessionRecord {
             token_hash: "blob-membership-fixture".to_owned(),
@@ -2579,7 +2573,7 @@ mod tests {
         use salvo::test::{ResponseExt as _, TestClient};
         let mut config = crate::config::AppConfig::test_default();
         config.development_mode = true;
-        let state = AppState::new(config, coland_storage_postgres::Db { pool: None });
+        let state = AppState::new(config, None);
         let actor = DidCoreId::new("ak:did_core:web:blob-lifecycle.example").unwrap();
         let identity = state
             .identities()

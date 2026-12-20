@@ -182,11 +182,9 @@ pub(crate) async fn read(
     {
         return Err(invalid("revoke ledger original differs"));
     }
-    crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
-        conn, &event, &commit,
-    )
-    .await?
-    .ok_or_else(|| invalid("revoke signer fact absent"))?;
+    crate::producer_signer_keys::producer_source_for_commit_in_connection(conn, &event, &commit)
+        .await?
+        .ok_or_else(|| invalid("revoke signer fact absent"))?;
     let operation = sql_query("SELECT to_jsonb(o) AS value FROM realm_actor_operation_outcomes o WHERE realm_id=$1 AND actor_id=$2 AND request_digest=$3")
         .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(actor))
         .bind::<Text,_>(row.value["request_digest"].as_str().ok_or_else(|| invalid("revoke digest absent"))?)

@@ -1,12 +1,9 @@
 //! The ordinary notification fanout basis is one consistent read of the
 //! committed typed current results (private-objects.md sections 3.3-3.6,
 //! push-notifications.md section 4.3.2), never of a reducer cache.
-#[path = "support/ordinary_realm.rs"]
-#[allow(dead_code)]
-mod ordinary_realm;
-
 use coland_storage::{EventCommitUnitOfWork, NotificationStore};
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{PgEventCommitUnitOfWork, PgNotificationStore, PgPool};
 use diesel::sql_types::{BigInt, Jsonb, Text};
 use diesel_async::RunQueryDsl;
@@ -67,7 +64,8 @@ fn watch(
             .authority_commit
             .event
             .actor_id
-            .signing_principal_id().unwrap(),
+            .signing_principal_id()
+            .unwrap(),
         payload,
         discussion.committed_at() + jiff::SignedDuration::from_secs(offset),
     )

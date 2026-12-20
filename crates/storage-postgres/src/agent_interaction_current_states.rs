@@ -183,7 +183,7 @@ pub(crate) async fn require_owned_controller_source(
         #[diesel(sql_type = Jsonb)]
         provenance: Value,
     }
-    let row = sql_query("SELECT outcome,self_admission_provenance AS provenance FROM agent_producer_signer_keys WHERE commit_id=$1 AND self_admission_kind=$2 AND self_admission_account=$3 AND self_admission_provenance IS NOT NULL")
+    let row = sql_query("SELECT outcome,self_admission_provenance AS provenance FROM producer_signer_keys WHERE commit_id=$1 AND self_admission_kind=$2 AND self_admission_account=$3 AND self_admission_provenance IS NOT NULL")
         .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(kind)
         .bind::<Jsonb,_>(json!(controller)).get_result::<NativeSourceRow>(&mut *conn)
         .await.optional().map_err(PersistenceError::database)?
@@ -466,7 +466,7 @@ pub(crate) async fn governed_join_pair(
     {
         return Ok(None);
     }
-    if crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+    if crate::producer_signer_keys::producer_source_for_commit_in_connection(
         conn,
         &agent_join,
         &agent_join_commit,
@@ -520,7 +520,7 @@ pub(crate) async fn governed_join_pair(
             ));
         }
     }
-    if crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+    if crate::producer_signer_keys::producer_source_for_commit_in_connection(
         conn,
         &controller_join,
         &controller_join_commit,

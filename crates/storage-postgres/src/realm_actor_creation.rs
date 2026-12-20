@@ -43,7 +43,7 @@ pub(crate) async fn replay(
         )
         .into());
     }
-    if crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+    if crate::producer_signer_keys::producer_source_for_commit_in_connection(
         conn,
         event,
         &original.commit,
@@ -122,7 +122,7 @@ pub(crate) async fn admit(
         conn, event, producer, commit, prepared,
     )
     .await?;
-    crate::agent_producer_signer_keys::validate_producer_fact_binding(event, commit, Some(&fact))?;
+    crate::producer_signer_keys::validate_producer_fact_binding(event, commit, Some(&fact))?;
     let review = crate::agent_management_review::prepare_admission_in_connection(
         conn,
         event,
@@ -146,10 +146,8 @@ pub(crate) async fn admit(
     ) {
         return Err(invalid("creation control head or governance changed"));
     }
-    crate::agent_producer_signer_keys::retain_prepared_applet_in_connection(
-        conn, event, commit, &fact,
-    )
-    .await?;
+    crate::producer_signer_keys::retain_prepared_applet_in_connection(conn, event, commit, &fact)
+        .await?;
     crate::realm_actor_content_backup::retain_current_recipient(conn, &candidate.actor_id).await?;
     if let Some(review) = review {
         crate::agent_management_review::consume_in_connection(
@@ -284,7 +282,7 @@ pub(crate) async fn inventory(
             .map_err(coland_storage::PersistenceError::wire_validation)?
             != realm
             || &candidate.applet_id != applet
-            || crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+            || crate::producer_signer_keys::producer_source_for_commit_in_connection(
                 conn,
                 &full.event,
                 &full.commit,

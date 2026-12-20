@@ -101,9 +101,7 @@ fn reserved_material_and_identifiers_leave_no_pg_cache_binding_or_auth_state() {
             config.trust_domain = domain.clone();
             let state = AppState::new_with_service_identity(
                 config,
-                coland_storage_postgres::Db {
-                    pool: Some(pool.clone()),
-                },
+                coland_storage_postgres::Db { pool: pool.clone() },
                 Arc::new(coland_storage_postgres::PgPersistenceStore::new(
                     pool.clone(),
                 )),

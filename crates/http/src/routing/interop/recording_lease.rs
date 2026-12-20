@@ -2,7 +2,6 @@
 //! to the issuer and supervisor. No bearer credential is placed on disk.
 use std::time::Duration;
 
-
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

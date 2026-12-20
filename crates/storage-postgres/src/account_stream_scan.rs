@@ -1519,7 +1519,7 @@ pub(crate) async fn scan_stream_for_peer(
         for row in &committed_events {
             if let CommittedEventView::Full(full) = row
                 && let Some(fact) =
-                    crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+                    crate::producer_signer_keys::producer_source_for_commit_in_connection(
                         conn,
                         &full.event,
                         &full.commit,

@@ -1142,17 +1142,12 @@ mod tests {
 
     fn station(development_mode: bool) -> AppState {
         let config = station_config(development_mode);
-        let service_did =
-            AppState::new(config.clone(), coland_storage_postgres::Db { pool: None }).service_did();
+        let service_did = AppState::new(config.clone(), None).service_did();
         let persisted = coland_test_support::app_state_with_service_did(
             coland_test_support::app_config(),
             service_did,
         );
-        let state = AppState::new_with_persistence(
-            config,
-            coland_storage_postgres::Db { pool: None },
-            persisted.test_persistence(),
-        );
+        let state = AppState::new_with_persistence(config, None, persisted.test_persistence());
         assert_eq!(state.service_id(), persisted.service_id());
         state
     }
@@ -1374,11 +1369,8 @@ mod tests {
 
         // A restarted Station over the same database serves the identical
         // unacknowledged envelope: the queue is durable, never process state.
-        let restarted = AppState::new_with_persistence(
-            station_config(false),
-            coland_storage_postgres::Db { pool: None },
-            state.test_persistence(),
-        );
+        let restarted =
+            AppState::new_with_persistence(station_config(false), None, state.test_persistence());
         let requeued = restarted
             .deliveries()
             .device_messages_after(&holder, &holder_device, 0, 101)

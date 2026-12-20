@@ -482,7 +482,6 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use coland_services::delivery::NotificationStrandScope;
-    use coland_storage_postgres::Db;
     use serde_json::{Value, json};
 
     use super::*;
@@ -510,7 +509,7 @@ mod tests {
 
     /// A fixture state whose persistence is a leased PostgreSQL database.
     fn test_state() -> AppState {
-        AppState::new(test_config(), Db { pool: None })
+        AppState::new(test_config(), None)
     }
 
     fn local_station() -> DidCoreId {

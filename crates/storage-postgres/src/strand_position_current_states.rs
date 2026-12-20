@@ -155,10 +155,6 @@ pub(crate) async fn commit_authority_position_in_connection(
     }
     if strand_row.current_stream_position >= position
         || strand_row.value.get("state") != Some(&json!("active"))
-        || strand_row
-            .value
-            .get("scope_circle_id")
-            .is_some_and(|v| !v.is_null())
     {
         return Err(refused("strand_not_active"));
     }
@@ -175,10 +171,6 @@ pub(crate) async fn commit_authority_position_in_connection(
     if board_row.space_position >= position
         || board_row.space.get("kind") != Some(&json!("board"))
         || board_row.space.get("state") != Some(&json!("active"))
-        || board_row
-            .space
-            .get("scope_circle_id")
-            .is_some_and(|v| !v.is_null())
     {
         return Err(refused("space_not_active"));
     }
@@ -238,10 +230,6 @@ pub(crate) async fn commit_authority_position_in_connection(
             || source_row.parent_position >= position
             || source_row.space.get("kind") != Some(&json!("list"))
             || source_row.parent != json!({"parent_space_id":board})
-            || source_row
-                .space
-                .get("scope_circle_id")
-                .is_some_and(|v| !v.is_null())
         {
             return Err(refused("source List is not in the Board"));
         }
@@ -303,10 +291,6 @@ pub(crate) async fn commit_authority_position_in_connection(
         || list.parent_position >= position
         || list.space.get("kind") != Some(&json!("list"))
         || list.space.get("state") != Some(&json!("active"))
-        || list
-            .space
-            .get("scope_circle_id")
-            .is_some_and(|v| !v.is_null())
         || list.parent != json!({"parent_space_id":board})
     {
         return Err(refused("space_not_active"));

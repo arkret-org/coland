@@ -494,18 +494,13 @@ fn station() -> (
         station_signing_key_seed: Some([9; 32]),
         ..crate::config::AppConfig::test_default()
     };
-    let service_did =
-        AppState::new(config.clone(), coland_storage_postgres::Db { pool: None }).service_did();
+    let service_did = AppState::new(config.clone(), None).service_did();
     let persisted = coland_test_support::app_state_with_service_did(
         coland_test_support::app_config(),
         service_did,
     );
     let store = persisted.test_persistence();
-    let state = AppState::new_with_persistence(
-        config,
-        coland_storage_postgres::Db { pool: None },
-        store.clone(),
-    );
+    let state = AppState::new_with_persistence(config, None, store.clone());
     (state, store)
 }
 
@@ -849,7 +844,7 @@ fn disclose_requires_the_committed_required_members() {
 async fn preview_routes_authenticate_before_reading_the_body() {
     let service = crate::service(AppState::new(
         crate::config::AppConfig::test_default(),
-        coland_storage_postgres::Db { pool: None },
+        None,
     ));
     let post = |path: &str, operation: &str| {
         assert!(

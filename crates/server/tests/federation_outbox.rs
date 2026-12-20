@@ -1099,7 +1099,7 @@ async fn pg_restart(
     routes: &[VerifiedPeerRoute],
 ) -> AppState {
     let db = database.db();
-    let pool = db.pool.clone().expect("a leased test database has a pool");
+    let pool = db.pool.clone();
     let mut config = outbox_test_config();
     let database_tag =
         arkret_canonical::canonical::sha256_bytes_from_slices(&[database.url().as_bytes()]);

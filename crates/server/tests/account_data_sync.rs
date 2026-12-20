@@ -13,11 +13,8 @@ use salvo::test::{ResponseExt, TestClient};
 use serde_json::{Value, json};
 #[path = "support/holder_grant.rs"]
 mod holder_grant;
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 use holder_grant::admit_local_holder;
-
-#[path = "../../storage-postgres/tests/support/ordinary_realm.rs"]
-#[allow(dead_code)]
-mod ordinary_realm;
 
 const ACCOUNT_DATA_PATH: &str = "/_arkret/self/account-data/ak.push_rules";
 const PRIVATE_EVENT_PATH: &str = "/_arkret/self/actor-private-events";
@@ -35,7 +32,10 @@ fn test_config() -> AppConfig {
 }
 
 async fn account_session(state: &AppState, fixture: &PcrGenesisFixture) -> String {
-    fixture.admit(state).await.expect("durable PCR genesis");
+    fixture
+        .admit_into(coland_test_support::AppStateTestExt::test_persistence(state).as_ref())
+        .await
+        .expect("durable PCR genesis");
     let app = service(state.clone());
     let mut registration = TestClient::post("http://server/_coland/gate/account/project")
         .add_header("authorization", "Bearer fixture-channel", true)
@@ -633,7 +633,10 @@ async fn account_projection_writes_use_only_the_internal_channel() {
     config.embedded_webvh_registration_bearer = Some("fixture-webvh".to_owned());
     let state = coland_test_support::app_state(config);
     let fixture = PcrGenesisFixture::new(state.service_did());
-    fixture.admit(&state).await.expect("durable PCR genesis");
+    fixture
+        .admit_into(coland_test_support::AppStateTestExt::test_persistence(&state).as_ref())
+        .await
+        .expect("durable PCR genesis");
     let station = service(state);
     let principal = fixture.history.account.principal_id;
     let writes = [(
@@ -664,7 +667,10 @@ async fn account_projection_writes_use_only_the_internal_channel() {
 async fn verified_device_summary_carries_only_authorization_provenance() {
     let state = coland_test_support::app_state(test_config());
     let fixture = PcrGenesisFixture::new(state.service_did());
-    fixture.admit(&state).await.expect("durable PCR genesis");
+    fixture
+        .admit_into(coland_test_support::AppStateTestExt::test_persistence(&state).as_ref())
+        .await
+        .expect("durable PCR genesis");
     let app = service(state.clone());
     let mut projection = TestClient::post("http://server/_coland/gate/account/project")
         .add_header("authorization", "Bearer fixture-channel", true)
@@ -756,7 +762,7 @@ async fn account_data_write_rejects_another_actors_signed_event() {
     let session = account_grant_session(&holder).await;
     let other = PcrGenesisFixture::new(session.state.service_did());
     other
-        .admit(&session.state)
+        .admit_into(coland_test_support::AppStateTestExt::test_persistence(&session.state).as_ref())
         .await
         .expect("second accepted PCR");
     let key = arkret_wire::AccountDataKey::PUSH_RULES;

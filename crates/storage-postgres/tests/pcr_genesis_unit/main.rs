@@ -1,15 +1,5 @@
-#[path = "../../../test-support/src/device_authorization_history.rs"]
-#[expect(
-    dead_code,
-    reason = "This integration binary uses only its subset of the shared device history fixture."
-)]
-mod device_history_fixture;
-#[path = "../support/historical_control_source.rs"]
-#[expect(
-    dead_code,
-    reason = "This integration binary uses only its subset of the shared control source fixture."
-)]
-mod historical_control_source;
+use coland_storage_postgres::test_fixtures::device_authorization_history as device_history_fixture;
+use coland_test_support::historical_control_source;
 #[path = "../support/sql_fault_matrix.rs"]
 mod sql_fault_matrix;
 #[path = "../support/mod.rs"]
@@ -181,11 +171,7 @@ async fn unit_footprint(pool: &PgPool, unit: &PcrGenesisCommitUnit) -> GenesisFo
 async fn contract_store() -> (PgPool, DidCoreId) {
     let url = support::contract_database_url();
     support::ensure_contract_database(&url).await;
-    let pool = Db::connect(Some(&url), Default::default())
-        .await
-        .unwrap()
-        .pool
-        .unwrap();
+    let pool = Db::connect(&url, Default::default()).await.unwrap().pool;
     let station = contract_station(&pool).await;
     (pool, station)
 }
@@ -449,11 +435,7 @@ fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisComm
 async fn founding_device_conflict_rolls_back_both_commits_and_exact_replay_is_stable() {
     let url = support::contract_database_url();
     support::ensure_contract_database(&url).await;
-    let pool = Db::connect(Some(&url), Default::default())
-        .await
-        .unwrap()
-        .pool
-        .unwrap();
+    let pool = Db::connect(&url, Default::default()).await.unwrap().pool;
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
         "INSERT INTO device_inventory_station(singleton,station_id) \
@@ -638,11 +620,11 @@ async fn every_pcr_genesis_write_rolls_back_and_restart_preserves_the_first_outc
     result.validate_against(&unit.submission).unwrap();
     assert_eq!(unit_footprint(&pool, &unit).await, ACCEPTED_FOOTPRINT);
     let before = sql_fault_matrix::snapshot(&pool).await;
-    let restarted = Db::connect(Some(database.url()), Default::default())
+    let restarted = Db::connect(database.url(), Default::default())
         .await
         .unwrap();
     let reopened = PgAuthorityCommitStore {
-        pool: restarted.pool.unwrap(),
+        pool: restarted.pool,
     };
     assert_eq!(
         reopened.admit_pcr_genesis_unit(&unit, at).await.unwrap(),
@@ -1452,11 +1434,10 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         .await,
         covering
     );
-    let restarted_pool = Db::connect(Some(database.url()), Default::default())
+    let restarted_pool = Db::connect(database.url(), Default::default())
         .await
         .unwrap()
-        .pool
-        .unwrap();
+        .pool;
     let reopened_transactions = PgSecurityTransactionStore {
         pool: restarted_pool,
     };
@@ -1581,11 +1562,10 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
             .resource,
         decided.resource,
     );
-    let reopened = Db::connect(Some(database.url()), Default::default())
+    let reopened = Db::connect(database.url(), Default::default())
         .await
         .unwrap()
-        .pool
-        .unwrap();
+        .pool;
     let restarted = PgSecurityTransactionStore { pool: reopened };
     let before_replay = sql_fault_matrix::snapshot(&pool).await;
     assert_eq!(
@@ -1775,11 +1755,10 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         before_rejected_list,
         "rejected terminal replay does not publish a device-list change"
     );
-    let reopened = Db::connect(Some(database.url()), Default::default())
+    let reopened = Db::connect(database.url(), Default::default())
         .await
         .unwrap()
-        .pool
-        .unwrap();
+        .pool;
     let restarted = PgSecurityTransactionStore { pool: reopened };
     let before_replay = sql_fault_matrix::snapshot(&pool).await;
     assert_eq!(
@@ -2339,11 +2318,10 @@ async fn key_backup_active_series_pointer_unit_commits_only_at_the_active_device
         .unwrap();
 
     // A fresh pool reads the same durable pointer and status cut.
-    let restarted = Db::connect(Some(&support::contract_database_url()), Default::default())
+    let restarted = Db::connect(&support::contract_database_url(), Default::default())
         .await
         .unwrap()
-        .pool
-        .unwrap();
+        .pool;
     let reread = PgKeyBackupStore { pool: restarted }
         .confirmed_active_series_for_device(&author.account, &device, at)
         .await
@@ -2743,11 +2721,10 @@ async fn accepted_device_unit_admits_only_a_current_active_approver() {
     );
 
     // D is active at the cut, including after a fresh pool rebuilds it.
-    let restarted = Db::connect(Some(&support::contract_database_url()), Default::default())
+    let restarted = Db::connect(&support::contract_database_url(), Default::default())
         .await
         .unwrap()
-        .pool
-        .unwrap();
+        .pool;
     assert!(
         PgDeviceRevocationStore { pool: restarted }
             .pcr_device_admission(&account, &device_d, commit_d.committed_at)
@@ -3281,11 +3258,10 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
         }
     );
     // A fresh pool rebuilds the same fold from durable rows only.
-    let restarted = Db::connect(Some(&support::contract_database_url()), Default::default())
+    let restarted = Db::connect(&support::contract_database_url(), Default::default())
         .await
         .unwrap()
-        .pool
-        .unwrap();
+        .pool;
     let restarted_status = PgDeviceRevocationStore { pool: restarted };
     assert!(
         restarted_status
@@ -6745,12 +6721,12 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             #[diesel(sql_type = diesel::sql_types::Jsonb)]
             value: serde_json::Value,
         }
-        let source: FrozenSource = diesel::sql_query("SELECT self_admission_provenance AS value FROM agent_producer_signer_keys WHERE commit_id=$1").bind::<diesel::sql_types::Text,_>(genesis_commit.commit_id.as_str()).get_result(&mut *conn).await.unwrap();
+        let source: FrozenSource = diesel::sql_query("SELECT self_admission_provenance AS value FROM producer_signer_keys WHERE commit_id=$1").bind::<diesel::sql_types::Text,_>(genesis_commit.commit_id.as_str()).get_result(&mut *conn).await.unwrap();
         let mut wrong_source = source.value.clone();
         wrong_source["provision_ref"]["event_id"] = serde_json::json!(genesis.event_id);
         assert_ne!(wrong_source, source.value);
         diesel::sql_query(
-            "UPDATE agent_producer_signer_keys SET self_admission_provenance=$2 WHERE commit_id=$1",
+            "UPDATE producer_signer_keys SET self_admission_provenance=$2 WHERE commit_id=$1",
         )
         .bind::<diesel::sql_types::Text, _>(genesis_commit.commit_id.as_str())
         .bind::<diesel::sql_types::Jsonb, _>(wrong_source)
@@ -6771,7 +6747,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             "current accepted Agent rows cannot replace the original delegation fact"
         );
         let mut conn = pool.get().await.unwrap();
-        diesel::sql_query("UPDATE agent_producer_signer_keys SET self_admission_provenance=NULL,self_admission_account=NULL,self_admission_kind=NULL WHERE commit_id=$1").bind::<diesel::sql_types::Text,_>(genesis_commit.commit_id.as_str()).execute(&mut *conn).await.unwrap();
+        diesel::sql_query("UPDATE producer_signer_keys SET self_admission_provenance=NULL,self_admission_account=NULL,self_admission_kind=NULL WHERE commit_id=$1").bind::<diesel::sql_types::Text,_>(genesis_commit.commit_id.as_str()).execute(&mut *conn).await.unwrap();
         drop(conn);
         assert!(
             coland_storage::AuthorityCommitStore::historical_self_pcr_producer_signer_key(
@@ -6787,7 +6763,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         );
         let mut conn = pool.get().await.unwrap();
         diesel::sql_query(
-            "UPDATE agent_producer_signer_keys SET self_admission_provenance=$2,self_admission_account=$3,self_admission_kind='agent_pcr_genesis' WHERE commit_id=$1",
+            "UPDATE producer_signer_keys SET self_admission_provenance=$2,self_admission_account=$3,self_admission_kind='agent_pcr_genesis' WHERE commit_id=$1",
         )
         .bind::<diesel::sql_types::Text, _>(genesis_commit.commit_id.as_str())
         .bind::<diesel::sql_types::Jsonb, _>(source.value)

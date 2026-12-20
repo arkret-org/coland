@@ -21,10 +21,6 @@
 //! standard grant and runs live in Cotest `keypackage_lifecycle`
 //! (`scenarios::mls_lifecycle_live`).
 
-#[path = "../../storage-postgres/tests/support/ordinary_realm.rs"]
-#[allow(dead_code)]
-mod ordinary_realm;
-
 use std::sync::Arc;
 
 use arkret_mls::{ArkretMlsGroup, ArkretMlsIdentity, ArkretMlsSigner, MlsPublicGroupTracker};
@@ -50,6 +46,7 @@ use coland_storage::{
     EventCommitUnitOfWork, MlsInstalledBase, MlsStateInstallation, MlsWelcomeClaimLedgerKey,
     OrdinaryRealmBootstrapCommitUnit, PersistenceStore, VerifiedMlsWelcome,
 };
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{
     PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgPersistenceStore, PgPool, TestDatabase,
 };

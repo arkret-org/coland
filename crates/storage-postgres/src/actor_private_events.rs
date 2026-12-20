@@ -60,7 +60,6 @@ struct RequestStateRow {
 #[derive(QueryableByName)]
 struct PresentRow {
     #[diesel(sql_type = diesel::sql_types::Integer)]
-    #[expect(dead_code, reason = "only the row's presence is read")]
     present: i32,
 }
 
@@ -192,6 +191,7 @@ async fn apply_private_event(
             .get_result::<PresentRow>(&mut *conn)
             .await
             .optional()?
+            .filter(|row| row.present == 1)
             .is_some();
             if occupied {
                 Err(ActorPrivateEventRefusal::DuplicateConflict(
@@ -459,6 +459,7 @@ async fn reject(
     .get_result::<PresentRow>(&mut *conn)
     .await
     .optional()?
+    .filter(|row| row.present == 1)
     .is_some();
     if reused {
         return Ok(Err(ActorPrivateEventRefusal::DuplicateConflict(

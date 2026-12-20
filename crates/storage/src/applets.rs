@@ -35,32 +35,17 @@ pub trait AppletStore: Send + Sync {
     async fn configuration_review_account(
         &self,
         _request: &crate::management_review::ManagementReviewRequestBody,
-    ) -> PersistenceResult<Option<arkret_wire::AccountId>> {
-        if _request.configuration_ref.is_none() {
-            return Ok(None);
-        }
-        Err(super::PersistenceError::Internal(
-            "configuration ledger unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<arkret_wire::AccountId>>;
 
     async fn configuration_review_id(
         &self,
         _intent: &arkret_models_applet::AppletConfigurationExecutionIntent,
-    ) -> PersistenceResult<Option<arkret_wire::RequestId>> {
-        Err(super::PersistenceError::Internal(
-            "configuration ledger unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<arkret_wire::RequestId>>;
 
     async fn configuration_candidate_account(
         &self,
         _event: &arkret_wire::Event,
-    ) -> PersistenceResult<Option<arkret_wire::AccountId>> {
-        Err(super::PersistenceError::Internal(
-            "configuration ledger unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<arkret_wire::AccountId>>;
     async fn configuration_intent(
         &self,
         _governor: &arkret_wire::DidCoreId,
@@ -68,11 +53,7 @@ pub trait AppletStore: Send + Sync {
         _actor: &arkret_wire::ActorId,
         _intent: &arkret_models_applet::AppletConfigurationIntent,
         _current: &crate::ManagementReviewCurrent,
-    ) -> PersistenceResult<Option<arkret_models_applet::AppletConfigurationExecutionIntent>> {
-        Err(super::PersistenceError::Internal(
-            "configuration ledger unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<arkret_models_applet::AppletConfigurationExecutionIntent>>;
     /// Private configuration ledger owned by the current Realm governor.
     async fn configuration(
         &self,
@@ -81,11 +62,7 @@ pub trait AppletStore: Send + Sync {
         _command: arkret_models_applet::AppletConfigurationCommand,
         _current: &crate::ManagementReviewCurrent,
         _ingress: &crate::AppletConfigurationIngress,
-    ) -> PersistenceResult<arkret_models_applet::AppletConfigurationResponseBody> {
-        Err(super::PersistenceError::Internal(
-            "configuration ledger unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_models_applet::AppletConfigurationResponseBody>;
     async fn retain_configuration_source(
         &self,
         _governor: &arkret_wire::DidCoreId,
@@ -93,11 +70,7 @@ pub trait AppletStore: Send + Sync {
         _source: &arkret_models_applet::AppletConfigurationExecutionResponseBody,
         _producer: &crate::AppletEventProducerGuard,
         _current: &crate::ManagementReviewCurrent,
-    ) -> PersistenceResult<arkret_models_applet::AppletConfigurationResponseBody> {
-        Err(super::PersistenceError::Internal(
-            "configuration ledger unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_models_applet::AppletConfigurationResponseBody>;
     async fn authority_material(
         &self,
         _applet: &arkret_wire::AppletId,
@@ -106,49 +79,29 @@ pub trait AppletStore: Send + Sync {
         _request: &arkret_models_applet::applet_installation_authority::AppletAuthorityMaterialRequestBody,
     ) -> PersistenceResult<
         arkret_models_applet::applet_installation_authority::AppletAuthorityMaterialResponseBody,
-    > {
-        Err(super::PersistenceError::Conflict(
-            "failed_precondition: Applet authority material is unavailable".into(),
-        ))
-    }
+    >;
     /// Host-local issuance; adapters validate the accepted approval and declared
     /// scope while holding the exact install row lock.
     async fn issue_widget_token(
         &self,
         _record: crate::AppletWidgetTokenRecord,
-    ) -> PersistenceResult<bool> {
-        Err(super::PersistenceError::Internal(
-            "widget token inventory is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<bool>;
     async fn widget_tokens(
         &self,
         _install: &crate::AppletWidgetInstallSelector,
         _at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<Vec<crate::AppletWidgetTokenRecord>> {
-        Err(super::PersistenceError::Internal(
-            "widget token inventory is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Vec<crate::AppletWidgetTokenRecord>>;
     async fn check_widget_token(
         &self,
         _gate: &crate::AppletWidgetTokenGateSelector,
         _at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<crate::AppletWidgetTokenRecord> {
-        Err(super::PersistenceError::Internal(
-            "widget token inventory is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<crate::AppletWidgetTokenRecord>;
     async fn invalidate_widget_token(
         &self,
         _install: &crate::AppletWidgetInstallSelector,
         _token_ref: &str,
         _at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<crate::AppletWidgetTokenInvalidation> {
-        Err(super::PersistenceError::Internal(
-            "widget token inventory is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<crate::AppletWidgetTokenInvalidation>;
     /// Admit only the registered local Applet installation/Ghost fixed set.
     /// Both callbacks run inside its transaction, after each actual authority
     /// head has been locked; finalization never receives fabricated refs.
@@ -158,11 +111,7 @@ pub trait AppletStore: Send + Sync {
         _author: AppletCommitAuthor,
         _attester: AppletResolutionAttester,
         _finalize: AppletUnitFinalizer,
-    ) -> PersistenceResult<AppletAuthoringUnitOutcome> {
-        Err(super::PersistenceError::Conflict(
-            "unsupported_feature: Applet authoring aggregate is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<AppletAuthoringUnitOutcome>;
     async fn get_identity(
         &self,
         applet_id: &str,
@@ -217,22 +166,14 @@ pub trait AppletStore: Send + Sync {
     async fn pending_authoring_completions(
         &self,
         _limit: u32,
-    ) -> PersistenceResult<Vec<AppletAuthoringCompletion>> {
-        Err(super::PersistenceError::Internal(
-            "durable Applet completion delivery is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<Vec<AppletAuthoringCompletion>>;
     async fn acknowledge_authoring_completion(
         &self,
         _applet_id: &arkret_wire::AppletId,
         _request_digest: &arkret_wire::Hash,
         _idempotency_key: &str,
         _at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<()> {
-        Err(super::PersistenceError::Internal(
-            "durable Applet completion acknowledgement is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<()>;
 }
 
 /// Internal immutable delivery record written with its accepted authoring unit.

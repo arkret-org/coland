@@ -255,10 +255,7 @@ mod gate_tests {
     use super::*;
 
     fn state() -> AppState {
-        AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        )
+        AppState::new(crate::config::AppConfig::test_default(), None)
     }
 
     /// Admin handler stand-in: records whether its body ran with a principal.
@@ -396,7 +393,7 @@ mod gate_tests {
     async fn concrete_admin_routes_take_precedence_over_the_collection_wildcard() {
         let mut config = crate::config::AppConfig::test_default();
         config.development_mode = true;
-        let state = AppState::new(config, coland_storage_postgres::Db { pool: None });
+        let state = AppState::new(config, None);
         let expected = serde_json::to_value(&*state.settings()).expect("settings JSON");
         let service = Service::new(
             Router::new()

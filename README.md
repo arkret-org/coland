@@ -2,7 +2,7 @@
 
 Reference Arkret v1 Station, built with Salvo, Diesel, and
 PostgreSQL. The HTTP surface mirrors `arkret/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml`;
-in-memory mode keeps the same API for fast local iteration.
+local development and integration tests also require PostgreSQL.
 
 Agent product runtimes execute outside the Station. Coland owns protocol
 admission, delivery and persistence; cross-product consumer regressions live
@@ -197,7 +197,7 @@ persistent volume:
 ```bash
 docker run --rm -p 8698:8698 \
   -e COLAND_PUBLIC_BASE_URL=https://coland.example \
-  -e COLAND_FIRST_PROVISIONING=1 \
+  -e COLAND_FIRST_PROVISIONING=true \
   -e COLAND_KEYSTORE_BACKEND=encrypted_file \
   -e COLAND_KEYSTORE_PATH=/var/lib/coland/keystore/coland.v1 \
   -e COLAND_KEYSTORE_MASTER_KEY_FILE=/run/secrets/coland-keystore-master-key \
@@ -248,7 +248,7 @@ All settings can be supplied via environment variables (preferred) or a
 | `COLAND_ACCOUNT_AUTHORITY_URL` | unset | Canonical public Account Authority base URL advertised at `/_arkret/describe.authentication_metadata.account_authority`; Coland derives its private operation URLs from this origin |
 | `COLAND_ACCOUNT_AUTHORITY_TRUST_DOMAIN` | unset | Explicit source trust domain of the configured Account Authority; required to register the unsigned §2.2.3 internal channel and never derived from its URL |
 | `COLAND_INTERNAL_AUTHORITY_SHARED_SECRET` | unset | Shared Bearer for the fixed private routes between this Station and its configured Account Authority. Coland derives the session-grant introspection, logout and controller-gate URLs from the Authority origin. |
-| `DATABASE_URL` | unset | Required for runtime startup; enables PostgreSQL and runs migrations. In-memory persistence is test-only, and a durable `COLAND_KEYSTORE_BACKEND` is mandatory |
+| `DATABASE_URL` | unset | Required for runtime startup; enables PostgreSQL and runs migrations. A durable `COLAND_KEYSTORE_BACKEND` is mandatory |
 | `COLAND_OBJECT_STORAGE_BACKEND` | `filesystem` | Blob object backend: `filesystem` or `s3` |
 | `COLAND_OBJECT_STORAGE_LOCAL_ROOT` | system temp + `/coland-objects` | Local filesystem root when using `filesystem` |
 | `COLAND_OBJECT_STORAGE_PREFIX` | unset | Optional object key prefix shared by local and S3-compatible backends |
@@ -256,7 +256,7 @@ All settings can be supplied via environment variables (preferred) or a
 | `COLAND_OBJECT_STORAGE_S3_ENDPOINT` | region endpoint | Optional custom endpoint for MinIO/R2/etc. |
 | `COLAND_CORS_ALLOW_ORIGIN` | unset | Comma-separated explicit browser origin allowlist; wildcards rejected; opt-in in every mode |
 | `COLAND_DEVELOPMENT_MODE` | `false` | Enable the global development posture: dev-only endpoints (`dev_login`, admin snapshots, relaxed DID validation), private error diagnostics in server logs and `error.details.reason_detail`, and a default `debug` log filter when `RUST_LOG` is unset. Production responses continue to redact private diagnostics. |
-| `COLAND_MAX_REQUEST_SIZE` | `16777216` | Maximum request body bytes Salvo will read before returning `413 Payload Too Large` (values below the protocol 16 MiB floor are clamped) |
+| `COLAND_MAX_REQUEST_SIZE` | `16777216` | Maximum request body bytes Salvo will read before returning `413 Payload Too Large` (values below the protocol 16 MiB floor prevent startup) |
 | `COLAND_METRICS_BIND` | `127.0.0.1:9090` | Separate Prometheus listener; scrape `/metrics` |
 | `COLAND_OTEL_EXPORTER` | unset | Set to `otlp` when built with `--features otel` to export traces |
 | `COLAND_OTEL_ENDPOINT` | `http://127.0.0.1:4317` | OTLP gRPC collector endpoint when OTEL export is enabled |
@@ -488,8 +488,7 @@ to verify an explicitly enabled binary.
 
 The current implementation has product-shaped auth/session, identity, events
 log, device key, to-device, blob, directory, sync, and index surfaces.
-PostgreSQL migrations and the persistence adapters are wired; in-memory mode is
-the development fallback. Current changes and remaining production work are recorded
+Development and production both use PostgreSQL. Current changes and remaining production work are recorded
 in [`CHANGELOG.md`](CHANGELOG.md) and repository issues.
 
 ## Production Deployment Checklist

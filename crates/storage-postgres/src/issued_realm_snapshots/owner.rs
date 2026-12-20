@@ -366,7 +366,7 @@ pub(crate) async fn creation_signer(
             },
         },
     };
-    let resolved = crate::agent_producer_signer_keys::read_original_in_connection(
+    let resolved = crate::producer_signer_keys::read_original_in_connection(
         conn,
         &create.commit.stream_ref,
         &selector,
@@ -631,7 +631,7 @@ pub(crate) async fn originals(
         {
             continue;
         }
-        if let Some(key) = crate::agent_producer_signer_keys::read_original_in_connection(
+        if let Some(key) = crate::producer_signer_keys::read_original_in_connection(
             held.connection(),
             &full.commit.stream_ref,
             selector,

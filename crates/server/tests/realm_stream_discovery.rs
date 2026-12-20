@@ -1,12 +1,9 @@
 //! Real HTTP Realm and personal stream discovery, cursor binding and snapshot isolation.
 
-#[path = "../../storage-postgres/tests/support/ordinary_realm.rs"]
-#[allow(dead_code)]
-mod ordinary_realm;
-
 use arkret_wire::{ActorId, EventKind, RealmId, RealmStreamPage, StreamRef};
 use coland_http::config::AppConfig;
 use coland_http::service;
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_test_support::AppStateTestExt as _;
 use salvo::http::StatusCode;
 use salvo::test::{ResponseExt, TestClient};

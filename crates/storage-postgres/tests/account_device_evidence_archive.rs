@@ -1,10 +1,3 @@
-#[path = "../../test-support/src/device_authorization_history.rs"]
-#[expect(
-    dead_code,
-    reason = "This integration binary uses only its subset of the shared device history fixture."
-)]
-mod device_history_fixture;
-
 use arkret_identity::build_authenticated_webvh_service_resolution;
 use arkret_models_crypto::{
     DeviceAuthorizationWindow, DeviceProjectionAttestationCore, DeviceStatus,
@@ -32,6 +25,7 @@ use coland_storage::{
     AuthorityCommitStore, AuthorityCommitTransaction, CurrentRealmAuthority, PcrGenesisCommitUnit,
 };
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::device_authorization_history as device_history_fixture;
 use coland_storage_postgres::{PgAccountDeviceSignerEvidenceArchive, PgAuthorityCommitStore};
 use device_history_fixture::{DeviceHistoryFixture, DeviceHistoryFixtureOptions};
 use diesel::sql_types::{BigInt, Text};

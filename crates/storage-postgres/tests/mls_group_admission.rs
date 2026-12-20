@@ -4,36 +4,19 @@
 //! leaves zero writes (encryption-and-audit.md §2.2, §2.4.1, §5.1;
 //! client-sync.md §10.1).
 
-#[path = "../../test-support/src/device_authorization_history.rs"]
-#[allow(dead_code)]
-mod device_authorization_history;
+use coland_storage_postgres::test_fixtures::device_authorization_history;
 #[path = "support/frozen_database.rs"]
 mod frozen_database;
 #[path = "support/mls_device_revoke_fixture.rs"]
 mod mls_device_revoke_fixture;
 #[path = "support/mls_local_add_fixture.rs"]
 mod mls_local_add_fixture;
-#[path = "support/mls_public_fixture.rs"]
-mod mls_public_fixture;
+use coland_test_support::mls_public_fixture;
 #[path = "support/mls_send_content_fixture.rs"]
 mod mls_send_content_fixture;
-#[path = "support/ordinary_realm.rs"]
-#[expect(
-    dead_code,
-    reason = "Each integration binary uses only its subset of the shared Realm fixture."
-)]
-mod ordinary_realm;
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 #[path = "support/remote_member_join.rs"]
 mod remote_member_join;
-use remote_member_join::{historical_claim_issuer_resolution, prepare_remote_member_join};
-#[path = "../../test-support/src/pcr_genesis.rs"]
-#[allow(dead_code)]
-mod pcr_genesis;
-#[expect(
-    dead_code,
-    reason = "This integration uses the shared database support without its contract-schema helpers."
-)]
-mod support;
 use arkret_models_crypto::MlsGovernanceBindingPayload;
 use coland_storage::{
     AuthorityCommitStore, ConflictCode, DeviceMessageStore, DeviceRevocationGateSelector,
@@ -41,6 +24,7 @@ use coland_storage::{
     RecipientQueueSelector, VerifiedMlsWelcome,
 };
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::pcr_genesis;
 use coland_storage_postgres::{
     PgAuthorityCommitStore, PgDeviceMessageStore, PgEventCommitUnitOfWork, PgMlsGroupCurrentStore,
     PgPool,
@@ -48,6 +32,7 @@ use coland_storage_postgres::{
 use coland_test_support::signed_claim;
 use diesel::sql_types::{BigInt, Binary, Jsonb, Text, Timestamptz};
 use diesel_async::RunQueryDsl;
+use remote_member_join::{historical_claim_issuer_resolution, prepare_remote_member_join};
 #[path = "support/join_material_receipt.rs"]
 mod join_material_receipt;
 use mls_public_fixture::MlsFixture;
@@ -2591,7 +2576,7 @@ async fn same_station_add_installs_signed_history_atomically() {
         }
         let mut conn = origin_pool.get().await.unwrap();
 
-        let footprint = diesel::sql_query("SELECT (SELECT count(*) FROM stream_commits) + (SELECT count(*) FROM realm_authorities) + (SELECT count(*) FROM replica_stream_anchors) + (SELECT count(*) FROM replica_authorization_cuts) + (SELECT count(*) FROM replica_authorization_rows) + (SELECT count(*) FROM current_state_heads) + (SELECT count(*) FROM realm_state_snapshots) + (SELECT count(*) FROM member_state_current_states) + (SELECT count(*) FROM agent_producer_signer_keys) + (SELECT count(*) FROM federation_outbox) AS installed")
+        let footprint = diesel::sql_query("SELECT (SELECT count(*) FROM stream_commits) + (SELECT count(*) FROM realm_authorities) + (SELECT count(*) FROM replica_stream_anchors) + (SELECT count(*) FROM replica_authorization_cuts) + (SELECT count(*) FROM replica_authorization_rows) + (SELECT count(*) FROM current_state_heads) + (SELECT count(*) FROM realm_state_snapshots) + (SELECT count(*) FROM member_state_current_states) + (SELECT count(*) FROM producer_signer_keys) + (SELECT count(*) FROM federation_outbox) AS installed")
             .get_result::<ForwardOnlyFootprint>(&mut *conn).await.unwrap();
         assert_eq!(footprint.installed, 0);
     }

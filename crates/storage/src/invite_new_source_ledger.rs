@@ -43,11 +43,7 @@ pub trait InviteNewSourceLedgerStore: Send + Sync {
         &self,
         _holder: &AccountId,
         _source: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<String> {
-        Err(crate::PersistenceError::Conflict(
-            "temporarily_unavailable: holder quota key unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<String>;
 
     /// Prune expired rows, test membership, count both sliding windows and
     /// append on admission -- linearized per holder, as one step.

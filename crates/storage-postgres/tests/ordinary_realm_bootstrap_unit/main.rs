@@ -1,18 +1,11 @@
 #[path = "../support/accepted_pcr_account.rs"]
 mod accepted_pcr_account;
-#[path = "../../../test-support/src/device_authorization_history.rs"]
-#[allow(dead_code)]
-mod device_authorization_history;
+use coland_storage_postgres::test_fixtures::device_authorization_history;
 use ordinary_realm::human_profile;
 #[path = "../support/hydration.rs"]
 mod hydration;
 mod ordinary_bootstrap_fault_cases;
-#[path = "../support/ordinary_realm.rs"]
-#[allow(dead_code)]
-mod ordinary_realm;
-#[path = "../../../test-support/src/pcr_genesis.rs"]
-#[allow(dead_code)]
-mod pcr_genesis;
+use coland_storage_postgres::test_fixtures::{ordinary_realm, pcr_genesis};
 #[path = "../support/sql_fault_matrix.rs"]
 mod sql_fault_matrix;
 

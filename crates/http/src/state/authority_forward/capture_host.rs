@@ -235,9 +235,11 @@ fn retry_delay(problem: &arkret_wire::Problem, attempts: u8) -> Option<std::time
 
 #[cfg(test)]
 mod tests {
-    use super::retry_delay;
-    use arkret_wire::Problem;
     use std::time::Duration;
+
+    use arkret_wire::Problem;
+
+    use super::retry_delay;
 
     #[test]
     fn ready_retry_is_bounded_and_never_turns_a_denial_into_a_retry() {

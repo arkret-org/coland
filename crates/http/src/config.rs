@@ -138,13 +138,9 @@ impl KeyStoreConfig {
                 let mut decoded = Zeroizing::new(
                     base64::engine::general_purpose::STANDARD
                         .decode(raw_master_key.as_bytes())
-                        .or_else(|_| {
-                            base64::engine::general_purpose::URL_SAFE_NO_PAD
-                                .decode(raw_master_key.as_bytes())
-                        })
                         .map_err(|error| {
                             anyhow::anyhow!(
-                                "COLAND_KEYSTORE_MASTER_KEY must be base64 (standard or url-safe-no-pad): {error}"
+                                "COLAND_KEYSTORE_MASTER_KEY must be standard padded base64: {error}"
                             )
                         })?,
                 );
@@ -250,6 +246,7 @@ pub struct InternalAuthorityChannelConfig {
     /// Exact controller-gate operation endpoint derived from the canonical
     /// Account Authority base at startup.
     controller_gate_url: String,
+    authority_url: String,
 }
 
 impl InternalAuthorityChannelConfig {
@@ -258,6 +255,10 @@ impl InternalAuthorityChannelConfig {
     #[must_use]
     pub fn credential(&self) -> &str {
         &self.credential
+    }
+
+    pub(crate) fn operation_url(&self, path: &'static str) -> anyhow::Result<String> {
+        internal_authority_operation_url(&self.authority_url, path)
     }
 
     /// Exact controller-gate operation endpoint bound to the Authority origin.
@@ -458,7 +459,7 @@ pub struct AppConfig {
     /// `FederationDispatcher` background worker that drains the
     /// `federation_outbox` table and POSTs each pending row to its peer
     /// with `Idempotency-Key` + `Content-Digest` headers. Set
-    /// `COLAND_FEDERATION_OUTBOUND=0` to disable for integration tests
+    /// `COLAND_FEDERATION_OUTBOUND=false` to disable for integration tests
     /// that don't want background HTTP traffic (the in-process `enqueue`
     /// path still writes outbox rows so cotest can observe the boundary).
     pub federation_outbound_enabled: bool,
@@ -499,7 +500,7 @@ pub struct AppConfig {
     /// Env: `COLAND_APPLET_TRANSACTION_INFLIGHT_CAPACITY` (default 64).
     pub applet_transaction_inflight_capacity: usize,
     /// Rolling-24h per-principal cap on full-ciphertext key-backup downloads
-    /// (`key-management.md` §7.8), already clamped to the range
+    /// (`key-management.md` §7.8), validated against the range
     /// `coland_services::runtime_guards` allows.
     /// Env: `COLAND_KEY_BACKUP_DAILY_DOWNLOAD_LIMIT`.
     pub key_backup_daily_download_limit: u32,
@@ -519,7 +520,7 @@ pub struct AppConfig {
     /// the ceilings `describe` advertises cannot disagree.
     /// Env: `COLAND_RATE_LIMIT_*`.
     pub rate_limiter: crate::ratelimit::RateLimiterConfig,
-    /// Env: `COLAND_MAX_REQUEST_SIZE`, clamped up to the v1 interoperability
+    /// Env: `COLAND_MAX_REQUEST_SIZE`, at least the v1 interoperability
     /// floor.
     pub max_request_size_bytes: usize,
     /// Result of the deployment's PQ-hybrid TLS handshake probe.
@@ -1071,6 +1072,7 @@ impl AppConfig {
         self.internal_authority_channel = Some(InternalAuthorityChannelConfig {
             credential,
             account_authority_trust_domain: self.trust_domain.clone(),
+            authority_url: self.account_authority_url.clone().expect("checked above"),
             controller_gate_url: internal_authority_operation_url(
                 self.account_authority_url
                     .as_deref()
@@ -1222,6 +1224,7 @@ impl AppConfig {
                 Some(InternalAuthorityChannelConfig {
                     credential: credential.to_owned(),
                     account_authority_trust_domain: account_authority_trust_domain.clone(),
+                    authority_url: authority_url.to_owned(),
                     controller_gate_url: internal_authority_operation_url(
                         authority_url,
                         INTERNAL_CONTROLLER_GATE_PATH,
@@ -1240,8 +1243,8 @@ impl AppConfig {
         let session_grant_introspection_url =
             operation_url(INTERNAL_SESSION_GRANT_INTROSPECTION_PATH)?;
         let auth_session_logout_url = operation_url(INTERNAL_AUTH_SESSION_LOGOUT_PATH)?;
-        let did_resolver_allow_methods = env_csv(values, "COLAND_DID_RESOLVER_ALLOW_METHODS")
-            .unwrap_or_else(default_did_resolver_allow_methods);
+        let did_resolver_allow_methods =
+            did_methods(values)?.unwrap_or_else(default_did_resolver_allow_methods);
         let embedded_webvh_provider_enabled =
             env_bool(values, "COLAND_EMBEDDED_WEBVH_PROVIDER_ENABLED")?.unwrap_or(true);
         let embedded_webvh_registration_bearer =
@@ -1284,6 +1287,12 @@ impl AppConfig {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        for peer in &federation_peers {
+            anyhow::ensure!(
+                federation_peer_parts(peer).is_some(),
+                "COLAND_FEDERATION_PEERS requires URL[|service_id[|trust_domain]]"
+            );
+        }
         let trusted_push_gateways = env_non_empty(values, "COLAND_TRUSTED_PUSH_GATEWAYS")
             .map(|value| {
                 crate::push_gateway_registry::TrustedPushGatewayRegistry::from_json(&value).map_err(
@@ -1294,7 +1303,7 @@ impl AppConfig {
             .unwrap_or_default();
         // G3.S0 — outbound dispatcher toggle. Defaults to enabled so the
         // background worker drains the outbox; tests that don't want
-        // unsolicited HTTP traffic set `COLAND_FEDERATION_OUTBOUND=0`.
+        // unsolicited HTTP traffic set `COLAND_FEDERATION_OUTBOUND=false`.
         let federation_outbound_enabled =
             env_bool(values, "COLAND_FEDERATION_OUTBOUND")?.unwrap_or(true);
         let deactivation_propagation_window_ms = match lookup(
@@ -1330,17 +1339,14 @@ impl AppConfig {
                         )
                     })?,
             };
-        let admin_default_page_limit = lookup(values, "COLAND_ADMIN_PAGE_LIMIT")
-            .ok()
-            .and_then(|value| value.trim().parse::<usize>().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or(100);
-        let admin_max_page_limit = lookup(values, "COLAND_ADMIN_MAX_PAGE_LIMIT")
-            .ok()
-            .and_then(|value| value.trim().parse::<usize>().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or(1000)
-            .max(admin_default_page_limit);
+        let admin_default_page_limit =
+            bounded_number(values, "COLAND_ADMIN_PAGE_LIMIT", 1, usize::MAX)?.unwrap_or(100);
+        let admin_max_page_limit =
+            bounded_number(values, "COLAND_ADMIN_MAX_PAGE_LIMIT", 1, usize::MAX)?.unwrap_or(1000);
+        anyhow::ensure!(
+            admin_default_page_limit <= admin_max_page_limit,
+            "COLAND_ADMIN_PAGE_LIMIT exceeds COLAND_ADMIN_MAX_PAGE_LIMIT"
+        );
         let admin_principal_ids = lookup(values, "COLAND_ADMIN_PRINCIPAL_IDS")
             .ok()
             .map(|value| {
@@ -1357,30 +1363,30 @@ impl AppConfig {
             })
             .transpose()?
             .unwrap_or_default();
-        let to_device_queue_capacity = lookup(values, "COLAND_TO_DEVICE_QUEUE_CAPACITY")
-            .ok()
-            .and_then(|value| value.trim().parse::<usize>().ok())
-            .filter(|value| *value > 0)
-            .unwrap_or(DEFAULT_TO_DEVICE_QUEUE_CAPACITY);
-        let mls_welcome_queue_capacity = lookup(values, "COLAND_MLS_WELCOME_QUEUE_CAPACITY")
-            .ok()
-            .and_then(|value| value.trim().parse::<usize>().ok())
-            .filter(|value| *value > 0)
-            .unwrap_or(10_000);
-        let applet_transaction_inflight_capacity =
-            lookup(values, "COLAND_APPLET_TRANSACTION_INFLIGHT_CAPACITY")
-                .ok()
-                .and_then(|value| value.trim().parse::<usize>().ok())
-                .filter(|value| *value > 0)
-                .unwrap_or(DEFAULT_APPLET_TRANSACTION_INFLIGHT_CAPACITY);
-        // Parsed here, clamped by the guard that owns the range. Previously
-        // `runtime_guards` read this from the environment itself, which put an
-        // env read inside `coland-services`.
-        let key_backup_daily_download_limit =
-            coland_services::runtime_guards::clamp_key_backup_daily_download_limit(
-                env_non_empty(values, "COLAND_KEY_BACKUP_DAILY_DOWNLOAD_LIMIT")
-                    .and_then(|value| value.parse::<u32>().ok()),
-            );
+        let to_device_queue_capacity =
+            bounded_number(values, "COLAND_TO_DEVICE_QUEUE_CAPACITY", 1, usize::MAX)?
+                .unwrap_or(DEFAULT_TO_DEVICE_QUEUE_CAPACITY);
+        let mls_welcome_queue_capacity =
+            bounded_number(values, "COLAND_MLS_WELCOME_QUEUE_CAPACITY", 1, usize::MAX)?
+                .unwrap_or(10_000);
+        let applet_transaction_inflight_capacity = bounded_number(
+            values,
+            "COLAND_APPLET_TRANSACTION_INFLIGHT_CAPACITY",
+            1,
+            usize::MAX,
+        )?
+        .unwrap_or(DEFAULT_APPLET_TRANSACTION_INFLIGHT_CAPACITY);
+        use coland_services::runtime_guards::{
+            KEY_BACKUP_DAILY_DOWNLOAD_LIMIT_DEFAULT, KEY_BACKUP_DAILY_DOWNLOAD_LIMIT_MAX,
+            KEY_BACKUP_DAILY_DOWNLOAD_LIMIT_MIN,
+        };
+        let key_backup_daily_download_limit = bounded_number(
+            values,
+            "COLAND_KEY_BACKUP_DAILY_DOWNLOAD_LIMIT",
+            KEY_BACKUP_DAILY_DOWNLOAD_LIMIT_MIN,
+            KEY_BACKUP_DAILY_DOWNLOAD_LIMIT_MAX,
+        )?
+        .unwrap_or(KEY_BACKUP_DAILY_DOWNLOAD_LIMIT_DEFAULT);
         let service_identity_bundle_dir =
             env_non_empty(values, "COLAND_SERVICE_IDENTITY_BUNDLE_DIR");
         let verified_profiles_artifact = env_non_empty(values, "COLAND_VERIFIED_PROFILES_ARTIFACT");
@@ -1389,21 +1395,48 @@ impl AppConfig {
         let rate_limiter = crate::ratelimit::RateLimiterConfig::resolve(
             development_mode,
             crate::ratelimit::RateLimitOverrides {
-                window_seconds: rate_limit_override(values, "COLAND_RATE_LIMIT_WINDOW_SECONDS"),
-                default_per_minute: rate_limit_override(
+                window_seconds: bounded_number(
+                    values,
+                    "COLAND_RATE_LIMIT_WINDOW_SECONDS",
+                    1,
+                    u32::MAX,
+                )?,
+                default_per_minute: bounded_number(
                     values,
                     "COLAND_RATE_LIMIT_DEFAULT_PER_MINUTE",
-                ),
-                auth_per_minute: rate_limit_override(values, "COLAND_RATE_LIMIT_AUTH_PER_MINUTE"),
-                api_per_minute: rate_limit_override(values, "COLAND_RATE_LIMIT_API_PER_MINUTE"),
-                probe_per_minute: rate_limit_override(values, "COLAND_RATE_LIMIT_PROBE_PER_MINUTE"),
+                    0,
+                    u32::MAX,
+                )?,
+                auth_per_minute: bounded_number(
+                    values,
+                    "COLAND_RATE_LIMIT_AUTH_PER_MINUTE",
+                    0,
+                    u32::MAX,
+                )?,
+                api_per_minute: bounded_number(
+                    values,
+                    "COLAND_RATE_LIMIT_API_PER_MINUTE",
+                    0,
+                    u32::MAX,
+                )?,
+                probe_per_minute: bounded_number(
+                    values,
+                    "COLAND_RATE_LIMIT_PROBE_PER_MINUTE",
+                    0,
+                    u32::MAX,
+                )?,
             },
         );
-        let max_request_size_bytes = Self::max_request_size_bytes(values);
+        let max_request_size_bytes = bounded_number(
+            values,
+            "COLAND_MAX_REQUEST_SIZE",
+            DEFAULT_MAX_REQUEST_SIZE_BYTES,
+            usize::MAX,
+        )?
+        .unwrap_or(DEFAULT_MAX_REQUEST_SIZE_BYTES);
         let pq_hybrid_tls_probe = env_non_empty(values, PQ_HYBRID_TLS_DEPLOYMENT_PROBE_ENV);
-        let shutdown_grace_seconds = env_non_empty(values, "COLAND_SHUTDOWN_GRACE_SECS")
-            .and_then(|value| value.parse::<u64>().ok())
-            .filter(|secs| *secs > 0);
+        let shutdown_grace_seconds =
+            bounded_number(values, "COLAND_SHUTDOWN_GRACE_SECS", 1, u64::MAX)?;
         let readiness_drain_delay_seconds =
             match env_non_empty(values, "COLAND_READINESS_DRAIN_DELAY_SECS") {
                 None => 0,
@@ -1431,21 +1464,12 @@ impl AppConfig {
         };
         let log_filter = env_non_empty(values, "RUST_LOG");
         let websocket_max_lifetime_seconds =
-            env_non_empty(values, "COLAND_WEBSOCKET_MAX_LIFETIME_SECS")
-                .map(|value| value.parse::<u64>())
-                .transpose()
-                .map_err(|_| {
-                    anyhow::anyhow!("COLAND_WEBSOCKET_MAX_LIFETIME_SECS must be an integer")
-                })?
-                .unwrap_or(600)
-                .clamp(1, 600);
+            bounded_number(values, "COLAND_WEBSOCKET_MAX_LIFETIME_SECS", 1, 600u64)?.unwrap_or(600);
         let log_file = env_non_empty(values, "COLAND_LOG_FILE").map(PathBuf::from);
         let otel = load_otel_config(values)?;
-        let db_pool_max_size = env_non_empty(values, "COLAND_DB_POOL_MAX_SIZE")
-            .and_then(|value| value.parse::<usize>().ok());
+        let db_pool_max_size = bounded_number(values, "COLAND_DB_POOL_MAX_SIZE", 1, usize::MAX)?;
         let db_pool_acquire_timeout_seconds =
-            env_non_empty(values, "COLAND_DB_POOL_ACQUIRE_TIMEOUT_SECS")
-                .and_then(|value| value.parse::<u64>().ok());
+            bounded_number(values, "COLAND_DB_POOL_ACQUIRE_TIMEOUT_SECS", 1, u64::MAX)?;
         let db_delivery_max_concurrent = env_non_empty(values, "COLAND_DB_DELIVERY_MAX_CONCURRENT")
             .map(|value| {
                 value
@@ -1477,11 +1501,8 @@ impl AppConfig {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("./coland-resumable-uploads"));
         let resumable_upload_incomplete_ttl_seconds =
-            lookup(values, "COLAND_RESUMABLE_UPLOAD_TTL_SECS")
-                .ok()
-                .and_then(|value| value.trim().parse::<u64>().ok())
-                .unwrap_or(86_400)
-                .max(60);
+            bounded_number(values, "COLAND_RESUMABLE_UPLOAD_TTL_SECS", 60, u64::MAX)?
+                .unwrap_or(86_400);
         let public_blob_refs = env_non_empty(values, "COLAND_PUBLIC_BLOB_REFS")
             .map(|raw| serde_json::from_str::<Vec<arkret_wire::BlobRef>>(&raw))
             .transpose()
@@ -1496,12 +1517,7 @@ impl AppConfig {
         let seed_demo_data = env_bool(values, "COLAND_SEED_DEMO_DATA")?.unwrap_or(false);
         // G3.S9 — sovereign enclave toggle + outbound host allow-list.
         //
-        // This is now the only parse of every egress input. `security.rs` used
-        // to read the same eight variables itself with a stricter, case-
-        // sensitive matcher, so `COLAND_SOVEREIGN_ENCLAVE=on` turned the
-        // enclave on here and left the outbound gate off there. The parsed
-        // policy is installed into the gate by `install_egress_policy` at
-        // startup; both sides now read one value.
+        // Startup installs the parsed outbound policy once.
         let sovereign_enclave_enabled =
             env_bool(values, "COLAND_SOVEREIGN_ENCLAVE")?.unwrap_or(false);
         let egress_policy = crate::security::EgressPolicy {
@@ -1638,22 +1654,6 @@ impl AppConfig {
             sovereign_enclave_allowed_outbound_hosts,
             log_format,
         })
-    }
-
-    /// Maximum bytes Salvo will read from a request body before returning
-    /// `413 Payload Too Large`. Env: `COLAND_MAX_REQUEST_SIZE`, in bytes.
-    ///
-    /// The env override may only raise the bound. `scalability-constraints.md` §2.1.6 makes
-    /// 16 MiB a fixed interoperability constant that a deployment or proxy MUST NOT declare
-    /// lower, so a smaller value is clamped back up instead of silently making this service
-    /// reject requests every other v1 service accepts.
-    fn max_request_size_bytes(values: &BTreeMap<String, String>) -> usize {
-        lookup(values, "COLAND_MAX_REQUEST_SIZE")
-            .ok()
-            .and_then(|value| value.trim().parse::<usize>().ok())
-            .filter(|value| *value > 0)
-            .map(|value| value.max(DEFAULT_MAX_REQUEST_SIZE_BYTES))
-            .unwrap_or(DEFAULT_MAX_REQUEST_SIZE_BYTES)
     }
 
     /// Returns true when `actor` is configured as an admin principal in
@@ -1839,6 +1839,10 @@ fn internal_authority_operation_url(
     let target = authority.join(expected_path).map_err(|error| {
         anyhow::anyhow!("Account Authority operation URL cannot be derived: {error}")
     })?;
+    anyhow::ensure!(
+        target.origin() == authority.origin(),
+        "Account Authority operation must stay on the registered origin"
+    );
     Ok(target.to_string())
 }
 
@@ -1975,11 +1979,8 @@ fn load_station_signing_key_seed(
     use base64::Engine as _;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(raw.as_bytes())
-        .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(raw.as_bytes()))
         .map_err(|e| {
-            anyhow::anyhow!(
-                "COLAND_STATION_SIGNING_KEY must be base64 (standard or url-safe-no-pad): {e}"
-            )
+            anyhow::anyhow!("COLAND_STATION_SIGNING_KEY must be standard padded base64: {e}")
         })?;
     if bytes.len() != 32 {
         anyhow::bail!(
@@ -2217,8 +2218,53 @@ fn env_unknown_action(
     }
 }
 
-fn rate_limit_override(values: &BTreeMap<String, String>, name: &str) -> Option<u32> {
-    env_non_empty(values, name).and_then(|value| value.parse::<u32>().ok())
+/// Parse a deployment seed or a discovered Station binding in canonical field order.
+pub fn federation_peer_parts(entry: &str) -> Option<(&str, Option<DidCoreId>, Option<&str>)> {
+    let mut fields = entry.split('|');
+    let endpoint = fields.next()?.trim_end_matches('/');
+    let parsed = url::Url::parse(endpoint).ok()?;
+    if !matches!(parsed.scheme(), "https" | "http")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.fragment().is_some()
+        || parsed.query().is_some()
+    {
+        return None;
+    }
+    let service_id = fields
+        .next()
+        .map(|id| DidCoreId::new(id.to_owned()))
+        .transpose()
+        .ok()?;
+    let domain = fields.next();
+    if let Some(domain) = domain {
+        arkret_identifiers::TrustDomainId::new(domain.to_owned()).ok()?;
+    }
+    fields
+        .next()
+        .is_none()
+        .then_some((endpoint, service_id, domain))
+}
+
+fn bounded_number<T: std::str::FromStr + std::fmt::Display + PartialOrd>(
+    values: &BTreeMap<String, String>,
+    name: &str,
+    min: T,
+    max: T,
+) -> anyhow::Result<Option<T>> {
+    let Some(raw) = values.get(name) else {
+        return Ok(None);
+    };
+    let parsed: T = raw
+        .trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("{name} must be an integer in {min}..={max}"))?;
+    anyhow::ensure!(
+        min <= parsed && parsed <= max,
+        "{name} must be in {min}..={max}"
+    );
+    Ok(Some(parsed))
 }
 
 fn load_otel_config(values: &BTreeMap<String, String>) -> anyhow::Result<OtelConfig> {
@@ -2279,18 +2325,24 @@ fn env_did_csv_cap(
         .map(Some)
 }
 
-fn env_csv(values: &BTreeMap<String, String>, name: &str) -> Option<Vec<String>> {
-    let parsed: Vec<String> = lookup(values, name)
-        .ok()?
-        .split(',')
-        .map(|value| value.trim().trim_start_matches("did:").to_ascii_lowercase())
-        .filter(|value| !value.is_empty())
-        .collect();
-    if parsed.is_empty() {
-        None
-    } else {
-        Some(parsed)
+fn did_methods(values: &BTreeMap<String, String>) -> anyhow::Result<Option<Vec<String>>> {
+    let Some(raw) = values.get("COLAND_DID_RESOLVER_ALLOW_METHODS") else {
+        return Ok(None);
+    };
+    let mut methods = Vec::new();
+    for method in raw.split(',').map(str::trim) {
+        if method.is_empty()
+            || !method
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        {
+            anyhow::bail!(
+                "COLAND_DID_RESOLVER_ALLOW_METHODS requires comma-separated DID method names"
+            );
+        }
+        methods.push(method.to_owned());
     }
+    Ok(Some(methods))
 }
 
 fn default_did_resolver_allow_methods() -> Vec<String> {
@@ -2315,9 +2367,9 @@ fn env_bool(values: &BTreeMap<String, String>, name: &str) -> anyhow::Result<Opt
     let Some(value) = env_non_empty(values, name) else {
         return Ok(None);
     };
-    match value.to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => Ok(Some(true)),
-        "0" | "false" | "no" | "off" => Ok(Some(false)),
+    match value.as_str() {
+        "true" => Ok(Some(true)),
+        "false" => Ok(Some(false)),
         _ => anyhow::bail!("{name} must be true or false"),
     }
 }

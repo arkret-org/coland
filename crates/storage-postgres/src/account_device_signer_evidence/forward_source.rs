@@ -103,7 +103,7 @@ pub(crate) async fn prepare_context_in_connection(
         }
     }
     let Some(fact) =
-        crate::agent_producer_signer_keys::prepare_local_account_device_source_in_connection(
+        crate::producer_signer_keys::prepare_local_account_device_source_in_connection(
             conn,
             event,
             attested_at,

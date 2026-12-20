@@ -282,13 +282,8 @@ async fn commit_strand_create_current_state_with_authority_in_connection(
         &value,
     )
     .await?;
-    let expected_stream = match (
-        &event.scope_ref,
-        value
-            .get("scope_circle_id")
-            .filter(|legacy| !legacy.is_null()),
-    ) {
-        (arkret_wire::ScopeRef::Realm { realm_id }, None) if realm_id == &event_realm_id => {
+    let expected_stream = match &event.scope_ref {
+        arkret_wire::ScopeRef::Realm { realm_id } if realm_id == &event_realm_id => {
             arkret_wire::StreamRef::Realm {
                 realm_id: realm_id.clone(),
             }
@@ -556,9 +551,6 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
     for (path, _) in payload.patch.iter() {
         // The narrative paths are distinct from track configuration.
         let root = path.split('.').next().unwrap_or(path);
-        if root == "scope_circle_id" {
-            return Err(reject("scope_rebind_forbidden"));
-        }
         if !matches!(
             root,
             "schema_refs"
@@ -620,7 +612,7 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
                     let topic: arkret_models_collaboration::objects::strand::StrandTopic =
                         serde_json::from_value(value.clone())
                             .map_err(PersistenceError::database)?;
-                    let present = diesel::sql_query("SELECT EXISTS (SELECT 1 FROM space_current_states s JOIN space_parent_current_states p ON p.space_id=s.space_id AND p.realm_id=s.realm_id WHERE s.realm_id=$1 AND s.space_id=$2 AND s.value->>'kind'='topic' AND s.value->>'state'='active' AND NOT (s.value ? 'scope_circle_id') AND p.value->'parent_space_id'='null'::jsonb) AS present")
+                    let present = diesel::sql_query("SELECT EXISTS (SELECT 1 FROM space_current_states s JOIN space_parent_current_states p ON p.space_id=s.space_id AND p.realm_id=s.realm_id WHERE s.realm_id=$1 AND s.space_id=$2 AND s.value->>'kind'='topic' AND s.value->>'state'='active' AND p.value->'parent_space_id'='null'::jsonb) AS present")
                         .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(topic.space_id.as_str())
                         .get_result::<PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?;
                     if !present.present {

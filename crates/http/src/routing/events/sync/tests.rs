@@ -15,12 +15,7 @@ async fn account_detail_unavailable_realm_does_not_block_an_independent_window()
     let pool = database.pool();
     let mut config = test_config();
     config.seed_demo_data = false;
-    let state = AppState::new(
-        config,
-        coland_storage_postgres::Db {
-            pool: Some(pool.clone()),
-        },
-    );
+    let state = AppState::new(config, coland_storage_postgres::Db { pool: pool.clone() });
     database.bind_device_inventory_station(state.service_id());
     let store = state.test_persistence();
     let genesis = PcrGenesisFixture::new(state.service_did());
@@ -147,12 +142,7 @@ async fn inconsistent_continuation_head_returns_503_without_issuing_or_resetting
     let pool = database.pool();
     let mut config = test_config();
     config.seed_demo_data = false;
-    let state = AppState::new(
-        config,
-        coland_storage_postgres::Db {
-            pool: Some(pool.clone()),
-        },
-    );
+    let state = AppState::new(config, coland_storage_postgres::Db { pool: pool.clone() });
     database.bind_device_inventory_station(state.service_id());
     let store = state.test_persistence();
     let genesis = PcrGenesisFixture::new(state.service_did());
@@ -266,7 +256,7 @@ async fn accepted_leave_preserves_the_ordinary_unavailable_continuation() {
     let state = AppState::new(
         config,
         coland_storage_postgres::Db {
-            pool: Some(database.pool()),
+            pool: database.pool(),
         },
     );
     database.bind_device_inventory_station(state.service_id());
@@ -391,12 +381,7 @@ async fn global_storage_failure_returns_503_without_reset_or_new_delivery_materi
     let pool = database.pool();
     let mut config = test_config();
     config.seed_demo_data = false;
-    let state = AppState::new(
-        config,
-        coland_storage_postgres::Db {
-            pool: Some(pool.clone()),
-        },
-    );
+    let state = AppState::new(config, coland_storage_postgres::Db { pool: pool.clone() });
     database.bind_device_inventory_station(state.service_id());
     let store = state.test_persistence();
     let genesis = PcrGenesisFixture::new(state.service_did());
@@ -866,7 +851,7 @@ fn test_config() -> crate::config::AppConfig {
 }
 
 pub(crate) fn test_state() -> AppState {
-    AppState::new(test_config(), coland_storage_postgres::Db { pool: None })
+    AppState::new(test_config(), None)
 }
 
 pub(crate) const ROSTER_REALM: &str = "ak:realm:AQKdkfI-I4MXIS2hxLXbb_FK57j-jE497FF66I5NPGPE";
@@ -988,7 +973,7 @@ pub(crate) fn insert_projected_membership_at(
 async fn projection_visibility_uses_received_at_for_joined_history_cutoff() {
     let mut config = test_config();
     config.seed_demo_data = false;
-    let state = AppState::new(config, coland_storage_postgres::Db { pool: None });
+    let state = AppState::new(config, None);
     state.realm_directory().upsert(roster_realm(false, true));
     let session = roster_session(&state, ROSTER_CALLER);
     let created_at = "2026-06-24T10:00:00.000Z"
@@ -1066,7 +1051,7 @@ async fn sync_snapshot_excludes_public_realms_without_exact_account_membership()
 
     let mut config = test_config();
     config.seed_demo_data = false;
-    let state = AppState::new(config, coland_storage_postgres::Db { pool: None });
+    let state = AppState::new(config, None);
     let genesis = PcrGenesisFixture::new(state.service_did());
     let device = genesis
         .admit_founding_device(state.test_persistence().as_ref())
@@ -1604,7 +1589,7 @@ async fn sync_snapshot_emits_device_list_baseline_changes_and_left_principals() 
 
     let mut config = test_config();
     config.seed_demo_data = false;
-    let state = AppState::new(config, coland_storage_postgres::Db { pool: None });
+    let state = AppState::new(config, None);
     let store = state.test_persistence();
     let caller_genesis = PcrGenesisFixture::new(state.service_did());
     let mut actor_genesis = PcrGenesisFixture::new(state.service_did());
@@ -2425,7 +2410,7 @@ async fn barrier_revoked_during_projection_timeout_refuses_without_issuing() {
     config.seed_demo_data = false;
     let state = AppState::new_with_persistence(
         config,
-        coland_storage_postgres::Db { pool: None },
+        None,
         std::sync::Arc::new(coland_storage_postgres::PgPersistenceStore::new(
             pool.clone(),
         )),
@@ -2634,12 +2619,7 @@ async fn first_detail_continuation_starts_an_account_baseline_after_retention_ad
     let pool = database.pool();
     let mut config = test_config();
     config.seed_demo_data = false;
-    let state = AppState::new(
-        config,
-        coland_storage_postgres::Db {
-            pool: Some(pool.clone()),
-        },
-    );
+    let state = AppState::new(config, coland_storage_postgres::Db { pool: pool.clone() });
     let mut conn = pool.get().await.unwrap();
     conn.batch_execute(
         "UPDATE account_summary_clock SET revision=5;

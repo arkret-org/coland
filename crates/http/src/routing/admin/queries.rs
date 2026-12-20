@@ -725,10 +725,7 @@ mod tests {
 
     #[test]
     fn admin_actor_projection_is_station_local_and_counts_exact_actor_membership() {
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let principal_id = arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap();
         let local_account =
             arkret_wire::AccountId::new(principal_id.clone(), state.service_core_id());
@@ -861,7 +858,7 @@ mod tests {
                 ],
                 ..crate::config::AppConfig::test_default()
             },
-            coland_storage_postgres::Db { pool: None },
+            None,
         );
 
         let denied =
@@ -879,10 +876,7 @@ mod tests {
     #[test]
     fn capability_operator_identity_keeps_station_and_denies_foreign_audience() {
         use crate::routing::identity::session_actor::session_actor_from_credential;
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let mut session = coland_services::identity::SessionIdentityState {
             account_pk: None,
             token_hash: "verified-fixture".to_owned(),

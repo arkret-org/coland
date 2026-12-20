@@ -1,13 +1,11 @@
 //! Pure signed-original certificate regressions, not PG or first-admission tests.
 
-#[path = "support/organization_origin.rs"]
-mod organization_origin;
-
 use arkret_models_kernel::authority_commit::{
     OrganizationGenesisSignerFact, OrganizationGenesisSignerFactExt as _,
 };
 use arkret_signatures::{Ed25519DetachedJwsSigner, PublicKeyMaterial, SignEventOptions};
 use arkret_wire::*;
+use coland_test_support::organization_origin;
 use ed25519_dalek::SigningKey;
 use jiff::SignedDuration;
 use organization_origin::OrganizationFixture;

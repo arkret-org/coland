@@ -38,7 +38,10 @@ fn problem_code(body: &Value) -> &str {
 
 /// Admit the PCR genesis, project the account and open a session for it.
 async fn account_session(state: &AppState, fixture: &PcrGenesisFixture) -> String {
-    fixture.admit(state).await.expect("durable PCR genesis");
+    fixture
+        .admit_into(coland_test_support::AppStateTestExt::test_persistence(state).as_ref())
+        .await
+        .expect("durable PCR genesis");
     let app = service(state.clone());
     let mut registration = TestClient::post("http://server/_coland/gate/account/project")
         .add_header("authorization", "Bearer fixture-registration", true)

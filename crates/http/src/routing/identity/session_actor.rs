@@ -135,10 +135,7 @@ mod tests {
     use super::*;
 
     fn state() -> AppState {
-        AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        )
+        AppState::new(crate::config::AppConfig::test_default(), None)
     }
 
     fn session(state: &AppState) -> SessionIdentityState {

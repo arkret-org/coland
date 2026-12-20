@@ -78,20 +78,10 @@ pub trait PrincipalResolutionStore: Send + Sync {
     async fn admit_update(
         &self,
         _write: PrincipalResolutionUpdateWrite,
-    ) -> PersistenceResult<arkret_wire::AuthoritySubmitResponseBody> {
-        Err(super::PersistenceError::Conflict(
-            "temporarily_unavailable: PCR resolution admission unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_wire::AuthoritySubmitResponseBody>;
     /// Immutable accepted Human creation, independent of resolution current.
-    async fn registered_genesis(
-        &self,
-        _account_id: &AccountId,
-    ) -> PersistenceResult<Option<Event>> {
-        Err(super::PersistenceError::Conflict(
-            "temporarily_unavailable: accepted Human creation unavailable".into(),
-        ))
-    }
+    async fn registered_genesis(&self, _account_id: &AccountId)
+    -> PersistenceResult<Option<Event>>;
     async fn current_principal(
         &self,
         account_id: &AccountId,

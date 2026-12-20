@@ -1,5 +1,4 @@
 //! Real signed inputs only; callers must run the actual native acceptance port.
-#![allow(dead_code)]
 use arkret_canonical::Timestamp;
 use arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody;
 use arkret_signatures::{Ed25519DetachedJwsSigner, SignEventOptions};
@@ -10,9 +9,7 @@ use jiff::SignedDuration;
 use serde_json::json;
 
 use super::organization_origin::OrganizationFixture;
-pub(crate) fn application(
-    pool: PgPool,
-) -> coland_services::authority_commit::AuthorityCommitApplication {
+pub fn application(pool: PgPool) -> coland_services::authority_commit::AuthorityCommitApplication {
     coland_services::authority_commit::AuthorityCommitApplication::new(
         coland_services::persistence::PersistenceHandle::new(std::sync::Arc::new(
             PgPersistenceStore::new(pool),
@@ -21,7 +18,7 @@ pub(crate) fn application(
     )
 }
 
-pub(crate) fn author_change(
+pub fn author_change(
     fixture: &OrganizationFixture,
     root: EventId,
     expected_head: StreamCommitId,
@@ -58,7 +55,7 @@ pub(crate) fn author_change(
     approve_event(fixture, event, methods)
 }
 
-pub(crate) fn approve_event(
+pub fn approve_event(
     fixture: &OrganizationFixture,
     event: Event,
     methods: &[(u8, DidUrl, Timestamp)],
@@ -112,7 +109,7 @@ pub(crate) fn approve_event(
     }
 }
 
-pub(crate) async fn prepare(
+pub async fn prepare(
     pool: &PgPool,
     fixture: &OrganizationFixture,
     submission: EventAdmissionSubmission,
@@ -144,7 +141,7 @@ pub(crate) async fn prepare(
     }
 }
 
-pub(crate) fn votes(fixture: &OrganizationFixture, at: Timestamp) -> Vec<(u8, DidUrl, Timestamp)> {
+pub fn votes(fixture: &OrganizationFixture, at: Timestamp) -> Vec<(u8, DidUrl, Timestamp)> {
     fixture
         .control_seeds
         .iter()
@@ -167,7 +164,7 @@ pub(crate) fn votes(fixture: &OrganizationFixture, at: Timestamp) -> Vec<(u8, Di
         .collect()
 }
 
-pub(crate) async fn native_create(pool: &PgPool, fixture: &OrganizationFixture) {
+pub async fn native_create(pool: &PgPool, fixture: &OrganizationFixture) {
     fixture.retain_current_histories(pool).await;
     PgActorProfileStore { pool: pool.clone() }
         .admit_organization_pcr_genesis(fixture.write.clone())
@@ -175,7 +172,7 @@ pub(crate) async fn native_create(pool: &PgPool, fixture: &OrganizationFixture) 
         .unwrap();
 }
 
-pub(crate) async fn prepare_planned_change(
+pub async fn prepare_planned_change(
     pool: &PgPool,
     fixture: &OrganizationFixture,
 ) -> OrganizationPcrGovernanceChangeAdmissionWrite {

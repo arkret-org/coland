@@ -572,7 +572,6 @@ pub(crate) fn cors_handler_for_origin_spec(raw: &str) -> CorsHandler {
 
 #[cfg(test)]
 mod tests {
-    use coland_storage_postgres::Db;
 
     use super::*;
 
@@ -616,7 +615,7 @@ mod tests {
     fn advertised_operations_and_mounted_routes_agree() {
         let mut config = crate::config::AppConfig::test_default();
         config.account_authority_url = Some("https://auth.example/".into());
-        let state = AppState::new(config, Db { pool: None });
+        let state = AppState::new(config, None);
         let routes = mounted_protocol_routes();
         let description = crate::routing::system::describe::build_server_description(&state);
         let mut unmounted = Vec::new();
@@ -670,7 +669,7 @@ mod tests {
     }
     #[test]
     fn peer_stream_scan_and_delivery_status_are_advertised() {
-        let state = AppState::new(crate::config::AppConfig::test_default(), Db { pool: None });
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         for operation in [
             arkret_wire::ServiceOperationId::PeerCommittedEventReadScanV1,
             arkret_wire::ServiceOperationId::SelfCommittedEventDeliveryStatusResourceGetV1,
@@ -690,7 +689,7 @@ mod tests {
 
         let service = crate::service(AppState::new(
             crate::config::AppConfig::test_default(),
-            Db { pool: None },
+            None,
         ));
         let mut response = TestClient::get(
             "http://server/_arkret/self/committed-events/ak:event:AdP2S6y0Ms7yp9-GNvXZ3sVfvTEo8mtnV3G_RfApIOn0/delivery-status",
@@ -717,7 +716,7 @@ mod tests {
 
         let service = crate::service(AppState::new(
             crate::config::AppConfig::test_default(),
-            Db { pool: None },
+            None,
         ));
         let realm = "ak:realm:AUGIFvQctz4TjQTmvvO4Wdy-xdc5XP2ZnJ5Qpbh4s8Ru";
         for (operation, request) in [
@@ -736,7 +735,7 @@ mod tests {
                     .json(&serde_json::json!({})),
             ),
         ] {
-            let state = AppState::new(crate::config::AppConfig::test_default(), Db { pool: None });
+            let state = AppState::new(crate::config::AppConfig::test_default(), None);
             let operation_id = arkret_wire::ServiceOperationId::from_wire(operation).unwrap();
             assert!(
                 locally_advertises(&state, operation_id, arkret_wire::BindingKind::HttpJson),
@@ -759,7 +758,7 @@ mod tests {
     #[tokio::test]
     async fn peer_watch_current_is_advertised_and_reaches_the_signature_gate() {
         use salvo::test::{ResponseExt as _, TestClient};
-        let state = AppState::new(crate::config::AppConfig::test_default(), Db { pool: None });
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let operation = arkret_wire::ServiceOperationId::PeerCurrentStateReadExactV1;
         assert!(locally_advertises(
             &state,
@@ -802,7 +801,7 @@ mod tests {
 
     #[test]
     fn device_pairing_routes_are_reachable_through_the_registered_bundle() {
-        let state = AppState::new(crate::config::AppConfig::test_default(), Db { pool: None });
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let operations = [
             arkret_wire::ServiceOperationId::OpenDevicePairingReadResolveV1,
             arkret_wire::ServiceOperationId::OpenDevicePairingReadStatusV1,

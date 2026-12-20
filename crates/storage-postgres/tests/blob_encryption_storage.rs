@@ -12,11 +12,7 @@ use diesel_async::RunQueryDsl;
 async fn blob_encryption_survives_reconnect_and_sql_rejects_private_descriptors() {
     let url = support::contract_database_url();
     support::ensure_contract_database(&url).await;
-    let pool = Db::connect(Some(&url), Default::default())
-        .await
-        .unwrap()
-        .pool
-        .unwrap();
+    let pool = Db::connect(&url, Default::default()).await.unwrap().pool;
     let store = PgBlobStore { pool: pool.clone() };
     for encryption in [
         None,
@@ -48,11 +44,7 @@ async fn blob_encryption_survives_reconnect_and_sql_rejects_private_descriptors(
             created_at: arkret_canonical::Timestamp::now(),
         };
         store.put(&blob_ref, &record).await.unwrap();
-        let reopened_pool = Db::connect(Some(&url), Default::default())
-            .await
-            .unwrap()
-            .pool
-            .unwrap();
+        let reopened_pool = Db::connect(&url, Default::default()).await.unwrap().pool;
         let reopened = PgBlobStore {
             pool: reopened_pool,
         };

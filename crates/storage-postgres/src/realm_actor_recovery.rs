@@ -93,7 +93,7 @@ pub(crate) async fn replay(
     if original.event != *event {
         return Err(invalid("duplicate_conflict: recovery original differs"));
     }
-    if !matches!(crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(conn, event, &original.commit).await?, Some(arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmRecoveryService(_))) {
+    if !matches!(crate::producer_signer_keys::producer_source_for_commit_in_connection(conn, event, &original.commit).await?, Some(arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmRecoveryService(_))) {
         return Err(invalid("recovery signer original is unavailable"));
     }
     let outcome = arkret_wire::AuthoritySubmitResponseBody::Accepted {
@@ -158,7 +158,7 @@ pub(crate) async fn admit(
         commit.committed_at,
     )
     .await?;
-    crate::agent_producer_signer_keys::validate_producer_fact_binding(event, commit, Some(&fact))?;
+    crate::producer_signer_keys::validate_producer_fact_binding(event, commit, Some(&fact))?;
     let control = crate::realm_actor_control_source::current(conn, &actor).await?;
     let (_, manager_ref) = current_source(
         conn,
@@ -344,10 +344,8 @@ pub(crate) async fn admit(
     ) {
         return Err(invalid("recovery control head or governance changed"));
     }
-    crate::agent_producer_signer_keys::retain_prepared_applet_in_connection(
-        conn, event, commit, &fact,
-    )
-    .await?;
+    crate::producer_signer_keys::retain_prepared_applet_in_connection(conn, event, commit, &fact)
+        .await?;
     writes.push((recovery_selector, json!(recovery)));
     for (selector, value) in writes {
         write_current(conn, &actor, selector, value, commit).await?;

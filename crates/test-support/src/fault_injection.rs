@@ -302,6 +302,9 @@ struct FaultWebvhStore {
 
 #[async_trait]
 impl WebvhStore for FaultWebvhStore {
+    async fn get_witness_bytes(&self, did: &str) -> PersistenceResult<Option<Vec<u8>>> {
+        self.inner.webvh().get_witness_bytes(did).await
+    }
     async fn service_registration_receipts(
         &self,
         service_id: &arkret_wire::DidCoreId,
@@ -421,6 +424,66 @@ struct FaultAgentStore {
 
 #[async_trait]
 impl AgentStore for FaultAgentStore {
+    async fn management_review_event_material(
+        &self,
+        event: &arkret_wire::Event,
+        request_id: &str,
+        signatures: &[arkret_wire::ApprovalSignature],
+    ) -> PersistenceResult<coland_storage::ManagementReviewMaterial> {
+        self.inner
+            .agents()
+            .management_review_event_material(event, request_id, signatures)
+            .await
+    }
+    async fn management_review_material(
+        &self,
+        caller: &arkret_wire::ActorId,
+        request_id: &str,
+        new_signatures: &[arkret_wire::ApprovalSignature],
+    ) -> PersistenceResult<coland_storage::ManagementReviewMaterial> {
+        self.inner
+            .agents()
+            .management_review_material(caller, request_id, new_signatures)
+            .await
+    }
+    async fn management_review_request(
+        &self,
+        caller: &arkret_wire::ActorId,
+        request: &coland_storage::management_review::ManagementReviewRequestBody,
+        producer: Option<&coland_storage::SelfProducerCommitGuard>,
+        current: &coland_storage::ManagementReviewCurrent,
+        at: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
+        self.inner
+            .agents()
+            .management_review_request(caller, request, producer, current, at)
+            .await
+    }
+    async fn management_review_status(
+        &self,
+        caller: &arkret_wire::ActorId,
+        request: &coland_storage::management_review::ManagementReviewLookupRequestBody,
+        current: &coland_storage::ManagementReviewCurrent,
+        at: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
+        self.inner
+            .agents()
+            .management_review_status(caller, request, current, at)
+            .await
+    }
+    async fn management_review_decide(
+        &self,
+        caller: &arkret_wire::ActorId,
+        request: &coland_storage::management_review::ManagementReviewDecisionRequestBody,
+        methods: &[coland_storage::ApprovalHistoricalMethod],
+        current: &coland_storage::ManagementReviewCurrent,
+        at: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
+        self.inner
+            .agents()
+            .management_review_decide(caller, request, methods, current, at)
+            .await
+    }
     async fn pairing_receipt(
         &self,
         event_id: &str,

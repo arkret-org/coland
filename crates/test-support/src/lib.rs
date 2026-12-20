@@ -1,15 +1,24 @@
 #![forbid(unsafe_code)]
 
 pub mod agent_origin;
+pub mod agent_scope_custody;
+pub mod historical_control_source;
+pub mod http_api;
+pub mod mls_public_fixture;
+pub mod sidecar_agent;
+
 mod agent_origin_http;
 
-pub mod device_authorization_history;
+pub use coland_storage_postgres::test_fixtures::{
+    device_authorization_history, historical_human, ordinary_realm, pcr_genesis,
+};
 pub mod fault_injection;
 pub mod governance_authority;
 pub mod member_bootstrap;
 pub mod mls_content;
 pub mod native_tls;
-pub mod pcr_genesis;
+pub mod organization_change;
+pub mod organization_origin;
 pub mod signed_claim;
 pub mod signed_event;
 
@@ -74,10 +83,7 @@ fn leased_fixture_persistence_with_pool(
     seed_webvh_log: bool,
 ) -> (Arc<dyn PersistenceStore>, coland_storage_postgres::PgPool) {
     let leased = Arc::new(TestDatabase::lease_blocking());
-    let pool = leased
-        .db()
-        .pool
-        .expect("leased fixture requires PostgreSQL");
+    let pool = leased.db().pool;
     let persistence: Arc<dyn PersistenceStore> = Arc::new(PgPersistenceStore::leased(leased));
     let stored = fixture_stored_service_identity(config, identity, signing_seed);
     let webvh_log = seed_webvh_log.then(|| fixture_service_webvh_log(config, signing_seed));
@@ -456,16 +462,6 @@ pub trait AppStateTestExt {
     fn test_realms(&self) -> &'static Arc<Mutex<RealmDirectoryIndex>>;
 }
 
-impl pcr_genesis::PcrGenesisFixture {
-    /// [`Self::admit_into`] against the persistence behind `state`.
-    pub async fn admit(
-        &self,
-        state: &AppState,
-    ) -> coland_storage::PersistenceResult<coland_storage::PcrGenesisCommitOutcome> {
-        self.admit_into(state.test_persistence().as_ref()).await
-    }
-}
-
 pub fn register_persistence(state: &AppState, persistence: &Arc<dyn PersistenceStore>) {
     register_state_resources(
         app_state_key(state),
@@ -774,10 +770,6 @@ impl RuntimeHealthPort for MemoryRuntimeHealth {
     }
 }
 
-/// Real PostgreSQL Human source/admission fixture shared by transport regressions.
-#[path = "../../storage-postgres/tests/support/historical_human.rs"]
-pub mod historical_human;
-
 /// Counts only: actual native-control accepted/staging/history/outbox footprint.
 /// No identity, key, payload or protocol material is returned.
 pub async fn native_control_source_footprint(
@@ -790,7 +782,7 @@ pub async fn native_control_source_footprint(
         value: serde_json::Value,
     }
     let mut conn = pool.get().await.expect("fixture PG connection");
-    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM stream_commits),'sources',(SELECT count(*) FROM agent_origin_control_sources),'histories',(SELECT count(*) FROM agent_origin_commit_histories),'staging',(SELECT count(*) FROM agent_origin_control_source_candidates),'facts',(SELECT count(*) FROM agent_producer_signer_keys),'outbox',(SELECT count(*) FROM event_federation_outbox),'roots',(SELECT count(*) FROM account_device_signer_evidence),'gates',(SELECT count(*) FROM agent_origin_gate_intents),'forward',(SELECT count(*) FROM agent_origin_forward_evidence)) AS value")
+    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM stream_commits),'sources',(SELECT count(*) FROM agent_origin_control_sources),'histories',(SELECT count(*) FROM agent_origin_commit_histories),'staging',(SELECT count(*) FROM agent_origin_control_source_candidates),'facts',(SELECT count(*) FROM producer_signer_keys),'outbox',(SELECT count(*) FROM event_federation_outbox),'roots',(SELECT count(*) FROM account_device_signer_evidence),'gates',(SELECT count(*) FROM agent_origin_gate_intents),'forward',(SELECT count(*) FROM agent_origin_forward_evidence)) AS value")
         .get_result::<Counts>(&mut conn).await.expect("actual source footprint").value
 }
 

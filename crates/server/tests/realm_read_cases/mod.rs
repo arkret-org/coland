@@ -216,7 +216,7 @@ async fn sdk_realm_links_enforce_visibility_and_durable_delivery_guards() {
         let unit = Box::pin(bootstrap(&session, &fixture)).await;
         let realm = unit.transactions[0].event.require_realm_id().expect("Realm fixture");
         let other = PcrGenesisFixture::new(did);
-        Box::pin(other.admit(&session.state)).await.unwrap();
+        Box::pin(other.admit_into(coland_test_support::AppStateTestExt::test_persistence(&session.state).as_ref())).await.unwrap();
         let hidden_unit = Box::pin(bootstrap(&session, &other)).await;
         let hidden = hidden_unit.transactions[0].event.require_realm_id().expect("Realm fixture");
         let store = session.state.test_persistence();

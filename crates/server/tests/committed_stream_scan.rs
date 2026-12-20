@@ -4,19 +4,15 @@
 
 #[path = "support/committed_stream.rs"]
 mod committed_stream;
-use committed_stream::scan;
-
-#[path = "../../storage-postgres/tests/support/ordinary_realm.rs"]
-#[allow(dead_code)]
-mod ordinary_realm;
-
 use arkret_wire::{
     CommittedEventView, EventKind, MessageId, StrandId, StreamRef, StreamScanDirection,
     StreamScanRequestBody, StreamScanResponseBody,
 };
 use coland_http::config::AppConfig;
 use coland_http::service;
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_test_support::AppStateTestExt as _;
+use committed_stream::scan;
 use salvo::http::StatusCode;
 use salvo::test::{ResponseExt, TestClient};
 use serde_json::{Value, json};

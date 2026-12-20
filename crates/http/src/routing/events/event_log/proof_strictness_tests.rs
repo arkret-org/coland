@@ -671,7 +671,6 @@ async fn production_rejects_dev_proof_type_field() {
         &state,
         &session,
         "ak:did_core:web:alice.example",
-        "sha256:dead",
         arkret_canonical::DigestSuite::Sha256,
         b"{}",
         &[],
@@ -679,7 +678,7 @@ async fn production_rejects_dev_proof_type_field() {
     )
     .await
     .expect_err("production must reject dev-proof shape");
-    // Missing strict-JWS fields violates the SDK proof schema before verification.
+    // Missing producer signature violates the SDK proof schema before verification.
     assert_eq!(err.code, "schema_violation");
 }
 
@@ -703,7 +702,6 @@ async fn development_rejects_dev_proof_type_field_even_when_hash_matches() {
         &state,
         &session,
         "ak:did_core:web:alice.example",
-        "sha256:dead",
         arkret_canonical::DigestSuite::Sha256,
         b"{}",
         &[],

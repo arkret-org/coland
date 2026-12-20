@@ -102,8 +102,12 @@ impl PcrGenesisFixture {
     /// one principal can hold a PCR at each of several Stations.
     #[must_use]
     pub fn new_with(station_did: arkret_wire::Did, options: DeviceHistoryFixtureOptions) -> Self {
-        let root_seed = options.root_seed;
-        let history = DeviceHistoryFixture::new_with(station_did, options);
+        Self::from_history(DeviceHistoryFixture::new_with(station_did, options))
+    }
+
+    #[must_use]
+    pub fn from_history(history: DeviceHistoryFixture) -> Self {
+        let root_seed = history.root_seed;
         let station = history.account.station_id.clone();
         let at = history.commits[0].committed_at;
         let evidence = arkret_signatures::webvh::sign_registration_did_evidence_draft(

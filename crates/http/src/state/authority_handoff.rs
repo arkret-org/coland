@@ -679,7 +679,7 @@ mod tests {
                 .await
                 .expect("original PCR producer proof");
             let mut tampered = full.clone();
-            tampered.event.producer_proof.as_mut().unwrap().jws = Some("invalid".into());
+            tampered.event.producer_proof.as_mut().unwrap().signature = Some("invalid".into());
             let error = verify_uninventoried_producer(&state, &tampered, &originals)
                 .await
                 .unwrap_err();

@@ -910,7 +910,12 @@ async fn accepted_forward_witness_recovery_scenario() {
     };
     store
         .install_committed_replica(&CommittedReplica {
-            endpoint_auth_bundle: None,
+            endpoint_auth_bundle: join
+                .forwarded_producer_evidence
+                .as_ref()
+                .unwrap()
+                .endpoint_auth_bundle
+                .clone(),
             join_admission_receipt_digest: None,
             local_service_id: human.pcr.history.account.station_id.clone(),
             authority: join.authority_commit.expected_authority.clone(),
@@ -1200,7 +1205,7 @@ async fn accepted_forward_witness_recovery_scenario() {
                         .producer_proof
                         .as_mut()
                         .unwrap()
-                        .jws
+                        .signature
                         .as_mut()
                         .unwrap()
                         .push('A'),
@@ -1223,15 +1228,11 @@ async fn accepted_forward_witness_recovery_scenario() {
                     }
                     14 => {
                         let proof = target.event.producer_proof.as_mut().unwrap();
-                        let jws = proof.jws.as_deref().unwrap();
-                        let (prefix, signature) = jws.rsplit_once('.').unwrap();
+                        let signature = proof.ed25519_signature().unwrap();
                         let mut signature = arkret_canonical::base64url_decode(signature).unwrap();
                         assert_eq!(signature.len(), 64);
                         signature[0] ^= 1;
-                        proof.jws = Some(format!(
-                            "{prefix}.{}",
-                            arkret_canonical::base64url_encode(signature)
-                        ));
+                        proof.signature = Some(arkret_canonical::base64url_encode(signature));
                     }
                     _ => unreachable!(),
                 }

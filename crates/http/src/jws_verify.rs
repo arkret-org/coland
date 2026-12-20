@@ -563,31 +563,12 @@ pub async fn verify_principal_authorized_ed25519_signature_with_account_authorit
 
 /// Event-proof verifier for principal-authorized Events.
 ///
-/// # Why Event proofs may not use a generic detached-JWS entry point
+/// Verify an Event producer signature using the SDK's canonical binding.
+/// The SDK derives the event digest from the unsigned envelope and verifies
+/// the raw Ed25519 signature. Detached JWS is reserved for other profiles.
 ///
-/// An Event proof's JWS does not sign the bytes handed to a generic detached-JWS
-/// verifier: per `encoding.md` §6 it signs the canonical **proof binding
-/// object**, and the Event profile's protected header
-/// (`arkret_signatures`' `DetachedJwsProtectedHeader`, `deny_unknown_fields`)
-/// is strictly narrower than the generic one:
-///
-/// | check | Event profile (here) | generic profile |
-/// | --- | --- | --- |
-/// | `kid` header member | rejected | accepted and ignored |
-/// | `header.alg` | must be `Ed25519` | must be `Ed25519` |
-///
-/// Reconstructing the binding bytes by hand and feeding them to the generic
-/// verifier — which is what this call site used to do — therefore relaxed the
-/// header checks on every DID-rooted Event proof. Every branch below routes
-/// through an SDK Event-profile verifier instead, so the transcript, the digest
-/// comparison and the header hygiene all come from one implementation.
-///
-/// `envelope_bytes` are the Event's canonical bytes with `proofs` / `unsigned`
-/// stripped (`arkret_signatures::EventProofBuilder::envelope_bytes`); the SDK
-/// re-derives `event_digest` from them and constant-time compares it to
-/// `proof.event_digest`. `actor_id` is the Event envelope's `actor_id` — the
-/// record subject folded into the signed transcript — which for delegated
-/// execution differs from `principal_id`, the DID that owns the signing key.
+/// Delegation changes whose key is resolved. The actor in the binding stays
+/// the record subject from the original Event.
 pub fn verify_principal_authorized_event_proof_async<'a>(
     proof: &'a arkret_wire::ProducerEventProof,
     envelope_bytes: &'a [u8],
@@ -1489,13 +1470,7 @@ mod did_binding_tests {
     }
 
     // ========================================================================
-    // Event proof protected-header hygiene (`encoding.md` §6)
-    //
-    // These are the regression tests for routing Event proofs through the
-    // generic detached-JWS verifier. Each one pairs the Event-profile rejection
-    // with a control showing the **generic** profile accepts the very same JWS,
-    // so a failure can only mean the Event path degraded back to the generic
-    // one — not that the fixture signature happens to be broken.
+    // Producer Events carry a raw signature. Legacy detached JWS forms must fail.
     // ========================================================================
 
     /// Sign `payload` as a detached JWS whose protected header is exactly
@@ -1519,24 +1494,22 @@ mod did_binding_tests {
         )
     }
 
-    /// A minimal but genuine Event proof: real envelope bytes, an
-    /// `event_digest` actually derived from them, and the canonical
-    /// proof-binding transcript the JWS has to sign.
+    /// An unsigned proof and the canonical envelope used in the binding.
     fn event_proof_fixture(
         verification_method: &str,
     ) -> (Vec<u8>, arkret_wire::ProducerEventProof) {
         let envelope_bytes =
             br#"{"actor_id":"ak:did_core:web:principal.example","kind":"ak.test.event"}"#.to_vec();
-        let event_digest =
-            Hash::new(arkret_canonical::sha256_digest(&envelope_bytes)).expect("event digest");
-        let proof = arkret_signatures::build_proof_envelope(
-            "detached_jws",
-            arkret_wire::DidUrl::new(verification_method.to_owned()).expect("DID URL"),
-            event_digest,
-            None,
-            None,
-            "",
-        );
+        let proof = arkret_wire::ProducerEventProof {
+            verification_method: arkret_wire::DidUrl::new(verification_method.to_owned())
+                .expect("DID URL"),
+            created_at: arkret_canonical::Timestamp::now(),
+            domain: None,
+            audience: None,
+            proof_purpose: None,
+            jws: None,
+            signature: None,
+        };
         (envelope_bytes, proof)
     }
 
@@ -1563,11 +1536,8 @@ mod did_binding_tests {
         assert!(error.to_string().contains("current DID authority method"));
     }
 
-    /// The Event protected header is `deny_unknown_fields` and knows no `kid`.
-    /// The generic header type accepts `kid` and merely reports it, so a proof
-    /// carrying one used to sail through this call site.
     #[tokio::test]
-    async fn an_event_proof_with_a_kid_protected_header_is_rejected() {
+    async fn event_proof_rejects_detached_jws_with_or_without_kid() {
         let state = state_without_any_resolver();
         let key = SigningKey::from_bytes(&[9u8; 32]);
         let (did, verification_method) = did_key_authority(&key);
@@ -1580,62 +1550,25 @@ mod did_binding_tests {
         let binding_bytes = proof
             .canonical_binding_bytes(&event_digest, &actor)
             .expect("binding bytes");
-        let jws = detached_jws_with_header(
-            &key,
-            &serde_json::json!({"alg": "Ed25519", "kid": verification_method}),
-            &binding_bytes,
-        );
-        proof.jws = Some(jws);
-
-        // The Event profile must not.
-        verify_registered_identity_resolution_event_proof_async(
-            &proof,
-            &envelope_bytes,
-            &actor,
-            &verification_method,
-            actor_id.as_str(),
-            &state,
-        )
-        .await
-        .expect_err("an Event proof protected header may not carry `kid`");
+        for header in [
+            serde_json::json!({"alg": "Ed25519"}),
+            serde_json::json!({"alg": "Ed25519", "kid": verification_method}),
+            serde_json::json!({"alg": "ES256"}),
+        ] {
+            proof.jws = Some(detached_jws_with_header(&key, &header, &binding_bytes));
+            verify_registered_identity_resolution_event_proof_async(
+                &proof,
+                &envelope_bytes,
+                &actor,
+                &verification_method,
+                actor_id.as_str(),
+                &state,
+            )
+            .await
+            .expect_err("a detached JWS is not an Event producer signature");
+        }
     }
 
-    /// The Event Ed25519 profile rejects a protected header that selects a
-    /// different algorithm.
-    #[tokio::test]
-    async fn an_event_proof_with_an_unsupported_protected_algorithm_is_rejected() {
-        let state = state_without_any_resolver();
-        let key = SigningKey::from_bytes(&[9u8; 32]);
-        let (did, verification_method) = did_key_authority(&key);
-
-        let (envelope_bytes, mut proof) = event_proof_fixture(&verification_method);
-        let event_digest =
-            Hash::new(arkret_canonical::sha256_digest(&envelope_bytes)).expect("event digest");
-        let actor_id = crate::test_actor_id(&did);
-        let actor = arkret_wire::ActorId::service(actor_id.clone());
-        let binding_bytes = proof
-            .canonical_binding_bytes(&event_digest, &actor)
-            .expect("binding bytes");
-        proof.jws = Some(detached_jws_with_header(
-            &key,
-            &serde_json::json!({"alg": "ES256"}),
-            &binding_bytes,
-        ));
-
-        verify_registered_identity_resolution_event_proof_async(
-            &proof,
-            &envelope_bytes,
-            &actor,
-            &verification_method,
-            actor_id.as_str(),
-            &state,
-        )
-        .await
-        .expect_err("the Event Ed25519 profile must reject ES256");
-    }
-
-    /// Positive control for the two rejections above: a clean current
-    /// self-certifying DID authority verifies without any cached binding.
     #[tokio::test]
     async fn a_well_formed_resolution_event_proof_verifies_current_did_authority() {
         let state = state_without_any_resolver();
@@ -1665,6 +1598,22 @@ mod did_binding_tests {
         )
         .await
         .expect("a well-formed Event proof verifies through current DID authority");
+
+        proof.jws = Some(detached_jws_with_header(
+            &key,
+            &serde_json::json!({"alg": "Ed25519"}),
+            &binding_bytes,
+        ));
+        verify_registered_identity_resolution_event_proof_async(
+            &proof,
+            &envelope_bytes,
+            &actor,
+            &verification_method,
+            actor_id.as_str(),
+            &state,
+        )
+        .await
+        .expect_err("an otherwise valid Event proof cannot also carry a JWS");
     }
 
     /// The Event verifier re-derives `event_digest` from the envelope bytes it

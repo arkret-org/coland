@@ -81,42 +81,11 @@ impl RootFixture {
             .unwrap()
         });
         let persistence = PgPersistenceStore::new(pool);
-        let mut pcr = pcr_genesis::PcrGenesisFixture::new_with(
-            station,
-            device_authorization_history::DeviceHistoryFixtureOptions {
-                local_id: format!("backup-{}", uuid::Uuid::now_v7().simple()),
-                founding_device_id: arkret_wire::DeviceId::new(format!(
-                    "ak:device:{}",
-                    uuid::Uuid::now_v7()
-                ))
-                .unwrap(),
-                ..Default::default()
-            },
-        );
-        pcr.register_private_owner(&persistence).await.unwrap();
-        pcr.admit_into(&persistence).await.unwrap();
         let mut package = root_package();
         if let Some(material) = &material {
             let key = &material.backup_hpke_public_key_multikey;
             package.encryption.recipient_key_ref = Some(format!("did:key:{key}#{key}"));
         }
-        package.actor_id = arkret_wire::ActorId::account(pcr.history.account.clone());
-        package.signature_proof.device_id = Some(pcr.history.founding_device_id.clone());
-        package.signature_proof.verification_method =
-            pcr.history.device_verification_method.clone();
-        package.signature_proof.device_authorize_event_id =
-            Some(pcr.history.events[1].event_id.clone());
-        package.source_commit_ref.as_mut().unwrap().stream_commit_id =
-            pcr.history.commits[1].commit_id.clone();
-        package.created_at = pcr.history.events[1].created_at;
-        let now = package
-            .created_at
-            .utc_datetime()
-            .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
-            .to_string();
-        let policy_id =
-            arkret_wire::PolicyId::new(format!("ak:policy:{}", uuid::Uuid::now_v7())).unwrap();
-        package.recovery_policy_ref.as_mut().unwrap().policy_id = policy_id.clone();
         let proof_key = material.as_ref().map_or_else(
             || {
                 arkret_canonical::ed25519_pubkey_to_did_key_multibase(
@@ -135,28 +104,53 @@ impl RootFixture {
             .split('#')
             .next()
             .unwrap();
-        let expiry = (package.created_at + jiff::SignedDuration::from_hours((1000) * 24))
-            .utc_datetime()
-            .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
-            .to_string();
-        let policy: RecoveryPolicy = serde_json::from_value(json!({
-            "schema":"ak.schema.recovery_policy.v1","policy_id":policy_id,
-            "account_id":pcr.history.account,"policy_revision":1,"supersedes_id":null,
-            "trust_domain":"ak:trust_domain:backup-test.example","issued_at":now,
-            "signature_proof":{"verification_method":pcr.history.device_verification_method,
-                "signature_algorithm":"Ed25519","signature":"AA"},
-            "methods":[{"kind":"recovery_unlock","keys":[{
-                "verification_method":format!("did:key:{proof_key}#{proof_key}"),
-                "public_key_multibase":proof_key,"signature_algorithm":"Ed25519",
-                "not_before":now,"expires_at":expiry,"backup_hpke":{
-                    "key_agreement_ref":package.encryption.recipient_key_ref,
-                    "public_key_multibase":backup_key,"key_agreement_algorithm":"X25519",
-                    "hpke_suites":["ak.hpke_x25519_aead_chacha20poly1305.v1"],
-                    "use":"backup_hpke","not_before":now,"expires_at":expiry
-                }
-            }]}]
-        }))
-        .unwrap();
+        let history = device_authorization_history::DeviceHistoryFixture::new_with_policy(
+            station,
+            device_authorization_history::DeviceHistoryFixtureOptions {
+                local_id: format!("backup-{}", uuid::Uuid::now_v7().simple()),
+                founding_device_id: arkret_wire::DeviceId::new(format!(
+                    "ak:device:{}",
+                    uuid::Uuid::now_v7()
+                ))
+                .unwrap(),
+                ..Default::default()
+            },
+            |policy| {
+                let now = arkret_canonical::format_timestamp_canonical(policy.issued_at);
+                let expiry = arkret_canonical::format_timestamp_canonical(
+                    policy.issued_at + jiff::SignedDuration::from_hours(1000 * 24),
+                );
+                policy.trust_domain = arkret_wire::TrustDomainId::new(
+                    "ak:trust_domain:backup-test.example".to_owned(),
+                )
+                .unwrap();
+                policy.methods = serde_json::from_value(json!([{"kind":"recovery_unlock","keys":[{
+                    "verification_method":format!("did:key:{proof_key}#{proof_key}"),
+                    "public_key_multibase":proof_key,"signature_algorithm":"Ed25519",
+                    "not_before":now,"expires_at":expiry,"backup_hpke":{
+                        "key_agreement_ref":package.encryption.recipient_key_ref,
+                        "public_key_multibase":backup_key,"key_agreement_algorithm":"X25519",
+                        "hpke_suites":["ak.hpke_x25519_aead_chacha20poly1305.v1"],
+                        "use":"backup_hpke","not_before":now,"expires_at":expiry
+                    }
+                }]}]))
+                .unwrap();
+            },
+        );
+        let mut pcr = pcr_genesis::PcrGenesisFixture::from_history(history);
+        pcr.register_private_owner(&persistence).await.unwrap();
+        pcr.admit_into(&persistence).await.unwrap();
+        package.actor_id = arkret_wire::ActorId::account(pcr.history.account.clone());
+        package.signature_proof.device_id = Some(pcr.history.founding_device_id.clone());
+        package.signature_proof.verification_method =
+            pcr.history.device_verification_method.clone();
+        package.signature_proof.device_authorize_event_id =
+            Some(pcr.history.events[1].event_id.clone());
+        package.source_commit_ref.as_mut().unwrap().stream_commit_id =
+            pcr.history.commits[1].commit_id.clone();
+        package.created_at = pcr.history.events[1].created_at;
+        let policy = pcr.history.initial_policy.clone();
+        package.recovery_policy_ref.as_mut().unwrap().policy_id = policy.policy_id.clone();
         let policy = Self::publish(&persistence, &mut pcr, policy).await;
         sign(&mut package);
         Self {
@@ -172,13 +166,17 @@ impl RootFixture {
         pcr: &mut pcr_genesis::PcrGenesisFixture,
         mut policy: RecoveryPolicy,
     ) -> RecoveryPolicy {
-        policy.signature_proof.signature =
-            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
-                SigningKey::from_bytes(&[81; 32])
-                    .sign(&recovery_policy_signature_transcript_bytes(&policy).unwrap())
-                    .to_bytes(),
-            ))
-            .unwrap();
+        if policy.policy_revision == 1 {
+            assert_eq!(policy, pcr.history.initial_policy);
+        } else {
+            policy.signature_proof.signature =
+                arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+                    SigningKey::from_bytes(&pcr.history.founding_device_signing_seed)
+                        .sign(&recovery_policy_signature_transcript_bytes(&policy).unwrap())
+                        .to_bytes(),
+                ))
+                .unwrap();
+        }
         let event = pcr.history.event(
             arkret_wire::EventKind::PolicySet,
             json!({"policy_id":policy.policy_id,"value":policy}),

@@ -204,8 +204,8 @@ async fn source_from_public_replica(
         proof.verification_method
     );
     assert_eq!(
-        Some(source.producer_signature.as_str()),
-        proof.signature.as_deref()
+        source.producer_signature.as_str(),
+        proof.ed25519_signature().unwrap()
     );
     assert!(
         groups.current(scope).await.unwrap().is_none(),

@@ -280,7 +280,7 @@ async fn owned_agent_exact_current_is_issuer_only_even_after_membership_ends() {
     diesel::sql_query("UPDATE member_state_current_states SET membership='leave',value=jsonb_set(value,'{membership}','\"leave\"'::jsonb) WHERE realm_id=$1 AND member_id=$2")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(arkret_wire::ActorId::account(controller.clone()).to_string()).execute(&mut *conn).await.unwrap();
     drop(conn);
-    let request: ExactCurrentStateReadRequestBody = serde_json::from_value(serde_json::json!({"realm_id":realm,"selector":{"kind":"capability_grant","grant_id":grant_id}})).unwrap();
+    let request: ExactCurrentStateReadRequestBody = serde_json::from_value(serde_json::json!({"stream_ref":arkret_wire::StreamRef::Realm { realm_id: realm.clone() },"selector":{"kind":"capability_grant","grant_id":grant_id}})).unwrap();
     let SelfExactCurrentRead::Answer(ExactCurrentStateReadResponseBody::Present {
         current_state: ExactCurrentState::CapabilityGrant(row),
         ..
@@ -352,7 +352,7 @@ async fn owned_agent_exact_current_is_issuer_only_even_after_membership_ends() {
             SelfExactCurrentRead::NotFound
         ));
     }
-    let missing: ExactCurrentStateReadRequestBody = serde_json::from_value(serde_json::json!({"realm_id":realm,"selector":{"kind":"capability_grant","grant_id":arkret_wire::GrantId::from_event_id(&arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [62;32]))}})).unwrap();
+    let missing: ExactCurrentStateReadRequestBody = serde_json::from_value(serde_json::json!({"stream_ref":arkret_wire::StreamRef::Realm { realm_id: realm.clone() },"selector":{"kind":"capability_grant","grant_id":arkret_wire::GrantId::from_event_id(&arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [62;32]))}})).unwrap();
     assert!(matches!(
         store
             .exact_current_state_for_account(
@@ -4629,7 +4629,6 @@ fn admit_joined_account<'a>(
             serde_json::json!({
                 "invite_id": arkret_wire::InviteId::from_event_id(&invite.authority_commit.event.event_id),
                 "expected_state": "pending",
-                "invitee_account_id": account,
             }),
         );
         let joined = source_if_human(pool, joined).await;
@@ -7609,7 +7608,7 @@ async fn relation_exact_current_checks_membership_and_source_integrity() {
         .expect("Realm fixture");
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let request = |from: serde_json::Value| -> ExactCurrentStateReadRequestBody {
-        serde_json::from_value(serde_json::json!({"realm_id":realm,"selector":{
+        serde_json::from_value(serde_json::json!({"stream_ref":arkret_wire::StreamRef::Realm { realm_id: realm.clone() },"selector":{
             "kind":"relation", "primary_conflict_domain":{"domain_kind":"tuple","relation_kind":"assigned_to",
             "from_ref":from,"to_ref":arkret_wire::ActorId::account(creator.clone())},
         }})).unwrap()
@@ -7631,7 +7630,7 @@ async fn relation_exact_current_checks_membership_and_source_integrity() {
     }
     let payload = serde_json::to_value(&fixture.relation.authority_commit.event.payload).unwrap();
     let present: ExactCurrentStateReadRequestBody =
-        serde_json::from_value(serde_json::json!({"realm_id":realm,"selector":{
+        serde_json::from_value(serde_json::json!({"stream_ref":arkret_wire::StreamRef::Realm { realm_id: realm.clone() },"selector":{
             "kind":"relation", "primary_conflict_domain":payload["primary_conflict_domain"],
         }}))
         .unwrap();
@@ -7671,7 +7670,7 @@ async fn relation_exact_current_checks_membership_and_source_integrity() {
         .commit_event(hidden.clone())
         .await
         .unwrap();
-    let hidden_request = serde_json::from_value(serde_json::json!({"realm_id":realm,"selector":{"kind":"relation","primary_conflict_domain":hidden_domain}})).unwrap();
+    let hidden_request = serde_json::from_value(serde_json::json!({"stream_ref":arkret_wire::StreamRef::Realm { realm_id: realm.clone() },"selector":{"kind":"relation","primary_conflict_domain":hidden_domain}})).unwrap();
     assert!(matches!(
         store
             .exact_current_state_for_account(&hidden_request, &outsider, &creator.station_id)

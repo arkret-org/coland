@@ -1,5 +1,5 @@
-//! Real RFC public groups through native storage units. Event-device and MLS
-//! leaf signing keys are deliberately independent. These are adapter tests,
+//! Real RFC public groups through native storage units. Each human MLS leaf
+//! carries the authority for its admitted signing key. These are adapter tests,
 //! not HTTP admission or complete history-recovery acceptance.
 
 use arkret_mls::{ArkretMlsGroup, ArkretMlsIdentity, ArkretMlsSigner, MlsPublicGroupTracker};
@@ -48,6 +48,31 @@ struct PreparedGroup {
     strand_id: arkret_wire::StrandId,
 }
 
+async fn certified_identity(
+    pool: &PgPool,
+    actor: &ActorId,
+    device_id: &arkret_wire::DeviceId,
+    authorization: &arkret_wire::EventId,
+    seed: &[u8; 32],
+) -> ArkretMlsIdentity {
+    let bundle = coland_storage::EndpointAuthorityStore::endpoint_auth_bundle(
+        &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
+        actor.as_account_id().unwrap(),
+        authorization,
+        arkret_canonical::Timestamp::now(),
+    )
+    .await
+    .unwrap();
+    ArkretMlsIdentity::new_human_device(
+        actor.clone(),
+        device_id.clone(),
+        ArkretMlsSigner::from_ed25519_signing_key(ed25519_dalek::SigningKey::from_bytes(seed)),
+    )
+    .unwrap()
+    .with_endpoint_auth_bundle(bundle)
+    .unwrap()
+}
+
 async fn prepared_group(pool: &PgPool, label: &str, wrong_actor: bool) -> PreparedGroup {
     let discussion = Box::pin(ordinary_realm::open_discussion(pool, label)).await;
     prepared_group_from_discussion(pool, discussion, wrong_actor).await
@@ -71,22 +96,32 @@ async fn prepared_group_from_discussion(
         realm_id: realm.clone(),
     };
     let binding = MlsGovernanceBindingPayload::realm(realm.clone(), None, 0, 0, 0).unwrap();
-    let actor = if wrong_actor {
-        ActorId::account(arkret_wire::AccountId::new(
-            arkret_wire::DidCoreId::new("ak:did_core:web:unrelated-leaf.example").unwrap(),
-            source.actor.as_account_id().unwrap().station_id.clone(),
-        ))
+    let identity = if wrong_actor {
+        // Present a real certified endpoint for another account. The native
+        // transaction must still reject its mismatch with the Event author.
+        let station = &source.actor.as_account_id().unwrap().station_id;
+        let label = "unrelated-content-leaf";
+        let account = ordinary_realm::human_profile::admit(pool, station, label).await;
+        let other = ordinary_realm::human_profile::fixture(station, label);
+        certified_identity(
+            pool,
+            &ActorId::account(account),
+            &other.history.founding_device_id,
+            &other.history.events[1].event_id,
+            &other.history.founding_device_signing_seed,
+        )
+        .await
     } else {
-        source.actor.clone()
+        let options = super::key_backup_tests::device_authorization_history::DeviceHistoryFixtureOptions::default();
+        certified_identity(
+            pool,
+            &source.actor,
+            &source.device_id,
+            &source.key.authorization_ref.event_id,
+            &options.founding_device_signing_seed,
+        )
+        .await
     };
-    let identity = ArkretMlsIdentity::new_human_device(
-        actor,
-        source.device_id.clone(),
-        ArkretMlsSigner::from_ed25519_signing_key(ed25519_dalek::SigningKey::from_bytes(
-            &[118; 32],
-        )),
-    )
-    .unwrap();
     let group = identity
         .create_group_with_governance_binding(&scope, &binding)
         .unwrap();
@@ -94,7 +129,12 @@ async fn prepared_group_from_discussion(
     let tracker =
         MlsPublicGroupTracker::from_external(&info, &tree, group.group_id().as_str(), 0).unwrap();
     let leaf = tracker.leaves().unwrap().remove(0);
-    assert_ne!(leaf.signature_key, source.key.public_key_base64url);
+    if wrong_actor {
+        assert_ne!(leaf.actor_id, source.actor);
+    } else {
+        assert_eq!(leaf.actor_id, source.actor);
+        assert_eq!(leaf.signature_key, source.key.public_key_base64url);
+    }
     let endpoint = ContentEndpoint {
         actor_id: source.actor.clone(),
         endpoint: EndpointId::Device {
@@ -180,8 +220,7 @@ fn history_request_payload(prepared: &PreparedGroup) -> Value {
 }
 
 #[tokio::test]
-async fn native_history_request_accepts_exact_current_endpoint_with_independent_event_and_leaf_keys()
- {
+async fn native_history_request_accepts_exact_current_endpoint_with_certified_leaf_key() {
     let database = TestDatabase::lease().await;
     database.bind_device_inventory_station(ordinary_realm::station().as_str());
     let pool = database.pool();
@@ -221,7 +260,7 @@ async fn native_history_request_accepts_exact_current_endpoint_with_independent_
             .unwrap()
             .key
             .public_key_base64url;
-        assert_ne!(key.as_str(), prepared.endpoint.signature_key_base64url);
+        assert_eq!(key.as_str(), prepared.endpoint.signature_key_base64url);
         let id = &request.authority_commit.event.event_id;
         let error = store
             .admit_event_transaction(&request.authority_commit, request.event.received_at)
@@ -360,7 +399,7 @@ async fn native_history_request_refuses_wrong_leaf_cut_low_order_and_invalid_win
 }
 
 #[tokio::test]
-async fn independent_mls_leaf_key_binds_to_native_device_and_survives_member_update() {
+async fn certified_mls_leaf_key_binds_to_native_device_and_survives_member_update() {
     let database = TestDatabase::lease().await;
     database.bind_device_inventory_station(ordinary_realm::station().as_str());
     let pool = database.pool();
@@ -680,14 +719,14 @@ async fn mismatched_sidecar_creator(
     let binding =
         MlsGovernanceBindingPayload::sidecar(sidecar_id, None, 0, 0, 0, authority_digest).unwrap();
     let actor = ActorId::account(fixture.pcr.history.account.clone());
-    let identity = ArkretMlsIdentity::new_human_device(
-        actor.clone(),
-        fixture.pcr.history.founding_device_id.clone(),
-        ArkretMlsSigner::from_ed25519_signing_key(ed25519_dalek::SigningKey::from_bytes(
-            &[118; 32],
-        )),
+    let identity = certified_identity(
+        pool,
+        &actor,
+        &fixture.pcr.history.founding_device_id,
+        &fixture.pcr.history.events[1].event_id,
+        &fixture.pcr.history.founding_device_signing_seed,
     )
-    .unwrap();
+    .await;
     let group = identity
         .create_group_with_governance_binding(&scope, &binding)
         .unwrap();
@@ -954,7 +993,7 @@ async fn recover_encrypted_message(unresolved_claim: bool) {
     let endpoint = &prepared.endpoint;
     assert!(genesis.producer_signer_fact.is_some());
     assert_eq!(&current_binding(&pool, &prepared.request).await, endpoint);
-    assert_ne!(
+    assert_eq!(
         endpoint.signature_key_base64url,
         arkret_canonical::base64url_encode(
             ed25519_dalek::SigningKey::from_bytes(
@@ -1384,8 +1423,8 @@ async fn encrypted_original_requires_real_root_backup_and_binds_one_immutable_ke
         proof.verification_method
     );
     assert_eq!(
-        Some(source.producer_signature.as_str()),
-        proof.signature.as_deref()
+        source.producer_signature.as_str(),
+        proof.ed25519_signature().unwrap()
     );
     assert!(source.expires_at <= package_expires);
     assert!(source.expires_at > source.attested_at);

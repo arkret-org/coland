@@ -2,7 +2,7 @@
 //!
 //! Every signature is real: the webvh principal inception, the
 //! device-possession signature over the authorize payload, the producer
-//! detached JWS on each Event, and the governance Station's detached signature
+//! raw Ed25519 signature on each Event, and the governance Station's detached signature
 //! on each `StreamCommit` (under the fixture authority key
 //! [`STATION_AUTHORITY_SEED`]). Ordering is the authority-commit
 //! model -- the current governance Station appends exactly one `StreamCommit`
@@ -26,6 +26,7 @@ fn founding_recovery_policy(
     method: &DidUrl,
     seed: [u8; 32],
     issued_at: Timestamp,
+    configure: impl FnOnce(&mut arkret_models_crypto::RecoveryPolicy),
 ) -> arkret_models_crypto::RecoveryPolicy {
     let id = arkret_canonical::sha256_hex(account.principal_id.as_str());
     let start = arkret_canonical::format_timestamp_canonical(issued_at);
@@ -52,6 +53,7 @@ fn founding_recovery_policy(
                     "not_before":start,"expires_at":expires_at}
             }]}]
     })).unwrap();
+    configure(&mut policy);
     policy.signature_proof.signature = arkret_signatures::endpoint_auth::sign_endpoint_input(
         &arkret_models_crypto::recovery_policy_signature_transcript_bytes(&policy).unwrap(),
         &seed,
@@ -331,6 +333,15 @@ impl DeviceHistoryFixture {
     }
 
     pub fn new_with(station_did: Did, options: DeviceHistoryFixtureOptions) -> Self {
+        Self::new_with_policy(station_did, options, |_| {})
+    }
+
+    /// Select the actual recovery recipient before signing the generation anchor.
+    pub fn new_with_policy(
+        station_did: Did,
+        options: DeviceHistoryFixtureOptions,
+        configure: impl FnOnce(&mut arkret_models_crypto::RecoveryPolicy),
+    ) -> Self {
         let next_root = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
             &SigningKey::from_bytes(&options.next_root_seed)
                 .verifying_key()
@@ -402,6 +413,7 @@ impl DeviceHistoryFixture {
             &device_verification_method,
             options.founding_device_signing_seed,
             options.founding_not_before,
+            configure,
         );
         let cert = payload.account_generation_certificate.as_mut().unwrap();
         initial_policy.validate_shape().unwrap();

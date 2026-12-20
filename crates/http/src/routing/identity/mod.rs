@@ -121,8 +121,6 @@ pub fn local_router() -> Router {
                 // the Account Authority after canonical registration.
                 .push(account::local_gate_router()),
         )
-        // Deployment-local device signing-key directory.
-        .push(keys::product_router())
         .push(Router::with_path("root").push(recovery::router()))
 }
 

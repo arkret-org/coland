@@ -156,7 +156,7 @@ async fn source(
         .successor_device(&component.acceptance)
         .map_err(unavailable)?;
     let (source, payload) =
-        crate::agent_producer_signer_keys::native_current_human_device_source_in_connection(
+        crate::producer_signer_keys::native_current_human_device_source_in_connection(
             conn, account, &device, at,
         )
         .await?;

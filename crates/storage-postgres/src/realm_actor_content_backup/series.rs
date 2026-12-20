@@ -111,7 +111,7 @@ async fn admit_in_connection(
         commit.committed_at,
     )
     .await?;
-    crate::agent_producer_signer_keys::validate_producer_fact_binding(event, commit, Some(&fact))?;
+    crate::producer_signer_keys::validate_producer_fact_binding(event, commit, Some(&fact))?;
     let (manager, manager_ref) = crate::realm_actor_control::current_source(
         conn,
         &record.actor_id,
@@ -251,10 +251,8 @@ async fn admit_in_connection(
     ) {
         return Err(refused("native series governance or control head changed").into());
     }
-    crate::agent_producer_signer_keys::retain_prepared_applet_in_connection(
-        conn, event, commit, &fact,
-    )
-    .await?;
+    crate::producer_signer_keys::retain_prepared_applet_in_connection(conn, event, commit, &fact)
+        .await?;
     let reference = arkret_wire::CommittedEventRef {
         event_id: event.event_id.clone(),
         commit_id: commit.commit_id.clone(),

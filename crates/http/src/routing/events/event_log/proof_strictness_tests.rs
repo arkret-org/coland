@@ -1,5 +1,3 @@
-use coland_storage_postgres::Db;
-
 use super::*;
 use crate::config::{AppConfig, ObjectStorageConfig};
 use crate::routing::events::operations::validate_operation_policy;
@@ -12,7 +10,7 @@ pub(super) fn make_state(development_mode: bool) -> AppState {
         seed_demo_data: true,
         ..AppConfig::test_default()
     };
-    AppState::new(config, Db { pool: None })
+    AppState::new(config, None)
 }
 
 fn typed_event_envelope(kind: &str, payload: Value) -> Value {

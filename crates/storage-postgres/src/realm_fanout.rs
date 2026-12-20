@@ -872,10 +872,8 @@ pub(crate) async fn plan_realm_fanout_in_connection(
     let genesis_event_ref = accepted_mls_genesis_for_fanout(conn, event).await?;
     freeze_welcomes_in_connection(conn, event, commit, welcomes).await?;
     let producer_signer_fact =
-        crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
-            conn, event, commit,
-        )
-        .await?;
+        crate::producer_signer_keys::producer_source_for_commit_in_connection(conn, event, commit)
+            .await?;
     let mut inserted = 0;
     for (station, authority_witnesses) in targets {
         let mut item = CommittedEventSubmission::from_source_submission(
@@ -900,7 +898,16 @@ pub(crate) async fn plan_realm_fanout_in_connection(
             PeerAuthoritySubmitRequestBody::RegisteredAtomicUnit(
                 PeerRegisteredAtomicUnitRequestBody {
                     branch: RegisteredAtomicUnitBranch::RegisteredAtomicUnit,
-                    endpoint_auth_bundles: crate::endpoint_authority::stream_bundles(conn, &[arkret_wire::CommittedEventView::Full(arkret_wire::CommittedEventFullView { event: event.clone(), commit: commit.clone() })]).await?,
+                    endpoint_auth_bundles: crate::endpoint_authority::stream_bundles(
+                        conn,
+                        &[arkret_wire::CommittedEventView::Full(
+                            arkret_wire::CommittedEventFullView {
+                                event: event.clone(),
+                                commit: commit.clone(),
+                            },
+                        )],
+                    )
+                    .await?,
                     unit: PeerRegisteredAtomicUnit::MembershipCompensation(
                         MembershipCompensationFederationSubmission {
                             unit_kind: MembershipCompensationUnitKind::MembershipCompensation,

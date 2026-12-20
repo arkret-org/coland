@@ -461,11 +461,10 @@ pub(crate) async fn commit_key_backup_pointer_unit_in_connection(
         pointer_rejected("KeyBackup pointer producer proof does not match the device key")
     })?;
 
-    let historical =
-        crate::agent_producer_signer_keys::prepare_confirmed_human_outcome_in_connection(
-            conn, event, commit, &status, account, &device_id,
-        )
-        .await?;
+    let historical = crate::producer_signer_keys::prepare_confirmed_human_outcome_in_connection(
+        conn, event, commit, &status, account, &device_id,
+    )
+    .await?;
     crate::authority_commit::queue_event_in_connection(conn, event, write.queued_at).await?;
     match crate::authority_commit::commit_verified_key_backup_pointer_in_connection(
         conn,
@@ -485,10 +484,8 @@ pub(crate) async fn commit_key_backup_pointer_unit_in_connection(
             ));
         }
     }
-    crate::agent_producer_signer_keys::retain_self_outcome_in_connection(
-        conn, event, commit, historical,
-    )
-    .await?;
+    crate::producer_signer_keys::retain_self_outcome_in_connection(conn, event, commit, historical)
+        .await?;
     commit_key_backup_pointer_in_connection(conn, event, commit).await?;
     crate::boxed_future(|| {
         crate::security_transactions::personal_rekey::selected_series(

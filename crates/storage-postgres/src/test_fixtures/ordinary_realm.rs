@@ -17,9 +17,7 @@ use coland_storage::{
 };
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgPool};
 
-#[path = "human_profile.rs"]
-#[allow(dead_code)]
-pub mod human_profile;
+pub use super::human_profile;
 
 /// The founder every fixture Realm is created by.
 pub const FOUNDER: &str = "ak:did_core:web:ordinary-founder.example";

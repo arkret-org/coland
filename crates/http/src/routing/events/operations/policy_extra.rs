@@ -317,7 +317,7 @@ mod actor_membership_context_tests {
                 seed_demo_data: false,
                 ..crate::config::AppConfig::test_default()
             },
-            coland_storage_postgres::Db { pool: None },
+            None,
         );
         let realm_id = "ak:realm:AQcksDTzb8Sxrn1BUVVlHtH4vBOy99RKUB4EwOq_413b";
         let principal = arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap();

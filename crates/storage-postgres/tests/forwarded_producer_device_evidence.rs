@@ -1,7 +1,6 @@
 //! Real forwarded Human device evidence freezes with the first governance Commit.
-#[path = "support/historical_human.rs"]
-mod historical_human;
 use coland_storage::{EventCommitUnitOfWork, ForwardedProducerDeviceEvidence, PersistenceStore};
+use coland_storage_postgres::test_fixtures::historical_human;
 use coland_storage_postgres::{PgEventCommitUnitOfWork, PgPersistenceStore, PgPool};
 use diesel::sql_types::{BigInt, Text};
 use diesel_async::RunQueryDsl;

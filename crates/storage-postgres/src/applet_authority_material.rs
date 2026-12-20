@@ -115,13 +115,12 @@ async fn portable(
 ) -> PersistenceResult<AppletCommittedEvent> {
     let evidence =
         crate::account_device_committed_evidence::read(conn, &full.event, &full.commit).await?;
-    let original_fact =
-        crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
-            conn,
-            &full.event,
-            &full.commit,
-        )
-        .await?;
+    let original_fact = crate::producer_signer_keys::producer_source_for_commit_in_connection(
+        conn,
+        &full.event,
+        &full.commit,
+    )
+    .await?;
     let producer_signer_fact = match original_fact {
         Some(
             arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmDevice(fact),

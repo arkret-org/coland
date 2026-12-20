@@ -22,11 +22,10 @@ use coland_storage_postgres::{Db, PgMessageStore, PgPool, PgRealmMetaStore};
 async fn fresh_pool() -> PgPool {
     let url = support::contract_database_url();
     support::ensure_contract_database(&url).await;
-    Db::connect(Some(&url), Default::default())
+    Db::connect(&url, Default::default())
         .await
         .expect("initialize test database")
         .pool
-        .expect("a configured URL always yields a pool")
 }
 
 /// `Db::connect` re-runs the embedded migrations on every call; two

@@ -2,8 +2,6 @@
 //! database. Native histories are method-verified and committed through the
 //! existing DID owner; no accepted Organization Event is seeded by SQL.
 
-#[path = "../../../../storage-postgres/tests/support/organization_origin.rs"]
-mod organization_origin;
 use std::sync::Arc;
 
 use arkret_models_collaboration::authority_commit::{
@@ -11,7 +9,7 @@ use arkret_models_collaboration::authority_commit::{
 };
 use arkret_wire::AuthoritySubmitResponseBody;
 use coland_storage_postgres::{PgPersistenceStore, PgPool};
-use coland_test_support::AppStateTestExt as _;
+use coland_test_support::{AppStateTestExt as _, organization_origin};
 use jiff::SignedDuration;
 use organization_origin::OrganizationFixture;
 use salvo::conn::{Acceptor as _, Listener as _};
@@ -182,9 +180,7 @@ fn station_at(base: Option<&str>) -> (AppState, PgPool, Arc<dyn coland_storage::
     assert_eq!(config.trust_domain, external.trust_domain);
     let state = AppState::new_with_service_identity(
         config,
-        coland_storage_postgres::Db {
-            pool: Some(pool.clone()),
-        },
+        coland_storage_postgres::Db { pool: pool.clone() },
         Arc::new(PgPersistenceStore::new(pool.clone())),
         coland_test_support::fixture_service_identity(&external),
         leased.service_resolution_commitment().as_ref().clone(),
@@ -325,7 +321,7 @@ async fn signed_peer_single_create_accepts_original_and_cold_replay_without_huma
         // Recreate the real serving state and router over the same durable
         // store, not an in-memory accepted-result or key cache.
         let cold = AppState::new_with_service_identity(state.config().clone(),
-            coland_storage_postgres::Db { pool: Some(pool.clone()) }, Arc::new(PgPersistenceStore::new(pool.clone())),
+            coland_storage_postgres::Db { pool: pool.clone() }, Arc::new(PgPersistenceStore::new(pool.clone())),
             state.service_identity_state().as_ref().clone(), state.service_resolution_commitment().as_ref().clone(), [83; 32]);
         let mut again = submit(&cold, &request, true).await;
         assert_eq!(again.status_code, Some(StatusCode::OK));
@@ -430,8 +426,7 @@ async fn current_origin_revocation_overrides_retained_prefix_and_origin_rollback
     .await;
 }
 
-#[path = "../../../../storage-postgres/tests/support/organization_change.rs"]
-mod organization_change;
+use coland_test_support::organization_change;
 
 async fn accepted_executor_device(
     state: &AppState,

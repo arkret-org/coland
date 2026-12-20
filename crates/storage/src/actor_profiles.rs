@@ -215,14 +215,7 @@ pub trait ActorProfileStore: Send + Sync {
         &self,
         write: AgentControlAdmissionWrite,
         origin: Option<AgentControlOriginSource>,
-    ) -> PersistenceResult<AgentControlAdmissionOutcome> {
-        if origin.is_some() {
-            return Err(crate::PersistenceError::Internal(
-                "atomic Agent origin admission unavailable".to_owned(),
-            ));
-        }
-        self.admit_agent_control_event(write).await
-    }
+    ) -> PersistenceResult<AgentControlAdmissionOutcome>;
 
     /// Renew an already active key without the fresh-key pairing ceremony.
     /// The current key material and current accepted key ceiling are checked
@@ -231,11 +224,7 @@ pub trait ActorProfileStore: Send + Sync {
         &self,
         _write: AgentControlAdmissionWrite,
         _origin: Option<AgentControlOriginSource>,
-    ) -> PersistenceResult<AgentControlAdmissionOutcome> {
-        Err(crate::PersistenceError::Internal(
-            "atomic Agent same-key renewal unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<AgentControlAdmissionOutcome>;
 
     /// Return the current derived control Commit id of an Agent PCR
     /// (`ak.realm.create` genesis or the latest accepted key/lifecycle control
@@ -243,9 +232,7 @@ pub trait ActorProfileStore: Send + Sync {
     async fn agent_control_commit_id(
         &self,
         _realm_id: &arkret_wire::RealmId,
-    ) -> PersistenceResult<Option<arkret_wire::StreamCommitId>> {
-        Ok(None)
-    }
+    ) -> PersistenceResult<Option<arkret_wire::StreamCommitId>>;
 
     /// The current profile of the account's local PCR, with the exact Event
     /// and Commit that produced it.

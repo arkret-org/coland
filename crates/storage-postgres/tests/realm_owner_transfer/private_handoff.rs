@@ -5,19 +5,13 @@ use arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest;
 use arkret_wire::{ActorId, EventKind, Hash};
 use coland_storage::EventCommitUnitOfWork as _;
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::management_archive_fixture;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgPool};
 use diesel::sql_types::{Jsonb, Nullable, Text};
 use diesel_async::RunQueryDsl as _;
 use serde_json::{Value, json};
 
 use super::{native_owner, ordinary_realm};
-
-#[path = "../support/applet_authoring/management_archive_fixture.rs"]
-#[expect(
-    dead_code,
-    reason = "This test uses only the ordinary prerequisite copy helper."
-)]
-mod management_archive_fixture;
 
 #[derive(diesel::QueryableByName)]
 struct WitnessRow {

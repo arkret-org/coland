@@ -35,13 +35,13 @@ fn fixture_step<T: Send + 'static>(
     })
 }
 
-pub(crate) struct DeliveryScopeVault {
-    pub(crate) state: coland_http::state::AppState,
-    pub(crate) config: coland_http::config::KeyStoreConfig,
-    pub(crate) directory: std::path::PathBuf,
+pub struct DeliveryScopeVault {
+    pub state: coland_http::state::AppState,
+    pub config: coland_http::config::KeyStoreConfig,
+    pub directory: std::path::PathBuf,
 }
 impl DeliveryScopeVault {
-    pub(crate) fn reopen(&self) -> coland_http::state::AppState {
+    pub fn reopen(&self) -> coland_http::state::AppState {
         self.state
             .clone()
             .with_verifier_private_keystore(std::sync::Arc::from(
@@ -78,7 +78,7 @@ fn deterministic_pairing_uuid(
     .into_uuid()
 }
 
-pub(crate) fn native_pairing_instance(
+pub fn native_pairing_instance(
     key: &arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload,
 ) -> (arkret_wire::OpaqueLocalId, arkret_canonical::Timestamp) {
     let uuid = deterministic_pairing_uuid(key);
@@ -89,7 +89,7 @@ pub(crate) fn native_pairing_instance(
     )
 }
 
-pub(crate) fn bind_native_pairing_approval(
+pub fn bind_native_pairing_approval(
     payload: &mut serde_json::Value,
     _station: &arkret_wire::DidCoreId,
 ) {
@@ -99,17 +99,17 @@ pub(crate) fn bind_native_pairing_approval(
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct DeliveryScopeFixture<'a> {
-    pub(crate) pool: &'a coland_storage_postgres::PgPool,
-    pub(crate) station: &'a historical_control_source::HistoricalControlStation,
-    pub(crate) principal: &'a device_authorization_history::DeviceHistoryFixture,
-    pub(crate) agent: &'a arkret_wire::AccountId,
-    pub(crate) key_event: &'a arkret_wire::Event,
-    pub(crate) scope: &'a arkret_models_collaboration::events_payloads::agent::AgentKeyScope,
-    pub(crate) endpoint: &'a coland_storage::AgentEndpointGuard,
+pub struct DeliveryScopeFixture<'a> {
+    pub pool: &'a coland_storage_postgres::PgPool,
+    pub station: &'a historical_control_source::HistoricalControlStation,
+    pub principal: &'a device_authorization_history::DeviceHistoryFixture,
+    pub agent: &'a arkret_wire::AccountId,
+    pub key_event: &'a arkret_wire::Event,
+    pub scope: &'a arkret_models_collaboration::events_payloads::agent::AgentKeyScope,
+    pub endpoint: &'a coland_storage::AgentEndpointGuard,
 }
 
-pub(crate) async fn retain_delivery_scope(
+pub async fn retain_delivery_scope(
     fixture: DeliveryScopeFixture<'_>,
 ) -> (
     DeliveryScopeVault,
@@ -118,7 +118,7 @@ pub(crate) async fn retain_delivery_scope(
     retain_delivery_scope_for_runtime(fixture, false).await
 }
 
-pub(crate) async fn retain_delivery_scope_for_runtime(
+pub async fn retain_delivery_scope_for_runtime(
     fixture: DeliveryScopeFixture<'_>,
     activate_runtime: bool,
 ) -> (
@@ -128,7 +128,7 @@ pub(crate) async fn retain_delivery_scope_for_runtime(
     retain_delivery_scope_with_runtime_seed(fixture, activate_runtime, &[0x61; 32]).await
 }
 
-pub(crate) async fn retain_delivery_scope_with_runtime_seed(
+pub async fn retain_delivery_scope_with_runtime_seed(
     fixture: DeliveryScopeFixture<'_>,
     activate_runtime: bool,
     runtime_seed: &[u8; 32],
@@ -139,15 +139,15 @@ pub(crate) async fn retain_delivery_scope_with_runtime_seed(
     retain_delivery_scope_with_receipt_probe(fixture, activate_runtime, runtime_seed, None).await
 }
 
-pub(crate) async fn retain_delivery_scope_for_receipt_probe(
+pub async fn retain_delivery_scope_for_receipt_probe(
     fixture: DeliveryScopeFixture<'_>,
 ) -> (
     DeliveryScopeVault,
     coland_storage::VerifiedAgentScopeEvidence,
 ) {
-    use coland_test_support::device_authorization_history::DeviceHistoryFixtureOptions;
+    use crate::device_authorization_history::DeviceHistoryFixtureOptions;
 
-    let other = coland_test_support::pcr_genesis::PcrGenesisFixture::new_with(
+    let other = crate::pcr_genesis::PcrGenesisFixture::new_with(
         fixture.station.did.clone(),
         DeviceHistoryFixtureOptions {
             local_id: "other-controller".into(),
@@ -190,8 +190,8 @@ async fn prepare_delivery_scope_custody(
     use std::sync::Arc;
 
     use arkret_models_collaboration::agent_scope::AgentRequestedScopeDisclosure;
-    use coland_storage::{AgentStore as _, IdentityStoreRegistry as _};
     use coland_storage::legacy_agent_pairing::AgentKeyPairRequestBody;
+    use coland_storage::{AgentStore as _, IdentityStoreRegistry as _};
     use diesel::sql_types::{Jsonb, Text};
     use diesel_async::RunQueryDsl as _;
     let directory =
@@ -214,7 +214,7 @@ async fn prepare_delivery_scope_custody(
         ),
     ]);
     let key_store_config = coland_http::config::KeyStoreConfig::from_values(&values).unwrap();
-    let mut config = coland_test_support::app_config();
+    let mut config = crate::app_config();
     config.public_base_url = "https://agent-delivery-cut.example/".to_owned();
     #[derive(diesel::QueryableByName)]
     struct Genesis {
@@ -238,13 +238,8 @@ async fn prepare_delivery_scope_custody(
         .unwrap();
     // Explicit first-owner provisioning, never an implicit request fallback.
     coland_http::config::provision_service_custody_key(&*verifier_store).unwrap();
-    let state = coland_test_support::app_state_with_identity(
-        config,
-        persistence.clone(),
-        identity,
-        [83; 32],
-    )
-    .with_verifier_private_keystore(Arc::from(verifier_store));
+    let state = crate::app_state_with_identity(config, persistence.clone(), identity, [83; 32])
+        .with_verifier_private_keystore(Arc::from(verifier_store));
     let key =
         arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(
             key_event,
@@ -258,23 +253,23 @@ async fn prepare_delivery_scope_custody(
     let (approval_request_id, pairing_expires_at) = native_pairing_instance(&key);
     let now = arkret_canonical::Timestamp::now();
     let runtime_key = ed25519_dalek::SigningKey::from_bytes(runtime_seed);
-    let runtime_digest =
-        coland_storage::legacy_agent_pairing::agent_runtime_key_binding_digest(
-            &key.agent_id,
-            &pairing_request_id,
-            &key.verification_method,
-            &key.public_key,
-            key.runtime_attestation.as_ref(),
-        )
-        .unwrap();
+    let runtime_digest = coland_storage::legacy_agent_pairing::agent_runtime_key_binding_digest(
+        &key.agent_id,
+        &pairing_request_id,
+        &key.verification_method,
+        &key.public_key,
+        key.runtime_attestation.as_ref(),
+    )
+    .unwrap();
     use coland_storage::legacy_agent_pairing::{
-        AgentRuntimeApprovalRequestBody, AgentRuntimeKeyAlgorithm,
-        AgentRuntimeKeyPossessionProof, AgentRuntimeKeyPossessionProofKind,
+        AgentRuntimeApprovalRequestBody, AgentRuntimeKeyAlgorithm, AgentRuntimeKeyPossessionProof,
+        AgentRuntimeKeyPossessionProofKind,
     };
     let proof_created_at = arkret_canonical::normalize_timestamp_canonical(now);
-    let proof_expires_at = arkret_canonical::normalize_timestamp_canonical(
-        std::cmp::min(pairing_expires_at, proof_created_at + jiff::SignedDuration::from_secs(300))
-    );
+    let proof_expires_at = arkret_canonical::normalize_timestamp_canonical(std::cmp::min(
+        pairing_expires_at,
+        proof_created_at + jiff::SignedDuration::from_secs(300),
+    ));
     let mut proof = AgentRuntimeKeyPossessionProof {
         kind: AgentRuntimeKeyPossessionProofKind::AgentRuntimeKeyPossession,
         verification_method: key.verification_method.clone(),
@@ -288,11 +283,13 @@ async fn prepare_delivery_scope_custody(
         signature: arkret_wire::Base64UrlString::new("AA").unwrap(),
     };
     let transcript = proof.canonical_transcript_bytes("01234567").unwrap();
-    proof.transcript_digest = arkret_wire::Hash::new(arkret_canonical::sha256_digest(&transcript)).unwrap();
+    proof.transcript_digest =
+        arkret_wire::Hash::new(arkret_canonical::sha256_digest(&transcript)).unwrap();
     use ed25519_dalek::Signer as _;
-    proof.signature = arkret_wire::Base64UrlString::new(
-        arkret_canonical::base64url_encode(runtime_key.sign(&transcript).to_bytes())
-    ).unwrap();
+    proof.signature = arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+        runtime_key.sign(&transcript).to_bytes(),
+    ))
+    .unwrap();
     let runtime = AgentRuntimeApprovalRequestBody {
         pairing_code: arkret_wire::NonEmptyString::new("01234567").unwrap(),
         pairing_request_id: pairing_request_id.clone(),
@@ -497,7 +494,7 @@ async fn prepare_delivery_scope_custody(
 
 /// Return the original verified producer/PoP and prepared ciphertext before
 /// the first receipt transaction. No receipt or runtime activation is accepted.
-pub(crate) async fn prepare_delivery_scope_for_disconnect(
+pub async fn prepare_delivery_scope_for_disconnect(
     fixture: DeliveryScopeFixture<'_>,
 ) -> Box<(
     DeliveryScopeVault,
@@ -636,10 +633,23 @@ async fn retain_delivery_scope_with_receipt_probe(
     }))
     .await
     .unwrap();
-    assert_eq!((&evidence.legacy().expect("legacy custody fixture").custody_ref), &reference);
-    assert_eq!((&evidence.legacy().expect("legacy custody fixture").command).authorize_event.event, *key_event);
+    assert_eq!(
+        (&evidence
+            .legacy()
+            .expect("legacy custody fixture")
+            .custody_ref),
+        &reference
+    );
+    assert_eq!(
+        (&evidence.legacy().expect("legacy custody fixture").command)
+            .authorize_event
+            .event,
+        *key_event
+    );
     // A closed presentation window does not erase previously qualified custody.
-    let wait = (&evidence.legacy().expect("legacy custody fixture").command).requested_scope_disclosure.expires_at
+    let wait = (&evidence.legacy().expect("legacy custody fixture").command)
+        .requested_scope_disclosure
+        .expires_at
         - arkret_canonical::Timestamp::now();
     if wait > jiff::SignedDuration::ZERO {
         tokio::time::sleep(
@@ -649,7 +659,9 @@ async fn retain_delivery_scope_with_receipt_probe(
     }
     assert!(
         arkret_canonical::Timestamp::now()
-            > (&evidence.legacy().expect("legacy custody fixture").command).requested_scope_disclosure.expires_at
+            > (&evidence.legacy().expect("legacy custody fixture").command)
+                .requested_scope_disclosure
+                .expires_at
     );
     let reopened_state = vault.reopen();
     let query_endpoint = endpoint.clone();
@@ -658,11 +670,20 @@ async fn retain_delivery_scope_with_receipt_probe(
     }))
     .await
     .unwrap();
-    assert_eq!((&reopened.legacy().expect("legacy custody fixture").custody_ref), (&evidence.legacy().expect("legacy custody fixture").custody_ref));
+    assert_eq!(
+        (&reopened
+            .legacy()
+            .expect("legacy custody fixture")
+            .custody_ref),
+        (&evidence
+            .legacy()
+            .expect("legacy custody fixture")
+            .custody_ref)
+    );
     (vault, reopened)
 }
 
-pub(crate) fn protect_owned_test_path(path: &std::path::Path, mode: u32) {
+pub fn protect_owned_test_path(path: &std::path::Path, mode: u32) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

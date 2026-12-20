@@ -899,7 +899,7 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
             let prepared_human = match origin {
                 Origin::Local(guards)=>{
                     check_self_producer_guard_in_connection(conn,&transaction.event,&guards[index],transaction.commit.committed_at).await?;
-                    crate::agent_producer_signer_keys::validate_prepared_local_account_device_in_connection(conn,transaction).await?
+                    crate::producer_signer_keys::validate_prepared_local_account_device_in_connection(conn,transaction).await?
                 }
                 Origin::Forwarded(_)=>None,
             };
@@ -922,9 +922,9 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
             }
             match origin {
                 Origin::Local(guards)=> if let Some(fact) = prepared_human.as_ref() {
-                    crate::agent_producer_signer_keys::retain_prepared_account_device_in_connection(conn, &transaction.event, &transaction.commit, fact).await?;
+                    crate::producer_signer_keys::retain_prepared_account_device_in_connection(conn, &transaction.event, &transaction.commit, fact).await?;
                 } else {
-                    crate::agent_producer_signer_keys::retain_in_connection(conn,&transaction.event,&transaction.commit,Some(&guards[index])).await?;
+                    crate::producer_signer_keys::retain_in_connection(conn,&transaction.event,&transaction.commit,Some(&guards[index])).await?;
                 },
                 Origin::Forwarded(admission)=>match &admission.producers[index] {
                     coland_storage::DirectForwardProducer::Device(retained)=>{
@@ -1207,7 +1207,7 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
                 serde_json::from_value(occupied.commits_json).map_err(PersistenceError::database)?;
             if occupied.founding_unit_digest == digest && stored == commits {
                 for transaction in &unit.transactions {
-                    let original = crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(conn, &transaction.event, &transaction.commit).await?;
+                    let original = crate::producer_signer_keys::producer_source_for_commit_in_connection(conn, &transaction.event, &transaction.commit).await?;
                     if original != transaction.producer_signer_fact {
                         return Err(PersistenceError::Conflict("Direct founding source differs from original".into()).into());
                     }

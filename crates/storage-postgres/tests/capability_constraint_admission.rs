@@ -11,15 +11,12 @@
 //! * The Realm authority row lock is the cut's dependency lock: a revocation committed while an
 //!   admission waits for that lock is observed by it.
 
-#[path = "support/ordinary_realm.rs"]
-#[allow(dead_code)]
-mod ordinary_realm;
-
 use coland_storage::{
     AuthorityCommitStore, AuthorityCommitTransaction, ConflictCode, EventCommitRequest,
     EventCommitUnitOfWork,
 };
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgPool};
 use diesel::sql_types::{BigInt, Text};
 use diesel_async::{RunQueryDsl, SimpleAsyncConnection};
@@ -684,7 +681,7 @@ async fn an_admission_waiting_on_the_realm_lock_observes_a_concurrent_revocation
 async fn authority_lock_unavailable_has_no_commit_and_retries_the_exact_original() {
     let database = TestDatabase::lease().await;
     let pool = coland_storage_postgres::Db::connect(
-        Some(database.url()),
+        database.url(),
         coland_storage_postgres::PoolTuning {
             max_size: Some(4),
             ..Default::default()
@@ -692,8 +689,7 @@ async fn authority_lock_unavailable_has_no_commit_and_retries_the_exact_original
     )
     .await
     .unwrap()
-    .pool
-    .unwrap();
+    .pool;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let alice = local(&pool, "busy-authority-alice").await;
     let discussion = discussion(&pool, "busy-authority-realm", &alice).await;
@@ -943,11 +939,10 @@ async fn grant_budget_uses_original_acceptance_across_reopened_store_and_exact_d
     )
     .await;
     uow.commit_event(first.clone()).await.unwrap();
-    let reopened = coland_storage_postgres::Db::connect(Some(database.url()), Default::default())
+    let reopened = coland_storage_postgres::Db::connect(database.url(), Default::default())
         .await
         .unwrap()
-        .pool
-        .unwrap();
+        .pool;
     let later = ordinary_realm::source_request(
         &reopened,
         ordinary_realm::next_request_for_actor(

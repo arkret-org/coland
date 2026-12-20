@@ -1259,7 +1259,6 @@ use arkret_identity::DidBindingEvidenceReceiptExt;
 
 #[cfg(test)]
 mod did_binding_tests {
-    use coland_storage_postgres::Db;
     use ed25519_dalek::SigningKey;
 
     use super::*;
@@ -1280,7 +1279,7 @@ mod did_binding_tests {
                 did_resolver_allow_methods: vec!["web".to_owned()],
                 ..crate::config::AppConfig::test_default()
             },
-            Db { pool: None },
+            None,
         )
     }
 

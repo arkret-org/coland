@@ -1687,7 +1687,7 @@ async fn handoff_inventory_in_connection(
         .iter()
         .filter(|full| full.commit.producer_signer_fact_digest.is_some())
     {
-        let fact = crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+        let fact = crate::producer_signer_keys::producer_source_for_commit_in_connection(
             conn,
             &full.event,
             &full.commit,
@@ -3113,7 +3113,7 @@ impl PgAuthorityCommitStore {
                     )
                     .await?;
                 }
-                let prepared_human = crate::agent_producer_signer_keys::validate_prepared_local_account_device_in_connection(conn, transaction).await?;
+                let prepared_human = crate::producer_signer_keys::validate_prepared_local_account_device_in_connection(conn, transaction).await?;
                 queue_event_in_connection(conn, &transaction.event, queued_at).await?;
                 match commit_transaction_in_connection(conn, transaction).await? {
                     AuthorityCommitWriteOutcome::Committed => {}
@@ -3129,10 +3129,10 @@ impl PgAuthorityCommitStore {
                     }
                 }
                 if let Some(fact) = prepared_human.as_ref() {
-                    crate::agent_producer_signer_keys::retain_prepared_account_device_in_connection(conn, &transaction.event, &transaction.commit, fact).await?;
+                    crate::producer_signer_keys::retain_prepared_account_device_in_connection(conn, &transaction.event, &transaction.commit, fact).await?;
                     crate::account_device_committed_evidence::retain_from_guard(conn, &transaction.event, &transaction.commit, fact, producer_guards.map(|guards| &guards[index])).await?;
                 } else if let Some(guards) = producer_guards {
-                    crate::agent_producer_signer_keys::retain_in_connection(
+                    crate::producer_signer_keys::retain_in_connection(
                         conn, &transaction.event, &transaction.commit, Some(&guards[index]),
                     ).await?;
                 }
@@ -3746,7 +3746,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         Option<arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact>,
     > {
         let mut conn = pg_conn(&self.pool).await?;
-        crate::agent_producer_signer_keys::account_device_source_for_commit_in_connection(
+        crate::producer_signer_keys::account_device_source_for_commit_in_connection(
             &mut conn, event, commit,
         )
         .await
@@ -3760,7 +3760,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
     > {
         let mut conn = pg_conn(&self.pool).await?;
-        crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+        crate::producer_signer_keys::producer_source_for_commit_in_connection(
             &mut conn, event, commit,
         )
         .await
@@ -3806,7 +3806,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             if original.event != *event {
                 return Err(invalid("duplicate_conflict: control replay original differs").into());
             }
-            if crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+            if crate::producer_signer_keys::producer_source_for_commit_in_connection(
                 conn,
                 event,
                 &original.commit,
@@ -4069,7 +4069,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     > {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            crate::agent_producer_signer_keys::prepare_local_account_device_source_in_connection(
+            crate::producer_signer_keys::prepare_local_account_device_source_in_connection(
                 conn,
                 event,
                 admitted_at,
@@ -4087,8 +4087,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         selector: &arkret_models_identity::SignerKeyQuerySelector,
         recipient: &arkret_wire::AccountId,
     ) -> PersistenceResult<Option<arkret_models_identity::SignerKeyResolution>> {
-        crate::agent_producer_signer_keys::read_self_pcr(&self.pool, realm_id, selector, recipient)
-            .await
+        crate::producer_signer_keys::read_self_pcr(&self.pool, realm_id, selector, recipient).await
     }
 
     async fn historical_producer_signer_key(
@@ -4096,7 +4095,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         realm_id: &arkret_wire::RealmId,
         selector: &arkret_models_identity::SignerKeyQuerySelector,
     ) -> PersistenceResult<Option<arkret_models_identity::SignerKeyResolution>> {
-        crate::agent_producer_signer_keys::read(&self.pool, realm_id, selector).await
+        crate::producer_signer_keys::read(&self.pool, realm_id, selector).await
     }
 
     async fn mls_member_roster_selector(
@@ -5257,7 +5256,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                            AND pe.envelope->'payload'->'member_actor_id'=$8)) \
                    ORDER BY prior.stream_position DESC LIMIT 1) jc ON true \
                  JOIN canonical_events j ON j.pk=jc.event_pk \
-                 JOIN agent_producer_signer_keys k ON k.commit_id=c.commit_id \
+                 JOIN producer_signer_keys k ON k.commit_id=c.commit_id \
                  WHERE e.id=$1 AND e.state='committed' AND j.state='committed' \
                    AND c.commit_id=$3 AND c.realm_id=$4 AND c.stream_ref=$5 AND c.stream_position=$6 \
                    AND m.membership='leave' AND m.current_commit_id=c.commit_id \
@@ -6270,7 +6269,10 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             .await?;
             crate::realm_authorization_cut::lock_realm_authorization_cut(
                 conn,
-                &transaction.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?,
+                &transaction
+                    .event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             )
             .await?;
             if is_exact_accepted_event_replay(conn, &transaction.event, &transaction.commit).await?
@@ -6278,7 +6280,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                 return Ok(AuthorityCommitWriteOutcome::Duplicate);
             }
             let prepared_human =
-                crate::agent_producer_signer_keys::validate_prepared_local_account_device_in_connection(
+                crate::producer_signer_keys::validate_prepared_local_account_device_in_connection(
                     conn,
                     transaction,
                 )
@@ -6296,7 +6298,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             )?;
             if matches!(outcome, AuthorityCommitWriteOutcome::Committed) {
                 if let Some(fact) = prepared_human.as_ref() {
-                    crate::agent_producer_signer_keys::retain_prepared_account_device_in_connection(
+                    crate::producer_signer_keys::retain_prepared_account_device_in_connection(
                         conn,
                         &transaction.event,
                         &transaction.commit,
@@ -6312,7 +6314,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                     )
                     .await?;
                 } else {
-                    crate::agent_producer_signer_keys::retain_in_connection(
+                    crate::producer_signer_keys::retain_in_connection(
                         conn,
                         &transaction.event,
                         &transaction.commit,

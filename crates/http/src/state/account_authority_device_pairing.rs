@@ -62,7 +62,7 @@ impl AccountAuthorityDevicePairingPort for PrivateAccountAuthorityDevicePairing 
 
 async fn post_json<Request, Response>(
     state: &AppState,
-    path: &str,
+    path: &'static str,
     operation: &str,
     request: &Request,
 ) -> Result<Response, AppError>
@@ -70,7 +70,15 @@ where
     Request: serde::Serialize + ?Sized,
     Response: serde::de::DeserializeOwned,
 {
-    let target = account_authority_target(state, path)?;
+    let channel = state
+        .config()
+        .internal_authority_channel
+        .as_ref()
+        .ok_or_else(|| unavailable(operation, "private authority channel is not configured"))?;
+    let target = channel
+        .operation_url(path)
+        .map_err(|error| unavailable(operation, error.to_string()))?;
+    let headers = private_headers_with_credential(channel.credential())?;
     let (target_url, client) = crate::security::validate_http_url_for_egress_with_pinned_client(
         &target,
         operation,
@@ -82,10 +90,9 @@ where
         .map_err(|error| unavailable(operation, format!("canonical request failed: {error}")))?;
 
     for attempt in 0..TRANSPORT_ATTEMPTS {
-        let headers = private_headers(state)?;
         match client
             .post(target_url.clone())
-            .headers(headers)
+            .headers(headers.clone())
             .body(body.clone())
             .send()
             .await
@@ -98,46 +105,6 @@ where
         }
     }
     unreachable!("the bounded transport loop returns on its final attempt")
-}
-
-fn account_authority_target(state: &AppState, path: &str) -> Result<String, AppError> {
-    let base = state
-        .config()
-        .account_authority_url
-        .as_deref()
-        .ok_or_else(|| unavailable("device pairing", "Account Authority URL is not configured"))?;
-    state
-        .config()
-        .account_authority_trust_domain
-        .as_ref()
-        .ok_or_else(|| {
-            unavailable(
-                "device pairing",
-                "Account Authority trust domain is not configured",
-            )
-        })?;
-
-    let mut target = url::Url::parse(base).map_err(|error| {
-        unavailable("device pairing", format!("invalid authority URL: {error}"))
-    })?;
-    target.set_path(path);
-    target.set_query(None);
-    target.set_fragment(None);
-    Ok(target.into())
-}
-
-fn private_headers(state: &AppState) -> Result<HeaderMap, AppError> {
-    let credential = state
-        .config()
-        .internal_authority_shared_secret
-        .as_deref()
-        .ok_or_else(|| {
-            unavailable(
-                "device pairing",
-                "private authority channel is not configured",
-            )
-        })?;
-    private_headers_with_credential(credential)
 }
 
 fn private_headers_with_credential(credential: &str) -> Result<HeaderMap, AppError> {
@@ -212,31 +179,6 @@ fn unavailable(operation: &str, detail: impl std::fmt::Display) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn operation_paths_are_the_registered_internal_bindings() {
-        assert_eq!(RESOLVE_PATH, "/_coauth/internal/device-pairing/resolutions");
-        assert_eq!(
-            STATUS_PATH,
-            "/_coauth/internal/device-pairing/status-queries"
-        );
-        for path in [RESOLVE_PATH, STATUS_PATH] {
-            assert!(arkret_wire::ServiceOperationId::from_http_request("POST", path).is_none());
-        }
-    }
-
-    #[test]
-    fn transport_retry_source_uses_private_auth_without_protocol_headers() {
-        let source = include_str!("account_authority_device_pairing.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .expect("production section");
-        assert!(source.contains("for attempt in 0..TRANSPORT_ATTEMPTS"));
-        assert!(source.contains("private_headers(state)"));
-        assert!(source.contains("Err(error) if attempt + 1 < TRANSPORT_ATTEMPTS"));
-        assert!(!source.contains("Arkret-Operation"));
-        assert!(!source.contains("rfc9421_sign"));
-    }
 
     #[test]
     fn private_headers_are_bearer_only_on_reads() {

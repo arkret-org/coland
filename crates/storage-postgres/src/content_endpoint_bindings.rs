@@ -566,7 +566,7 @@ pub(crate) async fn current_history_recipient_in_connection(
         .as_mls_history_request()
         .map_err(|error| invalid(error.to_string()))?;
     let recipient = &request.recipient;
-    let fact = crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+    let fact = crate::producer_signer_keys::producer_source_for_commit_in_connection(
         conn,
         &original.event,
         &original.commit,

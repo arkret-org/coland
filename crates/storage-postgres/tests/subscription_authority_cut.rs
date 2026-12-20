@@ -1,14 +1,8 @@
 //! Accepted history policy provenance binds durable subscription progress.
-#[path = "support/ordinary_realm.rs"]
-#[expect(
-    dead_code,
-    reason = "Each integration binary uses only its subset of the shared Realm fixture."
-)]
-mod ordinary_realm;
-
 use arkret_wire::{EventKind, StreamCommitId};
 use coland_storage::{AccountRealmStreamList, AuthorityCommitStore, EventCommitUnitOfWork};
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork};
 use diesel::sql_types::Text;
 use diesel_async::RunQueryDsl;

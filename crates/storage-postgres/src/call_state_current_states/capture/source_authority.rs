@@ -102,11 +102,9 @@ pub(super) async fn require_source(
     validate_original(start, &original_event, &commit, now)?;
     // This shared reader checks the exact Commit fact digest and verifies the
     // original producer signature using the frozen historical key source.
-    if crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
-        conn, start, &commit,
-    )
-    .await?
-    .is_none()
+    if crate::producer_signer_keys::producer_source_for_commit_in_connection(conn, start, &commit)
+        .await?
+        .is_none()
     {
         return Err(denied("has no frozen historical producer source"));
     }

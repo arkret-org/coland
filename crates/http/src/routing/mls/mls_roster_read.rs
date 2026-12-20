@@ -1102,7 +1102,7 @@ mod cursor_tests {
                 development_mode: true,
                 ..crate::config::AppConfig::test_default()
             },
-            coland_storage_postgres::Db { pool: None },
+            None,
         );
         let caller = arkret_wire::AccountId::new(
             DidCoreId::new("ak:did_core:web:roster-holder.example".to_owned()).unwrap(),

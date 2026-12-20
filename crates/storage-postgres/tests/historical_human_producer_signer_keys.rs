@@ -1,5 +1,4 @@
-#[path = "support/historical_human.rs"]
-mod historical_human;
+use coland_storage_postgres::test_fixtures::historical_human;
 #[path = "support/hydration.rs"]
 mod hydration;
 
@@ -33,7 +32,7 @@ struct Footprint {
 }
 async fn footprint(pool: &coland_storage_postgres::PgPool) -> Footprint {
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT (SELECT count(*) FROM canonical_events) AS events,(SELECT count(*) FROM stream_commits) AS commits,(SELECT count(*) FROM agent_producer_signer_keys) AS keys,(SELECT count(*) FROM agent_producer_signer_keys WHERE producer_source_fact IS NOT NULL) AS full_source_facts,(SELECT count(*) FROM federation_outbox) AS federation_outbox,(SELECT count(*) FROM event_federation_outbox) AS event_outbox")
+    diesel::sql_query("SELECT (SELECT count(*) FROM canonical_events) AS events,(SELECT count(*) FROM stream_commits) AS commits,(SELECT count(*) FROM producer_signer_keys) AS keys,(SELECT count(*) FROM producer_signer_keys WHERE producer_source_fact IS NOT NULL) AS full_source_facts,(SELECT count(*) FROM federation_outbox) AS federation_outbox,(SELECT count(*) FROM event_federation_outbox) AS event_outbox")
         .get_result(&mut *conn).await.unwrap()
 }
 
@@ -458,7 +457,7 @@ async fn peer_full_scan_carries_each_original_fact_and_never_repairs_missing_arc
     // Deliberately damaged test database: current PCR and the signed Commit
     // remain intact. The read must fail instead of reconstructing provenance.
     diesel::sql_query(
-        "UPDATE agent_producer_signer_keys SET producer_source_fact=NULL WHERE commit_id=$1",
+        "UPDATE producer_signer_keys SET producer_source_fact=NULL WHERE commit_id=$1",
     )
     .bind::<diesel::sql_types::Text, _>(missing_commit.as_str())
     .execute(&mut *conn)
@@ -479,7 +478,7 @@ async fn peer_full_scan_carries_each_original_fact_and_never_repairs_missing_arc
         #[diesel(sql_type=diesel::sql_types::Bool)]
         absent: bool,
     }
-    let row = diesel::sql_query("SELECT producer_source_fact IS NULL AS absent FROM agent_producer_signer_keys WHERE commit_id=$1")
+    let row = diesel::sql_query("SELECT producer_source_fact IS NULL AS absent FROM producer_signer_keys WHERE commit_id=$1")
         .bind::<diesel::sql_types::Text,_>(missing_commit.as_str()).get_result::<Missing>(&mut *conn).await.unwrap();
     assert!(
         store
@@ -1071,7 +1070,7 @@ mod forward_retention {
 
     async fn installed(pool: &PgPool) -> serde_json::Value {
         let mut conn = pool.get().await.unwrap();
-        sql_query("SELECT jsonb_build_object(        'commits',(SELECT count(*) FROM stream_commits),        'authorities',(SELECT count(*) FROM realm_authorities),        'anchors',(SELECT count(*) FROM replica_stream_anchors),'cuts',(SELECT count(*) FROM replica_authorization_cuts),'rows',(SELECT count(*) FROM replica_authorization_rows),'current_heads',(SELECT count(*) FROM current_state_heads),        'snapshots',(SELECT count(*) FROM realm_state_snapshots),        'members',(SELECT count(*) FROM member_state_current_states),        'facts',(SELECT count(*) FROM agent_producer_signer_keys),        'outbox',(SELECT count(*) FROM federation_outbox)) AS value")
+        sql_query("SELECT jsonb_build_object(        'commits',(SELECT count(*) FROM stream_commits),        'authorities',(SELECT count(*) FROM realm_authorities),        'anchors',(SELECT count(*) FROM replica_stream_anchors),'cuts',(SELECT count(*) FROM replica_authorization_cuts),'rows',(SELECT count(*) FROM replica_authorization_rows),'current_heads',(SELECT count(*) FROM current_state_heads),        'snapshots',(SELECT count(*) FROM realm_state_snapshots),        'members',(SELECT count(*) FROM member_state_current_states),        'facts',(SELECT count(*) FROM producer_signer_keys),        'outbox',(SELECT count(*) FROM federation_outbox)) AS value")
             .get_result::<InstalledFootprint>(&mut *conn).await.unwrap().value
     }
 

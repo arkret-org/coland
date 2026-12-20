@@ -120,7 +120,7 @@ pub(crate) async fn accepted_agent_pcr(
     let rows = sql_query(
         "SELECT c.realm_id AS pcr_realm_id FROM stream_commits c \
          JOIN canonical_events e ON e.pk=c.event_pk \
-         JOIN agent_producer_signer_keys s ON s.commit_id=c.commit_id \
+         JOIN producer_signer_keys s ON s.commit_id=c.commit_id \
          WHERE e.kind='ak.realm.create' AND e.state='committed' \
            AND e.envelope->'actor_id'=$1 \
            AND e.envelope->'payload'->'object'->>'purpose'='agent_control' \
@@ -157,7 +157,6 @@ async fn lock_realm(
     #[derive(QueryableByName)]
     struct LockRow {
         #[diesel(sql_type = Text)]
-        #[allow(dead_code)]
         realm_id: String,
     }
     Ok(sql_query(format!(
@@ -167,6 +166,7 @@ async fn lock_realm(
     .get_result::<LockRow>(&mut *conn)
     .await
     .optional()?
+    .filter(|row| row.realm_id == realm_id.as_str())
     .is_some())
 }
 
@@ -793,16 +793,15 @@ async fn admit_agent_control_in_connection(
         )
         .await?;
     }
-    let historical =
-        crate::agent_producer_signer_keys::prepare_agent_controller_outcome_in_connection(
-            conn,
-            event,
-            commit,
-            &controller_status,
-            &controller,
-            &signer,
-        )
-        .await?;
+    let historical = crate::producer_signer_keys::prepare_agent_controller_outcome_in_connection(
+        conn,
+        event,
+        commit,
+        &controller_status,
+        &controller,
+        &signer,
+    )
+    .await?;
     crate::authority_commit::queue_event_in_connection(conn, event, write.queued_at).await?;
     let custody = if profile.is_some()
         && !arkret_event_draft::EventContentEnvelopesExt::event_content_envelopes(event)
@@ -969,10 +968,8 @@ async fn admit_agent_control_in_connection(
             ));
         }
     }
-    crate::agent_producer_signer_keys::retain_self_outcome_in_connection(
-        conn, event, commit, historical,
-    )
-    .await?;
+    crate::producer_signer_keys::retain_self_outcome_in_connection(conn, event, commit, historical)
+        .await?;
     if write.agent_runtime_key_claim.is_some() {
         crate::security_transactions::retain_replacement(conn, event, commit).await?;
     }

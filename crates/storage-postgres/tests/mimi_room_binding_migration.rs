@@ -1,11 +1,9 @@
 //! MIMI binding lineage is decided by the real PostgreSQL authority unit.
-#[path = "support/ordinary_realm.rs"]
-#[allow(dead_code)]
-mod ordinary_realm;
 use arkret_wire::EventKind;
 use coland_storage::{AuthorityCommitStore, EventCommitRequest, EventCommitUnitOfWork};
 use coland_storage_postgres::PgEventCommitUnitOfWork;
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 use diesel::sql_types::{BigInt, Text};
 use diesel_async::RunQueryDsl;
 use serde_json::{Value, json};

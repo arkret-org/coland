@@ -143,7 +143,7 @@ async fn executor(
             ))
         }
         MembershipCompensationExecutorSource::LocalDevice(guard) => {
-            let f = crate::agent_producer_signer_keys::prepare_account_device_source_in_connection(
+            let f = crate::producer_signer_keys::prepare_account_device_source_in_connection(
                 conn, event, at, guard,
             )
             .await?;
@@ -152,7 +152,12 @@ async fn executor(
             }
             Ok(CompensationExecutorSignerFact::AccountDevice(f))
         }
-        MembershipCompensationExecutorSource::ForwardedDevice(device, resolutions, bundles, empty_sources_present) => {
+        MembershipCompensationExecutorSource::ForwardedDevice(
+            device,
+            resolutions,
+            bundles,
+            empty_sources_present,
+        ) => {
             let digest =
                 authority_forward_body_digest(&PeerAuthorityForwardCompensationRequestBody {
                     endpoint_auth_bundles: bundles.clone(),
@@ -309,8 +314,10 @@ pub(super) async fn commit(
             executor_signer_fact: executor(conn, unit, source, local, at).await?,
         });
     if let MembershipCompensationExecutorSource::ForwardedDevice(_, _, bundles, _) = source {
-        arkret_wire::validate_endpoint_auth_dictionary(bundles, fact.user_bundle_id()).map_err(invalid)?;
-        crate::endpoint_authority::verify_replica_endpoint(conn, Some(&fact), bundles.first(), at).await?;
+        arkret_wire::validate_endpoint_auth_dictionary(bundles, fact.user_bundle_id())
+            .map_err(invalid)?;
+        crate::endpoint_authority::verify_replica_endpoint(conn, Some(&fact), bundles.first(), at)
+            .await?;
     }
     let commit = sign(&authority, Some(&head), &fact, at)?;
     let full = CommittedEventFullView {

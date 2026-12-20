@@ -79,10 +79,7 @@ mod tests {
 
     #[tokio::test]
     async fn invite_subject_native_history_selects_exact_root_across_rotation() {
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let inception_at: Timestamp = "2026-07-01T00:00:00Z".parse().unwrap();
         let claim_at = inception_at + jiff::SignedDuration::from_hours(12);
         let rotation_at = inception_at + jiff::SignedDuration::from_hours((1) * 24);

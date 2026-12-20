@@ -380,10 +380,7 @@ fn verify_portable_event(event: &Event, station: &str) -> Result<()> {
 
 async fn connect(url: &str) -> Result<PgPersistenceStore> {
     Ok(PgPersistenceStore::new(
-        Db::connect(Some(url), PoolTuning::default())
-            .await?
-            .pool
-            .context("PostgreSQL pool")?,
+        Db::connect(url, PoolTuning::default()).await?.pool,
     ))
 }
 

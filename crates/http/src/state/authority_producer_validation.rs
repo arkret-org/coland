@@ -611,9 +611,7 @@ mod tests {
                 seed_demo_data: false,
                 ..crate::config::AppConfig::test_default()
             },
-            coland_storage_postgres::Db {
-                pool: Some(pool.clone()),
-            },
+            coland_storage_postgres::Db { pool: pool.clone() },
             std::sync::Arc::new(coland_storage_postgres::PgPersistenceStore::new(pool)),
             coland_test_support::fixture_service_identity(&fixture_config),
             leased_state

@@ -1,5 +1,4 @@
 //! Real signed Organization/Service native inputs; construction alone is not acceptance.
-#![allow(dead_code)]
 
 use arkret_canonical::Timestamp;
 use arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody;
@@ -168,7 +167,11 @@ impl OrganizationFixture {
             serde_json::from_value(json!(format!("{}#organization-control", org.did))).unwrap(),
         );
         let service_resolution = arkret_identity::build_authenticated_webvh_service_resolution(
-            event.actual_signer().signing_principal_id().unwrap().clone(),
+            event
+                .actual_signer()
+                .signing_principal_id()
+                .unwrap()
+                .clone(),
             "station".into(),
             serde_json::from_value(producer.log_entry["state"].clone()).unwrap(),
             vec![producer.log_entry.clone()],
@@ -338,7 +341,8 @@ impl OrganizationFixture {
                     .event_submission
                     .event
                     .actual_signer()
-                    .signing_principal_id().unwrap()
+                    .signing_principal_id()
+                    .unwrap()
                     .clone(),
                 "station".into(),
                 serde_json::from_value(state).unwrap(),

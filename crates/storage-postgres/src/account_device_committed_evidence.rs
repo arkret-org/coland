@@ -99,11 +99,7 @@ pub(crate) fn validate(
         }
         return Err(rejected("missing or surplus original regular root"));
     };
-    crate::agent_producer_signer_keys::validate_account_device_fact_binding(
-        event,
-        commit,
-        Some(fact),
-    )?;
+    crate::producer_signer_keys::validate_account_device_fact_binding(event, commit, Some(fact))?;
     arkret_identity::account_device_signer_evidence::verify_historical_account_device_signer_evidence(evidence, &producer.account_id, &producer.device_id).map_err(rejected)?;
     let core = &evidence.device_projection_attestation.attestation;
     let key = core
@@ -203,11 +199,10 @@ pub(crate) async fn read(
         Some(row) => {
             let evidence: AccountDeviceSignerEvidence =
                 serde_json::from_value(row.evidence_json).map_err(rejected)?;
-            let source =
-                crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
-                    conn, event, commit,
-                )
-                .await?;
+            let source = crate::producer_signer_keys::producer_source_for_commit_in_connection(
+                conn, event, commit,
+            )
+            .await?;
             let fact = source
                 .as_ref()
                 .and_then(|source| source.as_account_device())

@@ -1855,7 +1855,7 @@ mod invite_locator_security_tests {
     }
 
     async fn production_holder_state_with_config(config: crate::config::AppConfig) -> AppState {
-        let state = AppState::new(config, coland_storage_postgres::Db { pool: None });
+        let state = AppState::new(config, None);
         let created_at = now();
         state
             .identities()
@@ -1890,17 +1890,12 @@ mod invite_locator_security_tests {
             ),
             ..crate::config::AppConfig::test_default()
         };
-        let service_did =
-            AppState::new(config.clone(), coland_storage_postgres::Db { pool: None }).service_did();
+        let service_did = AppState::new(config.clone(), None).service_did();
         let persisted = coland_test_support::app_state_with_service_did(
             coland_test_support::app_config(),
             service_did,
         );
-        let state = AppState::new_with_persistence(
-            config,
-            coland_storage_postgres::Db { pool: None },
-            persisted.test_persistence(),
-        );
+        let state = AppState::new_with_persistence(config, None, persisted.test_persistence());
         let fixture = PcrGenesisFixture::new(state.service_did());
         fixture
             .admit_into(state.test_persistence().as_ref())

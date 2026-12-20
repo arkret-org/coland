@@ -1,20 +1,8 @@
 //! Real G native admission and H source transactions. The leased local Service
 //! binding and verified status replica inputs are trusted storage-port
 //! preconditions. This is not CLI/AA/HTTP/native execution credit.
-#[path = "../../test-support/src/device_authorization_history.rs"]
-#[allow(
-    dead_code,
-    reason = "This integration target uses only the native founding-Device fixture slice."
-)]
-mod device_authorization_history;
-#[path = "support/organization_origin.rs"]
-mod organization_origin;
-#[path = "../../test-support/src/pcr_genesis.rs"]
-#[allow(
-    dead_code,
-    reason = "The shared native fixture also supports unrelated accepted-Device scenarios."
-)]
-mod pcr_genesis;
+use coland_storage_postgres::test_fixtures::{device_authorization_history, pcr_genesis};
+use coland_test_support::organization_origin;
 #[path = "support/sql_fault_matrix.rs"]
 mod sql_fault_matrix;
 
@@ -229,7 +217,7 @@ async fn hosting_source_and_original_install_are_atomic_cold_and_do_not_duplicat
         "accounts",
         "principal_resolution_current_states",
         "stream_commits",
-        "agent_producer_signer_keys",
+        "producer_signer_keys",
     ] {
         assert_eq!(
             accepted[table].as_array().unwrap().len(),

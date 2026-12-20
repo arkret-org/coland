@@ -102,7 +102,6 @@ chacha20poly1305.workspace = true
 
 [dev-dependencies]
 arkret-crypto = { workspace = true, features = ["hpke", "content-history", "backup", "blob-aead"] }
-arkret-bridge-runtime.workspace = true
 # The shared storage integration fixtures exercise the SDK facade.
 arkret-wire = { workspace = true, features = ["test-support"] }
 tempfile = "3"
@@ -126,12 +125,6 @@ workspace = true
 [[test]]
 name = "development_boundary"
 required-features = ["test-support"]
-
-# Exercise Station admission independently of the server's embedded runtime.
-[[test]]
-name = "applet_admission"
-path = "../server/tests/applet_admission.rs"
-required-features = ["test-support", "conformance-harness"]
 
 [[test]]
 name = "authority_forward_producer_evidence"

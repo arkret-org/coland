@@ -397,7 +397,7 @@ pub(crate) async fn read(
                 return Err(hidden());
             }
             let producer_signer_fact =
-                crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+                crate::producer_signer_keys::producer_source_for_commit_in_connection(
                     conn, &event, &commit,
                 )
                 .await?

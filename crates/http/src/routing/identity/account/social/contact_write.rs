@@ -1104,7 +1104,8 @@ pub(crate) async fn local_requester_current_proof(
     else {
         return Ok(None);
     };
-    if resolution.account_id.principal_id != *request_event.actor_id.require_signing_principal_id()?
+    if resolution.account_id.principal_id
+        != *request_event.actor_id.require_signing_principal_id()?
         || resolution.pcr_realm_id
             != request_event
                 .require_realm_id()
@@ -1429,7 +1430,8 @@ fn plan_contact_commit<'a>(
                 // but its local recipient still needs the exact privately
                 // resolvable request Event required to author a response.
                 local_mirror_target = (same_service_target && pending_incoming_admitted)
-                    .then(|| contact_mirror_target_holder_key(&peer)).flatten();
+                    .then(|| contact_mirror_target_holder_key(&peer))
+                    .flatten();
                 projection = Some(coland_services::events::CommitContactProjection {
                     completion_intent: None,
                     record: Box::new(ContactRecord {
@@ -2106,10 +2108,7 @@ mod device_authorization_account_tests {
     fn historical_contact_assertions_keep_two_keys_for_one_rotated_method() {
         use arkret_wire::{DetachedObjectSignature, DidUrl};
 
-        let state = crate::state::AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = crate::state::AppState::new(crate::config::AppConfig::test_default(), None);
         let source = "ak:did_core:web:contact-peer.example";
         let method =
             DidUrl::new("did:web:contact-peer.example#station-signing".to_owned()).unwrap();
@@ -2379,12 +2378,8 @@ mod device_authorization_account_tests {
     async fn contact_locator_route_requires_the_exact_recipient_account() {
         use arkret_models_collaboration::contact_operations::ContactPeer;
         use arkret_models_collaboration::governance::peer_contact::ContactIntroductionEvidence;
-        use coland_storage_postgres::Db;
 
-        let state = crate::state::AppState::new(
-            crate::config::AppConfig::test_default(),
-            Db { pool: None },
-        );
+        let state = crate::state::AppState::new(crate::config::AppConfig::test_default(), None);
         let account_id = AccountId::new(
             DidCoreId::new("ak:did_core:web:bob.example").unwrap(),
             DidCoreId::new("ak:did_core:web:remote.example").unwrap(),
@@ -2601,10 +2596,7 @@ mod device_authorization_account_tests {
     }
     #[test]
     fn lineage_signatures_cover_exact_wire_presence_for_initial_successor_and_terminal() {
-        let state = crate::state::AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = crate::state::AppState::new(crate::config::AppConfig::test_default(), None);
         let holder = ContactPeer::Human {
             account_id: AccountId::new(
                 DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
@@ -2685,10 +2677,7 @@ mod device_authorization_account_tests {
 
         use super::{RequestAcceptanceReceipt, validate_request_receipt_cryptography};
 
-        let state = crate::state::AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = crate::state::AppState::new(crate::config::AppConfig::test_default(), None);
         let holder_key = ed25519_dalek::SigningKey::from_bytes(&[29; 32]);
         let accepted_at = "2026-09-09T00:00:00.000Z"
             .parse::<arkret_canonical::Timestamp>()

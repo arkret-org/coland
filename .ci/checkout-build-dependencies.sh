@@ -52,6 +52,6 @@ process.stdout.write(revision);
 JS
 }
 
-for repository in arkret-rust-sdk floria arkret garth bridges; do
+for repository in arkret-rust-sdk floria arkret garth; do
   checkout_exact "$repository" "$workspace/$repository" "$(revision_for "$repository")"
 done

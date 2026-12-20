@@ -1802,8 +1802,6 @@ mod membership_identity_tests {
 
 #[cfg(test)]
 mod account_authority_identity_tests {
-    use coland_storage_postgres::Db;
-
     use super::*;
 
     fn state_with(endpoint: &str) -> AppState {
@@ -1811,7 +1809,7 @@ mod account_authority_identity_tests {
             account_authority_url: Some(endpoint.to_owned()),
             ..crate::config::AppConfig::test_default()
         };
-        AppState::new(config, Db { pool: None })
+        AppState::new(config, None)
     }
 
     #[tokio::test]
@@ -1843,7 +1841,7 @@ mod account_authority_identity_tests {
             ),
             ..crate::config::AppConfig::test_default()
         };
-        let state = AppState::new(config, Db { pool: None });
+        let state = AppState::new(config, None);
         let public_key = state.station_signing_key().verifying_key();
         let authority = state.service_core_id();
         let source_domain = state.config().trust_domain.to_string();
@@ -2117,9 +2115,7 @@ mod account_status_refresh_http_pg_tests {
             assert_eq!(local_config.trust_domain, config.trust_domain);
             let state = AppState::new_with_service_identity(
                 local_config,
-                Db {
-                    pool: Some(pool.clone()),
-                },
+                Db { pool: pool.clone() },
                 std::sync::Arc::new(PgPersistenceStore::new(pool.clone())),
                 identity,
                 commitment,

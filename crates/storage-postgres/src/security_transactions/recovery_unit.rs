@@ -115,7 +115,7 @@ pub(super) async fn commit_recovery_unit_in_connection(
         )
         .await?;
     }
-    crate::agent_producer_signer_keys::retain_recovery_unit_in_connection(conn, &write).await?;
+    crate::producer_signer_keys::retain_recovery_unit_in_connection(conn, &write).await?;
     super::content_recovery_preparation::retain_in_connection(conn, &write).await?;
     let affected = super::sql_query("UPDATE recovery_sessions SET state='completed',transaction_id=$2,updated_at=$3 WHERE id=$1 AND state='verified' AND transaction_id IS NULL AND expires_at>clock_timestamp() AND $4>clock_timestamp()")
         .bind::<super::sql_types::Uuid,_>(super::ids::typed_uuid_part_expect_internal(write.verified_session.recovery_session_id.as_str()))

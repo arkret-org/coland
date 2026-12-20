@@ -32,7 +32,7 @@ impl RealmAuthorizationCut {
         fact: Option<&HistoricalProducerSignerFact>,
         historical: bool,
     ) -> PersistenceResult<()> {
-        crate::agent_producer_signer_keys::validate_producer_fact_binding(event, commit, fact)?;
+        crate::producer_signer_keys::validate_producer_fact_binding(event, commit, fact)?;
         let Some(HistoricalProducerSignerFact::RealmDevice(fact)) = fact else {
             return Err(missing());
         };
@@ -215,7 +215,7 @@ async fn authenticated_source(
     {
         return Err(denied());
     }
-    let source = crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+    let source = crate::producer_signer_keys::producer_source_for_commit_in_connection(
         conn,
         &full.event,
         &full.commit,

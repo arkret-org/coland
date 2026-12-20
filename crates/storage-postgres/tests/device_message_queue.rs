@@ -5,23 +5,6 @@
 //! Requires `COLAND_TEST_DATABASE_URL` or `DATABASE_URL`; the lease gives each
 //! case an isolated, freshly migrated database.
 
-#[path = "../../test-support/src/device_authorization_history.rs"]
-#[allow(dead_code)]
-mod device_authorization_history;
-#[path = "support/mls_public_fixture.rs"]
-#[allow(dead_code)]
-mod mls_public_fixture;
-#[path = "support/ordinary_realm.rs"]
-#[allow(dead_code)]
-mod ordinary_realm;
-#[path = "../../test-support/src/pcr_genesis.rs"]
-#[allow(dead_code)]
-mod pcr_genesis;
-
-#[path = "support/agent_scope_custody.rs"]
-#[allow(dead_code)]
-mod agent_scope_custody;
-
 use arkret_models_kernel::device_messages::RecipientDelivery;
 use coland_storage::contract_tests::test_device_message_envelope;
 use coland_storage::{
@@ -30,18 +13,15 @@ use coland_storage::{
     DeviceRevocationGateSelector, PersistenceError, RecipientQueueSelector,
 };
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::{
+    device_authorization_history, ordinary_realm, pcr_genesis,
+};
 use coland_storage_postgres::{Db, PgDeviceMessageStore, PgPool};
+use coland_test_support::{agent_scope_custody, historical_control_source, mls_public_fixture};
 use diesel::sql_query;
 use diesel::sql_types::{BigInt, Jsonb, Text};
 use diesel_async::RunQueryDsl;
 use jiff::SignedDuration;
-
-#[path = "support/historical_control_source.rs"]
-#[expect(
-    dead_code,
-    reason = "This integration binary uses only its subset of the shared control source fixture."
-)]
-mod historical_control_source;
 
 const STATION: &str = "ak:did_core:web:device-message-queue.example";
 
@@ -430,11 +410,10 @@ async fn postgres_device_message_queue_round_trips_closed_envelope_across_restar
     // database: both queue readers decode the identical closed envelope.
     drop(store);
     drop(pool);
-    let restarted = Db::connect(Some(database.url()), Default::default())
+    let restarted = Db::connect(database.url(), Default::default())
         .await
         .unwrap()
-        .pool
-        .unwrap();
+        .pool;
     let store = PgDeviceMessageStore {
         pool: restarted.clone(),
     };
@@ -1310,11 +1289,10 @@ async fn postgres_agent_sender_with_committed_key_authorization_enqueues_idempot
 
     drop(store);
     drop(pool);
-    let restarted = Db::connect(Some(database.url()), Default::default())
+    let restarted = Db::connect(database.url(), Default::default())
         .await
         .unwrap()
-        .pool
-        .unwrap();
+        .pool;
     let store = PgDeviceMessageStore {
         pool: restarted.clone(),
     };

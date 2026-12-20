@@ -429,23 +429,16 @@ async fn append(
     }
     if position.guard.call_station_signer().is_some() {
         let fact = position.guard.call_signer_fact(event, c.committed_at)?;
-        crate::agent_producer_signer_keys::retain_prepared_producer_in_connection(
-            conn, event, c, &fact,
-        )
-        .await?;
+        crate::producer_signer_keys::retain_prepared_producer_in_connection(conn, event, c, &fact)
+            .await?;
     } else if let Some(fact) = &position.fact {
-        crate::agent_producer_signer_keys::retain_prepared_account_device_in_connection(
+        crate::producer_signer_keys::retain_prepared_account_device_in_connection(
             conn, event, c, fact,
         )
         .await?;
     } else {
-        crate::agent_producer_signer_keys::retain_in_connection(
-            conn,
-            event,
-            c,
-            Some(&position.guard),
-        )
-        .await?;
+        crate::producer_signer_keys::retain_in_connection(conn, event, c, Some(&position.guard))
+            .await?;
     }
     commit_in_connection(conn, event, c).await?;
     Ok(())
@@ -517,13 +510,12 @@ pub(crate) async fn ensure(
             c.committed_at,
         )
         .await?;
-        let fact =
-            crate::agent_producer_signer_keys::prepare_local_account_device_source_in_connection(
-                conn,
-                event,
-                c.committed_at,
-            )
-            .await?;
+        let fact = crate::producer_signer_keys::prepare_local_account_device_source_in_connection(
+            conn,
+            event,
+            c.committed_at,
+        )
+        .await?;
         if fact.is_none() || fact != candidate.fact {
             return Err(denied("Sidecar signer authority changed before admission").into());
         }
@@ -695,9 +687,13 @@ pub(crate) async fn control(
             if actor != owner || position.fact.is_none() {
                 return Err(denied("current controller device required").into());
             }
-            let current = crate::agent_producer_signer_keys::prepare_local_account_device_source_in_connection(
-                conn, event, c.committed_at,
-            ).await?;
+            let current =
+                crate::producer_signer_keys::prepare_local_account_device_source_in_connection(
+                    conn,
+                    event,
+                    c.committed_at,
+                )
+                .await?;
             if current != position.fact {
                 return Err(denied("controller device source changed").into());
             }

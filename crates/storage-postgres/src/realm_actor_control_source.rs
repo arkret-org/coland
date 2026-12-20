@@ -55,11 +55,9 @@ pub(crate) async fn original(
     }
     // This also checks the immutable fact digest and the original producer's
     // cryptographic signature. Historical acceptance never reauthorizes today.
-    if crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
-        conn, &event, &commit,
-    )
-    .await?
-    .is_none()
+    if crate::producer_signer_keys::producer_source_for_commit_in_connection(conn, &event, &commit)
+        .await?
+        .is_none()
     {
         return Err(invalid(
             "private current writer has no retained original signing fact",

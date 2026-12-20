@@ -7,11 +7,7 @@ pub(super) async fn load_existing_state(
     config: &AppConfig,
     db: Db,
 ) -> anyhow::Result<(coland_http::state::AppState, PgAuthorityCommitStore)> {
-    let pool = db
-        .pool
-        .as_ref()
-        .context("operator command requires PostgreSQL")?
-        .clone();
+    let pool = db.pool.clone();
     let native = load_existing_runtime(config, &db).await?;
     let resolution = native
         .resolution_commitment
@@ -48,10 +44,7 @@ async fn load_existing_runtime(
     use coland_services::persistence::PersistenceHandle;
     use coland_storage_postgres::PgPersistenceStore;
 
-    let pool = db
-        .pool
-        .as_ref()
-        .context("operator command requires the existing local database")?;
+    let pool = &db.pool;
     let persistence = PersistenceHandle::new(Arc::new(PgPersistenceStore::new(pool.clone())));
     let keys: Option<Arc<dyn arkret_keystore::KeyStore>> = config
         .key_store

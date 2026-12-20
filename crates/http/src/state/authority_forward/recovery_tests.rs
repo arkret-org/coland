@@ -98,9 +98,7 @@ fn station(url: String) -> (AppState, PgPool, Arc<dyn coland_storage::Persistenc
     let keep_lease = leased.test_persistence();
     let state = AppState::new_with_service_identity(
         local,
-        coland_storage_postgres::Db {
-            pool: Some(pool.clone()),
-        },
+        coland_storage_postgres::Db { pool: pool.clone() },
         keep_lease.clone(),
         coland_test_support::fixture_service_identity(&external),
         leased.service_resolution_commitment().as_ref().clone(),
@@ -1526,9 +1524,7 @@ fn station_with_webvh_provider(
     let keep_lease = leased.test_persistence();
     let state = AppState::new_with_service_identity(
         local,
-        coland_storage_postgres::Db {
-            pool: Some(pool.clone()),
-        },
+        coland_storage_postgres::Db { pool: pool.clone() },
         keep_lease.clone(),
         coland_test_support::fixture_service_identity(&external),
         leased.service_resolution_commitment().as_ref().clone(),
@@ -3286,12 +3282,12 @@ fn accepted_own_leave_scenario(
         {
             let mut conn = origin_pool.get().await.unwrap();
             diesel::sql_query(
-            "UPDATE agent_producer_signer_keys SET producer_source_fact=NULL WHERE commit_id=$1",
-        )
-        .bind::<diesel::sql_types::Text, _>(lc.commit_id.as_str())
-        .execute(&mut *conn)
-        .await
-        .unwrap();
+                "UPDATE producer_signer_keys SET producer_source_fact=NULL WHERE commit_id=$1",
+            )
+            .bind::<diesel::sql_types::Text, _>(lc.commit_id.as_str())
+            .execute(&mut *conn)
+            .await
+            .unwrap();
         }
         assert!(
             !store
@@ -3322,7 +3318,7 @@ fn accepted_own_leave_scenario(
         {
             let mut conn = origin_pool.get().await.unwrap();
             diesel::sql_query(
-                "UPDATE agent_producer_signer_keys SET producer_source_fact=$2 WHERE commit_id=$1",
+                "UPDATE producer_signer_keys SET producer_source_fact=$2 WHERE commit_id=$1",
             )
             .bind::<diesel::sql_types::Text, _>(lc.commit_id.as_str())
             .bind::<diesel::sql_types::Jsonb, _>(serde_json::to_value(&original_fact).unwrap())
@@ -3580,7 +3576,7 @@ async fn opening_footprint(pool: &PgPool, realm: &arkret_wire::RealmId) -> (i64,
         "SELECT (SELECT count(*) FROM canonical_events WHERE realm_id=$1 AND state='committed') AS events, \
          (SELECT count(*) FROM stream_commits WHERE realm_id=$1) AS commits, \
          (SELECT count(*) FROM replica_stream_anchors WHERE realm_id=$1) AS anchors, \
-         (SELECT count(*) FROM agent_producer_signer_keys f JOIN stream_commits c ON c.commit_id=f.commit_id \
+         (SELECT count(*) FROM producer_signer_keys f JOIN stream_commits c ON c.commit_id=f.commit_id \
           WHERE c.realm_id=$1 AND f.producer_source_fact IS NOT NULL) AS facts"
     ).bind::<diesel::sql_types::Text,_>(realm.as_str())
      .get_result::<Counts>(&mut *conn).await.unwrap();
@@ -3599,7 +3595,7 @@ async fn recovery_acceptance_rows(pool: &PgPool) -> serde_json::Value {
         'events',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]') FROM canonical_events r),\
         'commits',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]') FROM stream_commits r),\
         'anchors',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]') FROM replica_stream_anchors r),\
-        'facts',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]') FROM agent_producer_signer_keys r),\
+        'facts',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]') FROM producer_signer_keys r),\
         'authority',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]') FROM realm_authorities r),\
         'current_heads',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]') FROM current_state_heads r),\
         'current',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]') FROM current_state_versions r)\

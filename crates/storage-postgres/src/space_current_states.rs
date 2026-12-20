@@ -163,9 +163,6 @@ pub(crate) async fn require_parent_in_connection(
     if parent.space.get("state") != Some(&json!("active")) {
         return Err(reject("space_not_active"));
     }
-    if parent.space.get("scope_circle_id").is_some() {
-        return Err(reject("space_parent_unreadable"));
-    }
     if parent
         .parent
         .as_object()

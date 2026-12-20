@@ -1,24 +1,9 @@
 //! Unjoined own-Agent provisioning does not consume a Sidecar decoder budget.
-#[path = "../../test-support/src/device_authorization_history.rs"]
-#[allow(dead_code)]
-mod device_authorization_history;
-#[path = "support/ordinary_realm.rs"]
-#[expect(
-    dead_code,
-    reason = "This integration binary uses only its subset of the shared Realm fixture."
-)]
-mod ordinary_realm;
-#[path = "../../test-support/src/pcr_genesis.rs"]
-#[allow(dead_code)]
-mod pcr_genesis;
-#[path = "support/sidecar_agent.rs"]
-#[expect(
-    dead_code,
-    reason = "This integration binary uses only its subset of the shared Agent fixture."
-)]
-mod sidecar_agent;
-
 use coland_storage::{ActorProfileStore, AgentProvisionAdmissionWrite, AuthorityCommitStore};
+use coland_storage_postgres::test_fixtures::{
+    device_authorization_history, ordinary_realm, pcr_genesis,
+};
+use coland_test_support::sidecar_agent;
 use diesel::sql_types::BigInt;
 use diesel_async::RunQueryDsl;
 

@@ -63,7 +63,10 @@ async fn dev_token(
     fixture: &coland_test_support::pcr_genesis::PcrGenesisFixture,
 ) -> String {
     let actor = fixture.history.did.as_str();
-    fixture.admit(state).await.expect("accepted PCR genesis");
+    fixture
+        .admit_into(coland_test_support::AppStateTestExt::test_persistence(state).as_ref())
+        .await
+        .expect("accepted PCR genesis");
     ensure_account(app, actor).await;
     let actor_core = arkret_wire::project_did_to_core_id(
         &Did::new(actor.to_owned()).expect("fixture actor DID"),

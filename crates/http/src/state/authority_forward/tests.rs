@@ -451,7 +451,7 @@ async fn agent_origin_registered_gate_http_refusal_and_malformed_success_never_m
             ..crate::config::AppConfig::test_default()
         };
         config.register_test_internal_authority_channel("public-fixture-edge-secret");
-        let state = AppState::new(config, coland_storage_postgres::Db { pool: None });
+        let state = AppState::new(config, None);
         let principal = DidCoreId::new("ak:did_core:web:controller.example").unwrap();
         let request = arkret_wire::RequestId::new_v7_at(1791165600000);
         let expected =

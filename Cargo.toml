@@ -60,7 +60,6 @@ todo = "deny"
 unimplemented = "deny"
 
 [workspace.dependencies]
-arkret-bridge-runtime = { version = "0.3.0", path = "../bridges/crates/runtime", default-features = false, features = ["full", "postgres"] }
 arkret-push = { version = "0.3.0", path = "../arkret-rust-sdk/crates/push", default-features = false }
 horme = { version = "0.4.0", features = ["postgres"] }
 anyhow = "1.0.104"

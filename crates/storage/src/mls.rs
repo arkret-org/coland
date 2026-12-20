@@ -884,11 +884,7 @@ pub trait MlsKeyPackageStore: Send + Sync {
         _guard: &crate::AppletManagedDeviceScopeGuard,
         _expires_at: arkret_canonical::Timestamp,
         _body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
-    ) -> PersistenceResult<bool> {
-        Err(super::PersistenceError::Conflict(
-            "capability_denied: native KeyPackage publication is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<bool>;
 
     /// Revoke original own material under the current PCR Device cut, even
     /// after an installation fence. No new business material is returned.
@@ -896,11 +892,7 @@ pub trait MlsKeyPackageStore: Send + Sync {
         &self,
         _body: &arkret_models_crypto::KeyPackagesRevokeRequestBody,
         _signer: MlsKeyPackageRevokeSigner<'_>,
-    ) -> PersistenceResult<MlsKeyPackageRevocation> {
-        Err(super::PersistenceError::Conflict(
-            "capability_denied: native KeyPackage revocation is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<MlsKeyPackageRevocation>;
     async fn get(&self, id: &str) -> PersistenceResult<Option<MlsKeyPackageRow>>;
     async fn get_by_ref(&self, keypackage_ref: &str)
     -> PersistenceResult<Option<MlsKeyPackageRow>>;
@@ -989,21 +981,13 @@ pub trait MlsKeyPackageStore: Send + Sync {
         &self,
         _command: &arkret_wire::MlsJoinReceiptIssueRequestBody,
         _verified: Option<VerifiedJoinReceiptStage<'_>>,
-    ) -> PersistenceResult<Option<arkret_wire::MlsJoinReceiptIssueResponseBody>> {
-        Err(crate::PersistenceError::Conflict(
-            "join journal unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<arkret_wire::MlsJoinReceiptIssueResponseBody>>;
     async fn check_join_device(
         &self,
         _signer: &arkret_wire::MlsJoinSigner,
         _issued_at: arkret_canonical::Timestamp,
         _expiry: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<arkret_canonical::Timestamp> {
-        Err(crate::PersistenceError::Conflict(
-            "reservation device unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_canonical::Timestamp>;
     async fn claim_source_for_add(
         &self,
         claim: &arkret_wire::KeypackageClaimId,
@@ -1035,11 +1019,7 @@ pub trait MlsKeyPackageStore: Send + Sync {
         &self,
         _request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
         _transport_expires_at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<bool> {
-        Err(crate::PersistenceError::Conflict(
-            "failed_precondition: ordinary claim origin retention unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<bool>;
     async fn realm_claim_source(
         &self,
         source_id: &str,

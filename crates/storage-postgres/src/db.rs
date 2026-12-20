@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::pg_tls::{PgMakeTlsConnect, PgTarget};
 
 pub const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
-const SCHEMA_CONTRACT_VERSION: &str = "authority-commit-v1";
+const SCHEMA_CONTRACT_VERSION: &str = "authority-commit-v1-producer-signers";
 const DEFAULT_DELIVERY_WAIT_TIMEOUT_MS: u64 = 1_500;
 const DEFAULT_DELIVERY_CANCEL_TIMEOUT_SECS: u64 = 2;
 
@@ -23,7 +23,7 @@ pub type PgPool = Pool<AsyncPgConnection>;
 
 #[derive(Clone)]
 pub struct Db {
-    pub pool: Option<PgPool>,
+    pub pool: PgPool,
 }
 
 /// Connection-pool and delivery-concurrency tuning, supplied by the caller.
@@ -370,65 +370,28 @@ impl Drop for DeliveryLease {
     }
 }
 
-static MIGRATIONS_APPLIED: OnceLock<AtomicBool> = OnceLock::new();
-
-fn migrations_applied_flag() -> &'static AtomicBool {
-    MIGRATIONS_APPLIED.get_or_init(|| AtomicBool::new(true))
-}
-
 impl Db {
-    /// Connect using an already-resolved URL. `None`, or a blank string, leaves
-    /// the pool absent for test-only composition; the Coland executable rejects
-    /// that shape before building runtime persistence.
-    ///
-    /// This is the only constructor. The `from_env` variant it replaced read
-    /// `DATABASE_URL` itself, which put an environment read inside a storage
-    /// library and gave the URL a second parser; the caller resolves it.
-    pub async fn connect(database_url: Option<&str>, tuning: PoolTuning) -> anyhow::Result<Self> {
-        let pool = match database_url {
-            Some(url) if !url.trim().is_empty() => {
-                migrations_applied_flag().store(false, Ordering::Release);
-                let pool = build_pool(url, tuning)?;
-                run_migrations(url).await?;
-                migrations_applied_flag().store(true, Ordering::Release);
-                Some(pool)
-            }
-            _ => None,
-        };
-        Ok(Self { pool })
+    /// Startup returns only after migrations have committed.
+    pub async fn connect(database_url: &str, tuning: PoolTuning) -> anyhow::Result<Self> {
+        let db = Self::for_existing_database(database_url, tuning)?;
+        run_migrations(database_url).await?;
+        Ok(db)
     }
 
-    /// Open the configured pool without applying startup migrations.
     pub fn for_existing_database(url: &str, tuning: PoolTuning) -> anyhow::Result<Self> {
+        anyhow::ensure!(!url.trim().is_empty(), "DATABASE_URL is required");
         Ok(Self {
-            pool: Some(build_pool(url, tuning)?),
+            pool: build_pool(url, tuning)?,
         })
     }
 
     pub fn mode(&self) -> &'static str {
-        if self.pool.is_some() {
-            "postgres"
-        } else {
-            "memory"
-        }
-    }
-
-    pub fn migrations_applied(&self) -> bool {
-        if self.pool.is_none() {
-            return true;
-        }
-        migrations_applied_flag().load(Ordering::Acquire)
+        "postgres"
     }
 
     pub fn pool_in_use(&self) -> u32 {
-        self.pool
-            .as_ref()
-            .map(|pool| {
-                let status = pool.status();
-                let in_use = status.size.saturating_sub(status.available);
-                u32::try_from(in_use).unwrap_or(u32::MAX)
-            })
-            .unwrap_or(0)
+        let status = self.pool.status();
+        u32::try_from(status.size.saturating_sub(status.available)).unwrap_or(u32::MAX)
     }
 }
 
@@ -579,9 +542,9 @@ mod wait_bound_tests {
                 .unwrap()
                 .is_err()
         );
-        assert!(!crate::database_ready(Some(&pool)).await);
+        assert!(!crate::database_ready(&pool).await);
         drop(conn);
-        assert!(crate::database_ready(Some(&pool)).await);
+        assert!(crate::database_ready(&pool).await);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let blackhole = tokio::spawn(async move {

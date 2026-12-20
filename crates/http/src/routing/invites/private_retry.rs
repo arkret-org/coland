@@ -140,11 +140,8 @@ mod tests {
             )
             .unwrap(),
         );
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        )
-        .with_verifier_private_keystore(store.clone());
+        let state = AppState::new(crate::config::AppConfig::test_default(), None)
+            .with_verifier_private_keystore(store.clone());
         let until = arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(3);
         let secret = b"private-opaque-token";
         assert!(seal(&state, "peer", "operation", until, secret).is_err());

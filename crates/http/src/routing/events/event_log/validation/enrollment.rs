@@ -236,10 +236,7 @@ mod realm_device_enrollment_isolation_tests {
 
     #[tokio::test]
     async fn ordinary_enrollment_never_accepts_realm_control_or_borrowed_account_identity() {
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         for (as_account, reason) in [
             (false, "device authorization requires an account actor"),
             (

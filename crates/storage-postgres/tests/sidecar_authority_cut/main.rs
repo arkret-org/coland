@@ -1,36 +1,16 @@
 //! Native Sidecar cut preserves exact controller identity and parent authority.
 
-#[path = "../support/historical_control_source.rs"]
-#[expect(
-    dead_code,
-    reason = "This integration binary uses only its subset of the shared control source fixture."
-)]
-mod historical_control_source;
-
-#[path = "../../../test-support/src/device_authorization_history.rs"]
-#[allow(dead_code)]
-mod device_authorization_history;
+use coland_storage_postgres::test_fixtures::device_authorization_history;
+use coland_test_support::historical_control_source;
 mod membership_provenance;
-#[path = "../support/ordinary_realm.rs"]
-#[expect(
-    dead_code,
-    reason = "This integration binary uses only its subset of the shared Realm fixture."
-)]
-mod ordinary_realm;
-#[path = "../../../test-support/src/pcr_genesis.rs"]
-#[allow(dead_code)]
-mod pcr_genesis;
+use coland_storage_postgres::test_fixtures::{ordinary_realm, pcr_genesis};
 mod pending_sidecar_handshake;
 mod project_resume;
 mod scope_custody_receipt;
-#[path = "../support/sidecar_agent.rs"]
-mod sidecar_agent;
+use coland_test_support::sidecar_agent;
 mod sidecar_exchange_controls;
 mod sidecar_readiness;
 
-#[path = "../support/agent_scope_custody.rs"]
-#[allow(dead_code)]
-mod agent_scope_custody;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -45,6 +25,7 @@ use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::{
     PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgPersistenceStore,
 };
+use coland_test_support::agent_scope_custody;
 
 // Construct boxed futures outside the caller's poll frame. Boxing an inline
 // async block still reserves its construction temporary on that caller's stack.
@@ -997,7 +978,7 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
             (&genesis.commit, "agent_pcr_genesis"),
             (&key_commit, "agent_pcr_controller"),
         ] {
-            let source = diesel::sql_query("SELECT self_admission_provenance AS source FROM agent_producer_signer_keys WHERE commit_id=$1 AND self_admission_kind=$2")
+            let source = diesel::sql_query("SELECT self_admission_provenance AS source FROM producer_signer_keys WHERE commit_id=$1 AND self_admission_kind=$2")
                 .bind::<diesel::sql_types::Text,_>(accepted.commit_id.as_str())
                 .bind::<diesel::sql_types::Text,_>(kind)
                 .get_result::<Witness>(&mut *conn).await.unwrap().source;
@@ -2048,7 +2029,7 @@ async fn consumed_sidecar_agent_scenario(
             (&genesis.commit, "agent_pcr_genesis"),
             (&key_commit, "agent_pcr_controller"),
         ] {
-            let source = diesel::sql_query("SELECT self_admission_provenance AS source FROM agent_producer_signer_keys WHERE commit_id=$1 AND self_admission_kind=$2")
+            let source = diesel::sql_query("SELECT self_admission_provenance AS source FROM producer_signer_keys WHERE commit_id=$1 AND self_admission_kind=$2")
                 .bind::<diesel::sql_types::Text,_>(accepted.commit_id.as_str())
                 .bind::<diesel::sql_types::Text,_>(kind)
                 .get_result::<Witness>(&mut *conn).await.unwrap().source;
@@ -4594,7 +4575,7 @@ async fn agent_mode_footprint(
         "SELECT jsonb_build_object( \
          'events', (SELECT COALESCE(jsonb_agg(to_jsonb(e) ORDER BY to_jsonb(e)::text),'[]'::jsonb) FROM canonical_events e WHERE realm_id=$1), \
          'commits', (SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY to_jsonb(c)::text),'[]'::jsonb) FROM stream_commits c WHERE realm_id=$1), \
-         'facts', (SELECT COALESCE(jsonb_agg(to_jsonb(f) ORDER BY to_jsonb(f)::text),'[]'::jsonb) FROM agent_producer_signer_keys f JOIN stream_commits c ON c.commit_id=f.commit_id WHERE c.realm_id=$1), \
+         'facts', (SELECT COALESCE(jsonb_agg(to_jsonb(f) ORDER BY to_jsonb(f)::text),'[]'::jsonb) FROM producer_signer_keys f JOIN stream_commits c ON c.commit_id=f.commit_id WHERE c.realm_id=$1), \
          'outbox', (SELECT COALESCE(jsonb_agg(to_jsonb(o) ORDER BY to_jsonb(o)::text),'[]'::jsonb) FROM event_federation_outbox o JOIN canonical_events e ON e.pk=o.event_pk WHERE e.realm_id=$1), \
          'authority', (SELECT to_jsonb(a) FROM realm_authorities a WHERE realm_id=$1), \
          'membership', (SELECT COALESCE(jsonb_agg(to_jsonb(m) ORDER BY to_jsonb(m)::text),'[]'::jsonb) FROM member_state_current_states m WHERE realm_id=$1), \
@@ -6586,8 +6567,13 @@ async fn owned_agent_incomplete_binding_scenario() {
     // then restore it byte-for-byte and retry the unchanged candidate.
     use diesel_async::SimpleAsyncConnection as _;
     let mut withheld = pool.get().await.unwrap();
-    withheld.batch_execute("CREATE TEMP TABLE withheld_birth AS SELECT * FROM agent_producer_signer_keys WITH NO DATA").await.unwrap();
-    let taken=diesel::sql_query("WITH witness AS (DELETE FROM agent_producer_signer_keys WHERE commit_id=$1 AND self_admission_kind='agent_pcr_genesis' RETURNING *) INSERT INTO withheld_birth SELECT * FROM witness")
+    withheld
+        .batch_execute(
+            "CREATE TEMP TABLE withheld_birth AS SELECT * FROM producer_signer_keys WITH NO DATA",
+        )
+        .await
+        .unwrap();
+    let taken=diesel::sql_query("WITH witness AS (DELETE FROM producer_signer_keys WHERE commit_id=$1 AND self_admission_kind='agent_pcr_genesis' RETURNING *) INSERT INTO withheld_birth SELECT * FROM witness")
         .bind::<Text,_>(genesis.commit.commit_id.as_str()).execute(&mut *withheld).await.unwrap();
     assert_eq!(taken, 1);
     let error = uow.commit_event(candidate.clone()).await.unwrap_err();
@@ -6605,7 +6591,7 @@ async fn owned_agent_incomplete_binding_scenario() {
         .await
             == before
     );
-    withheld.batch_execute("INSERT INTO agent_producer_signer_keys SELECT * FROM withheld_birth;DROP TABLE withheld_birth;").await.unwrap();
+    withheld.batch_execute("INSERT INTO producer_signer_keys SELECT * FROM withheld_birth;DROP TABLE withheld_birth;").await.unwrap();
     drop(withheld);
     uow.commit_event(candidate.clone()).await.unwrap();
     assert!(
@@ -7791,12 +7777,10 @@ async fn management_review_atomic_join_scenario(
         ManagementReviewStatus::Approved
     );
     if aa_case.is_none() && !withdraw_approver && !use_http {
-        let restarted =
-            coland_storage_postgres::Db::connect(Some(database.url()), Default::default())
-                .await
-                .unwrap()
-                .pool
-                .unwrap();
+        let restarted = coland_storage_postgres::Db::connect(database.url(), Default::default())
+            .await
+            .unwrap()
+            .pool;
         let (first, retry) = tokio::join!(
             fixture_commit_batch_step(&pool, batch.clone()),
             fixture_commit_batch_step(&restarted, batch.clone())
@@ -14603,10 +14587,16 @@ async fn owned_agent_signed_current_source_journey() {
     // Even an otherwise identical projection cannot prove acceptance when its
     // original native signer witness was lost.
     let mut conn = pool.get().await.unwrap();
-    let original=diesel::sql_query("SELECT self_admission_provenance AS value FROM agent_producer_signer_keys WHERE commit_id=$1")
-        .bind::<Text,_>(agent.genesis.commit.commit_id.as_str()).get_result::<CurrentValue>(&mut *conn).await.unwrap().value;
+    let original = diesel::sql_query(
+        "SELECT self_admission_provenance AS value FROM producer_signer_keys WHERE commit_id=$1",
+    )
+    .bind::<Text, _>(agent.genesis.commit.commit_id.as_str())
+    .get_result::<CurrentValue>(&mut *conn)
+    .await
+    .unwrap()
+    .value;
     diesel::sql_query(
-        "UPDATE agent_producer_signer_keys SET self_admission_provenance='{}'::jsonb WHERE commit_id=$1",
+        "UPDATE producer_signer_keys SET self_admission_provenance='{}'::jsonb WHERE commit_id=$1",
     )
     .bind::<Text, _>(agent.genesis.commit.commit_id.as_str())
     .execute(&mut *conn)
@@ -14650,7 +14640,7 @@ async fn owned_agent_signed_current_source_journey() {
     );
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
-        "UPDATE agent_producer_signer_keys SET self_admission_provenance=$2 WHERE commit_id=$1",
+        "UPDATE producer_signer_keys SET self_admission_provenance=$2 WHERE commit_id=$1",
     )
     .bind::<Text, _>(agent.genesis.commit.commit_id.as_str())
     .bind::<Jsonb, _>(original)

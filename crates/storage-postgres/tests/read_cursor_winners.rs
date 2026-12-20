@@ -2,18 +2,12 @@
 //! §3.4, read-receipts.md §6.5): causal-first merge against committed
 //! positions, exact retry, and zero-write refusals.
 
-#[path = "support/ordinary_realm.rs"]
-#[expect(
-    dead_code,
-    reason = "Each integration binary uses only its subset of the shared Realm fixture."
-)]
-mod ordinary_realm;
-
 use coland_storage::{
     EventCommitUnitOfWork, ReadCursorAdvance, ReadCursorAdvanceOutcome, ReadCursorAdvanceRefusal,
     ReadCursorStore,
 };
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{PgEventCommitUnitOfWork, PgPool, PgReadCursorStore};
 use ordinary_realm::{Discussion, event_for_actor, open_human_discussion, station};
 
@@ -625,11 +619,10 @@ async fn read_cursor_sibling_recovers_after_restart_and_never_replays_dispatch()
     drop(store);
     drop(pool);
 
-    let pool = Db::connect(Some(database.url()), Default::default())
+    let pool = Db::connect(database.url(), Default::default())
         .await
         .unwrap()
-        .pool
-        .unwrap();
+        .pool;
     let store = PgReadCursorStore::new(pool.clone());
     let queue = PgDeviceMessageStore { pool: pool.clone() };
     let recipient = principal.as_str();

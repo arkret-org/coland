@@ -4,12 +4,12 @@ use arkret_wire::{AccountId, ActorId, DidCoreId, DidUrl, EventKind, RealmId};
 use super::device_authorization_history;
 
 /// Publish the controller's actual native recipient policy before provisioning.
-pub(super) async fn controller_recovery_recipient(
+pub async fn controller_recovery_recipient(
     pool: &coland_storage_postgres::PgPool,
     principal: &super::pcr_genesis::PcrGenesisFixture,
 ) -> (
     arkret_wire::StreamCommit,
-    coland_test_support::agent_origin::ControllerRecoveryRecipient,
+    crate::agent_origin::ControllerRecoveryRecipient,
 ) {
     use coland_storage::{AuthorityCommitStore, RecoveryPolicyStore};
     let account = &principal.history.account;
@@ -75,14 +75,12 @@ pub(super) async fn controller_recovery_recipient(
         head = commit;
         policy
     };
-    let binding = coland_test_support::agent_origin::ControllerRecoveryRecipient::from_policy(
-        &policy,
-        head.committed_at,
-    );
+    let binding =
+        crate::agent_origin::ControllerRecoveryRecipient::from_policy(&policy, head.committed_at);
     (head, binding)
 }
 
-pub(super) fn station_successor(
+pub fn station_successor(
     previous: &arkret_wire::StreamCommit,
     event: &arkret_wire::Event,
     station_did: &arkret_wire::Did,
@@ -125,7 +123,7 @@ fn station_successor_at(
     commit
 }
 
-pub(super) fn station_genesis_commit(
+pub fn station_genesis_commit(
     template: &arkret_wire::StreamCommit,
     event: &arkret_wire::Event,
     station_did: &arkret_wire::Did,
@@ -162,7 +160,7 @@ pub(super) fn station_genesis_commit(
     commit
 }
 
-pub(super) fn agent_provision_event(
+pub fn agent_provision_event(
     controller: &AccountId,
     realm_id: &RealmId,
     method: &DidUrl,
@@ -178,7 +176,7 @@ pub(super) fn agent_provision_event(
         },
         controller.principal_id.clone(),
         controller.station_id.clone(),
-        serde_json::to_value(coland_test_support::agent_origin::provision_payload(
+        serde_json::to_value(crate::agent_origin::provision_payload(
             controller,
             agent_id,
             agent_pcr_id,
@@ -192,7 +190,7 @@ pub(super) fn agent_provision_event(
     device_authorization_history::sign_event(event, method.clone(), seed)
 }
 
-pub(super) fn agent_control_event(
+pub fn agent_control_event(
     controller: &device_authorization_history::DeviceHistoryFixture,
     agent: &AccountId,
     agent_pcr: &RealmId,
@@ -225,13 +223,13 @@ pub(super) fn agent_control_event(
 // PCR control commit and the test uses the minimum registered runtime scope.
 const AUTHORIZED_RUNTIME_SEED: [u8; 32] = [0x61; 32];
 
-pub(super) fn runtime_key_authorization(
+pub fn runtime_key_authorization(
     agent_did: &arkret_wire::Did,
     controller: &AccountId,
     expected_control_commit_id: &arkret_wire::StreamCommitId,
     at: arkret_canonical::Timestamp,
 ) -> serde_json::Value {
-    let mut payload = coland_test_support::agent_origin::agent_key_authorization(
+    let mut payload = crate::agent_origin::agent_key_authorization(
         agent_did,
         &controller.principal_id,
         "runtime-1",
@@ -293,7 +291,7 @@ fn certify_runtime(
         serde_json::Value::String(arkret_canonical::format_timestamp_canonical(expires_at));
 }
 
-pub(super) fn first_runtime_key_claim(
+pub fn first_runtime_key_claim(
     agent: &AccountId,
     controller: &AccountId,
     agent_pcr_id: &RealmId,

@@ -188,7 +188,14 @@ pub(crate) async fn validate_event_proofs(
             )
         })?
         .unwrap_or_else(|| event_actor.clone())
-        .signing_principal_id().ok_or_else(|| event_validation_error(StatusCode::UNPROCESSABLE_ENTITY, "schema_violation", "keyless Ghost cannot sign an Event"))?
+        .signing_principal_id()
+        .ok_or_else(|| {
+            event_validation_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "schema_violation",
+                "keyless Ghost cannot sign an Event",
+            )
+        })?
         .to_string();
     let root_anchor_method = resolve_event_root_anchor_method(state, object, actor_id).await?;
     if let Some(proof) = proofs.first() {
@@ -605,7 +612,6 @@ pub(super) fn event_proof_binding_bytes(
 }
 
 mod tests {
-    use coland_storage_postgres::Db;
     use serde_json::json;
 
     use super::*;
@@ -619,7 +625,7 @@ mod tests {
                 did_resolver_allow_methods: vec!["key".to_owned()],
                 ..crate::config::AppConfig::test_default()
             },
-            Db { pool: None },
+            None,
         )
     }
 

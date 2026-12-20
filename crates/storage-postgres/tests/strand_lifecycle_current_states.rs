@@ -1,14 +1,11 @@
 //! Strand progress and lifecycle transitions through the accepting PostgreSQL UOW.
 //! Signatures use the ordinary structural fixture; these are storage-cut tests.
-#[path = "support/ordinary_realm.rs"]
-#[allow(dead_code)]
-mod ordinary_realm;
-
 use arkret_wire::{ActorId, EventKind, StrandId};
 use coland_storage::{
     AuthorityCommitStore, AuthorityCommitTransaction, EventCommitRequest, EventCommitUnitOfWork,
 };
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{PgEventCommitUnitOfWork, PgPool};
 use diesel::sql_types::{BigInt, Jsonb, Text};
 use diesel_async::{RunQueryDsl, SimpleAsyncConnection};
@@ -52,7 +49,7 @@ async fn full_write_footprint(pool: &PgPool) -> Value {
         'commits',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb) FROM stream_commits r), \
         'current',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb) FROM strand_current_states r), \
         'authority',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb) FROM realm_authorities r), \
-        'producer_keys',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb) FROM agent_producer_signer_keys r), \
+        'producer_keys',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb) FROM producer_signer_keys r), \
         'outbox',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb) FROM federation_outbox r), \
         'event_outbox',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb) FROM event_federation_outbox r)) AS value")
         .get_result::<Footprint>(&mut *conn).await.unwrap().value
@@ -466,7 +463,8 @@ async fn case_stage_initial_cas_concurrent_winner_and_noop_revision_are_durable(
             .authority_commit
             .event
             .actor_id
-            .signing_principal_id().unwrap()
+            .signing_principal_id()
+            .unwrap()
             .clone(),
         ordinary_realm::station(),
     );

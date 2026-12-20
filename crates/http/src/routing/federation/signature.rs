@@ -673,7 +673,7 @@ mod tests {
                 did_resolver_allow_methods: vec!["web".into()],
                 ..crate::config::AppConfig::test_default()
             },
-            coland_storage_postgres::Db { pool: None },
+            None,
         );
         let did = arkret_wire::Did::new("did:web:127.0.0.1%3A9".to_owned()).unwrap();
         let service_id = arkret_wire::project_did_to_core_id(&did)

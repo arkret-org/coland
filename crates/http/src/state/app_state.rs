@@ -470,9 +470,9 @@ mod test_construction {
         /// fixture reaching for a second implementation would prove nothing
         /// about what production runs. The lease is owned by the persistence
         /// store, so the slot is returned when the last holder drops.
-        pub fn new(config: AppConfig, db: Db) -> Self {
-            let (db, persistence): (Db, Arc<dyn PersistenceStore>) = match db.pool.clone() {
-                Some(pool) => (db, Arc::new(PgPersistenceStore::new(pool))),
+        pub fn new(config: AppConfig, db: impl Into<Option<Db>>) -> Self {
+            let (db, persistence): (Db, Arc<dyn PersistenceStore>) = match db.into() {
+                Some(db) => (db.clone(), Arc::new(PgPersistenceStore::new(db.pool))),
                 None => {
                     // The lease supplies the persistence store only. The
                     // state-resolution plane keeps the SDK's in-process stores
@@ -487,10 +487,7 @@ mod test_construction {
                             .service_id
                             .as_ref(),
                     );
-                    (
-                        Db { pool: None },
-                        Arc::new(PgPersistenceStore::leased(leased)),
-                    )
+                    (leased.db(), Arc::new(PgPersistenceStore::leased(leased)))
                 }
             };
             if config.seed_demo_data {
@@ -501,7 +498,7 @@ mod test_construction {
 
         pub fn new_with_persistence(
             config: AppConfig,
-            db: Db,
+            db: impl Into<Option<Db>>,
             persistence: Arc<dyn PersistenceStore>,
         ) -> Self {
             let identity = development_fixture_service_identity(&config);
@@ -519,13 +516,14 @@ mod test_construction {
 
         pub fn new_with_service_identity(
             config: AppConfig,
-            db: Db,
+            db: impl Into<Option<Db>>,
             persistence: Arc<dyn PersistenceStore>,
             service_identity: DidCoreIdentityState,
             service_resolution_commitment: ResolutionCommitment,
             resolved_signing_seed: [u8; 32],
         ) -> Self {
-            let storage_mode = db.mode();
+            let db = db.into();
+            let storage_mode = "postgres";
             let identity = service_identity
                 .identity()
                 .expect("fixture has a serving identity");
@@ -706,28 +704,31 @@ mod test_construction {
         }
     }
 
-    struct TestRuntimeHealth(Db);
+    struct TestRuntimeHealth(Option<Db>);
 
     #[async_trait]
     impl RuntimeHealthPort for TestRuntimeHealth {
         async fn database_ready(&self) -> bool {
-            coland_storage_postgres::database_ready(self.0.pool.as_ref()).await
+            match self.0.as_ref() {
+                Some(db) => coland_storage_postgres::database_ready(&db.pool).await,
+                None => false,
+            }
         }
 
         fn storage_mode(&self) -> &'static str {
-            self.0.mode()
+            "postgres"
         }
 
         fn migrations_applied(&self) -> bool {
-            self.0.migrations_applied()
+            self.0.is_some()
         }
 
         fn database_configured(&self) -> bool {
-            self.0.pool.is_some()
+            self.0.is_some()
         }
 
         fn database_pool_in_use(&self) -> u32 {
-            self.0.pool_in_use()
+            self.0.as_ref().map_or(0, Db::pool_in_use)
         }
     }
 }

@@ -1331,7 +1331,7 @@ mod verdict_tests {
         config.public_base_url = external.config().public_base_url.clone();
         let state = AppState::new_with_service_identity(
             config,
-            coland_storage_postgres::Db { pool: None },
+            None,
             external.test_persistence(),
             external.service_identity_state().as_ref().clone(),
             external.service_resolution_commitment().as_ref().clone(),

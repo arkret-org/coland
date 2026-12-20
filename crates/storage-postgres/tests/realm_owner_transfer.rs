@@ -3,9 +3,7 @@
 #[path = "support/realm_owner_transfer.rs"]
 mod native_owner;
 
-#[path = "support/ordinary_realm.rs"]
-#[allow(dead_code)]
-mod ordinary_realm;
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 #[path = "realm_owner_transfer/private_handoff.rs"]
 mod private_handoff;
 

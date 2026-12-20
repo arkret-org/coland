@@ -9,9 +9,7 @@ use serde_json::json;
 use crate::routing::system::extract::AuthArgs;
 use crate::state::AppState;
 use crate::wire::{
-    AuthorizedDeviceSigningKey, DeviceKeyView, DeviceSigningKeyDirectoryQueryRequestBody,
-    DeviceSigningKeyDirectoryView, DeviceStatus, KeysQueryRequestBody, KeysQueryResponseBody,
-    PeerDeviceKeyView,
+    DeviceKeyView, DeviceStatus, KeysQueryRequestBody, KeysQueryResponseBody, PeerDeviceKeyView,
 };
 
 mod owner_transfer;
@@ -29,11 +27,6 @@ pub(crate) fn peer_router() -> Router {
 
 pub(super) fn router() -> Router {
     Router::new().push(Router::with_path("keys/lookup").post(keys_query))
-}
-
-/// Deployment-local device signing-key directory for authorized readers.
-pub(super) fn product_router() -> Router {
-    Router::with_path("gate/account/device-signing-keys/query").post(device_signing_keys_query)
 }
 
 fn directory_evidence_service_error(error: coland_services::ServiceError) -> AppError {
@@ -1212,78 +1205,6 @@ pub(crate) fn device_signature_kid_points_to_device_key(
         || arkret_wire::Did::new(verification_method_controller(kid).to_owned())
             .and_then(|controller| arkret_wire::project_did_to_core_id(&controller))
             .is_ok_and(|controller| controller.as_str() == actor)
-}
-
-crate::extension_operations::extension_endpoint! { ["org.arkret.coland.gate.account.device_signing_keys.query", tags("identity")];
-#[tracing::instrument(
-    skip_all,
-    fields(op = "org.arkret.coland.gate.account.device_signing_keys.query")
-)]
-async fn device_signing_keys_query(
-    body: JsonBody<DeviceSigningKeyDirectoryQueryRequestBody>,
-    depot: &mut Depot,
-    req: &mut Request,
-) -> JsonResult<DeviceSigningKeyDirectoryView> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    super::did::require_embedded_webvh_registration_bearer(state, req)?;
-
-    let body = body.into_inner();
-    let principal_id = body.principal_id;
-
-    // Resolve the target device-id set. An explicit, non-empty `device_ids`
-    // restricts the lookup; otherwise enumerate the principal's directory
-    // (revoked devices are dropped below by the facet predicate either way).
-    let device_ids: Vec<String> = if body.device_ids.is_empty() {
-        state
-            .identities()
-            .devices_for_actor(principal_id.as_str())
-            .await
-            .map_err(|error| AppError::internal(error.to_string()))?
-            .into_iter()
-            .map(|record| record.device_id)
-            .collect()
-    } else {
-        body.device_ids
-            .into_iter()
-            .map(|device_id| device_id.as_str().to_owned())
-            .collect()
-    };
-
-    let mut devices = Vec::new();
-    for device_id in device_ids {
-        // Single source of truth: the same verified + non-revoked predicate the
-        // `keys/query` directory facet applies (device-lifecycle.md §8.2). A
-        // revoked / unverified device yields no `signing_key_did`, so it never
-        // surfaces here.
-        let facet =
-            crate::routing::identity::device_signing::resolve_device_signing_directory_facet(
-                state,
-                principal_id.as_str(),
-                &device_id,
-            )
-            .await;
-        if !matches!(facet.status, DeviceStatus::Active) {
-            continue;
-        }
-        let Some(device_signing_key_did) = facet.signing_key_did else {
-            continue;
-        };
-        let Ok(typed_device_id) = arkret_identifiers::DeviceId::new(device_id.clone()) else {
-            continue;
-        };
-        devices.push(AuthorizedDeviceSigningKey {
-            device_id: typed_device_id,
-            device_signing_key_did,
-            device_status: DeviceStatus::Active,
-            device_authorize_event_id: facet.device_authorize_event_id,
-        });
-    }
-
-    json_ok(DeviceSigningKeyDirectoryView {
-        principal_id,
-        devices,
-    })
-}
 }
 
 #[cfg(test)]

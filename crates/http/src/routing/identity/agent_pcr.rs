@@ -1042,7 +1042,7 @@ mod tests {
         let state = crate::state::AppState::new_with_service_identity(
             config,
             coland_storage_postgres::Db {
-                pool: Some(fixture.pool.clone()),
+                pool: fixture.pool.clone(),
             },
             std::sync::Arc::new(coland_storage_postgres::PgPersistenceStore::new(
                 fixture.pool.clone(),

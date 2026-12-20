@@ -377,7 +377,7 @@ pub(crate) async fn original_material(
 ) -> PersistenceResult<RealmActorBackupEventMaterial> {
     let (event, commit) = crate::realm_actor_control_source::original(conn, reference).await?;
     let producer_signer_fact =
-        crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+        crate::producer_signer_keys::producer_source_for_commit_in_connection(
             conn, &event, &commit,
         )
         .await?

@@ -694,11 +694,6 @@ pub(crate) async fn authorization_object_scope_in_connection(
         || row.value.get("id").and_then(Value::as_str) != Some(id.as_str())
         || row.value.get("realm_id").and_then(Value::as_str) != Some(realm.as_str())
         || !matches!(scope, arkret_wire::ScopeRef::Realm { .. })
-        || [&row.value, creation].iter().any(|value| {
-            value
-                .get("scope_circle_id")
-                .is_some_and(|legacy| !legacy.is_null())
-        })
     {
         return Err(refused(
             "authorization object immutable scope differs from accepted source",

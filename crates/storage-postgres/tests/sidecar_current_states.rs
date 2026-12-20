@@ -1,19 +1,13 @@
 //! Native Sidecar genesis current is accepted with its StreamCommit, under
 //! the same private singleton reservation at the owner Station.
 
-#[path = "support/ordinary_realm.rs"]
-#[expect(
-    dead_code,
-    reason = "This integration binary uses only its subset of the shared Realm fixture."
-)]
-mod ordinary_realm;
-
 use std::future::Future;
 use std::pin::Pin;
 
 use coland_storage::{AuthorityCommitStore, ConflictCode};
 use coland_storage_postgres::PgAuthorityCommitStore;
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 use diesel::sql_types::{BigInt, Jsonb, Text};
 use diesel_async::RunQueryDsl;
 

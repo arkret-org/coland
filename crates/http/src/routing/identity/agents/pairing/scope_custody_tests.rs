@@ -5,11 +5,8 @@ use arkret_keystore::{EncryptedFileKeyStore, KeyStore as _};
 use super::*;
 
 fn state_with_store(store: std::sync::Arc<EncryptedFileKeyStore>) -> AppState {
-    AppState::new(
-        crate::config::AppConfig::test_default(),
-        coland_storage_postgres::Db { pool: None },
-    )
-    .with_verifier_private_keystore(store)
+    AppState::new(crate::config::AppConfig::test_default(), None)
+        .with_verifier_private_keystore(store)
 }
 
 fn imported_material(state: &AppState) -> AgentScopeCustodyMaterial {

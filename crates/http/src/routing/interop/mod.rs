@@ -3,10 +3,10 @@ use salvo::prelude::*;
 mod blob;
 mod blob_resumable;
 pub(super) mod capture_upload;
-pub(crate) mod recording_lease;
 mod mimi;
 mod push;
 mod push_handoff;
+pub(crate) mod recording_lease;
 pub(crate) mod webrtc;
 
 pub(crate) use blob::{MAX_BLOB_UPLOAD_BYTES, normalize_blob_head_errors};

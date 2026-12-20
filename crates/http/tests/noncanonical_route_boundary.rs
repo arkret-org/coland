@@ -73,7 +73,7 @@ fn inventory_tracks_every_noncanonical_product_route_once() {
         .expect("inventory metadata is required");
     assert_eq!(metadata.0, "coland.noncanonical_route_inventory.v1");
     assert_eq!(metadata.1, "closed");
-    assert_eq!(metadata.2, "arkret-work/review_code.md");
+    assert_eq!(metadata.2, "cowork/review_code.md");
     assert_eq!(metadata.3, "coland-http live Salvo router/OpenAPI");
     assert_eq!(metadata.4, 127);
     let mut inventoried = BTreeMap::new();
@@ -110,8 +110,8 @@ fn inventory_tracks_every_noncanonical_product_route_once() {
         assert!(
             !caller_refs.is_empty()
                 || canonical_operation.is_some()
-                || decision_ref.starts_with("arkret-work/"),
-            "{path} has neither a live caller, a canonical replacement, nor an explicit arkret-work decision"
+                || decision_ref.starts_with("cowork/"),
+            "{path} has neither a live caller, a canonical replacement, nor an explicit cowork decision"
         );
         assert!(
             inventoried.insert(path.clone(), methods).is_none(),

@@ -95,10 +95,7 @@ pub async fn migrate(
     to: &str,
     options: MigrationOptions,
 ) -> anyhow::Result<Value> {
-    let pool = db
-        .pool
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("migration requires PostgreSQL"))?;
+    let pool = &db.pool;
     let persistence = PersistenceHandle::new(Arc::new(PgPersistenceStore::new(pool.clone())));
     let keys = config
         .key_store

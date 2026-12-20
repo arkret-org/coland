@@ -17,7 +17,7 @@ pub(crate) async fn producer_revoked(
             .await?
             .ok_or_else(|| conflict("capture Start unavailable"))?;
     if let CaptureProducer::ParticipantEndpoint { actor_id, endpoint } = &opening.capture_producer {
-        let fact = crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+        let fact = crate::producer_signer_keys::producer_source_for_commit_in_connection(
             conn,
             start,
             &original.commit,

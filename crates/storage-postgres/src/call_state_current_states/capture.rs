@@ -794,10 +794,9 @@ async fn require_endpoint_signer(
     let CaptureProducer::ParticipantEndpoint { actor_id, endpoint } = producer else {
         return Err(invalid("Expected a participant capture"));
     };
-    let source = crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
-        conn, event, commit,
-    )
-    .await?;
+    let source =
+        crate::producer_signer_keys::producer_source_for_commit_in_connection(conn, event, commit)
+            .await?;
     let signed = match (source.as_ref(), endpoint) {
         (Some(Fact::AccountDevice(fact)), EndpointId::Device { device_id }) => {
             &fact.actor == actor_id && &fact.device_id == device_id
@@ -891,10 +890,9 @@ async fn require_capture_failure_producer(
     let CaptureProducer::MediaService { service_id } = &start.capture_producer else {
         return require_endpoint_signer(conn, event, commit, &start.capture_producer).await;
     };
-    let source = crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
-        conn, event, commit,
-    )
-    .await?;
+    let source =
+        crate::producer_signer_keys::producer_source_for_commit_in_connection(conn, event, commit)
+            .await?;
     let actor = match source.as_ref() {
         Some(Fact::Service(fact)) => &fact.actor,
         Some(Fact::CallService(fact)) if fact.key.media_assignment_ref.is_some() => &fact.actor,
@@ -1139,10 +1137,9 @@ async fn require_ready_producer(
     let CaptureProducer::MediaService { service_id } = produced_by else {
         return require_endpoint_signer(conn, event, commit, produced_by).await;
     };
-    let fact = crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
-        conn, event, commit,
-    )
-    .await?;
+    let fact =
+        crate::producer_signer_keys::producer_source_for_commit_in_connection(conn, event, commit)
+            .await?;
     let actor = match fact.as_ref() {
         // The native Applet UoW has already verified the actual Service proof,
         // installation and current grant before handing us the immutable fact.

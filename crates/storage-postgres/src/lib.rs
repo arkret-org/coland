@@ -5,6 +5,8 @@ extern crate self as coland_storage_postgres;
 
 #[cfg(feature = "test-support")]
 pub mod pin_conformance;
+#[cfg(feature = "test-support")]
+pub mod test_fixtures;
 
 pub(crate) use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,7 +51,6 @@ mod agent_participation_admission;
 mod agent_pcr_genesis;
 mod agent_principal_row;
 mod agent_producer_evidence;
-mod agent_producer_signer_keys;
 mod agent_provisioning;
 mod agent_root_backup;
 mod agent_session_authority;
@@ -77,6 +78,7 @@ mod consent_request_quarantine;
 mod organization_hosting;
 mod organization_pcr_genesis;
 mod organization_pcr_governance_change;
+mod producer_signer_keys;
 mod realm_actor_control_transport;
 mod realm_actor_material;
 mod realm_ghost;
@@ -91,13 +93,9 @@ mod content_keypackage_history;
 mod content_recovery_fence;
 mod content_root_packages;
 pub use consent_request_quarantine::PgConsentRequestQuarantineStore;
+
 #[cfg(test)]
-#[path = "../../test-support/src/device_authorization_history.rs"]
-#[expect(
-    dead_code,
-    reason = "The unit tests use only their subset of the shared device history fixture."
-)]
-mod device_authorization_history;
+use crate::test_fixtures::device_authorization_history;
 mod device_revocations;
 mod devices;
 mod direct_conversation_admission;
@@ -128,8 +126,7 @@ mod call_participant_issuer_sources;
 mod call_state_current_states;
 mod endpoint_authority;
 #[cfg(test)]
-#[path = "../tests/support/historical_human.rs"]
-mod historical_human;
+use crate::test_fixtures::historical_human;
 mod human_account_identity;
 mod invite_locators;
 mod invite_new_source_ledger;
@@ -179,9 +176,7 @@ mod pcr_device_revocation_proposals;
 mod pcr_device_status_fold;
 mod pcr_device_status_reader;
 #[cfg(test)]
-#[path = "../../test-support/src/pcr_genesis.rs"]
-#[allow(dead_code)]
-mod pcr_genesis;
+use crate::test_fixtures::pcr_genesis;
 mod pcr_history_read;
 mod pcr_private_archive;
 mod pcr_private_authority;
@@ -320,17 +315,14 @@ struct DatabaseReadyRow {
     ok: i32,
 }
 
-pub async fn database_ready(pool: Option<&PgPool>) -> bool {
+pub async fn database_ready(pool: &PgPool) -> bool {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        match pool {
-            Some(pool) => match pool.get().await {
-                Ok(mut conn) => sql_query("SELECT 1 AS ok")
-                    .get_result::<DatabaseReadyRow>(&mut *conn)
-                    .await
-                    .is_ok_and(|row| row.ok == 1),
-                Err(_) => false,
-            },
-            None => true,
+        match pool.get().await {
+            Ok(mut conn) => sql_query("SELECT 1 AS ok")
+                .get_result::<DatabaseReadyRow>(&mut *conn)
+                .await
+                .is_ok_and(|row| row.ok == 1),
+            Err(_) => false,
         }
     })
     .await

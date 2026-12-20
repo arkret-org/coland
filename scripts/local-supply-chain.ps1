@@ -27,7 +27,6 @@ docker buildx build `
     --build-context arkret-spec=../arkret `
     --build-context floria=../floria `
     --build-context garth=../garth `
-    --build-context bridges=../bridges `
     .
 
 syft $ImageTag -o "spdx-json=$sbomPath"

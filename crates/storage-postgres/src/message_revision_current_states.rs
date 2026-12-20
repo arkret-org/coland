@@ -531,7 +531,7 @@ pub(crate) async fn require_active_discussion_strand(
            AND c.stream_ref=$4 \
            AND e.state='committed' AND e.kind IN ('ak.strand.create','ak.strand.update','ak.strand.archive','ak.strand.restore','ak.strand.stage.set','ak.strand.tracks.update') \
            AND created.kind='ak.strand.create' AND created.state='committed' \
-           AND created.envelope #>> '{payload,object,scope_circle_id}' IS NULL AND creation.stream_ref=c.stream_ref \
+           AND creation.stream_ref=c.stream_ref \
            AND creation.stream_position<=c.stream_position \
          FOR SHARE OF s",
     )
@@ -553,13 +553,6 @@ pub(crate) async fn require_active_discussion_strand(
         return Err(conflict(
             "Message target Strand identity has no creating Event",
         ));
-    }
-    if strand
-        .value
-        .get("scope_circle_id")
-        .is_some_and(|legacy| !legacy.is_null())
-    {
-        return Err(conflict("Message target Strand is outside the Realm scope"));
     }
     require_discussion_write(&strand.value)?;
     // Unsupported structural or terminal writes still invalidate the proof.

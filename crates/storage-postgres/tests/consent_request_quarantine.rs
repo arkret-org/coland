@@ -1,12 +1,5 @@
 //! The Consent request ledger charge and holder-private queue CAS form one PG cut.
 
-#[path = "../../test-support/src/device_authorization_history.rs"]
-#[expect(dead_code, reason = "Shared accepted PCR fixture subset.")]
-mod device_authorization_history;
-#[path = "../../test-support/src/pcr_genesis.rs"]
-#[expect(dead_code, reason = "Shared accepted PCR fixture subset.")]
-mod pcr_genesis;
-
 use arkret_models_kernel::governance::holder_quarantine::{
     HolderQuarantine, HolderQuarantineSurfaceKind,
 };
@@ -20,6 +13,7 @@ use coland_storage::{
     ConsentRequestQuarantineOutcome, ConsentRequestQuarantineStore, InviteReceivePolicyStore,
 };
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::pcr_genesis;
 use coland_storage_postgres::{
     PgAccountDataStore, PgAccountStore, PgConsentRequestQuarantineStore,
     PgInviteReceivePolicyStore, PgPool,

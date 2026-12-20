@@ -105,7 +105,7 @@ async fn native_successor_pcr(
     conn: &mut AsyncPgConnection,
     account: &AccountId,
 ) -> PersistenceResult<RealmId> {
-    crate::agent_producer_signer_keys::immutable_human_pcr_in_connection(conn, account)
+    crate::producer_signer_keys::immutable_human_pcr_in_connection(conn, account)
         .await?
         .ok_or_else(|| unavailable("local root participant native Human inception is unavailable"))
 }
@@ -146,7 +146,7 @@ pub(crate) async fn candidate_realms(
         .acceptance_intent(&event.scope_ref, &event.actor_id)
         .map_err(denied)?;
     let successor = intent.successor_account().map_err(denied)?;
-    let governor = crate::agent_producer_signer_keys::governor_for_lock_plan_in_connection(
+    let governor = crate::producer_signer_keys::governor_for_lock_plan_in_connection(
         conn,
         &event
             .require_realm_id()
@@ -186,13 +186,13 @@ pub(crate) async fn require_author_current(
         crate::realm_authorization_cut::RealmAuthorizationCut::read(conn, &pcr, &event.actor_id)
             .await?
             .require_open_business_mutation()?;
-        crate::agent_producer_signer_keys::validate_account_device_fact_binding(
+        crate::producer_signer_keys::validate_account_device_fact_binding(
             event,
             &transaction.commit,
             Some(original),
         )?;
         let (current, authorization) =
-            crate::agent_producer_signer_keys::native_current_human_device_source_in_connection(
+            crate::producer_signer_keys::native_current_human_device_source_in_connection(
                 conn,
                 &producer.account_id,
                 &producer.device_id,
@@ -254,7 +254,7 @@ pub(crate) async fn require_creator(
         ));
     }
     let (source, _) =
-        crate::agent_producer_signer_keys::native_current_human_device_source_in_connection(
+        crate::producer_signer_keys::native_current_human_device_source_in_connection(
             conn,
             &producer.account_id,
             &producer.device_id,
@@ -267,7 +267,7 @@ pub(crate) async fn require_creator(
         device_id: producer.device_id.to_string(),
         authorization_ref: source.key.authorization_ref,
     };
-    crate::agent_producer_signer_keys::prepare_account_device_source_in_connection(
+    crate::producer_signer_keys::prepare_account_device_source_in_connection(
         conn,
         event,
         commit.committed_at,
@@ -276,7 +276,7 @@ pub(crate) async fn require_creator(
     .await?;
     known_account_denials(conn, &producer.account_id).await?;
     let (_, authorization) =
-        crate::agent_producer_signer_keys::native_current_human_device_source_in_connection(
+        crate::producer_signer_keys::native_current_human_device_source_in_connection(
             conn,
             &producer.account_id,
             &producer.device_id,

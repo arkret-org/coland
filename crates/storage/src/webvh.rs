@@ -8,22 +8,13 @@ pub trait WebvhStore: Send + Sync {
     async fn retain_service_registration_receipts(
         &self,
         _receipts: Vec<arkret_models_identity::service_identity::ServiceRegistrationReceipt>,
-    ) -> PersistenceResult<()> {
-        Err(PersistenceError::Conflict(
-            "temporarily_unavailable: service receipt retention unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<()>;
     async fn service_registration_receipts(
         &self,
         _service_id: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Vec<arkret_models_identity::service_identity::ServiceRegistrationReceipt>>
-    {
-        Ok(Vec::new())
-    }
+    ) -> PersistenceResult<Vec<arkret_models_identity::service_identity::ServiceRegistrationReceipt>>;
     async fn get_document(&self, did: &str) -> PersistenceResult<Option<WebvhDocumentRecord>>;
-    async fn get_witness_bytes(&self, _did: &str) -> PersistenceResult<Option<Vec<u8>>> {
-        Ok(None)
-    }
+    async fn get_witness_bytes(&self, did: &str) -> PersistenceResult<Option<Vec<u8>>>;
     async fn get_embedded_webvh_document_by_local_id(
         &self,
         local_id: &str,

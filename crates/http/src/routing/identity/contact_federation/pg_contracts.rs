@@ -80,7 +80,7 @@ pub(crate) async fn fixture_and_state() -> (OriginFixture, AppState) {
     let state = AppState::new_with_service_identity(
         config,
         Db {
-            pool: Some(fixture.pool.clone()),
+            pool: fixture.pool.clone(),
         },
         Arc::new(PgPersistenceStore::new(fixture.pool.clone())),
         identity,

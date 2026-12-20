@@ -131,10 +131,7 @@ mod tests {
 
     #[tokio::test]
     async fn asynchronous_account_data_projection_cannot_accept_or_replace_cas() {
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
             arkret_wire::DidCoreId::new("ak:did_core:web:holder.example").unwrap(),
             state.service_core_id(),

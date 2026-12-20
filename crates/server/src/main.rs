@@ -189,7 +189,14 @@ async fn run(raw_args: Vec<String>) -> anyhow::Result<()> {
                 first_provisioning: false,
             },
         )?;
-        let db = Db::connect(config.database_url.as_deref(), Default::default()).await?;
+        let db = Db::connect(
+            config
+                .database_url
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("DATABASE_URL is required"))?,
+            Default::default(),
+        )
+        .await?;
         let result = if raw_args[2] == "certify-terminal" {
             crate::bootstrap::join_delegation::certify(&config, db, input).await?
         } else {
@@ -217,7 +224,14 @@ async fn run(raw_args: Vec<String>) -> anyhow::Result<()> {
                 first_provisioning: false,
             },
         )?;
-        let db = Db::connect(config.database_url.as_deref(), Default::default()).await?;
+        let db = Db::connect(
+            config
+                .database_url
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("DATABASE_URL is required"))?,
+            Default::default(),
+        )
+        .await?;
         let report = if raw_args[2] == "inspect-consent" {
             serde_json::to_value(
                 crate::bootstrap::organization_hosting::inspect_consent(&config, db, &raw_args[3])
@@ -243,7 +257,14 @@ async fn run(raw_args: Vec<String>) -> anyhow::Result<()> {
         )?;
         let from = arg_value(&raw_args, "--from").context("migrate-base requires --from URL")?;
         let to = arg_value(&raw_args, "--to").context("migrate-base requires --to URL")?;
-        let db = Db::connect(config.database_url.as_deref(), Default::default()).await?;
+        let db = Db::connect(
+            config
+                .database_url
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("DATABASE_URL is required"))?,
+            Default::default(),
+        )
+        .await?;
         let report = crate::bootstrap::public_base::migrate(
             &config,
             &db,
@@ -282,11 +303,7 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
     // after all read `AppConfig`, so there is one parse of every value.
     // Logging deliberately does not precede this. A configuration failure
     // means the process does not start, and that error returns from `main` for
-    // the runtime to print — there is nothing for a subscriber to add. Before
-    // this order, `COLAND_DEVELOPMENT_MODE` was parsed a second time here with
-    // a case-sensitive matcher that did not accept `on`, so
-    // `COLAND_DEVELOPMENT_MODE=on` produced a development-mode server writing
-    // production logs.
+    // the runtime to print.
     let values = coland::process_config::load(&raw_args)?;
     let mut config = AppConfig::from_values(
         &values,
@@ -309,7 +326,10 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
     // state; only the derived trust-domain value is copied into operational
     // config for existing policy consumers.
     let db = Db::connect(
-        config.database_url.as_deref(),
+        config
+            .database_url
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("DATABASE_URL is required"))?,
         coland_storage_postgres::PoolTuning {
             max_size: config.db_pool_max_size,
             acquire_timeout_seconds: config.db_pool_acquire_timeout_seconds,
@@ -443,14 +463,14 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
     );
 
     // Sovereign enclave security invariants. When
-    // `COLAND_SOVEREIGN_ENCLAVE=1` the configured posture MUST satisfy:
+    // `COLAND_SOVEREIGN_ENCLAVE=true` the configured posture MUST satisfy:
     //   * federation_outbound_enabled = false
     //   * did_resolver_allow_methods non-empty
     // Fail fast at startup if either invariant is violated.
     let enclave_assertion = coland_http::security::assert_enclave_invariants(state.config());
     if !enclave_assertion.is_compliant() {
         anyhow::bail!(
-            "COLAND_SOVEREIGN_ENCLAVE=1 but enclave invariants are not satisfied: {}",
+            "COLAND_SOVEREIGN_ENCLAVE=true but enclave invariants are not satisfied: {}",
             enclave_assertion.violations.join("; ")
         );
     }
@@ -547,7 +567,7 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
     );
 
     // G3.S0 — durable outbound federation HTTP delivery worker. No-op
-    // when `COLAND_FEDERATION_OUTBOUND=0` (used by integration tests
+    // when `COLAND_FEDERATION_OUTBOUND=false` (used by integration tests
     // that don't want background HTTP traffic). The dispatcher drains
     // the `federation_outbox` table populated by
     // `routing::federation::broadcast_*_to_peers`.
@@ -1256,26 +1276,19 @@ fn spawn_federation_peer_discovery(state: AppState) -> tokio::task::JoinHandle<(
 }
 
 fn federation_peer_endpoint(entry: &str) -> Option<String> {
-    let entry = entry.trim();
-    if entry.is_empty() {
-        return None;
-    }
-    let (left, right) = entry
-        .split_once('|')
-        .map(|(left, right)| (left.trim(), right.trim()))
-        .unwrap_or((entry, entry));
-    [left, right]
-        .into_iter()
-        .find(|candidate| candidate.starts_with("https://") || candidate.starts_with("http://"))
-        .map(|endpoint| endpoint.trim_end_matches('/').to_owned())
+    Some(
+        coland_http::config::federation_peer_parts(entry)?
+            .0
+            .to_owned(),
+    )
 }
 
 fn federation_peer_id(entry: &str) -> Option<String> {
-    entry
-        .split('|')
-        .map(str::trim)
-        .find(|candidate| arkret_identifiers::DidCoreId::new((*candidate).to_owned()).is_ok())
-        .map(ToOwned::to_owned)
+    Some(
+        coland_http::config::federation_peer_parts(entry)?
+            .1?
+            .to_string(),
+    )
 }
 
 #[cfg(test)]

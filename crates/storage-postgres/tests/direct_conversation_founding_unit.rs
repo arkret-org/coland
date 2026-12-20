@@ -10,30 +10,6 @@
 
 #[path = "support/terminal_rows.rs"]
 mod terminal_rows;
-use coland_test_support::signed_claim;
-use terminal_rows::terminal_persistent_rows;
-
-#[path = "support/sidecar_agent.rs"]
-#[allow(dead_code)]
-mod sidecar_agent;
-use sidecar_agent::{runtime_key_authorization, station_genesis_commit, station_successor};
-
-#[path = "../../test-support/src/device_authorization_history.rs"]
-#[allow(dead_code)]
-mod device_authorization_history;
-#[path = "support/historical_control_source.rs"]
-#[expect(
-    dead_code,
-    reason = "This integration binary uses only its subset of the shared control source fixture."
-)]
-mod historical_control_source;
-#[path = "support/ordinary_realm.rs"]
-#[allow(dead_code)]
-mod ordinary_realm;
-#[path = "../../test-support/src/pcr_genesis.rs"]
-#[allow(dead_code)]
-mod pcr_genesis;
-
 use arkret_models_collaboration::contact_operations::{
     ContactProducerSigner, ContactRoundEvidenceBundle,
 };
@@ -48,12 +24,18 @@ use coland_storage::{
     SelfProducerCommitGuard,
 };
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::{
+    device_authorization_history, ordinary_realm, pcr_genesis,
+};
 use coland_storage_postgres::{
     FoundingProfileAdmissionSpy, PgAuthorityCommitStore, PgContactStore, PgEventCommitUnitOfWork,
     PgEventStore, PgPersistenceStore, PgPool,
 };
+use coland_test_support::{historical_control_source, sidecar_agent, signed_claim};
 use diesel::sql_types::{BigInt, Text};
 use diesel_async::RunQueryDsl;
+use sidecar_agent::{runtime_key_authorization, station_genesis_commit, station_successor};
+use terminal_rows::terminal_persistent_rows;
 
 #[derive(diesel::QueryableByName)]
 struct StationRow {
@@ -1957,7 +1939,7 @@ async fn peer_founding_missing_contact_dependency_writes_nothing() {
     let mut conn = peer_pool.get().await.unwrap();
     // Fault injection removes the exact immutable dependent archive first;
     // the production FK remains strict and no sibling source is touched.
-    diesel::sql_query("DELETE FROM agent_producer_signer_keys WHERE commit_id=$1")
+    diesel::sql_query("DELETE FROM producer_signer_keys WHERE commit_id=$1")
         .bind::<Text, _>(unit.transactions[0].commit.commit_id.as_str())
         .execute(&mut *conn)
         .await
@@ -3972,7 +3954,7 @@ async fn assert_direct_governance_fixed(
         for table in [
             "canonical_events",
             "stream_commits",
-            "agent_producer_signer_keys",
+            "producer_signer_keys",
             "realm_account_device_evidence",
             "forwarded_producer_device_evidence",
             "applet_managed_creation_service_sources",

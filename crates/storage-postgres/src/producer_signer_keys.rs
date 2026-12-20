@@ -1,6 +1,6 @@
 //! Historical producer keys frozen in the original admission transaction.
 //!
-//! The legacy table name is retained; its closed result now holds either
+//! Each result records one of the following signer types:
 //! registered Agent, account-device or Applet Service selectors, never inferred live keys.
 
 use arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload;
@@ -332,7 +332,7 @@ async fn retain_outcome_with_self_admission(
     outcome
         .validate_for_stream(&commit.stream_ref)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    sql_query("INSERT INTO agent_producer_signer_keys(commit_id,outcome,self_admission_account,self_admission_kind,self_admission_provenance) VALUES($1,$2,$3,$4,$5)")
+    sql_query("INSERT INTO producer_signer_keys(commit_id,outcome,self_admission_account,self_admission_kind,self_admission_provenance) VALUES($1,$2,$3,$4,$5)")
         .bind::<Text, _>(commit.commit_id.as_str())
         .bind::<Jsonb, _>(serde_json::to_value(outcome).map_err(PersistenceError::database)?)
         .bind::<diesel::sql_types::Nullable<Jsonb>, _>(provenance.map(|(account, _, _)| serde_json::to_value(account)).transpose().map_err(PersistenceError::database)?)
@@ -1018,7 +1018,7 @@ pub(crate) async fn retain_prepared_account_device_in_connection(
             .await;
     }
     retain_outcome_in_connection(conn, event, commit, human_fact_outcome(fact, commit)).await?;
-    let written = sql_query("UPDATE agent_producer_signer_keys SET producer_source_fact=$2 WHERE commit_id=$1 AND producer_source_fact IS NULL")
+    let written = sql_query("UPDATE producer_signer_keys SET producer_source_fact=$2 WHERE commit_id=$1 AND producer_source_fact IS NULL")
         .bind::<Text,_>(commit.commit_id.as_str())
         .bind::<Jsonb,_>(serde_json::to_value(fact).map_err(PersistenceError::database)?)
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -1203,7 +1203,7 @@ pub(crate) async fn retain_prepared_service_in_connection(
 ) -> PersistenceResult<()> {
     validate_producer_fact_binding(event, commit, Some(&fact.clone().into()))?;
     retain_outcome_in_connection(conn, event, commit, service_fact_outcome(fact, commit)).await?;
-    let written = sql_query("UPDATE agent_producer_signer_keys SET producer_source_fact=$2 WHERE commit_id=$1 AND producer_source_fact IS NULL")
+    let written = sql_query("UPDATE producer_signer_keys SET producer_source_fact=$2 WHERE commit_id=$1 AND producer_source_fact IS NULL")
         .bind::<Text,_>(commit.commit_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(fact).map_err(PersistenceError::database)?)
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     if written != 1 {
@@ -1344,7 +1344,7 @@ pub(crate) async fn producer_source_for_commit_in_connection(
             .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(event.event_id.as_str())
             .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
     } else {
-        sql_query("SELECT producer_source_fact AS payload FROM agent_producer_signer_keys WHERE commit_id=$1 AND producer_source_fact IS NOT NULL")
+        sql_query("SELECT producer_source_fact AS payload FROM producer_signer_keys WHERE commit_id=$1 AND producer_source_fact IS NOT NULL")
         .bind::<Text,_>(commit.commit_id.as_str()).get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
     };
     let fact = row
@@ -1411,7 +1411,7 @@ pub(crate) async fn read_original_in_connection(
         producer_source_fact: Option<Value>,
     }
     let row =
-        sql_query("SELECT k.outcome AS payload,e.envelope,c.commit_json,k.producer_source_fact FROM agent_producer_signer_keys k JOIN stream_commits c ON c.commit_id=k.commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE k.commit_id=$1 AND c.realm_id IS NOT DISTINCT FROM $2 AND e.state='committed' AND e.envelope->>'event_id'=$3 AND c.stream_ref=$4 AND c.stream_position=$5")
+        sql_query("SELECT k.outcome AS payload,e.envelope,c.commit_json,k.producer_source_fact FROM producer_signer_keys k JOIN stream_commits c ON c.commit_id=k.commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE k.commit_id=$1 AND c.realm_id IS NOT DISTINCT FROM $2 AND e.state='committed' AND e.envelope->>'event_id'=$3 AND c.stream_ref=$4 AND c.stream_position=$5")
             .bind::<Text, _>(target.commit_id.as_str())
             .bind::<Nullable<Text>, _>(stream_ref.realm_id().map(|id|id.as_str()))
             .bind::<Text, _>(target.event_id.as_str())
@@ -1572,7 +1572,7 @@ pub(crate) async fn read_self_pcr_in_connection(
     let expected_stream_ref = arkret_wire::StreamRef::Realm {
         realm_id: realm_id.clone(),
     };
-    let row = sql_query("SELECT e.envelope,c.commit_json,k.outcome,k.self_admission_kind,k.self_admission_provenance FROM agent_producer_signer_keys k JOIN stream_commits c ON c.commit_id=k.commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE k.commit_id=$1 AND c.realm_id=$2 AND e.state='committed' AND e.envelope->>'event_id'=$3 AND c.stream_ref=$4 AND c.stream_position=$5 AND k.self_admission_account=$6 AND k.self_admission_kind IN ('own_pcr','agent_pcr_genesis','agent_pcr_controller')")
+    let row = sql_query("SELECT e.envelope,c.commit_json,k.outcome,k.self_admission_kind,k.self_admission_provenance FROM producer_signer_keys k JOIN stream_commits c ON c.commit_id=k.commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE k.commit_id=$1 AND c.realm_id=$2 AND e.state='committed' AND e.envelope->>'event_id'=$3 AND c.stream_ref=$4 AND c.stream_position=$5 AND k.self_admission_account=$6 AND k.self_admission_kind IN ('own_pcr','agent_pcr_genesis','agent_pcr_controller')")
         .bind::<Text,_>(target.commit_id.as_str())
         .bind::<Text,_>(realm_id.as_str())
         .bind::<Text,_>(target.event_id.as_str())
@@ -2008,7 +2008,7 @@ pub(crate) async fn retain_prepared_producer_in_connection(
         arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::CallService(_) | arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmDevice(_) | arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(_) => {
             validate_producer_fact_binding(event, commit, Some(fact))?;
             retain_outcome_in_connection(conn, event, commit, producer_fact_outcome(fact, commit)?).await?;
-            let written = sql_query("UPDATE agent_producer_signer_keys SET producer_source_fact=$2 WHERE commit_id=$1 AND producer_source_fact IS NULL")
+            let written = sql_query("UPDATE producer_signer_keys SET producer_source_fact=$2 WHERE commit_id=$1 AND producer_source_fact IS NULL")
                 .bind::<Text,_>(commit.commit_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(fact).map_err(PersistenceError::database)?)
                 .execute(&mut *conn).await.map_err(PersistenceError::database)?;
             if written != 1 {
@@ -2041,9 +2041,9 @@ pub(crate) async fn retain_prepared_producer_in_connection(
                     },
                 },
             };
-            let written = sql_query("INSERT INTO agent_producer_signer_keys(commit_id,outcome,producer_source_fact) VALUES ($1,$2,$3)
+            let written = sql_query("INSERT INTO producer_signer_keys(commit_id,outcome,producer_source_fact) VALUES ($1,$2,$3)
                 ON CONFLICT(commit_id) DO UPDATE SET producer_source_fact=EXCLUDED.producer_source_fact
-                WHERE agent_producer_signer_keys.producer_source_fact IS NULL OR agent_producer_signer_keys.producer_source_fact=EXCLUDED.producer_source_fact")
+                WHERE producer_signer_keys.producer_source_fact IS NULL OR producer_signer_keys.producer_source_fact=EXCLUDED.producer_source_fact")
                 .bind::<Text,_>(commit.commit_id.as_str())
                 .bind::<Jsonb,_>(serde_json::to_value(unavailable).map_err(PersistenceError::database)?)
                 .bind::<Jsonb,_>(serde_json::to_value(fact).map_err(PersistenceError::database)?)

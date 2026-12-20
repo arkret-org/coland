@@ -5381,10 +5381,7 @@ mod trust_binding_tests {
 
     #[tokio::test]
     async fn local_claim_verifier_never_lends_same_principal_device_to_foreign_station() {
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         // The requester stands on a genuinely accepted PCR genesis: its founding
         // device is the only authority a claim authorization may cite.
         let fixture = coland_test_support::pcr_genesis::PcrGenesisFixture::new(state.service_did());

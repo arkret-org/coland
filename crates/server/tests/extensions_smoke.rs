@@ -1,6 +1,6 @@
 //! Extension protocol describe and signature-order smoke tests.
 //! Accepted Applet/Realm fixtures pending formal Event/StreamCommit migration are
-//! tracked in arkret-work/tasks/impl-active/2026-09-19-2011.
+//! tracked in cowork/tasks/impl-active/2026-09-19-2011.
 
 use coland_http::config::AppConfig;
 use coland_http::service;

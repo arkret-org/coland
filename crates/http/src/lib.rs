@@ -25,8 +25,7 @@ pub mod error;
 mod extension_operations;
 pub mod failpoints;
 #[cfg(test)]
-#[path = "../../storage-postgres/tests/support/historical_human.rs"]
-mod historical_human;
+use coland_storage_postgres::test_fixtures::historical_human;
 pub mod http_signature;
 pub mod ids;
 mod join_gate_proofs;
@@ -143,7 +142,8 @@ pub async fn test_review_current(
     target: &coland_storage::management_review::ManagementReviewTarget,
 ) -> coland_services::ServiceResult<coland_storage::ManagementReviewCurrent> {
     let mut current = approval_admission::observe_management_accounts(state, accounts).await?;
-    current.applet_event = routing::extensions::applet_bridge::prepare_event_current(state, target).await?;
+    current.applet_event =
+        routing::extensions::applet_bridge::prepare_event_current(state, target).await?;
     Ok(current)
 }
 

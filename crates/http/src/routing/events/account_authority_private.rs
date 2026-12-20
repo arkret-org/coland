@@ -351,7 +351,7 @@ mod tests {
         )
         .unwrap();
         config.seed_demo_data = false;
-        AppState::new(config, coland_storage_postgres::Db { pool: None })
+        AppState::new(config, None)
     }
 
     fn submission(

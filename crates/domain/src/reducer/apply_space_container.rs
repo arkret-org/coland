@@ -79,11 +79,7 @@ impl ProjectionState {
                 reason: "space_create_missing_event_id".to_owned(),
             };
         };
-        if object.contains_key("default_scope_circle_id")
-            || object.contains_key("default_realm_id")
-            || object.contains_key("scope_circle_id")
-            || object.contains_key("child_scope_policy")
-        {
+        if object.contains_key("default_realm_id") || object.contains_key("child_scope_policy") {
             return ProjectionEffect::Rejected {
                 reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
             };
@@ -206,7 +202,7 @@ impl ProjectionState {
         if patch.keys().any(|path| {
             matches!(
                 path.split('.').next(),
-                Some("default_scope_circle_id" | "default_realm_id" | "child_scope_policy")
+                Some("default_realm_id" | "child_scope_policy")
             )
         }) {
             return ProjectionEffect::Rejected {

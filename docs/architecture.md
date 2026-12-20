@@ -14,6 +14,9 @@ state, and persistence adapters can be verified independently.
 | `coland-services` | Identity, event, projection, sync, federation, governance, delivery, and job use cases. |
 | `coland-http` | Salvo routing, authentication, signatures, OpenAPI, wire validation, and response mapping. |
 | `coland` | Composition root, process configuration, adapter selection, runtime loops, OTel, and binaries. |
+| `coland-contracts` | Deployment-specific administrative contracts. |
+| `coland-keystore-keygen` | Provisioning key generation. |
+| `xtask` | Workspace layering checks. |
 | `coland-test-support` | Development-only state builders and integration-test fixtures. |
 
 The hard dependency policy lives in `xtask/src/bin/check_layering.rs` and runs
@@ -54,7 +57,7 @@ depend on an unhydrated cache.
 `coland_http::state::AppState` contains private application services and bounded
 runtime resources required by handlers. It does not expose a persistence
 registry or public state fields. `AppStateRuntime` is the composition input used
-by the final server and test-support builders; concrete PostgreSQL, memory, and
+by the final server and test-support builders; concrete PostgreSQL and
 object-storage adapters are selected before HTTP service construction.
 
 Persistence still has an internal composition registry because adapter
@@ -90,22 +93,20 @@ on `coland_federation_outbox_oldest_pending_age_seconds`, and on any non-zero
 rate of `coland_federation_outbox_dead_letter_total`. See `docs/runbook.md` for
 the `coland-federation-outbox` list/inspect/requeue commands.
 
-## MLS and Move/Seal/Cell state
+## MLS and projection state
 
 MLS lifecycle changes are accepted as signed Arkret events. Application
-projection services own the reducer state plus Move, Seal, and Cell resources;
+projection services own the reducer state and resource transitions;
 HTTP code performs protocol validation and delegates state changes through
 those services. Epoch changes publish typed event notifications after the
 durable operation is accepted.
 
-The in-process notification broadcast is replica-local. Deployments should use
-sticky sessions for `/_arkret/self/events/subscribe`, or provide an external
-fanout layer when subscribers must observe changes accepted by every replica.
+The server publishes durable notification references through PostgreSQL. Each replica loads the notification and forwards it to local subscribers. Clients resume from their synchronization cursors after a disconnect.
 
 ## Multi-replica operation
 
 - All replicas must use the same logical PostgreSQL database.
-- Built-in transport rate limits and live broadcasts are process-local; shared
+- Built-in transport rate limits are process-local; shared
   fleet limits belong at the gateway.
 - Durable caches and projections are hydrated on startup and updated from
   persisted operations. Ephemeral caches are bounded and have explicit expiry.

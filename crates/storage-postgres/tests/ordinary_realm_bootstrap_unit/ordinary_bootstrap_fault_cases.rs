@@ -52,11 +52,11 @@ async fn every_bootstrap_write_rolls_back_and_restart_replays_the_exact_unit() {
         );
     }
     let before = sql_fault_matrix::snapshot(&pool).await;
-    let restarted = coland_storage_postgres::Db::connect(Some(database.url()), Default::default())
+    let restarted = coland_storage_postgres::Db::connect(database.url(), Default::default())
         .await
         .unwrap();
     let reopened = PgAuthorityCommitStore {
-        pool: restarted.pool.unwrap(),
+        pool: restarted.pool,
     };
     assert_eq!(
         reopened
@@ -300,7 +300,8 @@ async fn real_signed_bootstrap_approval_mismatches_are_zero_write_rejections() {
         valid.submission.events[1]
             .event
             .actor_id
-            .signing_principal_id().unwrap()
+            .signing_principal_id()
+            .unwrap()
             .clone(),
         DidCoreId::new("ak:did_core:web:other-bootstrap-station.example").unwrap(),
     ));
@@ -431,11 +432,11 @@ async fn operation_approval_binds_the_entire_bootstrap_and_replays_after_restart
         )
         .unwrap()
     );
-    let restarted = coland_storage_postgres::Db::connect(Some(database.url()), Default::default())
+    let restarted = coland_storage_postgres::Db::connect(database.url(), Default::default())
         .await
         .unwrap();
     let reopened = PgAuthorityCommitStore {
-        pool: restarted.pool.unwrap(),
+        pool: restarted.pool,
     };
     // Durable replay precedes live history resolution.
     let mut unresolved = unit.clone();

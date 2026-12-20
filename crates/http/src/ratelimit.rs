@@ -30,7 +30,7 @@
 //! `COLAND_RATE_LIMIT_WINDOW_SECONDS` env vars.
 //!
 //! Reverse-proxy deployments can opt into sanitized `X-Forwarded-For`
-//! client extraction with `COLAND_RATE_LIMIT_TRUST_X_FORWARDED_FOR=1`.
+//! client extraction with `COLAND_RATE_LIMIT_TRUST_X_FORWARDED_FOR=true`.
 //! Directly exposed deployments keep the default fail-closed behaviour and
 //! bucket on the TCP peer address.
 

@@ -2233,22 +2233,14 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         _account: &arkret_wire::AccountId,
         _hosting: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<arkret_wire::RealmId> {
-        Err(PersistenceError::Conflict(
-            "unsupported_feature: Organization hosting source is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_wire::RealmId>;
 
     /// Existing H-local current Device preparation, before real peer evidence.
     async fn prepare_organization_hosting_device(
         &self,
         _original: &arkret_wire::EventAdmissionSubmission,
         _hosting: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Option<crate::PreparedAccountDeviceForwardSource>> {
-        Err(PersistenceError::Conflict(
-            "unsupported_feature: Organization hosting Device source is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<Option<crate::PreparedAccountDeviceForwardSource>>;
 
     async fn live_call_leases(
         &self,
@@ -2257,50 +2249,33 @@ pub trait AuthorityCommitStore: Send + Sync {
         endpoint: &arkret_wire::EndpointId,
         expires: arkret_canonical::Timestamp,
         scope: Option<(&[String], &arkret_models_identity::SessionGrantScope)>,
-    ) -> PersistenceResult<Vec<arkret_models_collaboration::SignalStreamFrame>> {
-        let _ = (issuer, actor, endpoint, expires, scope);
-        Ok(Vec::new())
-    }
+    ) -> PersistenceResult<Vec<arkret_models_collaboration::SignalStreamFrame>>;
     async fn record_call_lease(
         &self,
         _frame: &arkret_models_collaboration::SignalStreamFrame,
-    ) -> PersistenceResult<bool> {
-        Ok(false)
-    }
+    ) -> PersistenceResult<bool>;
     async fn call_current_cut(
         &self,
         _realm: &arkret_wire::RealmId,
         _call: &arkret_wire::CallId,
         _actor: &arkret_wire::ActorId,
-    ) -> PersistenceResult<Option<CallCurrentCut>> {
-        Err(PersistenceError::Conflict(
-            "temporarily_unavailable: Call current cut is not available".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<Option<CallCurrentCut>>;
     async fn check_call_media_release(
         &self,
         _request: &arkret_models_collaboration::objects::media::CallMediaTokenExchangeRequestBody,
         _issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<bool> {
-        Err(PersistenceError::Conflict(
-            "temporarily_unavailable: media release cut is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<bool>;
     async fn check_livekit_admission(
         &self,
         _room: &str,
         _identity: &str,
         _media: &arkret_models_collaboration::call_invitation::CallInvitationMedia,
         _issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Option<Vec<String>>> {
-        Ok(None)
-    }
+    ) -> PersistenceResult<Option<Vec<String>>>;
     async fn claim_livekit_stops(
         &self,
         _governor: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Vec<crate::VerifiedLiveKitStop>> {
-        Ok(Vec::new())
-    }
+    ) -> PersistenceResult<Vec<crate::VerifiedLiveKitStop>>;
     async fn confirm_livekit_stop(
         &self,
         _governor: &arkret_wire::DidCoreId,
@@ -2313,11 +2288,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _realm: &arkret_wire::RealmId,
     ) -> PersistenceResult<
         Option<arkret_models_kernel::events_payloads::realm::RealmMediaServiceValue>,
-    > {
-        Err(PersistenceError::Conflict(
-            "temporarily_unavailable: media service current is not available".to_owned(),
-        ))
-    }
+    >;
     async fn store_blob_presign_grant(
         &self,
         _digest: &[u8; 32],
@@ -2360,33 +2331,21 @@ pub trait AuthorityCommitStore: Send + Sync {
         _room: &arkret_wire::MimiRoomUri,
         _strand: &arkret_wire::StrandId,
         _reference: &arkret_wire::BlobRef,
-    ) -> PersistenceResult<(crate::BlobRecord, Box<dyn AccountContentDeliveryGuard>)> {
-        Err(crate::PersistenceError::Conflict(
-            "revision_unavailable: native MIMI asset delivery is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<(crate::BlobRecord, Box<dyn AccountContentDeliveryGuard>)>;
 
     async fn acquire_committed_content_delivery(
         &self,
         _account: &arkret_wire::AccountId,
         _station: &arkret_wire::DidCoreId,
         _input: &AccountContentDeliveryInput,
-    ) -> PersistenceResult<Option<Box<dyn AccountContentDeliveryGuard>>> {
-        Err(crate::PersistenceError::Conflict(
-            "revision_unavailable: current content delivery barrier is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<Box<dyn AccountContentDeliveryGuard>>>;
 
     async fn acquire_realm_actor_content_delivery(
         &self,
         _actor: &arkret_wire::ActorId,
         _station: &arkret_wire::DidCoreId,
         _input: &AccountContentDeliveryInput,
-    ) -> PersistenceResult<Option<Box<dyn AccountContentDeliveryGuard>>> {
-        Err(crate::PersistenceError::Conflict(
-            "revision_unavailable: current content delivery barrier is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<Box<dyn AccountContentDeliveryGuard>>>;
 
     /// Hold a governing cut for fixed native MessageCreate reply preparation.
     /// Only trusted in-process callers supply original session/custody evidence.
@@ -2394,11 +2353,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn acquire_native_message_reply_preparation(
         &self,
         _request: NativeMessageReplyPreparation<'_>,
-    ) -> PersistenceResult<Box<dyn AccountContentDeliveryGuard>> {
-        Err(crate::PersistenceError::Conflict(
-            "revision_unavailable: native reply preparation barrier is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Box<dyn AccountContentDeliveryGuard>>;
 
     /// Assemble the complete registered Agent sibling from immutable accepted
     /// producer records and one current Origin cut. This is an internal port,
@@ -2410,33 +2365,19 @@ pub trait AuthorityCommitStore: Send + Sync {
         _full: &arkret_wire::CommittedEventFullView,
         _dependency: &arkret_models_identity::AgentSignerDependency,
         _history: &arkret_models_identity::AuthenticatedServiceResolution,
-    ) -> PersistenceResult<()> {
-        Err(crate::PersistenceError::Conflict(
-            "dependency_missing: Origin source storage unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<()>;
 
     async fn prepare_agent_origin_state(
         &self,
         event: &Event,
         at: Timestamp,
-    ) -> PersistenceResult<arkret_models_identity::AgentAuthorityState> {
-        let _ = (event, at);
-        Err(crate::PersistenceError::Conflict(
-            "dependency_missing: Agent Origin complete evidence assembly is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_models_identity::AgentAuthorityState>;
 
     async fn agent_origin_controller_gate_request(
         &self,
         event: &Event,
         evidence: &arkret_models_identity::AgentAuthorityState,
-    ) -> PersistenceResult<arkret_wire::RequestId> {
-        let _ = (event, evidence);
-        Err(crate::PersistenceError::Conflict(
-            "dependency_missing: durable Agent Origin gate request is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_wire::RequestId>;
 
     /// Under the original PCR/controller locks, reassemble and compare the
     /// complete typed source, check current key/lifecycle/gate, and persist the
@@ -2447,12 +2388,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         event: &Event,
         evidence: &arkret_models_identity::AgentProducerEvidence,
         at: Timestamp,
-    ) -> PersistenceResult<()> {
-        let _ = (event, evidence, at);
-        Err(crate::PersistenceError::Conflict(
-            "dependency_missing: Agent Origin same-cut retention is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<()>;
 
     /// Exact retained source; never read current authority to fill a missing historical row.
     async fn account_device_signer_fact(
@@ -2467,12 +2403,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         _event: &arkret_wire::Event,
         _at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFact>
-    {
-        Err(PersistenceError::Internal(
-            "Realm Device signer source is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFact>;
 
     async fn prepare_account_device_signer_fact(
         &self,
@@ -2499,12 +2430,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         event: &Event,
         carrier: &AppletControlCarrier,
         request_digest: &arkret_wire::Hash,
-    ) -> PersistenceResult<Option<StreamCommit>> {
-        let _ = (event, carrier, request_digest);
-        Err(PersistenceError::Conflict(
-            "dependency_missing: private control replay unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<StreamCommit>>;
 
     async fn read_realm_actor_material(
         &self,
@@ -2512,12 +2438,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         caller: &RealmActorMaterialCaller,
         governor: &arkret_wire::DidCoreId,
         sign: RealmActorMaterialSigner<'_>,
-    ) -> PersistenceResult<arkret_models_applet::RealmActorMaterialResponseBody> {
-        let _ = (request, caller, governor, sign);
-        Err(PersistenceError::Conflict(
-            "dependency_missing: private Realm material reader unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_models_applet::RealmActorMaterialResponseBody>;
 
     async fn resolve_applet_ghost(
         &self,
@@ -2527,12 +2448,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         method: &arkret_wire::DidUrl,
         expires_at: arkret_canonical::Timestamp,
         governor: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<arkret_models_applet::AppletGhostLookupResponseBody> {
-        let _ = (query, service, document, method, expires_at, governor);
-        Err(PersistenceError::Conflict(
-            "dependency_missing: Ghost resolution unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_models_applet::AppletGhostLookupResponseBody>;
 
     async fn read_realm_ghost_material(
         &self,
@@ -2541,12 +2457,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         expires_at: arkret_canonical::Timestamp,
         governor: &arkret_wire::DidCoreId,
         sign: RealmGhostMaterialSigner<'_>,
-    ) -> PersistenceResult<arkret_models_applet::RealmGhostMaterialResponseBody> {
-        let _ = (request, account, expires_at, governor, sign);
-        Err(PersistenceError::Conflict(
-            "dependency_missing: private Realm material reader unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_models_applet::RealmGhostMaterialResponseBody>;
 
     async fn prepare_applet_authoring_completion(
         &self,
@@ -2554,69 +2465,38 @@ pub trait AuthorityCommitStore: Send + Sync {
         governor: &arkret_wire::DidCoreId,
         delivery_key_digest: &arkret_wire::Hash,
         sign: RealmActorMaterialSigner<'_>,
-    ) -> PersistenceResult<crate::AppletAuthoringCompletion> {
-        let _ = (completion, governor, delivery_key_digest, sign);
-        Err(PersistenceError::Internal(
-            "durable creation completion material unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<crate::AppletAuthoringCompletion>;
 
     async fn applet_registration_for_event(
         &self,
         event: &arkret_wire::Event,
-    ) -> PersistenceResult<arkret_models_applet::AppletRegistrationPayload> {
-        let _ = event;
-        Err(PersistenceError::Conflict(
-            "dependency_missing: accepted Applet registration unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_models_applet::AppletRegistrationPayload>;
 
     async fn applet_registration(
         &self,
         realm: &arkret_wire::RealmId,
         applet: &arkret_wire::AppletId,
         service: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<arkret_models_applet::AppletRegistrationPayload> {
-        let _ = (realm, applet, service);
-        Err(PersistenceError::Conflict(
-            "dependency_missing: accepted current Applet registration unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_models_applet::AppletRegistrationPayload>;
 
     async fn realm_actor_control_carrier(
         &self,
         metadata: &arkret_models_applet::RealmActorControlHttpMetadata,
         governor: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<AppletControlCarrier> {
-        let _ = (metadata, governor);
-        Err(crate::PersistenceError::Conflict(
-            "dependency_missing: Realm control authentication unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<AppletControlCarrier>;
 
     async fn recheck_realm_actor_control(
         &self,
         expected: &AppletControlCarrier,
         metadata: &arkret_models_applet::RealmActorControlHttpMetadata,
         signature_expires_at: Timestamp,
-    ) -> PersistenceResult<()> {
-        let _ = (expected, metadata, signature_expires_at);
-        Err(crate::PersistenceError::Conflict(
-            "dependency_missing: Realm control authority provider unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<()>;
 
     async fn prepare_realm_actor_control_signer_fact(
         &self,
         event: &Event,
         at: Timestamp,
-    ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>
-    {
-        let _ = (event, at);
-        Err(crate::PersistenceError::Conflict(
-            "dependency_missing: Realm control signer source unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>;
 
     /// Validate every authenticated delivery item at one read-only source cut.
     /// Accepted originals use their retained signer; fresh items use current
@@ -2626,25 +2506,14 @@ pub trait AuthorityCommitStore: Send + Sync {
         events: &[Event],
         replay: &crate::AppletTransactionReplayRecord,
         guard: &crate::AppletEventProducerGuard,
-    ) -> PersistenceResult<()> {
-        let _ = (events, replay, guard);
-        Err(crate::PersistenceError::Conflict(
-            "dependency_missing: Applet transaction source cut unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<()>;
 
     async fn prepare_service_signer_fact(
         &self,
         event: &Event,
         guard: &crate::AppletEventProducerGuard,
         at: Timestamp,
-    ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>
-    {
-        let _ = (event, guard, at);
-        Err(crate::PersistenceError::Conflict(
-            "dependency_missing: Service historical source preparation is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>;
 
     /// Bind the member's accepted target to immutable Genesis provenance at
     /// one current/target authorized cut, without disclosing a prejoin Event.
@@ -2652,12 +2521,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         request: &arkret_models_kernel::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody,
         issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<MlsMemberRosterSelectorRead> {
-        let _ = (request, issuer);
-        Err(crate::PersistenceError::Conflict(
-            "unsupported_feature: atomic MLS member roster selector is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<MlsMemberRosterSelectorRead>;
 
     /// Compute authoritative MLS leaf indices requiring removal at the exact
     /// winning tree baseline for an authorized caller endpoint (0332).
@@ -2666,12 +2530,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         request: &arkret_models_kernel::mls_roster_authority::MlsRemovalTargetsReadRequestBody,
         issuer: &arkret_wire::DidCoreId,
         source_peer: Option<&arkret_wire::DidCoreId>,
-    ) -> PersistenceResult<MlsRemovalTargetsRead> {
-        let _ = (request, issuer, source_peer);
-        Err(crate::PersistenceError::Conflict(
-            "unsupported_feature: MLS removal targets read is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<MlsRemovalTargetsRead>;
 
     /// Return only the producer key frozen at this exact accepted Event.
     /// Current key state must never substitute for a missing admission record.
@@ -2679,10 +2538,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         realm_id: &arkret_wire::RealmId,
         selector: &arkret_models_identity::SignerKeyQuerySelector,
-    ) -> PersistenceResult<Option<arkret_models_identity::SignerKeyResolution>> {
-        let _ = (realm_id, selector);
-        Ok(None)
-    }
+    ) -> PersistenceResult<Option<arkret_models_identity::SignerKeyResolution>>;
 
     /// Return a key-only immutable original self-admission fact to its actual Human producer.
     /// Missing provenance never authorizes a PCR history read or current-key fallback.
@@ -2691,10 +2547,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         realm_id: &arkret_wire::RealmId,
         selector: &arkret_models_identity::SignerKeyQuerySelector,
         recipient: &arkret_wire::AccountId,
-    ) -> PersistenceResult<Option<arkret_models_identity::SignerKeyResolution>> {
-        let _ = (realm_id, selector, recipient);
-        Ok(None)
-    }
+    ) -> PersistenceResult<Option<arkret_models_identity::SignerKeyResolution>>;
 
     async fn mls_roster_authority_preflight(
         &self,
@@ -2731,41 +2584,27 @@ pub trait AuthorityCommitStore: Send + Sync {
         request: &arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
         issuer: &arkret_wire::DidCoreId,
         source_peer: Option<&arkret_wire::DidCoreId>,
-    ) -> PersistenceResult<MlsRosterAuthorityRead> {
-        let _ = (request, issuer, source_peer);
-        Err(crate::PersistenceError::Conflict(
-            "unsupported_feature: atomic MLS roster authorization is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<MlsRosterAuthorityRead>;
     /// Rebuild the original sources from this Station's authenticated public
     /// transitions. Caller authorization is repeated by the enclosing read.
     async fn mls_roster_projection(
         &self,
         request: &arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
         records: &[arkret_models_kernel::mls_roster_authority::MlsRosterRecord],
-    ) -> PersistenceResult<Option<MlsRosterProjection>> {
-        let _ = (request, records);
-        Ok(None)
-    }
+    ) -> PersistenceResult<Option<MlsRosterProjection>>;
     /// Read the exact issuer-held allocation relation for an independently
     /// authenticated signed claim. It never grants caller visibility itself.
     async fn mls_roster_retained_allocation(
         &self,
         claim: &arkret_wire::KeyPackageClaimAttestation,
-    ) -> PersistenceResult<Option<MlsRosterAllocationOrigin>> {
-        let _ = claim;
-        Ok(None)
-    }
+    ) -> PersistenceResult<Option<MlsRosterAllocationOrigin>>;
     async fn mls_roster_frozen_manifest(
         &self,
         request: &arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
         issue: Option<&arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityManifest>,
     ) -> PersistenceResult<
         Option<arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityManifest>,
-    > {
-        let _ = (request, issue);
-        Ok(None)
-    }
+    >;
 
     /// Evaluate current and target-cut membership, history and policy in one
     /// repeatable-read transaction. `source_peer` additionally requires the
@@ -2776,45 +2615,27 @@ pub trait AuthorityCommitStore: Send + Sync {
         request: &arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody,
         issuer: &arkret_wire::DidCoreId,
         source_peer: Option<&arkret_wire::DidCoreId>,
-    ) -> PersistenceResult<MlsMemberGroupStateMaterialRead> {
-        let _ = (request, issuer, source_peer);
-        Err(crate::PersistenceError::Conflict(
-            "unsupported_feature: atomic MLS material authorization is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<MlsMemberGroupStateMaterialRead>;
 
     async fn signal_recipient_sidecars(
         &self,
         _actor: &arkret_wire::ActorId,
-    ) -> PersistenceResult<Vec<arkret_wire::RealmId>> {
-        Ok(Vec::new())
-    }
+    ) -> PersistenceResult<Vec<arkret_wire::RealmId>>;
 
     async fn sidecar_private_realm_id(
         &self,
         _scope: &arkret_wire::ScopeRef,
-    ) -> PersistenceResult<Option<arkret_wire::RealmId>> {
-        Ok(None)
-    }
+    ) -> PersistenceResult<Option<arkret_wire::RealmId>>;
 
     async fn signal_recipient_realms(
         &self,
         actor: &arkret_wire::ActorId,
-    ) -> PersistenceResult<Vec<arkret_wire::RealmId>> {
-        let _ = actor;
-        Err(crate::PersistenceError::Internal(
-            "Signal recipient inventory is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<Vec<arkret_wire::RealmId>>;
 
     async fn signal_scope_authority(
         &self,
         _query: SignalScopeAuthorityQuery<'_>,
-    ) -> PersistenceResult<Option<SignalScopeAuthority>> {
-        Err(crate::PersistenceError::Conflict(
-            "unsupported_feature: verified Signal scope cuts are unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<Option<SignalScopeAuthority>>;
 
     async fn install_genesis_authority(
         &self,
@@ -2857,9 +2678,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         receipt: Option<&crate::IdempotencyRecord>,
     ) -> PersistenceResult<(CommittedReplicaOutcome, bool)>;
 
-    async fn is_stream_quarantined(&self, _stream: &StreamRef) -> PersistenceResult<bool> {
-        Ok(false)
-    }
+    async fn is_stream_quarantined(&self, _stream: &StreamRef) -> PersistenceResult<bool>;
 
     async fn equivocating_commit_at_coordinate(
         &self,
@@ -2867,9 +2686,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _governance_generation: u64,
         _stream_position: u64,
         _candidate_commit_id: &arkret_wire::StreamCommitId,
-    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>> {
-        Ok(None)
-    }
+    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>>;
 
     async fn record_stream_equivocation_quarantine(
         &self,
@@ -2907,12 +2724,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn replica_anchor_for_stream(
         &self,
         stream: &StreamRef,
-    ) -> PersistenceResult<Option<ReplicaStreamAnchor>> {
-        match stream {
-            StreamRef::Realm { realm_id } => self.replica_stream_anchor(realm_id).await,
-            _ => Ok(None),
-        }
-    }
+    ) -> PersistenceResult<Option<ReplicaStreamAnchor>>;
 
     /// Check held coordinates and whether an own leave still requires replica installation.
     async fn can_confirm_own_membership_submission(
@@ -2920,9 +2732,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _commit: &arkret_wire::StreamCommit,
         _actor: &arkret_wire::ActorId,
         _is_leave: bool,
-    ) -> PersistenceResult<bool> {
-        Ok(false)
-    }
+    ) -> PersistenceResult<bool>;
 
     /// Private write-recovery eligibility for an original accepted Human own
     /// leave. This grants no ordinary scan/get/historical-key read permission.
@@ -2935,18 +2745,12 @@ pub trait AuthorityCommitStore: Send + Sync {
         commit: &arkret_wire::StreamCommit,
         account: &arkret_wire::AccountId,
         local_service: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<bool> {
-        let _ = (event, commit, account, local_service);
-        Ok(false)
-    }
+    ) -> PersistenceResult<bool>;
 
     async fn replica_authorization_head(
         &self,
         stream: &StreamRef,
-    ) -> PersistenceResult<Option<CommitStreamHead>> {
-        let _ = stream;
-        Ok(None)
-    }
+    ) -> PersistenceResult<Option<CommitStreamHead>>;
 
     /// Current hosted opening joins eligible to request an independently
     /// verified bootstrap refresh. The original durable prefix stays intact.
@@ -2954,10 +2758,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         stream: &StreamRef,
         local_service: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Vec<(arkret_wire::AccountId, arkret_wire::StreamCommit)>> {
-        let _ = (stream, local_service);
-        Ok(Vec::new())
-    }
+    ) -> PersistenceResult<Vec<(arkret_wire::AccountId, arkret_wire::StreamCommit)>>;
 
     async fn pending_replica_streams(&self) -> PersistenceResult<Vec<StreamRef>> {
         Ok(self
@@ -2997,16 +2798,12 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         _issuer: &arkret_wire::DidCoreId,
         _now: Timestamp,
-    ) -> PersistenceResult<Vec<CallDeadline>> {
-        Ok(Vec::new())
-    }
+    ) -> PersistenceResult<Vec<CallDeadline>>;
     async fn due_capture_closures(
         &self,
         _issuer: &arkret_wire::DidCoreId,
         _now: Timestamp,
-    ) -> PersistenceResult<Vec<CaptureClosure>> {
-        Ok(Vec::new())
-    }
+    ) -> PersistenceResult<Vec<CaptureClosure>>;
 
     /// Read one accepted current membership only when this service is the
     /// Realm's current governing Station. Missing, remote, or inconsistent
@@ -3052,20 +2849,14 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn accepted_ordinary_realm(
         &self,
         realm_id: &arkret_wire::RealmId,
-    ) -> PersistenceResult<bool> {
-        let _ = realm_id;
-        Ok(false)
-    }
+    ) -> PersistenceResult<bool>;
 
     /// True only for the held accepted CallCreate in this ordinary Realm stream.
     async fn has_accepted_call_creation(
         &self,
         realm: &arkret_wire::RealmId,
         call: &arkret_wire::CallId,
-    ) -> PersistenceResult<bool> {
-        let _ = (realm, call);
-        Ok(false)
-    }
+    ) -> PersistenceResult<bool>;
 
     /// The accepted lifecycle roster of `realm_id` held here: the current
     /// `realm_authority_root` controller and every member that
@@ -3094,10 +2885,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         realm_id: &arkret_wire::RealmId,
         agent: &arkret_wire::ActorId,
         controller: &arkret_wire::AccountId,
-    ) -> PersistenceResult<bool> {
-        let _ = (realm_id, agent, controller);
-        Ok(false)
-    }
+    ) -> PersistenceResult<bool>;
 
     /// Whether `actor` reads `realm_id` on this Station: a current joined
     /// member by [`Self::accepted_current_member_joined`], or the Account
@@ -3131,18 +2919,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         destination: &arkret_wire::DidCoreId,
         verification_method: &arkret_wire::DidUrl,
         public_evidence: Option<&ContentBackupSourcePublicEvidence>,
-    ) -> PersistenceResult<arkret_models_crypto::ContentBackupSourceDraft> {
-        let _ = (
-            event,
-            issuer,
-            destination,
-            verification_method,
-            public_evidence,
-        );
-        Err(crate::PersistenceError::Conflict(
-            "dependency_missing: native content backup source issuance is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_models_crypto::ContentBackupSourceDraft>;
 
     /// Freeze the complete original Event or MLS submission without admitting it.
     async fn retain_forwarded_submission(
@@ -3150,13 +2927,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         event: &Event,
         submission: &arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
         at: Timestamp,
-    ) -> PersistenceResult<()> {
-        let _ = (event, submission, at);
-        Err(crate::PersistenceError::Conflict(
-            "dependency_missing: forwarded original retention is not implemented by this store"
-                .to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<()>;
 
     /// Freeze one complete peer body; concurrent or uncertain retries keep the original.
     async fn freeze_forwarded_peer_request(
@@ -3167,12 +2938,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         at: Timestamp,
     ) -> PersistenceResult<
         Box<arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody>,
-    > {
-        let _ = (event, request, agent_session, at);
-        Err(crate::PersistenceError::Conflict(
-            "dependency_missing: frozen peer request retention is not implemented".into(),
-        ))
-    }
+    >;
 
     /// CAS-retain a verified governing outcome against the queued original.
     /// It is not chain continuity, disclosure, or an installed StreamCommit.
@@ -3181,13 +2947,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         event: &Event,
         outcome: &arkret_wire::AuthoritySubmitResponseBody,
         at: Timestamp,
-    ) -> PersistenceResult<()> {
-        let _ = (event, outcome, at);
-        Err(crate::PersistenceError::Conflict(
-            "dependency_missing: forwarded original retention is not implemented by this store"
-                .to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<()>;
 
     async fn record_forward_attempt(
         &self,
@@ -3241,12 +3001,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         reason_code: &str,
         native: Option<ManagedMlsRefusalSource<'_>>,
         retry_record: Option<&crate::IdempotencyRecord>,
-    ) -> PersistenceResult<arkret_wire::AuthoritySubmitResponseBody> {
-        let _ = (event, authority, reason_code, native, retry_record);
-        Err(crate::PersistenceError::Conflict(
-            "temporarily_unavailable: durable MLS refusal is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_wire::AuthoritySubmitResponseBody>;
 
     /// Test fixture: atomically queue a producer Event and install its
     /// authority Commit with no domain admission. Production admits every
@@ -3392,71 +3147,41 @@ pub trait AuthorityCommitStore: Send + Sync {
         realm: &arkret_wire::RealmId,
         applet: &arkret_wire::AppletId,
         service: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Vec<arkret_wire::CommittedEventFullView>> {
-        let _ = (realm, applet, service);
-        Err(PersistenceError::Internal(
-            "durable Applet membership inventory unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Vec<arkret_wire::CommittedEventFullView>>;
 
     async fn applet_realm_actor_creations(
         &self,
         realm: &arkret_wire::RealmId,
         applet: &arkret_wire::AppletId,
         service: Option<&arkret_wire::DidCoreId>,
-    ) -> PersistenceResult<Vec<arkret_wire::CommittedEventFullView>> {
-        let _ = (realm, applet, service);
-        Err(PersistenceError::Conflict(
-            "dependency_missing: Realm actor creation inventory unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Vec<arkret_wire::CommittedEventFullView>>;
     async fn realm_actor_creation_replay(
         &self,
         event: &arkret_wire::Event,
         digest: &arkret_wire::Hash,
         governor: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>> {
-        let _ = (event, digest, governor);
-        Err(PersistenceError::Conflict(
-            "dependency_missing: creation replay unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>>;
     async fn admit_realm_actor_creation(
         &self,
         transaction: &AuthorityCommitTransaction,
         producer: &crate::AppletEventProducerGuard,
         prepared: Option<&crate::EventApprovalCommit>,
         digest: &arkret_wire::Hash,
-    ) -> PersistenceResult<arkret_wire::AuthoritySubmitResponseBody> {
-        let _ = (transaction, producer, prepared, digest);
-        Err(PersistenceError::Conflict(
-            "dependency_missing: creation unit unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_wire::AuthoritySubmitResponseBody>;
 
     async fn realm_actor_recovery_replay(
         &self,
         event: &arkret_wire::Event,
         digest: &arkret_wire::Hash,
         governor: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>> {
-        let _ = (event, digest, governor);
-        Err(PersistenceError::Conflict(
-            "dependency_missing: recovery replay unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>>;
     async fn admit_realm_actor_recovery(
         &self,
         transaction: &AuthorityCommitTransaction,
         producer: &crate::AppletEventProducerGuard,
         publication: Option<&arkret_models_identity::ResolutionCommitment>,
         digest: &arkret_wire::Hash,
-    ) -> PersistenceResult<arkret_wire::AuthoritySubmitResponseBody> {
-        let _ = (transaction, producer, publication, digest);
-        Err(PersistenceError::Conflict(
-            "dependency_missing: recovery unit unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_wire::AuthoritySubmitResponseBody>;
 
     async fn admit_realm_actor_owner_control(
         &self,
@@ -3466,34 +3191,19 @@ pub trait AuthorityCommitStore: Send + Sync {
         manager: Option<&crate::AppletEventProducerGuard>,
         prepared: Option<&crate::EventApprovalCommit>,
         digest: &arkret_wire::Hash,
-    ) -> PersistenceResult<arkret_wire::AuthoritySubmitResponseBody> {
-        let _ = (transaction, carrier, publication, manager, prepared, digest);
-        Err(PersistenceError::Conflict(
-            "dependency_missing: owner control admission unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_wire::AuthoritySubmitResponseBody>;
 
     async fn sweep_realm_actor_device_revocations(
         &self,
         governor: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<usize> {
-        let _ = governor;
-        Err(PersistenceError::Conflict(
-            "dependency_missing: Realm revoke worker unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<usize>;
 
     async fn finish_realm_actor_device_revocation(
         &self,
         actor: &arkret_wire::ActorId,
         authority: &CurrentRealmAuthority,
         terminal: &arkret_models_applet::RealmActorRequestStatus,
-    ) -> PersistenceResult<()> {
-        let _ = (actor, authority, terminal);
-        Err(PersistenceError::Conflict(
-            "dependency_missing: Realm revoke terminal unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<()>;
 
     async fn admit_realm_actor_profile(
         &self,
@@ -3501,24 +3211,14 @@ pub trait AuthorityCommitStore: Send + Sync {
         carrier: &AppletControlCarrier,
         prepared: Option<&crate::EventApprovalCommit>,
         request_digest: &arkret_wire::Hash,
-    ) -> PersistenceResult<arkret_wire::AuthoritySubmitResponseBody> {
-        let _ = (transaction, carrier, prepared, request_digest);
-        Err(PersistenceError::Conflict(
-            "dependency_missing: Realm Profile control admission unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_wire::AuthoritySubmitResponseBody>;
 
     async fn admit_applet_managed_device_authorization(
         &self,
         transaction: &AuthorityCommitTransaction,
         carrier: &AppletControlCarrier,
         request_digest: &arkret_wire::Hash,
-    ) -> PersistenceResult<AcceptedDeviceAuthorizationOutcome> {
-        let _ = (transaction, carrier, request_digest);
-        Err(PersistenceError::Conflict(
-            "temporarily_unavailable: managed device admission unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<AcceptedDeviceAuthorizationOutcome>;
 
     /// Read the first durable PCR genesis receipt before freshness checks on an
     /// exact retry. Reusing either the Realm or idempotency key with different
@@ -3602,9 +3302,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _realm: &arkret_wire::RealmId,
         _agent: &arkret_wire::AccountId,
         _controller: &arkret_wire::AccountId,
-    ) -> PersistenceResult<bool> {
-        Ok(false)
-    }
+    ) -> PersistenceResult<bool>;
 
     /// Read one accepted Agent typed current row at its durable revision.
     /// Only the closed AgentKey, AgentStatus and AgentInteraction selectors are admitted.
@@ -3625,27 +3323,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn realm_asset_privacy_policy_current(
         &self,
         realm_id: &arkret_wire::RealmId,
-    ) -> PersistenceResult<Option<arkret_wire::CurrentState>> {
-        let Some(material) = self.realm_state_snapshot_material(realm_id).await? else {
-            return Ok(None);
-        };
-        let mut matches = material.current_state_entries.into_iter().filter(|entry| {
-            matches!(
-                entry,
-                arkret_wire::CurrentState::Value {
-                    selector: arkret_wire::CurrentSelector::RealmAssetPrivacyPolicy,
-                    ..
-                }
-            )
-        });
-        let current = matches.next();
-        if matches.next().is_some() {
-            return Err(crate::PersistenceError::Internal(
-                "asset privacy policy has more than one accepted current".to_owned(),
-            ));
-        }
-        Ok(current)
-    }
+    ) -> PersistenceResult<Option<arkret_wire::CurrentState>>;
 
     /// Governance generation and current heads for every independent Realm and
     /// Sidecar stream at one durable cut, sorted by `stream_ref`.
@@ -3675,11 +3353,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn personal_keypackage_claim_allowed(
         &self,
         _request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
-    ) -> PersistenceResult<Option<bool>> {
-        Err(crate::PersistenceError::Internal(
-            "personal claim authority unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<bool>>;
 
     /// Derive native Sidecar participants from one accepted durable cut.
     async fn sidecar_participant_authority_cut(
@@ -3689,11 +3363,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _controller: &arkret_wire::AccountId,
     ) -> PersistenceResult<
         Option<arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut>,
-    > {
-        Err(crate::PersistenceError::Internal(
-            "durable Sidecar participant authority cut is unavailable".to_owned(),
-        ))
-    }
+    >;
 
     /// H's exact-original native authoring decision for this private group.
     async fn sidecar_mls_authoring_is_current(
@@ -3705,11 +3375,7 @@ pub trait AuthorityCommitStore: Send + Sync {
             arkret_wire::EndpointId,
             arkret_wire::EventId,
         )],
-    ) -> PersistenceResult<bool> {
-        Err(crate::PersistenceError::Internal(
-            "H-native Sidecar MLS authoring cut is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<bool>;
 
     /// Read the maximal-disclosure snapshot material from one consistent
     async fn sidecar_views_for_controller(
@@ -3718,11 +3384,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _realm: Option<&arkret_wire::RealmId>,
         _device: &arkret_wire::DeviceId,
         _sign: SidecarAudienceSigner<'_>,
-    ) -> PersistenceResult<Vec<arkret_models_collaboration::agent_operations::SidecarView>> {
-        Err(crate::PersistenceError::Internal(
-            "Sidecar list cut is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Vec<arkret_models_collaboration::agent_operations::SidecarView>>;
 
     async fn sidecar_access_cut(
         &self,
@@ -3737,11 +3399,7 @@ pub trait AuthorityCommitStore: Send + Sync {
             Option<arkret_wire::MlsGroupValue>,
             bool,
         )>,
-    > {
-        Err(crate::PersistenceError::Internal(
-            "Sidecar effective authority cut is unavailable".into(),
-        ))
-    }
+    >;
 
     async fn accepted_realm_links(
         &self,
@@ -3750,13 +3408,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         station: &arkret_wire::DidCoreId,
         direction: arkret_models_kernel::governance::realm_governance::RealmLinkDirection,
         allow: Option<&[String]>,
-    ) -> PersistenceResult<Option<arkret_models_kernel::governance::realm_governance::RealmLinkList>>
-    {
-        let _ = (realm, actor, station, direction, allow);
-        Err(crate::PersistenceError::Internal(
-            "accepted Realm link read is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<arkret_models_kernel::governance::realm_governance::RealmLinkList>>;
 
     async fn accepted_realm_organization_read(
         &self,
@@ -3767,12 +3419,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         Option<
             arkret_models_kernel::governance::realm_governance::RealmOrganizationRelationshipList,
         >,
-    > {
-        let _ = (realm, caller, at);
-        Err(crate::PersistenceError::Internal(
-            "accepted Realm organization read is unavailable".into(),
-        ))
-    }
+    >;
 
     async fn realm_state_snapshot_material(
         &self,
@@ -3797,11 +3444,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _realm_id: &arkret_wire::RealmId,
         _account: &arkret_wire::AccountId,
         _minimum_heads: &[CommitStreamHead],
-    ) -> PersistenceResult<bool> {
-        Err(crate::PersistenceError::Internal(
-            "Account continuation head evidence is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<bool>;
 
     /// Read only the exact binding, Realm MLS group, two participant rows
     /// and at most one additional joined member from a verified held cut.
@@ -3830,11 +3473,7 @@ pub trait AuthorityCommitStore: Send + Sync {
             arkret_models_collaboration::objects::query_projection::SpacePage,
             arkret_models_collaboration::objects::query_projection::StrandPage,
         )>,
-    > {
-        Err(crate::PersistenceError::Internal(
-            "durable object projection read is unavailable".to_owned(),
-        ))
-    }
+    >;
 
     /// Original SDK projection lists and their exact accepted-current
     /// structural dependencies, read together at one held database cut.
@@ -3850,12 +3489,7 @@ pub trait AuthorityCommitStore: Send + Sync {
             arkret_models_collaboration::objects::query_projection::StrandPage,
             arkret_models_collaboration::sync_frames::current_states::AccountStateView,
         )>,
-    > {
-        let _ = (realm_id, actor, include_terminal);
-        Err(crate::PersistenceError::Internal(
-            "accepted object projection delivery read is unavailable".into(),
-        ))
-    }
+    >;
 
     /// A complete caller-visible export and its original accepted sources at
     /// one durable cut. Stored operation handles are metadata, not authority.
@@ -3889,10 +3523,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         realm_id: &arkret_wire::RealmId,
         account: &arkret_wire::AccountId,
         membership_commit_id: &arkret_wire::StreamCommitId,
-    ) -> PersistenceResult<Option<u64>> {
-        let _ = (realm_id, account, membership_commit_id);
-        Ok(None)
-    }
+    ) -> PersistenceResult<Option<u64>>;
 
     /// Issue one complete signed Snapshot to `account` from a single durable
     /// cut: the governing tenure of `issuer` is locked and checked, the
@@ -3917,12 +3548,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         stream: &arkret_wire::StreamRef,
         expected_membership: Option<&arkret_wire::StreamCommitId>,
         sign: RealmStateSnapshotSigner<'_>,
-    ) -> PersistenceResult<Option<RealmStateSnapshot>> {
-        let _ = (realm_id, account, issuer, stream, expected_membership, sign);
-        Err(crate::PersistenceError::Internal(
-            "stream history issuance is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<RealmStateSnapshot>>;
 
     async fn guard_owner_sidecar_frame(
         &self,
@@ -3931,11 +3557,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _realm: &arkret_wire::RealmId,
         _issuer: &arkret_wire::DidCoreId,
         _entry: &arkret_models_collaboration::sync_frames::account_subscribe::RealmSyncEntry,
-    ) -> PersistenceResult<Box<dyn AccountContentDeliveryGuard>> {
-        Err(crate::PersistenceError::Internal(
-            "owner frame guard unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Box<dyn AccountContentDeliveryGuard>>;
     /// Discover personal stream heads after qualifying the native reader and verifying any resumed
     /// prefix.
     async fn owner_sidecar_visible_heads(
@@ -3944,45 +3566,27 @@ pub trait AuthorityCommitStore: Send + Sync {
         realm: &arkret_wire::RealmId,
         issuer: &arkret_wire::DidCoreId,
         minimum: &[arkret_wire::CommitStreamHead],
-    ) -> PersistenceResult<Vec<arkret_wire::CommitStreamHead>> {
-        let _ = (reader, realm, issuer, minimum);
-        Err(crate::PersistenceError::Internal(
-            "owner Sidecar heads are unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Vec<arkret_wire::CommitStreamHead>>;
     async fn owner_sidecar_audience(
         &self,
         _reader: &OwnerSidecarHistoryReader,
         _stream: &arkret_wire::StreamRef,
         _issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Option<arkret_models_collaboration::sidecar::SidecarAudienceUnsigned>>
-    {
-        Err(crate::PersistenceError::Internal(
-            "owner Sidecar audience is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<arkret_models_collaboration::sidecar::SidecarAudienceUnsigned>>;
 
     async fn owner_sidecar_history_material(
         &self,
         _reader: &OwnerSidecarHistoryReader,
         _stream: &arkret_wire::StreamRef,
         _issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<RealmStateSnapshotMaterial> {
-        Err(crate::PersistenceError::Internal(
-            "owner Sidecar history is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<RealmStateSnapshotMaterial>;
 
     async fn freeze_owner_sidecar_window(
         &self,
         _reader: &OwnerSidecarHistoryReader,
         _request: &AccountRealmWindowRequest,
         _sign: RealmStateSnapshotSigner<'_>,
-    ) -> PersistenceResult<Option<AccountRealmWindow>> {
-        Err(crate::PersistenceError::Internal(
-            "owner Sidecar window is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<AccountRealmWindow>>;
 
     async fn protected_blob_access(
         &self,
@@ -3991,9 +3595,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _endpoint: &arkret_wire::EndpointId,
         _reference: Option<&arkret_wire::BlobRef>,
         _upload_encrypted: Option<bool>,
-    ) -> PersistenceResult<Option<bool>> {
-        Ok(None)
-    }
+    ) -> PersistenceResult<Option<bool>>;
 
     async fn sidecar_admissions(
         &self,
@@ -4001,18 +3603,14 @@ pub trait AuthorityCommitStore: Send + Sync {
         _known: &std::collections::BTreeMap<String, u64>,
     ) -> PersistenceResult<
         Vec<arkret_models_collaboration::sync_frames::account_subscribe::SidecarAdmission>,
-    > {
-        Ok(Vec::new())
-    }
+    >;
 
     async fn private_sidecar_stream_listing(
         &self,
         _reader: &OwnerSidecarHistoryReader,
         _realm: &arkret_wire::RealmId,
         _issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<PrivateSidecarStreamListing> {
-        Ok(None)
-    }
+    ) -> PersistenceResult<PrivateSidecarStreamListing>;
 
     async fn private_sidecar_originals(
         &self,
@@ -4021,26 +3619,16 @@ pub trait AuthorityCommitStore: Send + Sync {
         _events: &[arkret_wire::EventId],
         _selectors: &[arkret_models_identity::SignerKeyQuerySelector],
         _issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<PrivateSidecarOriginalDelivery> {
-        Ok(None)
-    }
+    ) -> PersistenceResult<PrivateSidecarOriginalDelivery>;
     async fn issued_snapshot_stream(
         &self,
         _actor: &arkret_wire::ActorId,
         _snapshot_id: &arkret_wire::RealmSnapshotId,
-    ) -> PersistenceResult<Option<arkret_wire::StreamRef>> {
-        Err(crate::PersistenceError::Internal(
-            "snapshot lookup unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<arkret_wire::StreamRef>>;
     async fn is_private_snapshot_stream(
         &self,
         _stream: &arkret_wire::StreamRef,
-    ) -> PersistenceResult<bool> {
-        Err(crate::PersistenceError::Internal(
-            "private stream lookup unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<bool>;
 
     async fn owner_sidecar_history_head(
         &self,
@@ -4049,11 +3637,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _stream: &arkret_wire::StreamRef,
         _issuer: &arkret_wire::DidCoreId,
         _sign: RealmStateSnapshotSigner<'_>,
-    ) -> PersistenceResult<OwnerSidecarSnapshotDelivery> {
-        Err(crate::PersistenceError::Internal(
-            "owner Sidecar snapshot is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<OwnerSidecarSnapshotDelivery>;
 
     async fn owner_sidecar_history_by_ref(
         &self,
@@ -4062,11 +3646,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _stream: &arkret_wire::StreamRef,
         _id: &arkret_wire::RealmSnapshotId,
         _issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<OwnerSidecarSnapshotDelivery> {
-        Err(crate::PersistenceError::Internal(
-            "owner Sidecar snapshot is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<OwnerSidecarSnapshotDelivery>;
 
     /// Issue the complete material visible in one accepted native Device
     /// scope, proving its current read ceiling before signing or storing it.
@@ -4076,12 +3656,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         issuer: &arkret_wire::DidCoreId,
         credential_expires_at: arkret_canonical::Timestamp,
         sign: RealmStateSnapshotSigner<'_>,
-    ) -> PersistenceResult<Option<RealmStateSnapshot>> {
-        let _ = (endpoint, issuer, credential_expires_at, sign);
-        Err(crate::PersistenceError::Internal(
-            "native scoped Snapshot issuance is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<Option<RealmStateSnapshot>>;
 
     /// Archive an original governing Snapshot whose authority and signature
     /// the receiving layer verified. The store independently proves its exact
@@ -4094,12 +3669,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         issuer: &arkret_wire::DidCoreId,
         snapshot: &RealmStateSnapshot,
         minimum: &RealmStateSnapshotMaterial,
-    ) -> PersistenceResult<RealmStateSnapshot> {
-        let _ = (account, issuer, snapshot, minimum);
-        Err(crate::PersistenceError::Internal(
-            "verified Account Snapshot installation is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<RealmStateSnapshot>;
 
     /// Archive a member-bootstrap Snapshot and its independently verified
     /// founding original in the same transaction, without replaying Genesis.
@@ -4113,12 +3683,7 @@ pub trait AuthorityCommitStore: Send + Sync {
             arkret_wire::CommittedEventFullView,
             Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
         ),
-    ) -> PersistenceResult<RealmStateSnapshot> {
-        let _ = (account, issuer, snapshot, minimum, genesis_original);
-        Err(crate::PersistenceError::Internal(
-            "member bootstrap Snapshot installation is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<RealmStateSnapshot>;
 
     /// Read the original signed Snapshot previously issued to this exact
     /// Account and recheck, at one read cut, that every disclosed row, head,
@@ -4130,11 +3695,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _actor: &arkret_wire::ActorId,
         _snapshot_id: &arkret_wire::RealmSnapshotId,
         _issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Option<RealmStateSnapshot>> {
-        Err(PersistenceError::Internal(
-            "Actor read port is not configured".into(),
-        ))
-    }
+    ) -> PersistenceResult<Option<RealmStateSnapshot>>;
 
     /// Load an account-bound foreign history candidate solely for a live G/H
     /// disclosure check. Its presence does not authorize delivery.
@@ -4143,10 +3704,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         realm_id: &arkret_wire::RealmId,
         account: &arkret_wire::AccountId,
         snapshot_id: &arkret_wire::RealmSnapshotId,
-    ) -> PersistenceResult<Option<RealmStateSnapshot>> {
-        let _ = (realm_id, account, snapshot_id);
-        Ok(None)
-    }
+    ) -> PersistenceResult<Option<RealmStateSnapshot>>;
 
     async fn issued_realm_state_snapshot(
         &self,
@@ -4211,11 +3769,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _request: &arkret_wire::StreamScanRequestBody,
         _actor: &arkret_wire::ActorId,
         _issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<AccountStreamScan> {
-        Err(PersistenceError::Internal(
-            "Actor scan port is not configured".into(),
-        ))
-    }
+    ) -> PersistenceResult<AccountStreamScan>;
 
     async fn scan_stream_for_account(
         &self,
@@ -4231,22 +3785,14 @@ pub trait AuthorityCommitStore: Send + Sync {
         _reader: &HumanPcrHistoryReader,
         _request: &arkret_wire::StreamScanRequestBody,
         _station: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<HumanPcrHistoryRead<arkret_wire::StreamScanResponseBody>> {
-        Err(PersistenceError::Internal(
-            "Human PCR archive reader is not configured".into(),
-        ))
-    }
+    ) -> PersistenceResult<HumanPcrHistoryRead<arkret_wire::StreamScanResponseBody>>;
 
     async fn read_human_pcr_history_event(
         &self,
         _reader: &HumanPcrHistoryReader,
         _event_id: &arkret_wire::EventId,
         _station: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<HumanPcrHistoryRead<arkret_wire::CommittedEventView>> {
-        Err(PersistenceError::Internal(
-            "Human PCR archive reader is not configured".into(),
-        ))
-    }
+    ) -> PersistenceResult<HumanPcrHistoryRead<arkret_wire::CommittedEventView>>;
 
     async fn prepare_hosted_agent_history(
         &self,
@@ -4258,30 +3804,20 @@ pub trait AuthorityCommitStore: Send + Sync {
     ) -> PersistenceResult<(
         arkret_models_kernel::authority_commit::OwnedAgentStreamScanRequestBody,
         Box<dyn HostedAgentHistoryRead>,
-    )> {
-        Err(PersistenceError::Conflict(
-            "temporarily_unavailable: hosted Agent history is unavailable".into(),
-        ))
-    }
+    )>;
 
     async fn project_head_destination(
         &self,
         _realm: &arkret_wire::RealmId,
         _actor: &arkret_wire::ActorId,
-    ) -> PersistenceResult<Option<arkret_wire::DidCoreId>> {
-        Ok(None)
-    }
+    ) -> PersistenceResult<Option<arkret_wire::DidCoreId>>;
 
     async fn observe_project_heads(
         &self,
         _governor: &arkret_wire::DidCoreId,
         _response: &arkret_models_kernel::authority_commit::ProjectHeadFreshness,
         _deadline: std::time::Instant,
-    ) -> PersistenceResult<()> {
-        Err(PersistenceError::Conflict(
-            "temporarily_unavailable: project heads cannot be stored".into(),
-        ))
-    }
+    ) -> PersistenceResult<()>;
 
     /// One position or a restricted item per ordinary project at a single cut.
     async fn project_heads(
@@ -4289,11 +3825,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _realms: &[arkret_wire::RealmId],
         _peer: &arkret_wire::DidCoreId,
         _issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Vec<Option<(u64, arkret_wire::CommitStreamHead)>>> {
-        Err(PersistenceError::Conflict(
-            "temporarily_unavailable: project heads are unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<Vec<Option<(u64, arkret_wire::CommitStreamHead)>>>;
 
     /// A live account delivery initiated by the authenticated owning Station.
     async fn scan_for_remote_owned_agent(
@@ -4304,11 +3836,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     ) -> PersistenceResult<(
         arkret_wire::StreamScanResponseBody,
         Box<dyn AccountContentDeliveryGuard>,
-    )> {
-        Err(PersistenceError::Conflict(
-            "temporarily_unavailable: remote Agent content source is unavailable".into(),
-        ))
-    }
+    )>;
 
     /// `ak.peer.committed_event.read.scan.v1` for one authenticated peer
     /// Station (`service-http-binding.md` §3.1.3: the calling Station must
@@ -4389,11 +3917,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         SelfExactCurrentRead<
             arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody,
         >,
-    > {
-        Err(PersistenceError::Internal(
-            "Actor read port is not configured".into(),
-        ))
-    }
+    >;
 
     async fn exact_current_state_for_account(
         &self,
@@ -4430,29 +3954,19 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         _request: &arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody,
         _source: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Option<arkret_wire::AuthoritySubmitResponseBody>> {
-        Ok(None)
-    }
+    ) -> PersistenceResult<Option<arkret_wire::AuthoritySubmitResponseBody>>;
 
     async fn admit_organization_pcr_governance_change(
         &self,
         _write: &OrganizationPcrGovernanceChangeAdmissionWrite,
-    ) -> PersistenceResult<arkret_wire::AuthoritySubmitResponseBody> {
-        Err(PersistenceError::Conflict(
-            "temporarily_unavailable: finite Organization native change is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_wire::AuthoritySubmitResponseBody>;
 
     /// Native PCR planned change: original device/root verification and freeze
     /// preparation belong to one authority transaction, without ordinary facts.
     async fn admit_pcr_governance_change(
         &self,
         _transaction: &AuthorityCommitTransaction,
-    ) -> PersistenceResult<AuthorityCommitWriteOutcome> {
-        Err(PersistenceError::Conflict(
-            "temporarily_unavailable: native PCR planned change is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<AuthorityCommitWriteOutcome>;
 
     async fn install_handoff_with_private_state(
         &self,
@@ -4460,12 +3974,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         final_stream_heads: &[CommitStreamHead],
         snapshot: &RealmStateSnapshot,
         management: &arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest,
-    ) -> PersistenceResult<()> {
-        let _ = (handoff, final_stream_heads, snapshot, management);
-        Err(PersistenceError::Conflict(
-            "temporarily_unavailable: durable private import verification is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<()>;
 
     async fn install_handoff(
         &self,

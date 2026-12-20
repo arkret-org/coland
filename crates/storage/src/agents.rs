@@ -83,7 +83,10 @@ pub struct VerifiedAgentScopeEvidence {
 #[derive(Clone)]
 enum AgentScopeEvidenceSource {
     Legacy(LegacyAgentScopeEvidence),
-    Direct { agent_id: arkret_wire::DidCoreId, authorization: arkret_wire::Event },
+    Direct {
+        agent_id: arkret_wire::DidCoreId,
+        authorization: arkret_wire::Event,
+    },
 }
 
 #[derive(Clone)]
@@ -110,7 +113,10 @@ impl VerifiedAgentScopeEvidence {
     ) -> Self {
         Self {
             source: AgentScopeEvidenceSource::Legacy(LegacyAgentScopeEvidence {
-                custody_ref, command, runtime_key_binding_digest, request_digest,
+                custody_ref,
+                command,
+                runtime_key_binding_digest,
+                request_digest,
             }),
             accepted_binding,
             accepted_authorization_ref,
@@ -127,7 +133,10 @@ impl VerifiedAgentScopeEvidence {
         accepted_authorization_ref: arkret_wire::CommittedEventRef,
     ) -> Self {
         Self {
-            source: AgentScopeEvidenceSource::Direct { agent_id, authorization },
+            source: AgentScopeEvidenceSource::Direct {
+                agent_id,
+                authorization,
+            },
             accepted_binding,
             accepted_authorization_ref,
         }
@@ -142,7 +151,9 @@ impl VerifiedAgentScopeEvidence {
 
     pub fn agent_id(&self) -> &arkret_wire::DidCoreId {
         match &self.source {
-            AgentScopeEvidenceSource::Legacy(evidence) => &evidence.command.requested_scope_disclosure.agent_id,
+            AgentScopeEvidenceSource::Legacy(evidence) => {
+                &evidence.command.requested_scope_disclosure.agent_id
+            }
             AgentScopeEvidenceSource::Direct { agent_id, .. } => agent_id,
         }
     }
@@ -239,8 +250,7 @@ pub struct AgentRuntimeApprovalWrite {
     pub runtime_key_binding_digest: String,
     pub runtime_public_key_digest: String,
     pub runtime_attestation_digest: String,
-    pub runtime_key_request:
-        crate::legacy_agent_pairing::AgentRuntimeApprovalRequestBody,
+    pub runtime_key_request: crate::legacy_agent_pairing::AgentRuntimeApprovalRequestBody,
 }
 
 /// Exact active-runtime snapshot that a durable Agent inbox write is allowed
@@ -338,24 +348,14 @@ pub trait AgentStore: Send + Sync {
         event: &arkret_wire::Event,
         request_id: &str,
         signatures: &[arkret_wire::ApprovalSignature],
-    ) -> PersistenceResult<ManagementReviewMaterial> {
-        let _ = (event, request_id, signatures);
-        Err(crate::PersistenceError::NotFound(
-            "management review not found".into(),
-        ))
-    }
+    ) -> PersistenceResult<ManagementReviewMaterial>;
     /// Confidential in-process material for the historical signature resolver.
     async fn management_review_material(
         &self,
         caller: &arkret_wire::ActorId,
         request_id: &str,
         new_signatures: &[arkret_wire::ApprovalSignature],
-    ) -> PersistenceResult<ManagementReviewMaterial> {
-        let _ = (caller, request_id, new_signatures);
-        Err(crate::PersistenceError::NotFound(
-            "management review not found".into(),
-        ))
-    }
+    ) -> PersistenceResult<ManagementReviewMaterial>;
     /// Private management intent only: never commits its candidate Event.
     async fn management_review_request(
         &self,
@@ -364,24 +364,14 @@ pub trait AgentStore: Send + Sync {
         producer: Option<&crate::SelfProducerCommitGuard>,
         current: &ManagementReviewCurrent,
         at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<crate::management_review::ManagementReviewResponseBody> {
-        let _ = (caller, request, producer, at, current);
-        Err(crate::PersistenceError::Conflict(
-            "unsupported_feature: management review persistence is unavailable".into(),
-        ))
-    }
+    ) -> PersistenceResult<crate::management_review::ManagementReviewResponseBody>;
     async fn management_review_status(
         &self,
         caller: &arkret_wire::ActorId,
         request: &crate::management_review::ManagementReviewLookupRequestBody,
         current: &ManagementReviewCurrent,
         at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<crate::management_review::ManagementReviewResponseBody> {
-        let _ = (caller, request, at, current);
-        Err(crate::PersistenceError::NotFound(
-            "management review not found".into(),
-        ))
-    }
+    ) -> PersistenceResult<crate::management_review::ManagementReviewResponseBody>;
     async fn management_review_decide(
         &self,
         caller: &arkret_wire::ActorId,
@@ -389,12 +379,7 @@ pub trait AgentStore: Send + Sync {
         methods: &[crate::ApprovalHistoricalMethod],
         current: &ManagementReviewCurrent,
         at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<crate::management_review::ManagementReviewResponseBody> {
-        let _ = (caller, request, methods, at, current);
-        Err(crate::PersistenceError::NotFound(
-            "management review not found".into(),
-        ))
-    }
+    ) -> PersistenceResult<crate::management_review::ManagementReviewResponseBody>;
     async fn pairing_receipt(
         &self,
         event_id: &str,

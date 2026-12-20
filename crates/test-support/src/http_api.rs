@@ -1,42 +1,32 @@
-//! Shared helpers, fixtures, and imports for the coland HTTP-API integration test binary.
-//!
-//! Originally lived inline at the top of the monolithic `http_api` test before the
-//! file was split into per-domain submodules. All items are reachable
-//! to siblings via `super::common::*` from the `main.rs` integration-test root.
+//! Shared HTTP API fixtures for server integration tests.
 
-// Each test binary uses a subset of these shared helpers and re-exports.
-#![allow(dead_code, unused_imports)]
+pub use std::sync::LazyLock;
+pub use std::sync::atomic::{AtomicU64, Ordering};
+pub use std::time::Duration;
 
-pub(crate) use std::sync::LazyLock;
-use std::sync::OnceLock;
-pub(crate) use std::sync::atomic::{AtomicU64, Ordering};
-pub(crate) use std::time::Duration;
+pub use arkret_identifiers::{Did, DidCoreId, RealmId, new_prefixed_uuid7};
+pub use base64::Engine;
+pub use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+pub use coland_domain::artifacts;
+pub use coland_http::config::{AppConfig, IceServersConfig};
+pub use coland_http::ratelimit::RateLimiterConfig;
+pub use coland_http::state::{AppState, RealmDirectoryEntry};
+pub use coland_http::{service, service_with_rate_limiter_config, service_with_request_size_limit};
+pub use coland_storage::{RealmMetaRecord, WebvhDocumentRecord};
+pub use ed25519_dalek::{Signature, Signer, SigningKey, Verifier};
+pub use futures_util::StreamExt;
+pub use salvo::http::StatusCode;
+pub use salvo::test::{ResponseExt, TestClient};
+pub use serde_json::Value;
+pub use sha2::{Digest, Sha256};
 
-pub(crate) use arkret_identifiers::{Did, DidCoreId, RealmId, new_prefixed_uuid7};
-pub(crate) use base64::Engine;
-pub(crate) use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-pub(crate) use coland_domain::artifacts;
-pub(crate) use coland_http::config::{AppConfig, IceServersConfig};
-pub(crate) use coland_http::ratelimit::RateLimiterConfig;
-pub(crate) use coland_http::state::{AppState, RealmDirectoryEntry};
-pub(crate) use coland_http::{
-    service, service_with_rate_limiter_config, service_with_request_size_limit,
-};
-pub(crate) use coland_storage::{RealmMetaRecord, WebvhDocumentRecord};
-pub(crate) use coland_storage_postgres::Db;
-pub(crate) use coland_test_support::AppStateTestExt;
-pub(crate) use ed25519_dalek::{Signature, Signer, SigningKey, Verifier};
-pub(crate) use futures_util::StreamExt;
-pub(crate) use salvo::http::StatusCode;
-pub(crate) use salvo::test::{ResponseExt, TestClient};
-pub(crate) use serde_json::Value;
-pub(crate) use sha2::{Digest, Sha256};
+pub use crate::AppStateTestExt;
 
 /// Derived, never copied: the demo Realm id is `retype(genesis.event_id)` and
 /// moves with any `arkret` change that touches the genesis payload.
-pub(crate) fn demo_realm_id() -> &'static str {
+pub fn demo_realm_id() -> &'static str {
     static ID: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        coland_test_support::app_state(test_config())
+        crate::app_state(test_config())
             .development_demo_realm_id()
             .to_string()
     });
@@ -45,37 +35,37 @@ pub(crate) fn demo_realm_id() -> &'static str {
 /// Fixed REST-style TURN shared secret installed by `test_config()` so the
 /// derived TURN credential is deterministic in assertions. Mirrors
 /// `COLAND_TURN_SHARED_SECRET`.
-pub(crate) const COLAND_TEST_TURN_SHARED_SECRET: &str = "coland-test-turn-shared-secret-0123456789";
-pub(crate) const ACCOUNT_REGISTER_BEARER: &str = "coland-test-account-register-bearer";
+pub const COLAND_TEST_TURN_SHARED_SECRET: &str = "coland-test-turn-shared-secret-0123456789";
+pub const ACCOUNT_REGISTER_BEARER: &str = "coland-test-account-register-bearer";
 
 /// Project a fixture's DID onto its signing principal. Account-scoped payloads
 /// and projection keys use the complete Account/Actor helpers below.
-pub(crate) fn fixture_actor_core_id(actor: &str) -> DidCoreId {
+pub fn fixture_actor_core_id(actor: &str) -> DidCoreId {
     arkret_wire::project_did_to_core_id(&Did::new(actor.to_owned()).expect("fixture actor DID"))
         .expect("fixture actor DID projects to a core id")
 }
 
 /// Exact local Account used by a fixture whose Station is the supplied app.
-pub(crate) fn fixture_account_id(state: &AppState, principal_did: &str) -> arkret_wire::AccountId {
+pub fn fixture_account_id(state: &AppState, principal_did: &str) -> arkret_wire::AccountId {
     arkret_wire::AccountId::new(
         fixture_actor_core_id(principal_did),
         state.service_core_id(),
     )
 }
 
-pub(crate) fn fixture_account_actor(state: &AppState, principal_did: &str) -> arkret_wire::ActorId {
+pub fn fixture_account_actor(state: &AppState, principal_did: &str) -> arkret_wire::ActorId {
     arkret_wire::ActorId::account(fixture_account_id(state, principal_did))
 }
 /// Render a timestamp exactly as the SDK's canonical wire serializer does
 /// (fixed milliseconds, `Z` suffix). The canonical deserializer rejects every
 /// other RFC 3339 spelling, so hand-built fixture JSON must use this.
-pub(crate) fn canonical_timestamp(at: arkret_canonical::Timestamp) -> String {
+pub fn canonical_timestamp(at: arkret_canonical::Timestamp) -> String {
     at.utc_datetime()
         .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
         .to_string()
 }
 
-pub(crate) fn test_config() -> AppConfig {
+pub fn test_config() -> AppConfig {
     AppConfig {
         ice: IceServersConfig {
             // `webrtc-signaling.md` §4.1 — fix the REST-style TURN shared secret
@@ -88,19 +78,19 @@ pub(crate) fn test_config() -> AppConfig {
         // enforcement so they keep passing.
         resumable_upload_dir: std::env::temp_dir().join("coland-test-resumable-uploads"),
         seed_demo_data: true,
-        ..coland_test_support::app_config()
+        ..crate::app_config()
     }
 }
 
-pub(crate) fn app() -> salvo::Service {
-    service(coland_test_support::app_state(test_config()))
+pub fn app() -> salvo::Service {
+    service(crate::app_state(test_config()))
 }
 
-pub(crate) fn app_from_state(state: AppState) -> salvo::Service {
+pub fn app_from_state(state: AppState) -> salvo::Service {
     service(state)
 }
 
-pub(crate) fn advertises_operation(describe: &Value, operation_id: &str) -> bool {
+pub fn advertises_operation(describe: &Value, operation_id: &str) -> bool {
     describe["supported_operation_bundles"]
         .as_array()
         .is_some_and(|bundles| {
@@ -115,14 +105,14 @@ pub(crate) fn advertises_operation(describe: &Value, operation_id: &str) -> bool
 
 /// Return the canonical RFC 9457 Arkret problem code encoded by the problem
 /// type URI. Error responses are closed problem-detail objects.
-pub(crate) fn problem_code(body: &Value) -> &str {
+pub fn problem_code(body: &Value) -> &str {
     body["type"]
         .as_str()
         .and_then(|problem_type| problem_type.rsplit('/').next())
         .filter(|code| !code.is_empty())
         .expect("response must contain a canonical Arkret problem type URI")
 }
-pub(crate) async fn dev_token(state: AppState) -> String {
+pub async fn dev_token(state: AppState) -> String {
     dev_token_for_device(
         state,
         "did:web:alice.example",
@@ -131,7 +121,7 @@ pub(crate) async fn dev_token(state: AppState) -> String {
     )
     .await
 }
-pub(crate) async fn dev_token_for_device(
+pub async fn dev_token_for_device(
     state: AppState,
     actor: &str,
     device_id: &str,
@@ -154,7 +144,7 @@ pub(crate) async fn dev_token_for_device(
         .unwrap();
     login["session_credential"].as_str().unwrap().to_owned()
 }
-pub(crate) fn multipart_blob_upload_body(
+pub fn multipart_blob_upload_body(
     content: impl AsRef<[u8]>,
     media_type: &str,
 ) -> (String, Vec<u8>) {
@@ -181,12 +171,7 @@ pub(crate) fn multipart_blob_upload_body(
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     (format!("multipart/form-data; boundary={boundary}"), body)
 }
-pub(crate) async fn register_account(
-    state: AppState,
-    did: &str,
-    handle: &str,
-    device_id: &str,
-) -> String {
+pub async fn register_account(state: AppState, did: &str, handle: &str, device_id: &str) -> String {
     let did = Did::new(did.to_owned()).expect("fixture account DID");
     let principal_id = fixture_actor_core_id(did.as_str());
     let registered: Value = TestClient::post("http://server/_coland/gate/account/project")
@@ -228,7 +213,7 @@ pub(crate) async fn register_account(
 }
 /// Run one async test body with the standard thread stack and a
 /// current-thread Tokio runtime.
-pub(crate) fn run_on_test_runtime<F>(name: &'static str, body: impl FnOnce() -> F + Send + 'static)
+pub fn run_on_test_runtime<F>(name: &'static str, body: impl FnOnce() -> F + Send + 'static)
 where
     F: Future<Output = ()>,
 {

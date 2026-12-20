@@ -68,11 +68,6 @@ impl ProjectionState {
                 reason: reason.to_owned(),
             };
         }
-        if object.contains_key("scope_circle_id") {
-            return ProjectionEffect::Rejected {
-                reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
-            };
-        }
         if let Err(reason) = strand_position_from_create_payload(object) {
             return ProjectionEffect::Rejected {
                 reason: reason.to_owned(),
@@ -154,8 +149,6 @@ impl ProjectionState {
                 reason: "strand_update_missing_strand_id".to_owned(),
             };
         };
-        // AKP-0007: Strand scope is set at create time; `scope_circle_id`
-        // rebinds fail below with `scope_rebind_forbidden`.
         let Some(strand) = self.strands.get_mut(&strand_id) else {
             return self.queue_pending_replay(strand_id, operation, "strand_unknown");
         };
@@ -169,11 +162,6 @@ impl ProjectionState {
             if let Err(reason) = validate_patch_semantic_safety(patch, Some("strand")) {
                 return ProjectionEffect::Rejected {
                     reason: reason.to_owned(),
-                };
-            }
-            if patch.contains_key("scope_circle_id") {
-                return ProjectionEffect::Rejected {
-                    reason: "scope_rebind_forbidden".to_owned(),
                 };
             }
             let mut next_fields = strand.fields.clone();

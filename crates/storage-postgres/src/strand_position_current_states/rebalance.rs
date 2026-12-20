@@ -104,7 +104,6 @@ pub(super) async fn apply(
                 || row.parent_position >= position
                 || row.space["kind"] != kind
                 || row.space["state"] != "active"
-                || !row.space["scope_circle_id"].is_null()
                 || (kind == "list" && row.parent != json!({"parent_space_id":body.board_space_id}))
             {
                 return Err(refused("space_not_active"));

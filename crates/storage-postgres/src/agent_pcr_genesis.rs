@@ -50,7 +50,6 @@ struct PcrRow {
 #[derive(QueryableByName)]
 struct RealmLockRow {
     #[diesel(sql_type = Text)]
-    #[allow(dead_code)]
     realm_id: String,
 }
 
@@ -346,6 +345,7 @@ pub(crate) async fn admit_agent_pcr_genesis_in_connection(
         .get_result::<RealmLockRow>(&mut *conn)
         .await
         .optional()?
+        .filter(|row| row.realm_id == controller_realm.as_str())
         .ok_or_else(|| {
             rejected(
                 ConflictCode::FailedPrecondition,
@@ -377,17 +377,16 @@ pub(crate) async fn admit_agent_pcr_genesis_in_connection(
         ));
     }
 
-    let historical =
-        crate::agent_producer_signer_keys::prepare_agent_genesis_outcome_in_connection(
-            conn,
-            event,
-            commit,
-            &controller_status,
-            &controller,
-            &signer,
-            &provision_ref,
-        )
-        .await?;
+    let historical = crate::producer_signer_keys::prepare_agent_genesis_outcome_in_connection(
+        conn,
+        event,
+        commit,
+        &controller_status,
+        &controller,
+        &signer,
+        &provision_ref,
+    )
+    .await?;
     let authority_inserted = sql_query(
         "INSERT INTO realm_authorities \
          (realm_id,generation,service_id,authority_ref,last_handoff_ref) \
@@ -484,9 +483,7 @@ pub(crate) async fn admit_agent_pcr_genesis_in_connection(
     .await?;
     crate::accounts::create_native_holder_account_in_connection(conn, &agent, commit.committed_at)
         .await?;
-    crate::agent_producer_signer_keys::retain_self_outcome_in_connection(
-        conn, event, commit, historical,
-    )
-    .await?;
+    crate::producer_signer_keys::retain_self_outcome_in_connection(conn, event, commit, historical)
+        .await?;
     Ok(AgentPcrGenesisAdmissionOutcome::Committed(commit.clone()))
 }

@@ -29,6 +29,7 @@ use coland_http::state::AppState;
 use coland_services::ServiceError;
 use coland_services::authority_commit::AuthenticatedPeerContext;
 use coland_storage::CurrentRealmAuthority;
+use coland_storage_postgres::test_fixtures::historical_human;
 use coland_test_support::AppStateTestExt as _;
 use coland_test_support::device_authorization_history::sign_event;
 use coland_test_support::pcr_genesis::PcrGenesisFixture;
@@ -36,9 +37,6 @@ use ed25519_dalek::SigningKey;
 use jiff::SignedDuration;
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::SeedableRng;
-
-#[path = "../../storage-postgres/tests/support/historical_human.rs"]
-mod historical_human;
 
 const PRINCIPAL_DID: &str = "did:web:forwarded-alice.example";
 const DEVICE: &str = "ak:device:0196419b-0000-7000-8000-00000000f0a1";
@@ -642,7 +640,7 @@ fn forwarding_station_signs_fresh_retained_evidence_the_governance_station_verif
         let fixture = PcrGenesisFixture::new(forwarder.service_did());
         fixture.register_private_owner(forwarder.test_persistence().as_ref()).await.unwrap();
         fixture
-            .admit(&forwarder)
+            .admit_into(coland_test_support::AppStateTestExt::test_persistence(&forwarder).as_ref())
             .await
             .expect("accepted PCR genesis");
         let account = fixture.history.account.clone();
@@ -751,7 +749,7 @@ fn forwarding_device_refusal_precedes_the_local_queue_write() {
             .await
             .unwrap();
         fixture
-            .admit(&forwarder)
+            .admit_into(coland_test_support::AppStateTestExt::test_persistence(&forwarder).as_ref())
             .await
             .expect("accepted PCR genesis");
         let realm_id = RealmId::from_event_id(&EventId::from_digest(

@@ -40,11 +40,10 @@ pub(super) async fn forwarded_winner(
     .map_err(PersistenceError::database)?
     .ok_or_else(|| invalid("missing original forwarding result"))?;
     let source: ContentRecoverySource = serde_json::from_value(row.payload).map_err(invalid)?;
-    let fact = crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
-        conn, event, commit,
-    )
-    .await?
-    .ok_or_else(|| invalid("missing accepted Device signer"))?;
+    let fact =
+        crate::producer_signer_keys::producer_source_for_commit_in_connection(conn, event, commit)
+            .await?
+            .ok_or_else(|| invalid("missing accepted Device signer"))?;
     source
         .validate_original_binding(event, commit.committed_at, &fact)
         .map_err(invalid)?;

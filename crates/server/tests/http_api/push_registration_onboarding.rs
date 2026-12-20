@@ -21,7 +21,10 @@ fn register_with_not_onboarded_gateway_fails_closed_without_writes() {
 async fn register_with_not_onboarded_gateway_fails_closed_without_writes_body() {
     let state = coland_test_support::app_state(test_config());
     let fixture = PcrGenesisFixture::new(state.service_did());
-    fixture.admit(&state).await.expect("accepted PCR genesis");
+    fixture
+        .admit_into(coland_test_support::AppStateTestExt::test_persistence(&state).as_ref())
+        .await
+        .expect("accepted PCR genesis");
     let device_id = fixture.history.founding_device_id.clone();
     let token = dev_token_for_device(
         state.clone(),

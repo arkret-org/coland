@@ -264,13 +264,12 @@ pub(crate) async fn admit(
             } = &position.guard
             {
                 use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
-                let source =
-                    crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
-                        conn,
-                        &start,
-                        &original.commit,
-                    )
-                    .await?;
+                let source = crate::producer_signer_keys::producer_source_for_commit_in_connection(
+                    conn,
+                    &start,
+                    &original.commit,
+                )
+                .await?;
                 if !matches!(source,Some(Fact::AgentRuntime(fact)) if fact.authorization_event_ref==authorization_ref.event_id)
                 {
                     return Err(conflict("original capture authorization changed"));

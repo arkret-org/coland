@@ -1434,10 +1434,6 @@ async fn acquire_remote_watch_delivery(
         }
         if strand.source_stream_ref.as_ref()
             != Some(&serde_json::to_value(&head.stream_ref).map_err(PersistenceError::database)?)
-            || strand
-                .value
-                .get("scope_circle_id")
-                .is_some_and(|scope| !scope.is_null())
         {
             return Err(unavailable(
                 "remote Watch Strand scope or lifecycle conflicts with observed current",

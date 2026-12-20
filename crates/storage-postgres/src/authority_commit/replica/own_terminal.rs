@@ -52,7 +52,7 @@ pub(super) async fn receive(
     let Some(fact) = replica.producer_signer_fact.as_ref() else {
         return Ok(None);
     };
-    crate::agent_producer_signer_keys::validate_producer_fact_binding(event, commit, Some(fact))?;
+    crate::producer_signer_keys::validate_producer_fact_binding(event, commit, Some(fact))?;
     let key = stream_key(&commit.stream_ref)?;
     let position = to_i64(commit.stream_position, "own terminal position")?;
     let envelope = serde_json::json!(event);

@@ -657,8 +657,7 @@ async fn budget_body() {
     .await;
 }
 
-#[path = "../../../storage-postgres/tests/support/historical_human.rs"]
-mod historical_human;
+use coland_storage_postgres::test_fixtures::historical_human;
 
 #[tokio::test]
 async fn signer_keys_query_resolves_frozen_human_and_rejects_unproven_foreign_coordinates() {

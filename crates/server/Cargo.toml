@@ -21,7 +21,6 @@ openapi = ["coland-http/openapi"]
 conformance-harness = [
     "coland-http/conformance-harness",
     "coland-storage-postgres/conformance-harness",
-    "coland-storage-postgres/test-support",
 ]
 otel = [
     "dep:opentelemetry",
@@ -87,7 +86,6 @@ uuid = { workspace = true, features = ["v4", "v7", "serde"] }
 [dev-dependencies]
 arkret-server.workspace = true
 # The server tests include the PostgreSQL Applet authoring fixtures by path.
-arkret-bridge-runtime.workspace = true
 arkret-policy = { workspace = true, features = ["extension-agent", "extension-applet"] }
 arkret-test-kit.workspace = true
 chacha20poly1305.workspace = true

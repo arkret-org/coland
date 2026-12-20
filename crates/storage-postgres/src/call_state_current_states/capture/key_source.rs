@@ -33,7 +33,7 @@ async fn original(
     source
         .validate_shape()
         .map_err(PersistenceError::database)?;
-    if crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+    if crate::producer_signer_keys::producer_source_for_commit_in_connection(
         conn,
         &source.event,
         &source.commit,

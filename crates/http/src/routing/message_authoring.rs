@@ -86,7 +86,7 @@ mod tests {
                 seed_demo_data: false,
                 ..crate::config::AppConfig::test_default()
             },
-            coland_storage_postgres::Db { pool: None },
+            None,
         )
     }
 

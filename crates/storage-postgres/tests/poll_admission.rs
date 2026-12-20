@@ -1,10 +1,7 @@
 //! Production Poll admission and projection atomicity on real PostgreSQL.
-#[path = "support/ordinary_realm.rs"]
-#[allow(dead_code)]
-mod ordinary_realm;
-
 use coland_storage::{EventCommitRequest, EventCommitUnitOfWork};
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{PgEventCommitUnitOfWork, PgPool};
 use diesel::sql_types::{BigInt, Jsonb, Text};
 use diesel_async::{RunQueryDsl, SimpleAsyncConnection};
@@ -138,7 +135,8 @@ async fn votes_keep_canonical_history_without_message_rows_and_commit_position_w
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id().unwrap()
+        .signing_principal_id()
+        .unwrap()
         .clone();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let at = discussion.committed_at() + jiff::SignedDuration::from_secs(30);
@@ -218,7 +216,8 @@ async fn semantic_refusals_and_poll_projection_fault_roll_back_the_whole_commit(
         .authority_commit
         .event
         .actor_id
-        .signing_principal_id().unwrap()
+        .signing_principal_id()
+        .unwrap()
         .clone();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let at = discussion.committed_at() + jiff::SignedDuration::from_secs(30);

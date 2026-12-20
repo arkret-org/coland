@@ -1,7 +1,3 @@
-#[path = "../../storage-postgres/tests/support/ordinary_realm.rs"]
-#[allow(dead_code)]
-mod ordinary_realm;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener as StdTcpListener, TcpStream as StdTcpStream};
@@ -38,6 +34,7 @@ use coland_services::persistence::PersistenceHandle;
 use coland_storage::{
     FederationGovernanceStoreRegistry as _, FederationOutboxState, PersistenceStore,
 };
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{PgPersistenceStore, TestDatabase};
 use coland_test_support::AppStateTestExt as _;
 use futures_util::{SinkExt, StreamExt};
@@ -738,7 +735,7 @@ fn committed_replication_payload(suffix: &str) -> String {
 
 fn test_state_over_db(database: &TestDatabase, config: AppConfig) -> AppState {
     let db = database.db();
-    let pool = db.pool.clone().expect("pool");
+    let pool = db.pool.clone();
     let store: Arc<dyn PersistenceStore> = Arc::new(PgPersistenceStore::new(pool.clone()));
     let persistence = PersistenceHandle::from_shared(store);
     let identity = coland_test_support::fixture_service_identity(&config);
@@ -836,7 +833,7 @@ impl coland_services::jobs::RuntimeHealthPort for StaticHealth {
         true
     }
     fn database_configured(&self) -> bool {
-        self.0.pool.is_some()
+        true
     }
     fn database_pool_in_use(&self) -> u32 {
         0
@@ -1012,7 +1009,7 @@ async fn real_binary_rolling_upgrade_preserves_inflight_federation_outbox_withou
     });
     wait_for_readyz_ok(&mut p2, &client, &p2_url, &p2_log, Duration::from_secs(30)).await;
 
-    let sender_store = PgPersistenceStore::new(sender_db.db().pool.clone().expect("pool"));
+    let sender_store = PgPersistenceStore::new(sender_db.db().pool.clone());
     let delivery_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
         let mut all_delivered = true;

@@ -64,13 +64,6 @@ async fn object_scope(
         .ok_or_else(absent)?;
     let stream: StreamRef =
         serde_json::from_value(row.stream_ref).map_err(PersistenceError::database)?;
-    if row
-        .value
-        .get("scope_circle_id")
-        .is_some_and(|field| !field.is_null())
-    {
-        return Err(absent());
-    }
     match stream {
         StreamRef::Realm { realm_id } if realm_id == *realm => Ok(ScopeRef::realm(realm_id)),
         _ => Err(absent()),

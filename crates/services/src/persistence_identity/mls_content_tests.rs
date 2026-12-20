@@ -4,12 +4,7 @@
 
 #[path = "../../../storage-postgres/tests/support/join_material_receipt.rs"]
 mod join_material_receipt;
-#[path = "../../../storage-postgres/tests/support/ordinary_realm.rs"]
-#[expect(
-    dead_code,
-    reason = "Only the native discussion fixture subset is used."
-)]
-mod ordinary_realm;
+use coland_storage_postgres::test_fixtures::ordinary_realm;
 #[path = "../../../storage-postgres/tests/support/remote_member_join.rs"]
 mod remote_member_join;
 

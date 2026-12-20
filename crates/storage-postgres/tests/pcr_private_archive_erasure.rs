@@ -3,11 +3,6 @@
 //! signed status material enters the trusted replica adapter. This does not
 //! claim AA authentication, private network delivery or handoff activation.
 
-#[path = "support/organization_change.rs"]
-mod organization_change;
-#[path = "support/organization_origin.rs"]
-mod organization_origin;
-
 use arkret_models_kernel::account_status::{
     AccountStatusReceipt, AccountStatusRecord, UnsignedAccountStatusReceipt,
     UnsignedAccountStatusRecord,
@@ -26,6 +21,7 @@ use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::{
     PgAuthorityCommitStore, PgIdempotencyStore, PgPersistenceStore, PgPool,
 };
+use coland_test_support::{organization_change, organization_origin};
 use diesel::OptionalExtension as _;
 use diesel::sql_types::{BigInt, Jsonb, Text};
 use diesel_async::RunQueryDsl as _;

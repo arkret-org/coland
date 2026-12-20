@@ -5,17 +5,12 @@
 use coland_storage::{
     ActorPrivateEventEffect, ActorPrivateEventStore, ActorPrivateEventSubmission,
 };
+use coland_test_support::agent_origin as origin_fixture;
 use diesel::sql_types::Binary;
 use serde_json::json;
 
 use super::*;
-use crate::{PgActorPrivateEventStore, PgPool, device_authorization_history, pcr_genesis};
-#[path = "../../../test-support/src/agent_origin.rs"]
-#[expect(
-    dead_code,
-    reason = "These consumers use the accepted ownership subset of the shared Origin fixture."
-)]
-mod origin_fixture;
+use crate::{PgActorPrivateEventStore, PgPool};
 
 struct Fixture {
     origin: Box<origin_fixture::OriginFixture>,

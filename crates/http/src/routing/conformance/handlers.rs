@@ -1216,10 +1216,7 @@ mod tests {
 
     #[tokio::test]
     async fn query_cursor_round_trip_is_bound_to_query_digest() {
-        let state = AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        );
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let first_query = json!({"filter": [{"field": "kind", "operator": "eq", "value": "task"}]});
         let first_digest = digest_json(&query_digest_value(&first_query));
         let second_digest =

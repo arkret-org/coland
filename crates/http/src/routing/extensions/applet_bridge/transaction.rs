@@ -348,7 +348,7 @@ mod backpressure_tests {
     fn transaction_state(capacity: usize) -> AppState {
         let mut config = crate::config::AppConfig::test_default();
         config.applet_transaction_inflight_capacity = capacity;
-        AppState::new(config, coland_storage_postgres::Db { pool: None })
+        AppState::new(config, None)
     }
 
     #[test]

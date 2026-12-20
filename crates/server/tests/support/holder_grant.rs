@@ -127,7 +127,10 @@ pub async fn configure_grant(
 }
 
 pub async fn admit_local_holder(state: &AppState, fixture: &PcrGenesisFixture) {
-    fixture.admit(state).await.expect("accepted PCR genesis");
+    fixture
+        .admit_into(coland_test_support::AppStateTestExt::test_persistence(state).as_ref())
+        .await
+        .expect("accepted PCR genesis");
     state
         .test_persistence()
         .accounts()

@@ -127,7 +127,6 @@ jobs:
             arkret-spec=arkret-org/arkret
             floria=arkret-org/floria
             garth=arkret-org/garth
-            bridges=arkret-org/bridges
           platforms: linux/${{ matrix.arch }}
           outputs: ${{ steps.export.outputs.output }}
           provenance: ${{ github.event_name != 'pull_request' && 'mode=max' || 'false' }}

@@ -1,20 +1,4 @@
 //! Real accepted PCR and independently signed ordinary producer material.
-// Integration binaries consume different subsets of this shared fixture API.
-#![allow(dead_code)]
-#[path = "../../../test-support/src/device_authorization_history.rs"]
-#[allow(
-    clippy::duplicate_mod,
-    reason = "This fixture is also compiled by test-support without a circular crate dependency."
-)]
-mod device_authorization_history;
-#[allow(dead_code)]
-pub mod ordinary_realm;
-#[path = "../../../test-support/src/pcr_genesis.rs"]
-#[allow(
-    clippy::duplicate_mod,
-    reason = "This fixture is also compiled by test-support without a circular crate dependency."
-)]
-mod pcr_genesis;
 use arkret_models_identity::{HistoricalSignerKeyQuerySender, SignerKeyQuerySelector};
 use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
 use arkret_wire::{ActorId, Did, EventKind};
@@ -25,6 +9,9 @@ use coland_storage::{
 use coland_storage_postgres::{PgAuthorityCommitStore, PgPersistenceStore, PgPool};
 use diesel::sql_types::Text;
 use diesel_async::RunQueryDsl;
+
+pub use super::ordinary_realm;
+use super::{device_authorization_history, pcr_genesis};
 
 pub struct HumanFixture {
     pub pcr: pcr_genesis::PcrGenesisFixture,

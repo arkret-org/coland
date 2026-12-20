@@ -179,11 +179,7 @@ pub trait DeviceRevocationStore: Send + Sync {
         &self,
         _event: &arkret_wire::Event,
         _now: Timestamp,
-    ) -> PersistenceResult<Option<AppletManagedDeviceAuthority>> {
-        Err(PersistenceError::SchemaViolation(
-            "managed Device Event producer provider is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<Option<AppletManagedDeviceAuthority>>;
 
     /// After cryptographic verification, re-read the exact Device instance
     /// under its RealmControl writer lock. The signed nonce has already been claimed.
@@ -193,11 +189,7 @@ pub trait DeviceRevocationStore: Send + Sync {
         _expected: &AppletManagedDeviceAuthority,
         _metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
         _signature_expires_at: Timestamp,
-    ) -> PersistenceResult<AppletManagedDeviceAuthority> {
-        Err(PersistenceError::SchemaViolation(
-            "managed Device authority provider is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<AppletManagedDeviceAuthority>;
 
     /// Return only a currently active, accepted managed Device. Ordinary
     /// Devices and absent authorizations return `None`; incomplete authority
@@ -207,11 +199,7 @@ pub trait DeviceRevocationStore: Send + Sync {
         _actor: &arkret_wire::ActorId,
         _device_id: &arkret_wire::DeviceId,
         _now: Timestamp,
-    ) -> PersistenceResult<Option<AppletManagedDeviceAuthority>> {
-        Err(PersistenceError::SchemaViolation(
-            "managed Device authority provider is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<Option<AppletManagedDeviceAuthority>>;
 
     /// Authenticate only the original live Device credential for native backup
     /// PUT outcome recovery. This grants no first-PUT or business authority.
@@ -222,22 +210,14 @@ pub trait DeviceRevocationStore: Send + Sync {
         _actor: &arkret_wire::ActorId,
         _device_id: &arkret_wire::DeviceId,
         _now: Timestamp,
-    ) -> PersistenceResult<Option<AppletManagedDeviceAuthority>> {
-        Err(PersistenceError::SchemaViolation(
-            "native backup PUT credential provider is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<Option<AppletManagedDeviceAuthority>>;
 
     async fn recheck_native_backup_put_device(
         &self,
         _expected: &AppletManagedDeviceAuthority,
         _metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
         _signature_expires_at: Timestamp,
-    ) -> PersistenceResult<AppletManagedDeviceAuthority> {
-        Err(PersistenceError::SchemaViolation(
-            "native backup PUT authority provider is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<AppletManagedDeviceAuthority>;
 
     /// The accepted `device_generation` of the Account's PCR at one confirmed
     /// cut whose projection matches its latest writer Commit. `None` when this
@@ -245,11 +225,7 @@ pub trait DeviceRevocationStore: Send + Sync {
     async fn pcr_device_generation(
         &self,
         _account: &arkret_wire::AccountId,
-    ) -> PersistenceResult<Option<PcrDeviceGeneration>> {
-        Err(PersistenceError::SchemaViolation(
-            "PCR device generation provider is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<Option<PcrDeviceGeneration>>;
 
     /// Authoritative PCR human-device admission at `now`, folded from one
     /// confirmed cut of the accepted `device_authorization`,
@@ -260,11 +236,7 @@ pub trait DeviceRevocationStore: Send + Sync {
         _account: &arkret_wire::AccountId,
         _device_id: &arkret_wire::DeviceId,
         _now: Timestamp,
-    ) -> PersistenceResult<arkret_wire::AccountDeviceRevocationAdmissionDecision> {
-        Err(PersistenceError::SchemaViolation(
-            "PCR device status provider is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<arkret_wire::AccountDeviceRevocationAdmissionDecision>;
 
     /// Signing key of the latest accepted `device_authorization` of a device
     /// whose Account this Station hosts, read from one confirmed PCR cut whose
@@ -275,11 +247,7 @@ pub trait DeviceRevocationStore: Send + Sync {
         &self,
         _account: &arkret_wire::AccountId,
         _device_id: &arkret_wire::DeviceId,
-    ) -> PersistenceResult<Option<arkret_wire::DidKey>> {
-        Err(PersistenceError::SchemaViolation(
-            "PCR device authorization provider is unavailable".to_owned(),
-        ))
-    }
+    ) -> PersistenceResult<Option<arkret_wire::DidKey>>;
 
     async fn gate_status(
         &self,

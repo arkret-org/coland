@@ -142,7 +142,12 @@ mod tests {
             "fixtures/agent-authority-evidence-fixture.json",
         )
         .unwrap();
-        let case = &doc["cases"][1];
+        let case = doc["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["case_id"] == "pause_resume_lifecycle_accept")
+            .unwrap();
         let bundle_digest = arkret_canonical::sha256_digest(
             case["authenticated_signer_evidence"]["verification_method"]
                 .as_str()
@@ -170,8 +175,16 @@ mod tests {
                 .unwrap();
         }
         let mut different = evidence.clone();
-        different.agent_authority_state_evidence =
-            serde_json::from_value(doc["cases"][0]["evidence"].clone()).unwrap();
+        different.agent_authority_state_evidence = serde_json::from_value(
+            doc["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["case_id"] == "genesis_lifecycle_accept")
+                .unwrap()["evidence"]
+                .clone(),
+        )
+        .unwrap();
         let error = retain_root(conn, &first, &reference, &account, &different)
             .await
             .unwrap_err();

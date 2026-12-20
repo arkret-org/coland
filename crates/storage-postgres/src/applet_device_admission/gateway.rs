@@ -8,7 +8,7 @@ use arkret_models_kernel::governance::grant_constraint::{
     CapabilityGrant, CapabilitySubject, GrantConstraintEffect, GrantConstraintKind,
     GrantConstraintSubkind,
 };
-use arkret_wire::{ActorId, Event, GrantId, ScopeRef};
+use arkret_wire::{ActorId, AppletId, DidCoreId, Event, EventId, GrantId, RealmId, ScopeRef};
 use coland_storage::{AppletManagedDeviceAuthority, PersistenceError, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::{Jsonb, Text};
@@ -49,26 +49,25 @@ pub(crate) async fn require_unique_gateway(
         .parse()
         .map_err(|_| denied("Invalid gateway authorization"))?;
     let service = ActorId::service(registration.service_id.clone());
-    let mut bound = false;
+    let instance = current_instance(
+        conn,
+        &realm,
+        &registration.applet_id,
+        &registration.service_id,
+        parent_grant_id,
+    )
+    .await?;
+    let mut candidates = Vec::new();
     for child in grants.values() {
-        let CapabilitySubject::Actor(actor) = &child.subject else {
+        let Some(actor) = gateway_subject(
+            child,
+            &service,
+            &registration.applet_id,
+            &registration.registration_epoch,
+        ) else {
             continue;
         };
-        if child.issuer_id != service
-            || actor.as_realm_actor_id().is_none()
-            || (actor == gateway && child.id != selected)
-            || !child.constraints.iter().any(|rule| {
-                rule.constraint_kind == GrantConstraintKind::AuthorityControl
-                    && rule.constraint_subkind == Some(GrantConstraintSubkind::AppletAuthority)
-                    && rule.effect == GrantConstraintEffect::Allow
-                    && rule.applet_id.as_ref() == Some(&registration.applet_id)
-                    && rule.registration_epoch.as_ref() == Some(&registration.registration_epoch)
-                    && rule.executed_by.as_ref() == Some(actor)
-                    && rule
-                        .allowed_channel_bindings
-                        .as_ref()
-                        .is_some_and(|items| !items.is_empty())
-            })
+        if (actor == gateway && child.id != selected)
             || !accepted_grant_is_current(&child.id, grants, root, &realm, at)?
         {
             continue;
@@ -86,22 +85,99 @@ pub(crate) async fn require_unique_gateway(
             .await?
             .ok_or_else(|| denied("Gateway lacks an accepted installation source"))?;
         if &frozen.parent_grant_id != parent_grant_id
+            || frozen.registration_instance_event_ref != instance
             || frozen.scope != event.scope_ref
             || frozen.registration_epoch != registration.registration_epoch
         {
             continue;
         }
-        if actor != gateway {
-            return Err(denied(
-                "Multiple authorized gateways for one installation and scope",
-            ));
-        }
-        bound = true;
+        candidates.push(actor);
     }
-    if !bound {
+    require_selected_gateway(gateway, &candidates)
+}
+
+// Eligibility spans every channel on this installation. The authorizing
+// grant and its Service parent must still match the *signed* channel.
+fn gateway_subject<'a>(
+    child: &'a CapabilityGrant,
+    service: &ActorId,
+    applet: &AppletId,
+    epoch: &arkret_wire::Hash,
+) -> Option<&'a ActorId> {
+    let CapabilitySubject::Actor(actor) = &child.subject else {
+        return None;
+    };
+    if &child.issuer_id != service || actor.as_realm_actor_id().is_none() {
+        return None;
+    }
+    child
+        .constraints
+        .iter()
+        .any(|rule| {
+            rule.constraint_kind == GrantConstraintKind::AuthorityControl
+                && rule.constraint_subkind == Some(GrantConstraintSubkind::AppletAuthority)
+                && rule.effect == GrantConstraintEffect::Allow
+                && rule.applet_id.as_ref() == Some(applet)
+                && rule.registration_epoch.as_ref() == Some(epoch)
+                && rule.executed_by.as_ref() == Some(actor)
+                && rule
+                    .allowed_channel_bindings
+                    .as_ref()
+                    .is_some_and(|items| !items.is_empty())
+        })
+        .then_some(actor)
+}
+
+fn require_selected_gateway(gateway: &ActorId, candidates: &[&ActorId]) -> PersistenceResult<()> {
+    if !candidates.contains(&gateway) {
         return Err(denied("Gateway is not bound to this installation instance"));
     }
+    if candidates.iter().any(|candidate| *candidate != gateway) {
+        return Err(denied(
+            "Multiple authorized gateways for one installation and scope",
+        ));
+    }
     Ok(())
+}
+
+// The public installation key is (registration instance, parent Grant).
+// Reassertions retain the instance. Replacing a registration then restoring
+// its epoch must never reactivate a parent from the closed instance.
+async fn current_instance(
+    conn: &mut AsyncPgConnection,
+    realm: &RealmId,
+    applet: &AppletId,
+    service: &DidCoreId,
+    parent: &GrantId,
+) -> PersistenceResult<EventId> {
+    use horme::OptionalExtension as _;
+    #[derive(diesel::QueryableByName)]
+    struct Instance {
+        #[diesel(sql_type = Text)]
+        instance_event_ref: String,
+    }
+    let row = sql_query(
+        "SELECT r.instance_event_ref
+         FROM applet_grant_registration_sources s
+         JOIN applet_registration_instances i USING (realm_id, applet_id, registration_event_ref)
+         JOIN applet_registration_current_states r
+           ON r.realm_id=s.realm_id AND r.applet_id=s.applet_id AND r.service_id=s.service_id
+          AND r.instance_event_ref=i.instance_event_ref
+         WHERE s.realm_id=$1 AND s.applet_id=$2 AND s.service_id=$3 AND s.grant_id=$4
+         FOR SHARE OF r",
+    )
+    .bind::<Text, _>(realm.as_str())
+    .bind::<Text, _>(applet.as_str())
+    .bind::<Text, _>(service.as_str())
+    .bind::<Text, _>(parent.as_str())
+    .get_result::<Instance>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?
+    .ok_or_else(|| denied("Gateway parent is not bound to the current registration instance"))?;
+    row.instance_event_ref
+        .parse()
+        .map_err(PersistenceError::database)
 }
 
 /// A second live Device can be authorized before it has a leaf. Inspect the
@@ -191,6 +267,13 @@ pub(super) fn require_unique_leaf(
     )
     .map_err(PersistenceError::database)?;
     let leaves = tracker.leaves().map_err(PersistenceError::database)?;
+    require_matching_leaf(&leaves, endpoint)
+}
+
+fn require_matching_leaf(
+    leaves: &[arkret_mls::MlsPublicEndpointLeaf],
+    endpoint: &arkret_models_crypto::ContentEndpoint,
+) -> PersistenceResult<()> {
     let mut matches = leaves
         .iter()
         .filter(|leaf| leaf.actor_id == endpoint.actor_id);
@@ -205,3 +288,6 @@ pub(super) fn require_unique_leaf(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

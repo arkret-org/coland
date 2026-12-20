@@ -255,7 +255,9 @@ async fn real_signed_bootstrap_approval_mismatches_are_zero_write_rejections() {
         vote.input.approval_context = ApprovalContext::Management {
             management_operation: ManagementOperation::Join,
             effective_scope: valid.submission.events[1].event.scope_ref.clone(),
-            request_id: "ak:request:01970000-0000-7000-8000-000000000021".into(),
+            expected_commit_id: valid.transactions[1].commit.commit_id.clone(),
+            issued_at: vote.input.approved_at,
+            expires_at: vote.input.approved_at + jiff::SignedDuration::from_secs(60),
         }
     });
     cases.push(("nonexistent management ledger", wrong, "approval_required"));

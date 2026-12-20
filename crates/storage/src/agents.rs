@@ -346,7 +346,7 @@ pub trait AgentStore: Send + Sync {
     async fn management_review_event_material(
         &self,
         event: &arkret_wire::Event,
-        request_id: &str,
+        caller: Option<&arkret_wire::ActorId>,
         signatures: &[arkret_wire::ApprovalSignature],
     ) -> PersistenceResult<ManagementReviewMaterial>;
     /// Confidential in-process material for the historical signature resolver.

@@ -64,7 +64,7 @@ pub(super) async fn event_pins(
     request: &ManagementReviewRequestBody,
     at: Timestamp,
     current: &ManagementReviewCurrent,
-) -> PersistenceResult<(Value, Vec<ManagementReviewRequirement>)> {
+) -> PersistenceResult<(Value, Vec<PolicyRequirement>)> {
     let event = event_target(request)?;
     if crate::applet_scope_profiles::is_profile(event) {
         crate::realm_authorization_cut::lock_realm_authorization_cut(
@@ -351,7 +351,7 @@ pub(super) async fn pins(
     request: &ManagementReviewRequestBody,
     at: Timestamp,
     current: &ManagementReviewCurrent,
-) -> PersistenceResult<(Value, Vec<ManagementReviewRequirement>)> {
+) -> PersistenceResult<(Value, Vec<PolicyRequirement>)> {
     let event = event_target(request)?;
     let applet = event.applet_id.as_ref().ok_or_else(hidden)?;
     let ActorId::Service { service_id } = &event.actor_id else {

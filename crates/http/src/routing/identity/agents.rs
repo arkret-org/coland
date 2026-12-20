@@ -168,6 +168,9 @@ pub(super) async fn agent_projection_service_authorized(
         .ok_or_else(|| AppError::unauthenticated("Agent service authentication failed"))?;
     let signature_input = coland_http::http_signature::parse_signature_input_header(req)
         .map_err(|_| AppError::unauthenticated("Agent service authentication failed"))?;
+    let local = state.config().trust_domain.as_str();
+    let domains = crate::routing::federation::FederationTrustHeaders::from_salvo_request(req)
+        .map_err(|_| AppError::unauthenticated("Agent service authentication failed"))?;
     validate_agent_service_claims(
         state.service_id(),
         state.service_did().as_str(),
@@ -176,8 +179,12 @@ pub(super) async fn agent_projection_service_authorized(
         expected_operation,
         required_agent_service_header(req, "source-service-id")?,
         required_agent_service_header(req, "destination-service-id")?,
-        required_agent_service_header(req, "source-trust-domain")?,
-        required_agent_service_header(req, "destination-trust-domain")?,
+        domains
+            .as_ref()
+            .map_or(local, |headers| headers.source_trust_domain.as_str()),
+        domains
+            .as_ref()
+            .map_or(local, |headers| headers.destination_trust_domain.as_str()),
         arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
             .ok_or_else(|| AppError::unauthenticated("Agent service authentication failed"))?
             .as_str(),

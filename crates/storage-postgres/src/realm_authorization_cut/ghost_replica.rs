@@ -241,8 +241,7 @@ async fn verify_public_sources(
     admission: &arkret_wire::AppletAdmission,
 ) -> PersistenceResult<()> {
     use arkret_models_kernel::governance::grant_constraint::{
-        CapabilitySubject, GrantConstraintEffect, GrantConstraintKind, GrantConstraintSubkind,
-        ManagedActorRole,
+        CapabilitySubject, GrantConstraintEffect, GrantConstraintKind, ManagedActorRole,
     };
     let reg = authenticated_source(
         conn,
@@ -329,32 +328,18 @@ async fn verify_public_sources(
     for (body, actor) in std::iter::once((&parent_body, &service))
         .chain(child.as_ref().map(|(_, body)| (body, gateway)))
     {
-        let mut matching = body.constraints.iter().filter(|rule| {
-            rule.constraint_subkind == Some(GrantConstraintSubkind::AppletAuthority)
-        });
-        let rule = matching.next().ok_or_else(denied)?;
-        if matching.next().is_some()
-            || rule.constraint_kind != GrantConstraintKind::AuthorityControl
-            || rule.effect != GrantConstraintEffect::Allow
-            || (!subject_only && !body.actions.iter().any(|item| item == action.as_str()))
-            || rule.executed_by.as_ref() != Some(actor)
-            || rule.applet_id.as_ref() != Some(&registration.applet_id)
-            || rule.registration_epoch.as_ref() != Some(&registration.registration_epoch)
-            || channel.as_ref().is_some_and(|binding| {
-                !rule
-                    .allowed_channel_bindings
-                    .as_ref()
-                    .is_some_and(|channels| channels.contains(binding))
-            })
-            || !(subject_only
-                || rule.applies_to_actions.is_empty()
-                || rule
-                    .applies_to_actions
-                    .iter()
-                    .any(|item| item == action.as_str()))
-        {
+        if !subject_only && !body.actions.iter().any(|item| item == action.as_str()) {
             return Err(denied());
         }
+        let rule = applet_device_admission::gateway_rule(
+            &body.constraints,
+            actor,
+            &registration.applet_id,
+            &registration.registration_epoch,
+            (!subject_only).then_some(action),
+            channel.as_ref(),
+        )
+        .map_err(|_| denied())?;
         if !subject_only {
             let mut controls = body
                 .constraints

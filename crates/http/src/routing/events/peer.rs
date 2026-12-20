@@ -1405,17 +1405,7 @@ pub(in crate::routing) async fn validate_peer_request(
     req: &mut Request,
     has_body: bool,
 ) -> Result<(), AppError> {
-    let expected_destination = state.config().trust_domain.clone();
-    if has_body {
-        let trust_headers =
-            crate::routing::federation::FederationTrustHeaders::from_salvo_request(req)
-                .map_err(|violation| schema_violation(violation.message()))?;
-        trust_headers
-            .verify_destination(&expected_destination)
-            .map_err(|_| {
-                cross_domain_replay("Destination-Trust-Domain header does not match this service")
-            })?;
-    } else {
+    if !has_body {
         if req.headers().contains_key("content-digest") {
             return Err(schema_violation(
                 "GET peer read requests must not carry body digest headers",
@@ -1433,18 +1423,6 @@ pub(in crate::routing) async fn validate_peer_request(
                 ));
             }
         }
-        let destination_trust_domain = required_header(req, "destination-trust-domain")?;
-        let destination_trust_domain =
-            arkret_identifiers::TrustDomainId::new(destination_trust_domain)
-                .map_err(|_| schema_violation("destination-trust-domain must be a trust domain"))?;
-        if destination_trust_domain != expected_destination {
-            return Err(cross_domain_replay(
-                "Destination-Trust-Domain header does not match this service",
-            ));
-        }
-        let source_trust_domain = required_header(req, "source-trust-domain")?;
-        arkret_identifiers::TrustDomainId::new(source_trust_domain)
-            .map_err(|_| schema_violation("source-trust-domain must be a trust domain"))?;
     }
     let source_id = required_header(req, HEADER_SOURCE_SERVICE_ID)?;
     if validate_did(&source_id).is_err() && arkret_wire::DidCoreId::new(source_id.clone()).is_err()
@@ -1473,9 +1451,7 @@ pub(in crate::routing) async fn validate_peer_request(
     // federation.md §3.2/§6: all `/_arkret/peer/*` requests MUST be authenticated
     // with an RFC 9421 HTTP Message Signature verified against the sender's
     // service DID key, and the local peer deny policy MUST be enforced inbound.
-    // The bare trust-header checks above are necessary but not sufficient; the
-    // signature verification (which also re-binds POST body digests and runs
-    // the deny policy) is the authoritative gate.
+    // The shared verifier binds the domain pair after signature verification.
     crate::routing::federation::verify_inbound_peer_http_signature(state, req, has_body).await?;
     Ok(())
 }

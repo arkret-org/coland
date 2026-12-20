@@ -12,15 +12,7 @@ pub(super) async fn verify_mimi_source_service_signature(
     req: &mut Request,
     room_uri: Option<&str>,
 ) -> Result<String, AppError> {
-    verify_mimi_provider_signature(state, req, room_uri, false, false).await
-}
-
-pub(super) async fn verify_mimi_key_material_source_signature(
-    state: &AppState,
-    req: &mut Request,
-    room_uri: &str,
-) -> Result<String, AppError> {
-    verify_mimi_provider_signature(state, req, Some(room_uri), true, true).await
+    verify_mimi_provider_signature(state, req, room_uri, false).await
 }
 
 pub(super) async fn verify_mimi_message_source_signature(
@@ -28,14 +20,13 @@ pub(super) async fn verify_mimi_message_source_signature(
     req: &mut Request,
     room_uri: &str,
 ) -> Result<String, AppError> {
-    verify_mimi_provider_signature(state, req, Some(room_uri), false, true).await
+    verify_mimi_provider_signature(state, req, Some(room_uri), true).await
 }
 
 async fn verify_mimi_provider_signature(
     state: &AppState,
     req: &mut Request,
     room_uri: Option<&str>,
-    native_claim: bool,
     station_provider: bool,
 ) -> Result<String, AppError> {
     let signature_present =
@@ -94,13 +85,19 @@ async fn verify_mimi_provider_signature(
     if signed_room_uri.is_some() {
         applicable_conditionals.push("mimi-room-uri");
     }
-    if native_claim {
+    if req.headers().contains_key("idempotency-key") {
         mimi_required_header(req, "idempotency-key")?;
         applicable_conditionals.push("idempotency-key");
-        for component in ["source-trust-domain", "destination-trust-domain"] {
-            mimi_required_header(req, component)?;
-            applicable_conditionals.push(component);
+    }
+    let domains = crate::routing::federation::FederationTrustHeaders::from_salvo_request(req)
+        .map_err(|error| mimi_signature_error_invalid(error.message()))?;
+    if domains.is_some() {
+        if !station_provider {
+            return Err(mimi_signature_error_invalid(
+                "external provider has no Station binding",
+            ));
         }
+        applicable_conditionals.extend(["source-trust-domain", "destination-trust-domain"]);
     }
     let policy = SignatureVerificationPolicy::for_scenario(
         HttpSignatureScenario::ServiceToServiceV1,
@@ -108,7 +105,7 @@ async fn verify_mimi_provider_signature(
     )
     .map_err(|error| mimi_verification_error(HttpMessageVerificationError::Policy(error)))?;
     http_signature::preflight(req, &body_bytes, &policy, true)?;
-    let verifying_key = if station_provider && !native_claim {
+    let verifying_key = if station_provider {
         let key = crate::routing::federation::verifying_key_for_service_id(
             state,
             source_id.as_str(),
@@ -131,7 +128,13 @@ async fn verify_mimi_provider_signature(
             &key,
             &did,
             &method,
-            Some(&state.config().trust_domain),
+            Some(
+                domains
+                    .as_ref()
+                    .map_or(&state.config().trust_domain, |pair| {
+                        &pair.source_trust_domain
+                    }),
+            ),
         )
         .map_err(|_| mimi_signature_error_invalid("MIMI provider key refused"))?;
         key
@@ -147,6 +150,15 @@ async fn verify_mimi_provider_signature(
         &policy,
     )
     .map_err(mimi_verification_error)?;
+    if station_provider {
+        crate::routing::federation::signature::verify_station_domains(
+            state,
+            source_id.as_str(),
+            &verification_method,
+            domains.as_ref(),
+        )
+        .await?;
+    }
     http_signature::claim_transport_nonce(state, source_id.as_str(), &signature_input).await?;
     Ok(source_id.to_string())
 }

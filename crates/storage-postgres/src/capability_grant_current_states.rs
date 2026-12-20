@@ -2238,7 +2238,7 @@ mod tests {
         );
         serde_json::from_value(serde_json::json!({
             "schema":"ak.schema.capability.v1", "realm_id":REALM_ID,
-            "issuer_id":ActorId::account(controller.clone()), "subject":ActorId::account(agent),
+            "issuer_actor_id":ActorId::account(controller.clone()), "subject":ActorId::account(agent),
             "actions":["ak.message.create"], "resources":[{"kind":"realm","realm_id":REALM_ID}],
             "constraints":[{"constraint_kind":"authority_control","effect":"allow","max_authority_depth":0,"authority_regrant_allowed":false}],
             "issuer_authority_refs":[{"kind":"owned_agent","realm_id":REALM_ID,
@@ -2408,7 +2408,7 @@ mod tests {
             "id": GRANT_ID,
             "schema": "ak.schema.capability.v1",
             "realm_id": REALM_ID,
-            "issuer_id": actor,
+            "issuer_actor_id": actor,
             "subject": actor,
             "actions": ["ak.message.create"],
             "resources": [{"kind":"realm", "realm_id":REALM_ID}],

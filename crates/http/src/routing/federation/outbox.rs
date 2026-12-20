@@ -233,9 +233,21 @@ fn rfc9421_sign_with_window(
         Component::Header("content-digest".to_owned()),
         Component::Header("source-service-id".to_owned()),
         Component::Header("destination-service-id".to_owned()),
-        Component::Header("source-trust-domain".to_owned()),
-        Component::Header("destination-trust-domain".to_owned()),
     ];
+    // These values are supplied by the local deployment and resolved target.
+    if header_value(&headers, "destination-trust-domain").as_deref()
+        == Some(state.config().trust_domain.as_str())
+        && header_value(&headers, "source-trust-domain").as_deref()
+            == Some(state.config().trust_domain.as_str())
+    {
+        headers.remove("source-trust-domain");
+        headers.remove("destination-trust-domain");
+    } else {
+        covered.extend([
+            Component::Header("source-trust-domain".to_owned()),
+            Component::Header("destination-trust-domain".to_owned()),
+        ]);
+    }
     let idempotency_key = header_value(&headers, "idempotency-key");
     if idempotency_key.is_some() {
         covered.push(Component::Header("idempotency-key".to_owned()));

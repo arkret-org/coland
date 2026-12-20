@@ -470,9 +470,16 @@ async fn govern(
     {
         use coland_storage::management_review::ManagementReviewStatus as ReviewStatus;
         let caller = ActorId::service(intent.service_id.clone());
-        let management_votes = approval_signatures.iter().filter(|signature| matches!(
-            &signature.input.approval_context, arkret_wire::ApprovalContext::Management { request_id, .. } if request_id == review_id.as_str()
-        )).cloned().collect::<Vec<_>>();
+        let management_votes = approval_signatures
+            .iter()
+            .filter(|signature| {
+                matches!(
+                    &signature.input.approval_context,
+                    arkret_wire::ApprovalContext::Management { .. }
+                )
+            })
+            .cloned()
+            .collect::<Vec<_>>();
         let material = state
             .persistence()
             .management_review_material(&caller, review_id.as_str(), &management_votes)

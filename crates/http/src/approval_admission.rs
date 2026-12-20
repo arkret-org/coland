@@ -52,19 +52,13 @@ pub(crate) async fn prepare_event_approvals_with_management_current(
     } else {
         Vec::new()
     };
-    let management_ids = methods
-        .iter()
-        .filter_map(|method| {
-            if let arkret_wire::ApprovalContext::Management { request_id, .. } =
-                &method.signature.input.approval_context
-            {
-                Some(request_id.clone())
-            } else {
-                None
-            }
-        })
-        .collect::<std::collections::BTreeSet<_>>();
-    let management_current = if management_ids.is_empty() && configuration_account.is_none() {
+    let management = methods.iter().any(|method| {
+        matches!(
+            &method.signature.input.approval_context,
+            arkret_wire::ApprovalContext::Management { .. }
+        )
+    });
+    let management_current = if !management && configuration_account.is_none() {
         None
     } else if configuration_account.is_none() && prepared_current.is_some() {
         prepared_current.cloned()
@@ -80,24 +74,16 @@ pub(crate) async fn prepare_event_approvals_with_management_current(
                     .map(|observation| observation.record().account_id.clone()),
             );
         }
-        if let Some(signatures) = &submission.approval_signatures {
-            for id in management_ids {
-                let material = if submission.event.applet_id.is_some()
-                    && submission.event.executed_by.is_none()
-                {
-                    state
-                        .persistence()
-                        .management_review_event_material(&submission.event, &id, signatures)
-                        .await
-                } else {
-                    state
-                        .persistence()
-                        .management_review_material(&submission.event.actor_id, &id, signatures)
-                        .await
-                }
+        if management && let Some(signatures) = &submission.approval_signatures {
+            let caller = (!(submission.event.applet_id.is_some()
+                && submission.event.executed_by.is_none()))
+            .then_some(&submission.event.actor_id);
+            let material = state
+                .persistence()
+                .management_review_event_material(&submission.event, caller, signatures)
+                .await
                 .map_err(ServiceError::from)?;
-                accounts.extend(material.accounts);
-            }
+            accounts.extend(material.accounts);
         }
         let mut current = observe_management_accounts(state, accounts).await?;
         if submission.event.applet_id.is_some() && submission.event.executed_by.is_none() {

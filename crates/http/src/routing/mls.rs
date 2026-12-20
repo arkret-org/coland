@@ -2023,19 +2023,12 @@ fn peer_claim_transport_binding(
     let destination_id =
         arkret_wire::DidCoreId::new(peer_required_header(req, "destination-service-id")?)
             .map_err(|_| peer_claim_schema_violation("destination-service-id must be a core_id"))?;
-    let source_trust_domain =
-        arkret_identifiers::TrustDomainId::new(peer_required_header(req, "source-trust-domain")?)
-            .map_err(|_| peer_claim_schema_violation("source-trust-domain is invalid"))?;
-    let destination_trust_domain = arkret_identifiers::TrustDomainId::new(peer_required_header(
-        req,
-        "destination-trust-domain",
-    )?)
-    .map_err(|_| peer_claim_schema_violation("destination-trust-domain is invalid"))?;
-    let local_trust_domain = state.config().trust_domain.clone();
+    // validate_peer_request verified both service domains. A present pair
+    // means cross-domain, which this claim policy does not authorize.
     if destination_id.as_str() != state.service_id()
         || (source_id == destination_id && !local_mimi)
-        || source_trust_domain != local_trust_domain
-        || destination_trust_domain != local_trust_domain
+        || req.headers().contains_key("source-trust-domain")
+        || req.headers().contains_key("destination-trust-domain")
     {
         return Err(crate::routing::events::peer::cross_domain_replay(
             "peer KeyPackage claim transport binding does not target this service in the same trust domain",

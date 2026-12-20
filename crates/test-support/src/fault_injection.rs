@@ -427,12 +427,12 @@ impl AgentStore for FaultAgentStore {
     async fn management_review_event_material(
         &self,
         event: &arkret_wire::Event,
-        request_id: &str,
+        caller: Option<&arkret_wire::ActorId>,
         signatures: &[arkret_wire::ApprovalSignature],
     ) -> PersistenceResult<coland_storage::ManagementReviewMaterial> {
         self.inner
             .agents()
-            .management_review_event_material(event, request_id, signatures)
+            .management_review_event_material(event, caller, signatures)
             .await
     }
     async fn management_review_material(

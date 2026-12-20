@@ -2723,14 +2723,6 @@ mod tests {
             ),
             ("source-service-id", source.to_owned()),
             ("destination-service-id", state.service_id().to_owned()),
-            (
-                "source-trust-domain",
-                state.config().trust_domain.to_string(),
-            ),
-            (
-                "destination-trust-domain",
-                state.config().trust_domain.to_string(),
-            ),
         ] {
             headers.insert(
                 reqwest::header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
@@ -2757,11 +2749,7 @@ mod tests {
             let signature = arkret_signatures::http_signature::sign_http_message_for_scenario(
                 &parts,
                 arkret_signatures::http_signature::HttpSignatureScenario::ServiceToServiceV1,
-                &[
-                    "content-digest",
-                    "source-trust-domain",
-                    "destination-trust-domain",
-                ],
+                &["content-digest"],
                 "sig1",
                 method.as_str(),
                 arkret_canonical::Timestamp::now().as_second(),
@@ -2775,29 +2763,27 @@ mod tests {
             headers.insert("signature", signature.signature_header.parse().unwrap());
         }
 
-        let signed = |strip_trust: bool| {
+        let signed = |inject_domain: bool| {
             let mut builder = TestClient::post(target.clone()).body(body.clone());
             for (name, value) in &headers {
-                if strip_trust && name.as_str() == "destination-trust-domain" {
-                    continue;
-                }
                 builder = builder.add_header(name.clone(), value.to_str().unwrap(), true);
+            }
+            if inject_domain {
+                builder = builder.add_header(
+                    "source-trust-domain",
+                    state.config().trust_domain.as_str(),
+                    true,
+                );
             }
             builder
         };
-        // Removing the signed destination must hit the trust-header gate.
+        // A single injected header cannot change same-domain authentication.
         let mut response = signed(true).send(&service).await;
-        assert_eq!(response.status_code, Some(StatusCode::UNPROCESSABLE_ENTITY));
+        assert_eq!(response.status_code, Some(StatusCode::UNAUTHORIZED));
         let problem: serde_json::Value = response.take_json().await.unwrap();
         assert_eq!(
             problem["type"],
-            "https://arkret.org/problems/schema_violation"
-        );
-        assert!(
-            problem["detail"]
-                .as_str()
-                .unwrap()
-                .contains("federation header")
+            "https://arkret.org/problems/http_signature_invalid"
         );
 
         // With all original signed headers present the request reaches the

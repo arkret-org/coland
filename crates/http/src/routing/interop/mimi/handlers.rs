@@ -43,10 +43,10 @@ pub(super) async fn mimi_key_material(
 ) -> coland_http::result::GuardedJsonResult<
     arkret_models_crypto::PeerKeyPackagesClaimQueryResponseBody,
 > {
-    let state = depot.get_typed::<AppState>().expect("state injected");
     let room = arkret_wire::MimiRoomUri::new(mimi_required_header(req, "mimi-room-uri")?)
         .map_err(|_| mimi_signature_error_invalid("MIMI-Room-URI is invalid"))?;
-    verify_mimi_key_material_source_signature(state, req, room.as_str()).await?;
+    // The native claim authenticates Provider, Room and Station together.
+    // Running the provider verifier first would consume the same nonce twice.
     crate::routing::mls::mimi_claim_keypackage(depot, req, &room).await
 }
 

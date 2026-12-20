@@ -539,27 +539,51 @@ pub(crate) fn gateway_authority<'a>(
     action: CapabilityActionId,
     binding: &arkret_models_kernel::governance::grant_constraint::GhostChannelBinding,
 ) -> PersistenceResult<&'a arkret_models_kernel::governance::grant_constraint::GrantConstraint> {
-    let mut authorities = grant
-        .constraints
+    if !matches!(&grant.subject, CapabilitySubject::Actor(subject) if subject == actor)
+        || !grant.actions.iter().any(|a| a == action.as_str())
+    {
+        return Err(denied("Gateway grant subject or action differs"));
+    }
+    gateway_rule(
+        &grant.constraints,
+        actor,
+        &registration.applet_id,
+        &registration.registration_epoch,
+        Some(action),
+        Some(binding),
+    )
+}
+
+pub(crate) fn gateway_rule<'a>(
+    constraints: &'a [arkret_models_kernel::governance::grant_constraint::GrantConstraint],
+    actor: &ActorId,
+    applet: &arkret_wire::AppletId,
+    epoch: &arkret_wire::Hash,
+    action: Option<CapabilityActionId>,
+    binding: Option<&arkret_models_kernel::governance::grant_constraint::GhostChannelBinding>,
+) -> PersistenceResult<&'a arkret_models_kernel::governance::grant_constraint::GrantConstraint> {
+    let mut authorities = constraints
         .iter()
         .filter(|c| c.constraint_subkind == Some(GrantConstraintSubkind::AppletAuthority));
     let rule = authorities
         .next()
         .ok_or_else(|| denied("Gateway grant has no Applet authority"))?;
     if authorities.next().is_some()
-        || !matches!(&grant.subject, CapabilitySubject::Actor(subject) if subject == actor)
-        || !grant.actions.iter().any(|a| a == action.as_str())
         || rule.constraint_kind != GrantConstraintKind::AuthorityControl
         || rule.effect != GrantConstraintEffect::Allow
-        || rule.applet_id.as_ref() != Some(&registration.applet_id)
-        || rule.registration_epoch.as_ref() != Some(&registration.registration_epoch)
+        || rule.applet_id.as_ref() != Some(applet)
+        || rule.registration_epoch.as_ref() != Some(epoch)
         || rule.executed_by.as_ref() != Some(actor)
-        || !(rule.applies_to_actions.is_empty()
-            || rule.applies_to_actions.iter().any(|a| a == action.as_str()))
-        || !rule
-            .allowed_channel_bindings
-            .as_ref()
-            .is_some_and(|channels| channels.contains(binding))
+        || action.is_some_and(|action| {
+            !rule.applies_to_actions.is_empty()
+                && !rule.applies_to_actions.iter().any(|a| a == action.as_str())
+        })
+        || binding.is_some_and(|binding| {
+            !rule
+                .allowed_channel_bindings
+                .as_ref()
+                .is_some_and(|channels| channels.contains(binding))
+        })
     {
         return Err(denied(
             "Gateway grant does not authorize this exact channel",

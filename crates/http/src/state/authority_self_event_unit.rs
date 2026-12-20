@@ -1221,12 +1221,11 @@ pub(crate) async fn submit_applet_ghost_creation(
         .approval_signatures
         .as_deref()
         .unwrap_or_default();
-    let request_id = signatures
+    signatures
         .iter()
         .find_map(|vote| {
             let ApprovalContext::Management {
                 management_operation: ManagementOperation::MapGhost,
-                request_id,
                 ..
             } = &vote.input.approval_context
             else {
@@ -1237,12 +1236,12 @@ pub(crate) async fn submit_applet_ghost_creation(
                 .as_ref()
                 == caller.signing_principal_id()
                 && caller.signing_principal_id().is_some())
-            .then_some(request_id)
+            .then_some(())
         })
         .ok_or_else(denied)?;
     let material = state
         .persistence()
-        .management_review_material(&caller, request_id, &[])
+        .management_review_event_material(event, Some(&caller), signatures)
         .await?;
     let ManagementReviewTarget::Event { event: original } = &material.request.target;
     if !matches!(

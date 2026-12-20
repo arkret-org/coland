@@ -496,7 +496,7 @@ impl AgentStore for PgAgentStore {
     async fn management_review_event_material(
         &self,
         event: &arkret_wire::Event,
-        id: &str,
+        caller: Option<&arkret_wire::ActorId>,
         signatures: &[arkret_wire::ApprovalSignature],
     ) -> PersistenceResult<coland_storage::ManagementReviewMaterial> {
         let mut conn = pg_conn(&self.pool)
@@ -505,7 +505,7 @@ impl AgentStore for PgAgentStore {
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
             Ok(
                 crate::agent_management_review::event_material_in_connection(
-                    conn, event, id, signatures,
+                    conn, event, caller, signatures,
                 )
                 .await?,
             )

@@ -2,25 +2,33 @@
 // Federation S2S trust-domain headers.
 // ════════════════════════════════════════════════════════════════════════
 
-/// Spec B1.7 — the two federation trust-domain headers that MUST appear
-/// on every inbound federation request.
+/// Signed domain coordinates for a cross-domain transaction.
 #[derive(Debug, Clone)]
 pub(crate) struct FederationTrustHeaders {
     // Retain the validated source; peer signature verification authenticates it separately.
-    pub _source_trust_domain: arkret_identifiers::TrustDomainId,
+    pub source_trust_domain: arkret_identifiers::TrustDomainId,
     pub destination_trust_domain: arkret_identifiers::TrustDomainId,
 }
 
 impl FederationTrustHeaders {
-    /// Spec B1.7 — extract + validate the three headers from a salvo
-    /// `Request`. Returns the typed pair on success or a
-    /// [`HeaderViolation`] on the first missing / malformed header.
-    pub(crate) fn from_salvo_request(req: &salvo::http::Request) -> Result<Self, HeaderViolation> {
+    /// This parses the transcript, never the caller's authority. Omission
+    /// must be independently authenticated against the source service.
+    pub(crate) fn from_salvo_request(
+        req: &salvo::http::Request,
+    ) -> Result<Option<Self>, HeaderViolation> {
+        if !req.headers().contains_key("source-trust-domain")
+            && !req.headers().contains_key("destination-trust-domain")
+        {
+            return Ok(None);
+        }
         let header_value = |name: &str| -> Result<&str, HeaderViolation> {
-            let value = req
-                .headers()
-                .get(name)
+            let mut values = req.headers().get_all(name).iter();
+            let value = values
+                .next()
                 .ok_or_else(|| HeaderViolation::Missing(name.to_owned()))?;
+            if values.next().is_some() {
+                return Err(HeaderViolation::Malformed(name.to_owned()));
+            }
             value
                 .to_str()
                 .map_err(|_| HeaderViolation::Malformed(name.to_owned()))
@@ -38,23 +46,10 @@ impl FederationTrustHeaders {
                 arkret_wire::constants::HEADER_DESTINATION_TRUST_DOMAIN.to_owned(),
             )
         })?;
-        Ok(Self {
-            _source_trust_domain: source,
+        Ok(Some(Self {
+            source_trust_domain: source,
             destination_trust_domain: destination,
-        })
-    }
-
-    /// Spec B1.7 — verify the inbound `destination_trust_domain` matches
-    /// the receiver's configured trust domain. Mismatch →
-    /// `cross_domain_replay_rejected`.
-    pub(crate) fn verify_destination(
-        &self,
-        expected: &arkret_identifiers::TrustDomainId,
-    ) -> Result<(), &'static str> {
-        if self.destination_trust_domain != *expected {
-            return Err(arkret_wire::ReasonCode::CROSS_DOMAIN_REPLAY_REJECTED);
-        }
-        Ok(())
+        }))
     }
 }
 

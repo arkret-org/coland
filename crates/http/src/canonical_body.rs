@@ -48,7 +48,8 @@ fn mimi_content_preflight(req: &Request, body: &[u8]) -> Result<(), AppError> {
     if matches!(
         ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path()),
         Some(
-            ServiceOperationId::PeerMimiStrandCommandNotifyV1
+            ServiceOperationId::PeerMimiKeyMaterialExchangeRequestV1
+                | ServiceOperationId::PeerMimiStrandCommandNotifyV1
                 | ServiceOperationId::PeerMimiMessageCommandSubmitV1
                 | ServiceOperationId::PeerMimiStrandCommandUpdateV1
         )
@@ -74,12 +75,15 @@ fn mimi_content_preflight(req: &Request, body: &[u8]) -> Result<(), AppError> {
     }
     if ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
         == Some(ServiceOperationId::PeerMimiKeyMaterialExchangeRequestV1)
+        || req.headers().contains_key("idempotency-key")
     {
-        conditional.extend([
-            "idempotency-key",
-            "source-trust-domain",
-            "destination-trust-domain",
-        ]);
+        conditional.push("idempotency-key");
+    }
+    if crate::routing::federation::FederationTrustHeaders::from_salvo_request(req)
+        .map_err(|error| crate::app_error!(HttpSignatureInvalid, error.message()))?
+        .is_some()
+    {
+        conditional.extend(["source-trust-domain", "destination-trust-domain"]);
     }
     let policy = arkret_signatures::http_signature::SignatureVerificationPolicy::for_scenario(
         HttpSignatureScenario::ServiceToServiceV1,
@@ -579,7 +583,7 @@ mod tests {
             ("not json", "{}", false, "http_signature_required"),
         ] {
             let mut request =
-                TestClient::post("http://server/_arkret/open/mimi/strands/room/notify")
+                TestClient::post("http://server/_arkret/peer/mimi/strands/room/notify")
                     .add_header("content-type", "application/json", true)
                     .add_header("source-service-id", "ak:did_core:web:source.example", true)
                     .add_header(
@@ -617,7 +621,7 @@ mod tests {
             r#"sig1=("@method" "@target-uri" "@authority" "content-digest" "source-service-id" "destination-service-id" "provider-id" "mimi-room-uri");created={now};expires={};nonce="AAECAwQFBgcICQoLDA0ODw";keyid="did:web:source.example#key";alg="ed25519""#,
             now + 60
         );
-        let mut response = TestClient::post("http://server/_arkret/open/mimi/strands/room/notify")
+        let mut response = TestClient::post("http://server/_arkret/peer/mimi/strands/room/notify")
             .add_header("content-type", "application/json", true)
             .add_header("source-service-id", "ak:did_core:web:source.example", true)
             .add_header(
@@ -652,7 +656,7 @@ mod tests {
             (true, StatusCode::UNSUPPORTED_MEDIA_TYPE),
         ] {
             let mut request =
-                TestClient::post("http://server/_arkret/open/mimi/strands/room/notify")
+                TestClient::post("http://server/_arkret/peer/mimi/strands/room/notify")
                     .add_header("content-type", "application/json", true)
                     .add_header("content-length", "129", true)
                     .body("{}");

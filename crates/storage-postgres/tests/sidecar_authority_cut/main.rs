@@ -6608,6 +6608,9 @@ async fn owned_agent_incomplete_binding_scenario() {
 fn management_native_vote(
     principal: &pcr_genesis::PcrGenesisFixture,
     request: &coland_storage::management_review::ManagementReviewRequestBody,
+    policy: &arkret_wire::StreamCommitId,
+    expires_at: arkret_canonical::Timestamp,
+    max_age_ms: i64,
     approved_at: arkret_canonical::Timestamp,
     nonce: &str,
 ) -> coland_storage::ApprovalHistoricalMethod {
@@ -6656,7 +6659,9 @@ fn management_native_vote(
     let mut signature = ApprovalSignature {
         input: ApprovalSignatureInput {
             approval_context: ApprovalContext::Management {
-                request_id: request.request_id.clone(),
+                expected_commit_id: policy.clone(),
+                issued_at: expires_at - jiff::SignedDuration::from_millis(max_age_ms),
+                expires_at,
                 management_operation: request.management_operation,
                 effective_scope: request.effective_scope.clone(),
             },
@@ -7333,6 +7338,9 @@ async fn management_review_atomic_join_scenario(
     let self_vote = management_native_vote(
         &requester,
         &body,
+        &policy.authority_commit.commit.commit_id,
+        pending.expires_at,
+        max_age_ms,
         arkret_canonical::Timestamp::now(),
         "review-self-vote-128-bit-nonce",
     );
@@ -7356,6 +7364,9 @@ async fn management_review_atomic_join_scenario(
     let vote = management_native_vote(
         &approver,
         &body,
+        &policy.authority_commit.commit.commit_id,
+        pending.expires_at,
+        max_age_ms,
         arkret_canonical::Timestamp::now(),
         "review-admin-original-128-bit-nonce",
     );
@@ -7943,6 +7954,9 @@ async fn management_review_atomic_join_scenario(
     let cancelled_vote = management_native_vote(
         &approver,
         &public_body,
+        &policy.authority_commit.commit.commit_id,
+        pending.expires_at,
+        max_age_ms,
         arkret_canonical::Timestamp::now(),
         "review-cancelled-publish-128-bit-nonce",
     );
@@ -7965,23 +7979,23 @@ async fn management_review_atomic_join_scenario(
     assert_eq!(agent_mode_footprint(&pool, realm).await, accepted);
     assert_eq!(management_review_consumed_vote_count(&pool, realm).await, 1);
     public_body.request_id = "management-review-publish-original".into();
-    assert_eq!(
-        reviews
-            .management_review_request(
-                &body.requester_actor_id,
-                &public_body,
-                Some(&producer),
-                &current,
-                arkret_canonical::Timestamp::now()
-            )
-            .await
-            .unwrap()
-            .status,
-        ManagementReviewStatus::Pending
-    );
+    let pending = reviews
+        .management_review_request(
+            &body.requester_actor_id,
+            &public_body,
+            Some(&producer),
+            &current,
+            arkret_canonical::Timestamp::now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pending.status, ManagementReviewStatus::Pending);
     let public_vote = management_native_vote(
         &approver,
         &public_body,
+        &policy.authority_commit.commit.commit_id,
+        pending.expires_at,
+        max_age_ms,
         arkret_canonical::Timestamp::now(),
         "review-public-original-128-bit-nonce",
     );

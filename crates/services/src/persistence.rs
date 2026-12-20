@@ -178,12 +178,12 @@ impl PersistenceHandle {
     pub async fn management_review_event_material(
         &self,
         event: &arkret_wire::Event,
-        id: &str,
+        caller: Option<&arkret_wire::ActorId>,
         signatures: &[arkret_wire::ApprovalSignature],
     ) -> PersistenceResult<coland_storage::ManagementReviewMaterial> {
         self.persistence
             .agents()
-            .management_review_event_material(event, id, signatures)
+            .management_review_event_material(event, caller, signatures)
             .await
     }
     pub async fn management_review_material(

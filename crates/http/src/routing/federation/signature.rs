@@ -35,33 +35,61 @@ async fn apply_federation_auth_failure_delay(started_at: Instant) {
     }
 }
 
-pub(super) fn validate_federation_request_binding(
-    trust_domain: &str,
-    req: &Request,
+/// Coverage authenticates the presented transcript. It cannot establish
+/// whether this is a same-domain transaction. Only a verified route can.
+pub(in crate::routing) async fn verify_station_domains(
+    state: &AppState,
+    source_id: &str,
+    verification_method: &str,
+    headers: Option<&FederationTrustHeaders>,
 ) -> Result<(), AppError> {
-    let headers = FederationTrustHeaders::from_salvo_request(req).map_err(|violation| {
-        signature_error(format!(
-            "federation trust header validation failed: {}",
-            violation.message()
-        ))
-    })?;
-    let expected_destination = arkret_identifiers::TrustDomainId::new(trust_domain.to_owned())
-        .map_err(|error| AppError::internal(format!("configured trust_domain invalid: {error}")))?;
-    validate_federation_headers(&headers, &expected_destination)
+    let local = &state.config().trust_domain;
+    let source = if source_id == state.service_id() {
+        // A delegated Account Authority can share the Station DID while
+        // residing in a separately configured deployment trust domain.
+        if verification_method == format!("{}#account-authority", state.service_did().as_str()) {
+            state
+                .config()
+                .internal_authority_channel
+                .as_ref()
+                .ok_or_else(|| signature_error("account authority channel unavailable"))?
+                .account_authority_trust_domain()
+                .clone()
+        } else {
+            local.clone()
+        }
+    } else {
+        super::resolved_peer_route(state, source_id, "station", false)
+            .await
+            .map_err(|error| {
+                signature_error_with_code(
+                    format!("source service domain unavailable: {error}"),
+                    ErrorCode::TemporarilyUnavailable,
+                )
+            })?
+            .trust_domain
+    };
+    validate_federation_headers(headers, &source, local)
 }
 
 pub(super) fn validate_federation_headers(
-    headers: &FederationTrustHeaders,
-    expected_destination: &arkret_identifiers::TrustDomainId,
+    headers: Option<&FederationTrustHeaders>,
+    source: &arkret_identifiers::TrustDomainId,
+    destination: &arkret_identifiers::TrustDomainId,
 ) -> Result<(), AppError> {
-    headers
-        .verify_destination(expected_destination)
-        .map_err(|_| {
-            cross_domain_replay_error(
-                "federation Destination-Trust-Domain header does not match this service",
-            )
-        })?;
-    Ok(())
+    match headers {
+        None if source == destination => Ok(()),
+        Some(pair)
+            if source != destination
+                && &pair.source_trust_domain == source
+                && &pair.destination_trust_domain == destination =>
+        {
+            Ok(())
+        }
+        _ => Err(cross_domain_replay_error(
+            "signed domain pair differs from verified service domains",
+        )),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -119,49 +147,43 @@ async fn verify_inbound_peer_http_signature_inner(
         ));
     }
     let closed_peer_submit = is_closed_peer_submit(req.method().as_str(), req.uri().path());
-    if body_bytes.is_some() {
-        validate_federation_request_binding(state.config().trust_domain.as_str(), req)?;
-    }
-
     let source_id = required_header(req, "source-service-id")?;
     let destination_id = required_header(req, "destination-service-id")?;
-    let source_trust_domain = required_header(req, "source-trust-domain")?;
-    let destination_trust_domain = required_header(req, "destination-trust-domain")?;
+    let domains = FederationTrustHeaders::from_salvo_request(req)
+        .map_err(|error| signature_error(error.message()))?;
 
     if destination_id != *state.service_id() {
         return Err(signature_error(
             "Destination-Service-ID does not match this service",
         ));
     }
-    if destination_trust_domain != state.config().trust_domain.as_str() {
-        return Err(signature_error(
-            "Destination-Trust-Domain does not match this service",
-        ));
-    }
-    // Keep the asserted source domain in the signature transcript. A service
-    // DID may legitimately describe a separately named deployment domain, so
-    // deriving and comparing a domain from the DID would reject valid peers.
     let target_uri = signature_target_uri(req, state);
     let authority = signature_authority(req, state);
     validate_destination_authority(state, &authority)?;
     let signature_input = http_signature::parse_signature_input_header(req)
         .map_err(|error| federation_verification_error(error, "outer", closed_peer_submit))?;
     validate_signature_input(&signature_input, &source_id, "outer")?;
-    let idempotency_key = req
-        .headers()
-        .get("idempotency-key")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let scenario = peer_scenario(ServiceOperationId::from_http_request(
-        req.method().as_str(),
-        req.uri().path(),
-    ));
-    let mut applicable_conditionals = vec!["source-trust-domain", "destination-trust-domain"];
+    let operation = ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path());
+    let scenario = peer_scenario(operation);
+    let mimi_claim = operation == Some(ServiceOperationId::PeerMimiKeyMaterialExchangeRequestV1);
+    let mut applicable_conditionals = Vec::new();
+    if domains.is_some() {
+        applicable_conditionals.extend(["source-trust-domain", "destination-trust-domain"]);
+    }
     if body_bytes.is_some() {
         applicable_conditionals.push("content-digest");
     }
-    if idempotency_key.is_some() {
+    if mimi_claim {
+        required_header(req, "mimi-room-uri")?;
+        if required_header(req, "provider-id")? != source_id {
+            return Err(signature_error(
+                "MIMI Provider-ID does not match the native source Station",
+            ));
+        }
+        applicable_conditionals.extend(["provider-id", "mimi-room-uri"]);
+    }
+    if mimi_claim || req.headers().contains_key("idempotency-key") {
+        required_header(req, "idempotency-key")?;
         applicable_conditionals.push("idempotency-key");
     }
     let policy = SignatureVerificationPolicy::for_scenario(scenario, &applicable_conditionals)
@@ -185,19 +207,6 @@ async fn verify_inbound_peer_http_signature_inner(
         .map_err(|_| signature_error("source verification method is not a DID URL"))?;
     let source_verification_method = arkret_wire::DidUrl::new(signature_input.key_id.clone())
         .map_err(|_| signature_error("source verification method is not a DID URL"))?;
-    let source_trust_domain = arkret_wire::TrustDomainId::new(source_trust_domain)
-        .map_err(|_| signature_error("Source-Trust-Domain is invalid"))?;
-    if let Err(error) = crate::test_material_admission::enforce_ed25519_admission(
-        &source_verifying_key,
-        &source_did,
-        &source_verification_method,
-        Some(&source_trust_domain),
-    ) {
-        state.discard_federation_peer_verification_keys(&source_id, &signature_input.key_id);
-        state.dids().discard_cached_document(&source_did);
-        state.invalidate_did_bindings(&source_did);
-        return Err(current_peer_key_error(error, closed_peer_submit));
-    }
     let verification = match body_bytes {
         Some(body) => http_signature::verify_signed_canonical_json_request(
             req,
@@ -218,6 +227,23 @@ async fn verify_inbound_peer_http_signature_inner(
     };
     verification
         .map_err(|error| federation_verification_error(error, "outer", closed_peer_submit))?;
+    verify_station_domains(state, &source_id, &signature_input.key_id, domains.as_ref()).await?;
+    let source_trust_domain = domains
+        .as_ref()
+        .map_or(&state.config().trust_domain, |pair| {
+            &pair.source_trust_domain
+        });
+    if let Err(error) = crate::test_material_admission::enforce_ed25519_admission(
+        &source_verifying_key,
+        &source_did,
+        &source_verification_method,
+        Some(source_trust_domain),
+    ) {
+        state.discard_federation_peer_verification_keys(&source_id, &signature_input.key_id);
+        state.dids().discard_cached_document(&source_did);
+        state.invalidate_did_bindings(&source_did);
+        return Err(current_peer_key_error(error, closed_peer_submit));
+    }
     http_signature::claim_transport_nonce(state, &source_id, &signature_input).await?;
     state.install_federation_peer_verifying_key(None, &source_id, source_verifying_key);
     state.install_federation_peer_verification_method_key(

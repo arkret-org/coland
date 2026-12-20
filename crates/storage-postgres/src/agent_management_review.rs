@@ -15,6 +15,7 @@ use horme::{OptionalExtension, RunQueryDsl};
 use serde_json::{Value, json};
 
 pub(crate) mod applet;
+type PolicyRequirement = (arkret_wire::PolicyId, ManagementReviewRequirement);
 use crate::management_review_pins as evidence;
 
 fn refused(code: &str, detail: &str) -> PersistenceError {
@@ -242,7 +243,7 @@ fn requirements(
     agent: &AccountId,
     operation: ManagementOperation,
     at: Timestamp,
-) -> PersistenceResult<Vec<ManagementReviewRequirement>> {
+) -> PersistenceResult<Vec<PolicyRequirement>> {
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
@@ -320,17 +321,23 @@ fn requirements(
                 r.priority.unwrap_or_default() == priority
                     && r.effect == PolicyEffect::RequireReview
             }) {
-                result.push(rule.review_requirement.clone().ok_or_else(|| {
-                    refused("failed_precondition", "review Policy lacks its requirement")
-                })?);
+                result.push((
+                    policy.id.clone(),
+                    rule.review_requirement.clone().ok_or_else(|| {
+                        refused("failed_precondition", "review Policy lacks its requirement")
+                    })?,
+                ));
             }
         } else if policy.default_effect == PolicyEffect::RequireReview {
-            result.push(policy.default_review_requirement.clone().ok_or_else(|| {
-                refused(
-                    "failed_precondition",
-                    "default review Policy lacks its requirement",
-                )
-            })?);
+            result.push((
+                policy.id.clone(),
+                policy.default_review_requirement.clone().ok_or_else(|| {
+                    refused(
+                        "failed_precondition",
+                        "default review Policy lacks its requirement",
+                    )
+                })?,
+            ));
         }
     }
     if result.is_empty() {
@@ -339,7 +346,7 @@ fn requirements(
             "review requirement selection is unavailable",
         ));
     }
-    for requirement in &result {
+    for (_, requirement) in &result {
         requirement.validate().map_err(invalid)?;
     }
     Ok(result)
@@ -390,7 +397,7 @@ async fn pins(
     request: &ManagementReviewRequestBody,
     at: Timestamp,
     current: &coland_storage::ManagementReviewCurrent,
-) -> PersistenceResult<(Value, Vec<ManagementReviewRequirement>)> {
+) -> PersistenceResult<(Value, Vec<PolicyRequirement>)> {
     if applet::creation(request) {
         return Box::pin(applet::pins(conn, request, at, current)).await;
     }
@@ -535,11 +542,11 @@ async fn visible(
     if caller.require_signing_principal_id()? == beneficiary.require_signing_principal_id()? {
         return Ok(false);
     }
-    let requirements: Vec<ManagementReviewRequirement> =
+    let requirements: Vec<PolicyRequirement> =
         serde_json::from_value(row.requirements.clone()).map_err(invalid)?;
     if !requirements
         .iter()
-        .any(|r| r.approver_actor_ids.contains(caller))
+        .any(|(_, r)| r.approver_actor_ids.contains(caller))
     {
         return Ok(false);
     }
@@ -735,14 +742,16 @@ pub(crate) fn require_active_caller(
 
 fn selected_approval_actor(
     row: &ReviewRow,
+    policy: &str,
     principal: &arkret_wire::DidCoreId,
     current: &coland_storage::ManagementReviewCurrent,
 ) -> PersistenceResult<ActorId> {
-    let requirements: Vec<ManagementReviewRequirement> =
+    let requirements: Vec<PolicyRequirement> =
         serde_json::from_value(row.requirements.clone()).map_err(invalid)?;
     let actors = requirements
         .iter()
-        .flat_map(|requirement| requirement.approver_actor_ids.iter())
+        .filter(|(id, _)| id.as_str() == policy)
+        .flat_map(|(_, requirement)| requirement.approver_actor_ids.iter())
         .filter(|actor| actor.signing_principal_id() == Some(principal))
         .filter(|actor| {
             actor.as_account_id().is_some_and(|account| {
@@ -958,7 +967,7 @@ pub(crate) async fn request_in_connection(
     }
     let lifetime = requirements
         .iter()
-        .map(|r| r.max_age_ms)
+        .map(|(_, r)| r.max_age_ms)
         .min()
         .ok_or_else(hidden)?
         .min(86_400_000);
@@ -1011,21 +1020,40 @@ pub(crate) async fn status_in_connection(
     row.outcome()
 }
 
-fn review_binding<'a>(
-    row: &ReviewRow,
-    request: &'a ManagementReviewRequestBody,
-    beneficiary: &'a ActorId,
-) -> arkret_signatures::approval_signature::ManagementApprovalBinding<'a> {
-    arkret_signatures::approval_signature::ManagementApprovalBinding {
-        request_id: &request.request_id,
-        management_operation: request.management_operation,
-        effective_scope: &request.effective_scope,
-        created_at: row.created_at,
-        expires_at: row.expires_at,
-        requester_actor_id: &request.requester_actor_id,
-        target_actor_id: (request.management_operation != ManagementOperation::MapGhost)
-            .then_some(beneficiary),
+// A signature authorizes a single Policy revision. The immutable snapshot
+// is checked again by refresh before a decision or first business Commit.
+fn vote_policy<'a>(
+    row: &'a ReviewRow,
+    vote: &arkret_wire::ApprovalSignature,
+) -> PersistenceResult<&'a str> {
+    let arkret_wire::ApprovalContext::Management {
+        expected_commit_id, ..
+    } = &vote.input.approval_context
+    else {
+        return Err(refused("signature_invalid", "missing management context"));
+    };
+    pinned_policy(&row.immutable_pins, expected_commit_id)
+}
+
+fn pinned_policy<'a>(
+    pins: &'a Value,
+    expected_commit_id: &arkret_wire::StreamCommitId,
+) -> PersistenceResult<&'a str> {
+    let mut matches = pins["policy_revisions"]
+        .as_array()
+        .ok_or_else(hidden)?
+        .iter()
+        .filter(|pin| pin["current_commit_id"].as_str() == Some(expected_commit_id.as_str()));
+    let pin = matches
+        .next()
+        .ok_or_else(|| refused("signature_invalid", "management Policy revision differs"))?;
+    if matches.next().is_some() {
+        return Err(refused(
+            "signature_invalid",
+            "ambiguous management Policy revision",
+        ));
     }
+    pin["policy_id"].as_str().ok_or_else(hidden)
 }
 
 async fn qualify(
@@ -1037,11 +1065,27 @@ async fn qualify(
 ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
     let request = row.request();
     let beneficiary = beneficiary(&request)?;
-    let binding = review_binding(row, &request, &beneficiary);
     let mut result = Vec::new();
     let mut principals = std::collections::BTreeSet::new();
     for method in methods {
         let vote = &method.signature;
+        let policy = vote_policy(row, vote)?;
+        let arkret_wire::ApprovalContext::Management {
+            expected_commit_id, ..
+        } = &vote.input.approval_context
+        else {
+            return Err(hidden());
+        };
+        let binding = arkret_signatures::approval_signature::ManagementApprovalBinding {
+            expected_commit_id,
+            management_operation: request.management_operation,
+            effective_scope: &request.effective_scope,
+            issued_at: row.created_at,
+            expires_at: row.expires_at,
+            requester_actor_id: &request.requester_actor_id,
+            target_actor_id: (request.management_operation != ManagementOperation::MapGhost)
+                .then_some(&beneficiary),
+        };
         let control = method.native_control.as_ref().ok_or_else(|| {
             refused(
                 "signature_invalid",
@@ -1108,13 +1152,13 @@ async fn qualify(
                 "requester, producer and beneficiary cannot approve",
             ));
         }
-        if !principals.insert(principal.clone()) {
+        if !principals.insert((policy, principal.clone())) {
             return Err(refused(
                 "duplicate_conflict",
-                "one principal cannot supply multiple management votes",
+                "one principal cannot supply multiple votes for one Policy",
             ));
         }
-        let selected_actor = selected_approval_actor(row, principal, current)?;
+        let selected_actor = selected_approval_actor(row, policy, principal, current)?;
         let basis = current_administrator(conn, &request, &selected_actor, at, current)
             .await?
             .ok_or_else(|| {
@@ -1124,11 +1168,11 @@ async fn qualify(
                 )
             })?;
         let actor: ActorId = serde_json::from_value(basis["actor_id"].clone()).map_err(invalid)?;
-        let requirements: Vec<ManagementReviewRequirement> =
+        let requirements: Vec<PolicyRequirement> =
             serde_json::from_value(row.requirements.clone()).map_err(invalid)?;
         if !requirements
             .iter()
-            .any(|r| r.approver_actor_ids.contains(&actor))
+            .any(|(id, r)| id.as_str() == policy && r.approver_actor_ids.contains(&actor))
         {
             return Err(refused(
                 "capability_denied",
@@ -1144,11 +1188,14 @@ fn threshold_met(
     row: &ReviewRow,
     qualified: &[crate::approval_admission::QualifiedApproval],
 ) -> PersistenceResult<bool> {
-    let requirements: Vec<ManagementReviewRequirement> =
+    let requirements: Vec<PolicyRequirement> =
         serde_json::from_value(row.requirements.clone()).map_err(invalid)?;
-    for requirement in requirements {
+    for (policy, requirement) in requirements {
         let mut distinct = std::collections::BTreeSet::new();
         for vote in qualified {
+            if vote_policy(row, &vote.method.signature)? != policy.as_str() {
+                continue;
+            }
             let actor: ActorId =
                 serde_json::from_value(vote.qualification_basis["approver_actor_id"].clone())
                     .map_err(invalid)?;
@@ -1300,19 +1347,24 @@ fn material_accounts(
             return Err(invalid("retained approval Account differs from its signer"));
         }
         let account = actor.as_account_id().ok_or_else(hidden)?.clone();
-        if retained_actors.insert(principal, actor).is_some() {
+        if retained_actors
+            .insert(principal, actor.clone())
+            .is_some_and(|prior| prior != actor)
+        {
             return Err(invalid("retained approval principal is not unique"));
         }
         accounts.insert(account);
     }
-    let requirements: Vec<ManagementReviewRequirement> =
+    let requirements: Vec<PolicyRequirement> =
         serde_json::from_value(row.requirements.clone()).map_err(invalid)?;
     for signature in new_signatures {
         let principal =
             arkret_wire::project_did_to_core_id(&signature.input.approver_did).map_err(invalid)?;
+        let policy = vote_policy(row, signature)?;
         let designated = requirements
             .iter()
-            .flat_map(|requirement| requirement.approver_actor_ids.iter())
+            .filter(|(id, _)| id.as_str() == policy)
+            .flat_map(|(_, requirement)| requirement.approver_actor_ids.iter())
             .filter(|actor| actor.signing_principal_id() == Some(&principal))
             .cloned()
             .collect::<std::collections::BTreeSet<_>>();
@@ -1372,28 +1424,64 @@ fn reviewed_producer_fact(
     serde_json::from_value(fact).map_err(invalid)
 }
 
+// The private request identifier is never a wire vote coordinate. Recover
+// exactly one durable decision from the signed candidate and the complete
+// ordered management vote set. A candidate digest alone reveals no review.
+async fn voted_request_id(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    votes: &[&arkret_wire::ApprovalSignature],
+) -> PersistenceResult<String> {
+    if votes.is_empty() {
+        return Err(refused(
+            "approval_required",
+            "management evidence is missing",
+        ));
+    }
+    #[derive(QueryableByName)]
+    struct Id {
+        #[diesel(sql_type=Text)]
+        request_id: String,
+    }
+    let mut rows=sql_query("SELECT request_id FROM management_review_requests
+        WHERE target_digest=$1 AND approval_signatures=$2 AND status IN ('approved','consumed') LIMIT 2")
+        .bind::<Text,_>(arkret_canonical::canonical_sha256(event).map_err(invalid)?)
+        .bind::<Jsonb,_>(json!(votes))
+        .load::<Id>(conn).await.map_err(PersistenceError::database)?;
+    if rows.len() != 1 {
+        return Err(hidden());
+    }
+    Ok(rows.remove(0).request_id)
+}
+
 pub(crate) async fn event_material_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    id: &str,
+    caller: Option<&ActorId>,
     signatures: &[arkret_wire::ApprovalSignature],
 ) -> PersistenceResult<coland_storage::ManagementReviewMaterial> {
-    let row = read(conn, id, false).await?.ok_or_else(hidden)?;
-    let request = row.request();
-    // Only evidence already delivered in the actual business request may
-    // prepare its private approval cut. A candidate Device proof alone is
-    // never a private request lookup credential or pending-status oracle.
     let votes = signatures
         .iter()
         .filter(|vote| {
-            matches!(&vote.input.approval_context,
-        arkret_wire::ApprovalContext::Management {request_id,..} if request_id==id)
+            matches!(
+                &vote.input.approval_context,
+                arkret_wire::ApprovalContext::Management { .. }
+            )
         })
         .collect::<Vec<_>>();
-    if row.status != "approved" || votes.is_empty() || json!(votes) != row.approval_signatures {
+    let id = voted_request_id(conn, event, &votes).await?;
+    let row = read(conn, &id, false).await?.ok_or_else(hidden)?;
+    let request = row.request();
+    if candidate_event(&request)? != event {
         return Err(hidden());
     }
-    if !applet::native_event(&request) || candidate_event(&request)? != event {
+    if let Some(caller) = caller {
+        return material_in_connection(conn, caller, &id, &[]).await;
+    }
+    if row.status != "approved"
+        || !applet::native_event(&request)
+        || json!(votes) != row.approval_signatures
+    {
         return Err(hidden());
     }
     if applet::creation(&request) || crate::applet_scope_profiles::is_profile(event) {
@@ -1444,7 +1532,6 @@ pub(crate) async fn require_approved_in_connection(
             "approval preparation differs from candidate",
         ));
     }
-    let mut id = None;
     let methods = prepared
         .methods
         .iter()
@@ -1456,28 +1543,9 @@ pub(crate) async fn require_approved_in_connection(
         })
         .cloned()
         .collect::<Vec<_>>();
-    for method in &methods {
-        let arkret_wire::ApprovalContext::Management { request_id, .. } =
-            &method.signature.input.approval_context
-        else {
-            unreachable!()
-        };
-        if id.as_ref().is_some_and(|id| id != request_id) {
-            return Err(refused(
-                "signature_invalid",
-                "candidate combines different management requests",
-            ));
-        }
-        id = Some(request_id.clone());
-    }
-    let mut row = read(
-        conn,
-        id.as_deref()
-            .ok_or_else(|| refused("approval_required", "management request binding is absent"))?,
-        true,
-    )
-    .await?
-    .ok_or_else(hidden)?;
+    let votes = methods.iter().map(|m| &m.signature).collect::<Vec<_>>();
+    let id = voted_request_id(conn, event, &votes).await?;
+    let mut row = read(conn, &id, true).await?.ok_or_else(hidden)?;
     let request = row.request();
     let candidate = candidate_event(&request)?;
     if json!(candidate) != json!(event) {
@@ -1637,20 +1705,18 @@ pub(crate) async fn lock_candidate_current_realms_in_connection(
         }
         return Ok(());
     };
-    let ids = prepared
+    let votes = prepared
         .methods
         .iter()
-        .filter_map(|method| {
-            if let arkret_wire::ApprovalContext::Management { request_id, .. } =
-                &method.signature.input.approval_context
-            {
-                Some(request_id.clone())
-            } else {
-                None
-            }
+        .map(|m| &m.signature)
+        .filter(|vote| {
+            matches!(
+                &vote.input.approval_context,
+                arkret_wire::ApprovalContext::Management { .. }
+            )
         })
-        .collect::<std::collections::BTreeSet<_>>();
-    if ids.is_empty() {
+        .collect::<Vec<_>>();
+    if votes.is_empty() {
         let accounts = configuration_account.into_iter().collect::<Vec<_>>();
         if !accounts.is_empty() || !extra_realms.is_empty() {
             lock_current_account_realms(
@@ -1664,13 +1730,7 @@ pub(crate) async fn lock_candidate_current_realms_in_connection(
         }
         return Ok(());
     }
-    if ids.len() != 1 {
-        return Err(refused(
-            "signature_invalid",
-            "management evidence names different requests",
-        ));
-    }
-    let id = ids.into_iter().next().ok_or_else(hidden)?;
+    let id = voted_request_id(conn, event, &votes).await?;
     let row = read(conn, &id, false).await?.ok_or_else(hidden)?;
     let request = row.request();
     let candidate = candidate_event(&request)?;
@@ -1958,6 +2018,22 @@ mod tests {
             "review_requirement":{"approver_actor_ids":[ActorId::account(account(admin)),ActorId::account(account("second-admin"))],"min_approver_count":min_approver_count,"max_age_ms":3600000}})
     }
     #[test]
+    fn management_review_binds_each_policy_to_one_exact_covering_commit() {
+        let first = arkret_wire::StreamCommitId::from_digest([1; 32]);
+        let second = arkret_wire::StreamCommitId::from_digest([2; 32]);
+        let stale = arkret_wire::StreamCommitId::from_digest([3; 32]);
+        let mut pins = json!({"policy_revisions":[
+            {"policy_id":"join","current_commit_id":first},
+            {"policy_id":"publish","current_commit_id":second},
+        ]});
+        assert_eq!(pinned_policy(&pins, &first).unwrap(), "join");
+        assert_eq!(pinned_policy(&pins, &second).unwrap(), "publish");
+        assert!(pinned_policy(&pins, &stale).is_err());
+        pins["policy_revisions"][1]["current_commit_id"] = json!(first);
+        assert!(pinned_policy(&pins, &first).is_err());
+    }
+
+    #[test]
     fn management_review_preserves_all_highest_priority_thresholds() {
         let event = candidate();
         let document = policy(
@@ -1978,11 +2054,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(required.len(), 2);
-        assert!(required.iter().all(|r| {
+        assert!(required.iter().all(|(_, r)| {
             !r.approver_actor_ids
                 .contains(&ActorId::account(account("lower-admin")))
         }));
-        assert!(required.iter().any(|r| r.min_approver_count == 2));
+        assert!(required.iter().any(|(_, r)| r.min_approver_count == 2));
     }
     #[test]
     fn management_review_stricter_matching_deny_cannot_be_approved() {

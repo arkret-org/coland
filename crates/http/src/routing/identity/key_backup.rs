@@ -737,8 +737,9 @@ mod tests {
         assert!(typed_key_backup_body(&with_supersedes).is_err());
 
         let mut backup = typed_key_backup_body(&body).expect("typed key backup");
-        backup.supersedes_id =
-            Some(BackupId::new("ak:backup:01964137-0000-7000-8000-0000000000ff".to_owned()).unwrap());
+        backup.supersedes_id = Some(
+            BackupId::new("ak:backup:01964137-0000-7000-8000-0000000000ff".to_owned()).unwrap(),
+        );
         let err = validate_series_genesis_shape_typed(&backup)
             .expect_err("genesis envelope carrying `supersedes_id` must be series_chain_broken");
         assert_eq!(err.code, ErrorCode::Conflict);

@@ -177,10 +177,9 @@ fn signed_device_authorize_payload(
     let principal_id = crate::test_actor_id_str(ALICE_DID);
     let account_id =
         arkret_wire::AccountId::new(principal_id.clone(), crate::test_event::station_id());
-    let device_id = arkret_identifiers::DeviceId::new(
-        "ak:device:019eefcb-5882-7861-bc30-3033fa32dcf6",
-    )
-    .unwrap();
+    let device_id =
+        arkret_identifiers::DeviceId::new("ak:device:019eefcb-5882-7861-bc30-3033fa32dcf6")
+            .unwrap();
     let hpke_raw = [9u8; 32];
     let hpke_multibase =
         arkret_canonical::encode_multibase_base58btc([&[0xec, 1][..], &hpke_raw].concat());
@@ -193,12 +192,12 @@ fn signed_device_authorize_payload(
             device_generation: 1,
             anchor_device_id: device_id.clone(),
             anchor_signing_key: arkret_wire::Base64UrlString::new(
-                arkret_canonical::base64url_encode(device_key.verifying_key().to_bytes()),
+                arkret_canonical::base64url_encode(device_signer.verifying_key().to_bytes()),
             )
             .unwrap(),
-            anchor_hpke_key: arkret_wire::Base64UrlString::new(
-                arkret_canonical::base64url_encode(hpke_raw),
-            )
+            anchor_hpke_key: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+                hpke_raw,
+            ))
             .unwrap(),
             anchor_algorithms: vec![
                 "ak.hpke_x25519_aead_chacha20poly1305.v1".to_owned(),

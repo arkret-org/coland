@@ -805,7 +805,7 @@ mod tests {
         let account = account();
         let genesis = arkret_wire::test_support::raw_event(
             arkret_wire::EventKind::RealmCreate.as_str(),
-            arkret_wire::ScopeRef::Genesis,
+            arkret_wire::ScopeRef::RealmGenesis,
             account.principal_id.clone(),
             account.station_id.clone(),
             serde_json::json!({"genesis":true}),

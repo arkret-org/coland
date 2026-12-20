@@ -430,7 +430,7 @@ mod tests {
         let pool = database.pool();
         let event = arkret_wire::test_support::raw_event(
             EventKind::RealmCreate.as_str(),
-            arkret_wire::ScopeRef::Genesis,
+            arkret_wire::ScopeRef::RealmGenesis,
             arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
             arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
             json!({"genesis":true}),

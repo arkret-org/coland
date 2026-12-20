@@ -400,10 +400,7 @@ mod tests {
     #[test]
     fn distinct_relationships_coexist_for_same_realm() {
         let mut state = ProjectionState::new();
-        apply(
-            &mut state,
-            active_payload(ORG, "owner", &["realm_admin"]),
-        );
+        apply(&mut state, active_payload(ORG, "owner", &["realm_admin"]));
         apply(
             &mut state,
             active_payload(ORG2, "governance", &["moderation_policy"]),
@@ -422,10 +419,7 @@ mod tests {
     #[test]
     fn revoked_statement_marks_inactive_but_retains_audit() {
         let mut state = ProjectionState::new();
-        apply(
-            &mut state,
-            active_payload(ORG, "owner", &["realm_admin"]),
-        );
+        apply(&mut state, active_payload(ORG, "owner", &["realm_admin"]));
         assert_eq!(
             state
                 .verified_organization_relationships(REALM, now())
@@ -468,10 +462,7 @@ mod tests {
         // `revoked_or_expired`). An org with a currently-verified statement is
         // never also surfaced as an unverified declared hint.
         let mut state = ProjectionState::new();
-        apply(
-            &mut state,
-            active_payload(ORG, "owner", &["realm_admin"]),
-        );
+        apply(&mut state, active_payload(ORG, "owner", &["realm_admin"]));
         let mut revoke = active_payload(ORG2, "governance", &["moderation_policy"]);
         revoke["status"] = json!("revoked");
         revoke["statement_id"] = json!("org-stmt-governance-2");
@@ -593,10 +584,7 @@ mod tests {
     #[test]
     fn proof_digest_is_recorded_not_raw_bytes() {
         let mut state = ProjectionState::new();
-        apply(
-            &mut state,
-            active_payload(ORG, "owner", &["realm_admin"]),
-        );
+        apply(&mut state, active_payload(ORG, "owner", &["realm_admin"]));
         let row = state.realm_organization_statements_for_realm(REALM)[0];
         let digest = row.proof_digest.as_deref().expect("proof digest");
         assert_ne!(digest, "c2ln");

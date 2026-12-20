@@ -56,8 +56,8 @@ impl ManagementCandidate<'_> {
             ManagementOperation::Publish => matches!(
                 event.kind.as_str(),
                 event_kind_str::AGENT_INTERACTION_SET
-                    | event_kind_str::PROFILE_CREATE
-                    | event_kind_str::PROFILE_UPDATE
+                    | event_kind_str::ACTOR_PROFILE_CREATE
+                    | event_kind_str::ACTOR_PROFILE_UPDATE
             ),
         };
         let event_binding = {
@@ -67,7 +67,8 @@ impl ManagementCandidate<'_> {
             ) || (self.management_operation == ManagementOperation::Publish
                 && matches!(
                     event.kind,
-                    arkret_wire::EventKind::ProfileCreate | arkret_wire::EventKind::ProfileUpdate
+                    arkret_wire::EventKind::ActorProfileCreate
+                        | arkret_wire::EventKind::ActorProfileUpdate
                 )
                 && event
                     .actor_id

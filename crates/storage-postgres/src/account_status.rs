@@ -913,8 +913,8 @@ mod tests {
                 domain: None,
                 audience: None,
                 proof_purpose: None,
-                signature: None,
-                jws: Some("eyJhbGciOiJFZDI1NTE5In0..propagation-fixture".to_owned()),
+                signature: Some(arkret_canonical::base64url_encode([0x42; 64])),
+                jws: None,
             };
             unsigned.attach_proof(proof).expect("valid fixture record")
         };
@@ -932,7 +932,7 @@ mod tests {
                 "ak:realm:ARQRpvtCGBgQfVQzTK4_Hgbg0D0HSnc3gPCvXOQUICir",
             )
             .unwrap(),
-            binding_version: 1,
+            binding_revision: 1,
             status_sequence: 1,
             previous_account_status_record_id: None,
             status: AccountStatus::Active,
@@ -951,7 +951,7 @@ mod tests {
             account_authority_id: authority,
             account_id,
             principal_control_realm_id: genesis.principal_control_realm_id.clone(),
-            binding_version: 1,
+            binding_revision: 1,
             status_sequence: 2,
             previous_account_status_record_id: Some(genesis.account_status_record_id),
             status: AccountStatus::Deactivated,
@@ -1041,7 +1041,8 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_discovers_the_closed_local_state_source_families_for_exact_account() {
-        let pool = test_pool().await;
+        let database = crate::test_database::TestDatabase::lease().await;
+        let pool = database.pool();
         let namespace = unique_namespace();
         let account_id = arkret_wire::AccountId::new(
             arkret_wire::DidCoreId::new(format!("ak:did_core:web:{namespace}.example")).unwrap(),
@@ -1054,16 +1055,16 @@ mod tests {
                 .unwrap();
         let peer = arkret_wire::DidCoreId::new(format!("ak:did_core:web:peer-{namespace}.example"))
             .unwrap();
-        let peer_actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+        let peer_account_id = arkret_wire::AccountId::new(
             arkret_wire::DidCoreId::new(format!(
                 "ak:did_core:web:peer-principal-{namespace}.example"
             ))
             .unwrap(),
             peer.clone(),
-        ))
-        .to_string();
+        );
+        let peer_actor = arkret_wire::ActorId::account(peer_account_id.clone()).to_string();
         let now = arkret_canonical::Timestamp::now();
-        let mut conn = pg_conn(&pool).await.expect("contract database connection");
+        let mut conn = pg_conn(&pool).await.expect("isolated database connection");
         let account_pk = sql_query(
             "INSERT INTO accounts (principal_id, station_id, payload) VALUES ($1, $2, '{}'::jsonb) RETURNING pk",
         )
@@ -1079,7 +1080,7 @@ mod tests {
         )
         .bind::<Text, _>(format!("session-{namespace}"))
         .bind::<BigInt, _>(account_pk)
-        .bind::<Text, _>(&account_actor)
+        .bind::<Text, _>(account_id.principal_id.as_str())
         .bind::<Text, _>(format!("device-{namespace}"))
         .bind::<Text, _>(peer.as_str())
         .bind::<Timestamptz, _>(now + jiff::SignedDuration::from_hours(1))
@@ -1088,9 +1089,9 @@ mod tests {
         .expect("insert session source");
         sql_query(
             "INSERT INTO device_inventory_station (singleton, station_id) VALUES (TRUE, $1) \
-             ON CONFLICT (singleton) DO NOTHING",
+             ON CONFLICT (singleton) DO UPDATE SET station_id = EXCLUDED.station_id",
         )
-        .bind::<Text, _>(holder.as_str())
+        .bind::<Text, _>(account_id.station_id.as_str())
         .execute(&mut conn)
         .await
         .expect("ensure device inventory owner");
@@ -1098,7 +1099,7 @@ mod tests {
             "INSERT INTO devices (id, actor_id, device_id, payload) VALUES ($1, $2, $3, '{}'::jsonb)",
         )
         .bind::<diesel::sql_types::Uuid, _>(uuid::Uuid::new_v4())
-        .bind::<Text, _>(&account_actor)
+        .bind::<Text, _>(account_id.principal_id.as_str())
         .bind::<Text, _>(format!("inventory-device-{namespace}"))
         .execute(&mut conn)
         .await
@@ -1125,13 +1126,17 @@ mod tests {
         sql_query(
             "INSERT INTO device_messages \
              (id, idempotency_key, sender, recipient, device_id, recipient_device_authorization, position, content) \
-             VALUES ($1, $2, $3, $4, $5, '{}'::jsonb, 1, '{}'::jsonb)",
+             VALUES ($1, $2, $3, $4, $5, '{}'::jsonb, 1, $6)",
         )
         .bind::<diesel::sql_types::Uuid, _>(uuid::Uuid::new_v4())
         .bind::<Text, _>(format!("message-{namespace}"))
         .bind::<Text, _>(&account_actor)
         .bind::<Text, _>(&peer_actor)
         .bind::<Text, _>(format!("peer-device-{namespace}"))
+        .bind::<Jsonb, _>(serde_json::json!({
+            "sender_account_id": account_id,
+            "recipient_account_id": peer_account_id,
+        }))
         .execute(&mut conn)
         .await
         .expect("insert to-device source");
@@ -1160,8 +1165,8 @@ mod tests {
         )
         .bind::<Text, _>(format!("locator-{namespace}"))
         .bind::<Text, _>(format!("token-{namespace}"))
-        .bind::<Text, _>(&account_actor)
-        .bind::<Text, _>(&peer_actor)
+        .bind::<Text, _>(account_id.principal_id.as_str())
+        .bind::<Text, _>(account_id.station_id.as_str())
         .bind::<Timestamptz, _>(now)
         .bind::<Timestamptz, _>(now + jiff::SignedDuration::from_hours(1))
         .execute(&mut conn)
@@ -1181,19 +1186,28 @@ mod tests {
             AccountStatusAffectedServiceSource::PushRoute,
             AccountStatusAffectedServiceSource::PrincipalLocator,
         ] {
-            assert!(observations.iter().any(|observation| {
-                observation.source == source && observation.service_id == holder
-            }));
+            assert!(
+                observations.iter().any(|observation| {
+                    observation.source == source && observation.service_id == holder
+                }),
+                "missing holder observation for {source:?}: {observations:?}"
+            );
         }
         for source in [
             AccountStatusAffectedServiceSource::Session,
             AccountStatusAffectedServiceSource::ToDevice,
-            AccountStatusAffectedServiceSource::PrincipalLocator,
         ] {
-            assert!(observations.iter().any(|observation| {
-                observation.source == source && observation.service_id == peer
-            }));
+            assert!(
+                observations.iter().any(|observation| {
+                    observation.source == source && observation.service_id == peer
+                }),
+                "missing peer observation for {source:?}: {observations:?}"
+            );
         }
+        assert!(!observations.iter().any(|observation| {
+            observation.source == AccountStatusAffectedServiceSource::PrincipalLocator
+                && observation.service_id == peer
+        }));
     }
 
     #[tokio::test]

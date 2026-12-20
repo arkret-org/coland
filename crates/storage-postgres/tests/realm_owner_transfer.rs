@@ -167,8 +167,15 @@ async fn native_consent_is_required_and_exact_replay_keeps_the_first_witness() {
             accepted
         );
         assert_eq!(accepted_witness(&fixture).await, fixture.w1);
+        let bundle_entry = coland_storage::EndpointAuthorityStore::endpoint_auth_bundle_by_id(
+            &coland_storage_postgres::PgPersistenceStore::new(fixture.pool.clone()),
+            &fixture.w1.endpoint_liveness_attestation.endpoint_bundle_id,
+        )
+        .await
+        .unwrap();
         arkret_identity::account_device_signer_evidence::verify_owner_transfer_successor_evidence(
             &fixture.w1,
+            &bundle_entry,
             &fixture.component.intent,
             &fixture.component.acceptance,
             fixture.commit().committed_at,

@@ -73,13 +73,26 @@ pub(super) async fn accepted(
         #[diesel(sql_type=Jsonb)]
         commit_json: Value,
     }
-    let delegation = &unit.membership_compensation_evidence.delegation;
-    let original = sql_query("SELECT b.canonical_bytes,c.commit_json FROM membership_compensation_evidence b
-        JOIN stream_commits c ON c.event_pk=b.event_pk WHERE c.realm_id=$1 AND b.admission_id=$2 AND b.delegation_id=$3")
-        .bind::<Text,_>(unit.event_submission.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
-        .bind::<Text,_>(delegation.core.admission_id.to_string())
-        .bind::<Text,_>(delegation.delegation_id.as_str()).get_result::<Row>(&mut *conn)
-        .await.optional().map_err(PersistenceError::database)?;
+    let comp = &unit
+        .membership_compensation_evidence
+        .mls_join_timeout_compensation;
+    let compensation_id = arkret_canonical::canonical_sha256(comp).map_err(invalid)?;
+    let original = sql_query(
+        "SELECT b.canonical_bytes,c.commit_json FROM membership_compensation_evidence b
+        JOIN stream_commits c ON c.event_pk=b.event_pk WHERE c.realm_id=$1 AND b.delegation_id=$2",
+    )
+    .bind::<Text, _>(
+        unit.event_submission
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
+    )
+    .bind::<Text, _>(&compensation_id)
+    .get_result::<Row>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?;
     original
         .map(|row| {
             if row.canonical_bytes
@@ -100,31 +113,35 @@ async fn executor(
     at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<CompensationExecutorSignerFact> {
     let event = &unit.event_submission.event;
-    let core = &unit.membership_compensation_evidence.delegation.core;
+    let executor_actor = event.executed_by.as_ref().ok_or_else(inconsistent)?;
     let proof = event.producer_proof.as_ref().ok_or_else(inconsistent)?;
     match source {
         MembershipCompensationExecutorSource::Station(history) => {
-            if !matches!(&core.executor_id, ActorId::Service { service_id } if *service_id == core.executor_service_id)
-                || history.service_kind != "station"
-            {
+            let ActorId::Service {
+                service_id: executor_service_id,
+            } = executor_actor
+            else {
+                return Err(inconsistent());
+            };
+            if history.service_kind != "station" {
                 return Err(inconsistent());
             }
             let document = arkret_identity::authenticated_service_document_at(
                 history,
-                &core.executor_service_id,
+                executor_service_id,
                 proof.created_at,
             )
             .map_err(invalid)?;
             arkret_identity::validate_verification_method_relationship(
                 &document,
-                &core.verification_method,
+                &proof.verification_method,
                 &document.id,
                 arkret_identity::DidVerificationRelationship::AssertionMethod,
             )
             .map_err(invalid)?;
             let key = arkret_identity::public_key_material_from_document(
                 &document,
-                &core.verification_method,
+                &proof.verification_method,
             )
             .map_err(invalid)?
             .ed25519_bytes()
@@ -132,8 +149,8 @@ async fn executor(
             Ok(CompensationExecutorSignerFact::Station(
                 CompensationStationSigner {
                     event_id: event.event_id.clone(),
-                    actor: core.executor_id.clone(),
-                    verification_method: core.verification_method.clone(),
+                    actor: executor_actor.clone(),
+                    verification_method: proof.verification_method.clone(),
                     public_key_base64url: arkret_wire::Base64UrlString::new(
                         arkret_canonical::base64url_encode(key),
                     )
@@ -147,7 +164,11 @@ async fn executor(
                 conn, event, at, guard,
             )
             .await?;
-            if &guard.station_id != local || &core.executor_service_id != local {
+            let executor_service_id = executor_actor
+                .as_account_id()
+                .map(|account| &account.station_id)
+                .ok_or_else(inconsistent)?;
+            if &guard.station_id != local || executor_service_id != local {
                 return Err(inconsistent());
             }
             Ok(CompensationExecutorSignerFact::AccountDevice(f))
@@ -158,6 +179,10 @@ async fn executor(
             bundles,
             empty_sources_present,
         ) => {
+            let executor_service_id = executor_actor
+                .as_account_id()
+                .map(|account| &account.station_id)
+                .ok_or_else(inconsistent)?;
             let digest =
                 authority_forward_body_digest(&PeerAuthorityForwardCompensationRequestBody {
                     endpoint_auth_bundles: bundles.clone(),
@@ -169,7 +194,7 @@ async fn executor(
                 })
                 .map_err(invalid)?;
             let f = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-                (device, resolutions),event,&core.executor_service_id,local,&digest,event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.digest_suite_code().digest_suite(),at,
+                (device, resolutions, bundles),event,executor_service_id,local,&digest,event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.digest_suite_code().digest_suite(),at,
             ).map_err(invalid)?;
             Ok(CompensationExecutorSignerFact::AccountDevice(f.into_fact()))
         }
@@ -185,9 +210,9 @@ pub(super) async fn commit(
     operation: &arkret_wire::OperationId,
 ) -> Result<MembershipCompensationAcceptanceOutcome, PgTransactionError> {
     let event = &unit.event_submission.event;
-    let evidence = &unit.membership_compensation_evidence;
-    let cert = &evidence.terminal_certificate;
-    let core = &evidence.delegation.core;
+    let comp = &unit
+        .membership_compensation_evidence
+        .mls_join_timeout_compensation;
     crate::unit_of_work::advisory_lock(
         conn,
         format!(
@@ -221,11 +246,7 @@ pub(super) async fn commit(
             commit,
         });
     }
-    let join = cert
-        .join_commit_ref
-        .as_ref()
-        .or(core.join_commit_ref.as_ref())
-        .ok_or_else(inconsistent)?;
+    let join = &comp.join_commit_id;
     let activation = activation(
         conn,
         &event
@@ -268,8 +289,7 @@ pub(super) async fn commit(
         arkret_canonical::Timestamp::now(),
         Some(head_committed_at),
     )?;
-    if evidence.delegation != activation.delegation
-        || cert.certified_at > at
+    if comp != &activation.delegation
         || event
             .producer_proof
             .as_ref()
@@ -278,6 +298,9 @@ pub(super) async fn commit(
     {
         return Err(inconsistent().into());
     }
+    let target_subject = activation.receipt.reservation.target.actor_id.clone();
+    let admission_id = activation.receipt.reservation.admission_id.clone();
+    let compensation_id = arkret_canonical::canonical_sha256(comp).map_err(invalid)?;
     let position = to_i64(
         activation.join.commit.stream_position,
         "join stream position",
@@ -292,8 +315,8 @@ pub(super) async fn commit(
     }
     let cut = sql_query("SELECT EXISTS(SELECT 1 FROM member_state_current_states m WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join' AND m.current_commit_id=$3)
         AND NOT EXISTS(SELECT 1 FROM mls_consumed_proposal_provenance WHERE realm_id=$1 AND scope_key=$4 AND commit_stream_position>$5 AND proposal_type=1 AND target_after_actor_id=$6) AS eligible")
-        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(core.subject_id.to_string()).bind::<Text,_>(join.as_str())
-        .bind::<Text,_>(scope).bind::<BigInt,_>(position).bind::<Jsonb,_>(serde_json::to_value(&core.subject_id).map_err(invalid)?)
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(target_subject.to_string()).bind::<Text,_>(join.as_str())
+        .bind::<Text,_>(scope).bind::<BigInt,_>(position).bind::<Jsonb,_>(serde_json::to_value(&target_subject).map_err(invalid)?)
         .get_result::<Cut>(&mut *conn).await?;
     if !cut.eligible {
         return Err(inconsistent().into());
@@ -339,7 +362,7 @@ pub(super) async fn commit(
     sql_query("INSERT INTO membership_compensation_evidence(event_pk,admission_id,delegation_id,canonical_bytes,evidence,accepted_at)
         SELECT pk,$2,$3,$4,$5,$6 FROM canonical_events WHERE id=$1")
         .bind::<Binary,_>(ids::parse_event_id(event.event_id.as_str()).ok_or_else(inconsistent)?.to_vec())
-        .bind::<Text,_>(core.admission_id.to_string()).bind::<Text,_>(evidence.delegation.delegation_id.as_str())
+        .bind::<Text,_>(&admission_id).bind::<Text,_>(&compensation_id)
         .bind::<Binary,_>(arkret_canonical::canonical_json_bytes(unit).map_err(invalid)?)
         .bind::<Jsonb,_>(serde_json::to_value(&opening).map_err(invalid)?).bind::<Timestamptz,_>(at)
         .execute(&mut *conn).await?;

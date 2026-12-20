@@ -139,15 +139,15 @@ pub(in crate::routing::events::operations) async fn validate_agent_control_realm
         &kind,
         arkret_wire::EventKind::AgentKeyAuthorize
             | arkret_wire::EventKind::AgentKeyRevoke
-            | arkret_wire::EventKind::SelfAgentPause
-            | arkret_wire::EventKind::SelfAgentResume
-            | arkret_wire::EventKind::SelfAgentDeactivate
+            | arkret_wire::EventKind::AgentPause
+            | arkret_wire::EventKind::AgentResume
+            | arkret_wire::EventKind::AgentDeactivate
     );
     let possible_agent_profile_or_genesis = matches!(
         &kind,
         arkret_wire::EventKind::RealmCreate
-            | arkret_wire::EventKind::ProfileCreate
-            | arkret_wire::EventKind::ProfileUpdate
+            | arkret_wire::EventKind::ActorProfileCreate
+            | arkret_wire::EventKind::ActorProfileUpdate
     );
     if !explicit_agent_control && !possible_agent_profile_or_genesis {
         return Ok(());
@@ -165,7 +165,10 @@ pub(in crate::routing::events::operations) async fn validate_agent_control_realm
         None if possible_agent_profile_or_genesis => return Ok(()),
         None => return Err("agent_principal_binding_unavailable"),
     };
-    let agent_id = agent_actor.signing_principal_id().ok_or("capability_denied")?.as_str();
+    let agent_id = agent_actor
+        .signing_principal_id()
+        .ok_or("capability_denied")?
+        .as_str();
     let expected = &record.principal_control_realm_id;
     if !realm_ids_match(
         operation
@@ -199,7 +202,10 @@ pub(in crate::routing::events::operations) async fn validate_agent_control_realm
         crate::routing::identity::agent_pcr::validate_agent_pcr_genesis_object(
             object,
             agent_id,
-            controller_actor_id.signing_principal_id().ok_or("capability_denied")?.as_str(),
+            controller_actor_id
+                .signing_principal_id()
+                .ok_or("capability_denied")?
+                .as_str(),
             expected,
             state.config().trust_domain.as_str(),
             &initial_resolution,
@@ -219,7 +225,12 @@ fn agent_control_actor(
             .get("agent_id")
             .and_then(Value::as_str)
             .ok_or("agent_control_event_missing_agent_id")?;
-        if sender.signing_principal_id().ok_or("capability_denied")?.as_str() != principal {
+        if sender
+            .signing_principal_id()
+            .ok_or("capability_denied")?
+            .as_str()
+            != principal
+        {
             return Err("agent_principal_binding_unavailable");
         }
         return Ok(sender.clone());

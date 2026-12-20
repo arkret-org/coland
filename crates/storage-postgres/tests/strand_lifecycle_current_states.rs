@@ -725,30 +725,32 @@ async fn foreign_station_stage_request(
     .await
     .unwrap();
     let evidence = forward.producer_device_evidence.unwrap();
-    let core = &evidence.device_projection_attestation.attestation;
+    let attestation = &evidence.endpoint_liveness_attestation;
     let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-        (&evidence, &forward.service_resolutions),
+        (&evidence, &forward.service_resolutions, &forward.endpoint_auth_bundles),
         &request.authority_commit.event,
         &account.station_id,
         &previous.expected_authority.service_id,
-        &core.event_authorization.forward_body_digest,
+        &evidence.event_authorization.forward_body_digest,
         arkret_canonical::DigestSuite::Sha256,
-        core.attested_at,
+        attestation.attested_at,
     )
     .unwrap()
     .into_fact();
+    let attested_at = attestation.attested_at;
+    let bundle_entry = forward.endpoint_auth_bundles.as_slice().first().cloned();
     request.authority_commit.producer_signer_fact = Some(fact.clone().into());
     request.authority_commit.commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
-    request.authority_commit.commit.committed_at = core.attested_at;
+    request.authority_commit.commit.committed_at = attested_at;
     request.self_producer_guard = None;
-    request.forwarded_producer_evidence = Some(
-        coland_storage::ForwardedProducerDeviceEvidence::new(
-            evidence,
-            forward.service_resolutions,
-            fact,
-        )
-        .unwrap(),
-    );
+    let mut retained = coland_storage::ForwardedProducerDeviceEvidence::new(
+        evidence,
+        forward.service_resolutions,
+        fact,
+    )
+    .unwrap();
+    retained.endpoint_auth_bundle = bundle_entry;
+    request.forwarded_producer_evidence = Some(retained);
     request.realm_fanout_source = Some(arkret_wire::EventAdmissionSubmission::new(
         request.authority_commit.event.clone(),
     ));

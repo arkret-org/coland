@@ -205,7 +205,6 @@ mod tests {
         let request: PushRegistrationHandoffRequestBody = serde_json::from_value(json!({
             "registration_id": "registration_0123456789abcdef",
             "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
-            "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
             "state": "active",
             "push_key": "provider-secret",
             "platform": "desktop",
@@ -213,7 +212,7 @@ mod tests {
             "visible_notification_opted_in": false
         }))
         .unwrap();
-        let device_id = request.device_id().clone();
+        let device_id = DeviceId::new("ak:device:01904100-0000-7000-8000-000000000001").unwrap();
         let digest = Hash::new(format!("sha256:{}", "2".repeat(64))).unwrap();
         let now = "2026-09-22T12:00:00Z"
             .parse::<arkret_canonical::Timestamp>()
@@ -249,7 +248,6 @@ mod tests {
         let revoked = PushRegistrationHandoffRequestBody::Revoked {
             registration_id: active.registration_id.clone(),
             push_target_id: request.push_target_id().clone(),
-            device_id: request.device_id().clone(),
         };
         let mut record = PushRegistrationHandoffIntentRecord::prepare(
             active.source_station_id,

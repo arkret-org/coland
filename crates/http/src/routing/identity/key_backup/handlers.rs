@@ -181,12 +181,12 @@ pub(super) async fn owned_key_backup_snapshot(
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.self.keys.backups.resource.replace",
+        operation_id = "ak.self.keys.backup.resource.replace",
         tags("identity")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.keys.backups.resource.replace.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.self.keys.backup.resource.replace.v1"))]
 pub(super) async fn put_key_backup(
     aa: AuthArgs,
     backup_id: PathParam<String>,
@@ -291,7 +291,7 @@ pub(super) async fn put_key_backup(
         .jobs()
         .scoped_idempotency_record(
             &authenticated_actor,
-            "ak.self.keys.backups.resource.replace",
+            "ak.self.keys.backup.resource.replace",
             &idempotency_key,
         )
         .await
@@ -481,7 +481,7 @@ async fn persist_key_backup_idempotency(
             principal_id.clone(),
             state.service_core_id(),
         )),
-        operation_id: "ak.self.keys.backups.resource.replace".to_owned(),
+        operation_id: "ak.self.keys.backup.resource.replace".to_owned(),
         idempotency_key: idempotency_key.to_owned(),
         request_hash: request_hash.to_owned(),
         response_status: StatusCode::OK.as_u16() as i32,
@@ -496,10 +496,10 @@ async fn persist_key_backup_idempotency(
 
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.self.keys.backups.command.unlock", tags("identity"))
+    salvo::oapi::endpoint(operation_id = "ak.self.keys.backup.command.unlock", tags("identity"))
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.keys.backups.command.unlock.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.self.keys.backup.command.unlock.v1"))]
 pub(super) async fn unlock_key_backup(
     aa: AuthArgs,
     backup_id: PathParam<String>,
@@ -682,10 +682,10 @@ pub(super) async fn unlock_key_backup(
 
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.self.keys.backups.command.erase", tags("identity"))
+    salvo::oapi::endpoint(operation_id = "ak.self.keys.backup.command.erase", tags("identity"))
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.keys.backups.command.erase.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.self.keys.backup.command.erase.v1"))]
 pub(super) async fn delete_key_backup(
     aa: AuthArgs,
     backup_id: PathParam<String>,
@@ -695,12 +695,13 @@ pub(super) async fn delete_key_backup(
 ) -> Result<(), AppError> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
-    if session.agent_session().is_some() {
-        return Err(AppError::not_found("key backup unavailable"));
-    }
+    let session_device_id =
+        super::delete::require_online_human_device_session(&session)?.to_owned();
     let idempotency_principal_id = arkret_wire::DidCoreId::new(session.actor.clone())
         .map_err(|error| AppError::internal(format!("session actor invalid: {error}")))?;
     let backup_id = backup_id.into_inner();
+    let _ = arkret_identifiers::BackupId::new(backup_id.clone())
+        .map_err(|error| AppError::param_invalid(format!("backup_id is invalid: {error}")))?;
     // spec `keys_backups_delete_request_body` (additionalProperties: false):
     // `{request_id, challenge_id, proof, reason?}` travels in the JSON body,
     // never a header.
@@ -708,21 +709,21 @@ pub(super) async fn delete_key_backup(
         .parse_json::<KeysBackupsDeleteRequestBody>()
         .await
         .map_err(|error| {
-            AppError::param_invalid(format!(
-                "ak.self.keys.backups.command.erase.v1 request body is invalid: {error}"
+            AppError::schema_violation(format!(
+                "ak.self.keys.backup.command.erase.v1 request body is invalid: {error}"
             ))
         })?;
-    // The closed `keys_backups_delete_proof` admits only the three high-risk
-    // branches; reject the ordinary device branch as a body defect before any
-    // idempotency, challenge or pointer read.
+    // The closed `HighRiskAuthorityProof` admits only the four online high-risk
+    // branches; reject invalid shapes before any idempotency, challenge or
+    // pointer read.
     super::delete::require_high_risk_delete_proof(&body)?;
 
-    // key-management.md §7.8.1 step 4. The ledger is keyed on
-    // `(account_id, backup_id, request_id)`, so an identical network retry
-    // replays the stored terminal outcome instead of re-verifying an already
-    // consumed challenge, and the same `request_id` with a different body is a
-    // duplicate conflict. This is what lets "single-use challenge" coexist with
-    // the registry's retry-safe DELETE.
+    // key-management.md §7.8.1 step 4 (checked FIRST before dual-revision or
+    // object existence checks). The ledger is keyed on
+    // `(account_id, backup_id, request_id)`, so an identical lost-response
+    // retry replays `204 No Content` even if a newer tail backup C was appended
+    // afterwards, while reuse of `request_id` with a different body returns
+    // `409 duplicate_conflict`.
     let idempotency_key = format!(
         "{}:{backup_id}:{}",
         KEY_BACKUP_DELETE_OPERATION,
@@ -759,37 +760,47 @@ pub(super) async fn delete_key_backup(
     let now = arkret_canonical::Timestamp::now();
     let replay = coland_storage::IdempotencyRecord {
         authenticated_actor: authenticated_actor.clone(),
-        operation_id: "ak.self.keys.backups.command.erase".to_owned(),
+        operation_id: "ak.self.keys.backup.command.erase".to_owned(),
         idempotency_key: idempotency_key.clone(),
         request_hash: request_hash.clone(),
-        response_status: 200,
+        response_status: i32::from(StatusCode::NO_CONTENT.as_u16()),
         response_body: Value::Null,
         created_at: now,
         expires_at: now
             + jiff::SignedDuration::from_secs(KEY_BACKUP_DELETE_IDEMPOTENCY_TTL_SECONDS),
     };
-    let authorized =
-        match authorize_key_backup_delete(state, &body, &backup_id, &session.actor, replay, now)
-            .await
-        {
-            Ok(authorized) => authorized,
-            Err(error) => {
-                if accepted_delete_replay(
-                    state,
-                    &authenticated_actor,
-                    &idempotency_key,
-                    &request_hash,
-                )
+    let authorized = match authorize_key_backup_delete(
+        state,
+        &body,
+        &backup_id,
+        &session.actor,
+        &session_device_id,
+        replay,
+        now,
+    )
+    .await
+    {
+        Ok(authorized) => authorized,
+        Err(error) => {
+            if accepted_delete_replay(state, &authenticated_actor, &idempotency_key, &request_hash)
                 .await?
-                {
-                    return empty_delete_success(res);
-                }
-                return Err(error);
+            {
+                return empty_delete_success(res);
             }
-        };
-    ensure_key_backup_delete_allowed(state, &session.actor, &backup).await?;
-    // Policy/session validation, single-use challenge and exact backup deletion
-    // share one storage transaction, including rollback on a changed object.
+            return Err(error);
+        }
+    };
+    if let Err(error) = ensure_key_backup_delete_allowed(state, &session.actor, &backup).await {
+        if accepted_delete_replay(state, &authenticated_actor, &idempotency_key, &request_hash)
+            .await?
+        {
+            return empty_delete_success(res);
+        }
+        return Err(error);
+    }
+    // Policy/root/dual-revision rechecks, single-use challenge consumption,
+    // tail deletion, and 204 idempotency persistence share one storage
+    // transaction.
     if let Err(error) =
         consume_key_backup_delete_challenge(state, &authorized, backup.clone(), now).await
     {
@@ -807,11 +818,11 @@ pub(super) async fn delete_key_backup(
         json!({
             "access_kind": "key_backup_delete",
             "backup_id": backup_id.clone(),
-            "device_id": session.require_human_device_id(),
+            "device_id": session_device_id,
             "backup_kind": arkret_models_crypto::BackupKind::SecretStorage,
             "series_id": backup.get("series_id").cloned().unwrap_or(Value::Null),
             "series_sequence": backup.get("series_sequence").cloned().unwrap_or(Value::Null),
-            // Which of the three §7.8 authority branches carried this delete.
+            // Which of the four §7.8 online authority branches carried this delete.
             "delete_proof_kind": authorized.proof_branch,
         }),
         "deleted",
@@ -821,7 +832,7 @@ pub(super) async fn delete_key_backup(
 }
 
 fn empty_delete_success(res: &mut Response) -> Result<(), AppError> {
-    res.status_code(StatusCode::OK);
+    res.status_code(StatusCode::NO_CONTENT);
     Ok(())
 }
 
@@ -833,14 +844,16 @@ async fn accepted_delete_replay(
 ) -> Result<bool, AppError> {
     let record = state
         .jobs()
-        .scoped_idempotency_record(actor, "ak.self.keys.backups.command.erase", key)
+        .scoped_idempotency_record(actor, "ak.self.keys.backup.command.erase", key)
         .await
         .map_err(|error| {
             AppError::internal(format!("delete idempotency lookup failed: {error}"))
         })?;
     match record {
         Some(record) if record.request_hash == request_hash => {
-            if record.response_status != 200 || !record.response_body.is_null() {
+            if record.response_status != i32::from(StatusCode::NO_CONTENT.as_u16())
+                || !record.response_body.is_null()
+            {
                 return Err(AppError::internal("stored empty delete outcome is corrupt"));
             }
             Ok(true)

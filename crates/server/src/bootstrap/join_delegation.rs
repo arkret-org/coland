@@ -26,13 +26,19 @@ pub async fn import(config: &AppConfig, db: Db, path: &str) -> anyhow::Result<se
             &public_key,
         )
         .await?;
-    let delegation = input
+    let receipt = input
         .submission
-        .membership_compensation_delegation
-        .context("missing conditional delegation")?;
-    Ok(
-        serde_json::json!({"admission_id":delegation.core.admission_id,"signed_original_digest":digest}),
-    )
+        .mls_join_admission_receipt
+        .context("missing admission receipt")?;
+    let compensation = input
+        .submission
+        .mls_join_timeout_compensation
+        .context("missing timeout compensation")?;
+    Ok(serde_json::json!({
+        "admission_id": receipt.reservation.admission_id,
+        "claim_id": compensation.claim_id,
+        "signed_original_digest": digest,
+    }))
 }
 
 #[derive(serde::Deserialize)]
@@ -59,8 +65,10 @@ pub async fn certify(config: &AppConfig, db: Db, path: &str) -> anyhow::Result<s
             &input.admission_id,
             &input.join_commit_ref,
             &|bytes| {
-                arkret_signatures::jws::sign_jws_ed25519(bytes, &key)
-                    .map_err(|e| coland_storage::PersistenceError::Internal(e.to_string()))
+                use ed25519_dalek::Signer as _;
+                Ok(arkret_canonical::base64url_encode(
+                    key.sign(bytes).to_bytes(),
+                ))
             },
         )
         .await?;

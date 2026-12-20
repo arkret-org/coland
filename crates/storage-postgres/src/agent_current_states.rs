@@ -363,19 +363,19 @@ pub(crate) async fn project_agent_status_in_connection(
         {
             ("uninitialized".to_owned(), "active")
         }
-        arkret_wire::EventKind::SelfAgentPause => {
+        arkret_wire::EventKind::AgentPause => {
             let payload: arkret_models_collaboration::events_payloads::agent::AgentPausePayload =
                 serde_json::from_value(json!(event.payload))
                     .map_err(|error| invalid(error.to_string()))?;
             (payload.expected_status, "paused")
         }
-        arkret_wire::EventKind::SelfAgentResume => {
+        arkret_wire::EventKind::AgentResume => {
             let payload: arkret_models_collaboration::events_payloads::agent::AgentResumePayload =
                 serde_json::from_value(json!(event.payload))
                     .map_err(|error| invalid(error.to_string()))?;
             (payload.expected_status, "active")
         }
-        arkret_wire::EventKind::SelfAgentDeactivate => {
+        arkret_wire::EventKind::AgentDeactivate => {
             let payload: arkret_models_collaboration::events_payloads::agent::AgentDeactivatePayload =
                 serde_json::from_value(json!(event.payload))
                     .map_err(|error| invalid(error.to_string()))?;
@@ -428,7 +428,7 @@ pub(crate) async fn project_agent_status_in_connection(
     // pairing request together and emits the controller's removal notification.
     let update = match event.kind {
         arkret_wire::EventKind::RealmCreate => return Ok(()),
-        arkret_wire::EventKind::SelfAgentDeactivate => {
+        arkret_wire::EventKind::AgentDeactivate => {
             "UPDATE agent_principals SET state=$3,state_changed_at=$4,updated_at=$4,
              pairing_request_id=NULL,pairing_code=NULL,pairing_expires_at=NULL,
              pending_pairing_commit_intent=NULL,approval_request_id=NULL,

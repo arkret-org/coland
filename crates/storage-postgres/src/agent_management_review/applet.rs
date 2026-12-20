@@ -6,6 +6,30 @@ use diesel::sql_types::Timestamptz;
 use super::*;
 use crate::capability_grant_current_states::CapabilityGrantCurrentStateReadRow;
 
+pub(crate) fn pair_policy_requirements(
+    policies: &[Policy],
+    context: &arkret_policy::applet_management::AppletManagementContext<'_>,
+) -> Result<Vec<PolicyRequirement>, arkret_policy::applet_management::AppletManagementError> {
+    let aggregate =
+        arkret_policy::applet_management::select_applet_management(Some(policies), context)?;
+    if aggregate.effect != PolicyEffect::RequireReview {
+        return Ok(Vec::new());
+    }
+    let mut paired = Vec::new();
+    for policy in policies {
+        let per_policy = arkret_policy::applet_management::select_applet_management(
+            Some(std::slice::from_ref(policy)),
+            context,
+        )?;
+        if per_policy.effect == PolicyEffect::RequireReview {
+            for requirement in per_policy.review_requirements {
+                paired.push((policy.id.clone(), requirement));
+            }
+        }
+    }
+    Ok(paired)
+}
+
 pub(super) fn native_event(request: &ManagementCandidate<'_>) -> bool {
     request.event.applet_id.is_some()
 }
@@ -79,7 +103,7 @@ pub(super) async fn event_pins(
         if admission.publish_scope.as_ref() != Some(&request.effective_scope) {
             return Err(hidden());
         }
-        let (pins, decision) =
+        let (pins, _, requirements) =
             crate::applet_scope_profiles::publish_basis(conn, event, &admission, at).await?;
         if pins["requester"] != json!(request.requester_actor_id) {
             return Err(hidden());
@@ -99,7 +123,7 @@ pub(super) async fn event_pins(
         if authority.value != json!(current.station_id) {
             return Err(hidden());
         }
-        return Ok((pins, decision.review_requirements));
+        return Ok((pins, requirements));
     }
     let material = current.applet_event.as_ref().ok_or_else(|| {
         refused(
@@ -156,7 +180,7 @@ pub(super) async fn event_pins(
     } else {
         None
     };
-    let (policies, decision) =
+    let (policies, _, requirements) =
         crate::applet_device_admission::select_management(conn, event, &registration, at).await?;
     let revisions = evidence::policy_revisions(conn, &policies).await?;
     let membership = evidence::membership(
@@ -201,7 +225,7 @@ pub(super) async fn event_pins(
         "registration":registration,"installation_status":installation["status"],"package":installation["package"],"registration_event":installation["registration_event"],
         "scope_profile":scope_profile,"resolution":identity.value.resolution,"resolution_source":identity.current_event,"profile":profile,"membership":membership,
         "grant_revisions":grants,"authority_root":root,"policies":policies,"policy_revisions":revisions }),
-        decision.review_requirements,
+        requirements,
     ))
 }
 
@@ -384,7 +408,7 @@ pub(super) async fn pins(
     let installation = sql_query("SELECT record AS value FROM applet_installations WHERE applet_id=$1 AND effective_scope_key=$2 AND service_id=$3 FOR UPDATE")
         .bind::<Text,_>(applet.as_str()).bind::<Text,_>(scope_key).bind::<Text,_>(service_id.as_str())
         .get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let (policies, decision) = select_current_creation(conn, event, at).await?;
+    let (policies, _, requirements) = select_current_creation(conn, event, at).await?;
     let revisions = evidence::policy_revisions(conn, &policies).await?;
     let grants = grant_chain(
         conn,
@@ -420,7 +444,7 @@ pub(super) async fn pins(
         "installation_status":installation.value["status"],"grant_revisions":grants,
         "authority_root":root,"policies":policies,
         "policy_revisions":revisions}),
-        decision.review_requirements,
+        requirements,
     ))
 }
 
@@ -431,6 +455,7 @@ pub(super) async fn select_current_creation(
 ) -> PersistenceResult<(
     Vec<Policy>,
     arkret_policy::applet_management::AppletManagementDecision,
+    Vec<PolicyRequirement>,
 )> {
     use arkret_models_kernel::governance::operation_wire::{
         AppletPolicyOperation, PolicyResourceKind, PolicyResourceSelector,
@@ -462,25 +487,25 @@ pub(super) async fn select_current_creation(
         realm_id: scope.realm_id().cloned(),
         resource_ref: scope.realm_id().map(ToString::to_string),
     }];
-    let decision = arkret_policy::applet_management::select_applet_management(
-        Some(&policies),
-        &arkret_policy::applet_management::AppletManagementContext {
-            device_control: None,
-            realm_id: scope
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?,
-            requester_actor_id: &event.actor_id,
-            applet_id,
-            service_id,
-            effective_scope: &scope,
-            managed_actor_id: candidate.as_ref().map(|candidate| &candidate.actor_id),
-            operation,
-            content_action: None,
-            resources: Some(&resources),
-            at,
-        },
-    )
-    .map_err(invalid)?;
+    let realm_id = scope
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    let context = arkret_policy::applet_management::AppletManagementContext {
+        device_control: None,
+        realm_id,
+        requester_actor_id: &event.actor_id,
+        applet_id,
+        service_id,
+        effective_scope: &scope,
+        managed_actor_id: candidate.as_ref().map(|candidate| &candidate.actor_id),
+        operation,
+        content_action: None,
+        resources: Some(&resources),
+        at,
+    };
+    let decision =
+        arkret_policy::applet_management::select_applet_management(Some(&policies), &context)
+            .map_err(invalid)?;
     if matches!(
         decision.effect,
         PolicyEffect::Deny | PolicyEffect::Quarantine
@@ -490,7 +515,8 @@ pub(super) async fn select_current_creation(
             "Applet management Policy rejects creation",
         ));
     }
-    Ok((policies, decision))
+    let requirements = pair_policy_requirements(&policies, &context).map_err(invalid)?;
+    Ok((policies, decision, requirements))
 }
 
 async fn grant_chain(

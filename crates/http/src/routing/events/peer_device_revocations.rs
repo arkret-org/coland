@@ -168,6 +168,23 @@ fn returning_issue_authorization_ref(
     .then(|| current.authorization_ref.clone())
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(super) enum PrivateCurrentAuthorityCheckRequest {
+    Device(CurrentDeviceCheckRequest),
+    AccountEndpointBundle {
+        account_id: AccountId,
+        requested_at: Timestamp,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub(super) enum PrivateCurrentAuthorityCheckResponse {
+    Device(Box<CurrentDeviceCheckOutcome>),
+    AccountEndpointBundle(Box<arkret_wire::EndpointAuthBundle>),
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CurrentDeviceCheckOutcome {
@@ -183,6 +200,32 @@ pub(super) struct CurrentDeviceCheckOutcome {
     linearized_at: Timestamp,
     expires_at: Timestamp,
     accepted_commit_id: Option<StreamCommitId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delegation_depth: Option<usize>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "arkret_canonical::serde_helpers::optional_canonical_timestamp"
+    )]
+    min_chain_cert_expires_at: Option<Timestamp>,
+}
+
+fn map_endpoint_authority_error(error: coland_storage::PersistenceError) -> AppError {
+    match error {
+        coland_storage::PersistenceError::NotFound(detail) => AppError::not_found(detail),
+        coland_storage::PersistenceError::SchemaViolation(detail) => schema_violation(detail),
+        coland_storage::PersistenceError::Conflict(ref detail) => match error
+            .conflict_code()
+            .and_then(|code| arkret_wire::ErrorCode::from_wire(code.as_str()))
+        {
+            Some(code) => AppError::from_rejection(code, detail.clone()),
+            None => AppError::conflict(detail.clone()),
+        },
+        coland_storage::PersistenceError::Database(detail)
+        | coland_storage::PersistenceError::Internal(detail) => AppError::internal(format!(
+            "origin endpoint authority is unavailable: {detail}"
+        )),
+    }
 }
 
 fn require_account_authority_request(request: &CurrentDeviceCheckRequest) -> Result<(), AppError> {
@@ -210,7 +253,7 @@ fn require_account_authority_request(request: &CurrentDeviceCheckRequest) -> Res
 pub(super) async fn check_private_current_device(
     depot: &mut Depot,
     req: &mut Request,
-) -> JsonResult<CurrentDeviceCheckOutcome> {
+) -> JsonResult<PrivateCurrentAuthorityCheckResponse> {
     let state = depot.get_typed::<AppState>().expect("state injected");
 
     // Authentication precedes every principal/device lookup. A caller must not
@@ -230,10 +273,31 @@ pub(super) async fn check_private_current_device(
     // `verification_method` and neither direction signs the transport shell.
     crate::routing::events::peer::authenticate_account_authority_private_request(state, req)?;
 
-    let request = req
-        .parse_json::<CurrentDeviceCheckRequest>()
+    let request = match req
+        .parse_json::<PrivateCurrentAuthorityCheckRequest>()
         .await
-        .map_err(|_| AppError::json_invalid("invalid private current-device check request body"))?;
+        .map_err(|_| AppError::json_invalid("invalid private current-device check request body"))?
+    {
+        PrivateCurrentAuthorityCheckRequest::AccountEndpointBundle {
+            account_id,
+            requested_at,
+        } => {
+            if account_id.station_id != state.service_core_id() {
+                return Err(cross_domain_replay(
+                    "current endpoint auth bundle request is routed to the wrong Station",
+                ));
+            }
+            let bundle = state
+                .endpoint_authority()
+                .current_endpoint_auth_bundle(&account_id, requested_at)
+                .await
+                .map_err(map_endpoint_authority_error)?;
+            return json_ok(PrivateCurrentAuthorityCheckResponse::AccountEndpointBundle(
+                Box::new(bundle),
+            ));
+        }
+        PrivateCurrentAuthorityCheckRequest::Device(request) => request,
+    };
     require_account_authority_request(&request)?;
 
     // The target Station is the local fixed-route receiver, not an identity
@@ -435,6 +499,32 @@ pub(super) async fn check_private_current_device(
         ));
     }
 
+    let (delegation_depth, min_chain_cert_expires_at) =
+        if decision == AccountDeviceRevocationAdmissionDecision::Allow {
+            let auth_event_id = authorization_event_id.as_ref().ok_or_else(|| {
+                AppError::internal("allowed current-device binding has no authorization Event")
+            })?;
+            let entry = state
+                .endpoint_authority()
+                .endpoint_auth_bundle(
+                    &request.account_id,
+                    auth_event_id,
+                    linearization.linearized_at,
+                )
+                .await
+                .map_err(map_endpoint_authority_error)?;
+            let depth = entry.bundle.capability_certificates.len();
+            let min_expires = entry
+                .bundle
+                .capability_certificates
+                .iter()
+                .map(|c| c.expires_at)
+                .min();
+            (Some(depth), min_expires)
+        } else {
+            (None, None)
+        };
+
     let outcome = CurrentDeviceCheckOutcome {
         account_id: request.account_id.clone(),
         device_id: request.device_id.clone(),
@@ -448,8 +538,12 @@ pub(super) async fn check_private_current_device(
         linearized_at: linearization.linearized_at,
         expires_at: linearization.expires_at,
         accepted_commit_id,
+        delegation_depth,
+        min_chain_cert_expires_at,
     };
-    json_ok(outcome)
+    json_ok(PrivateCurrentAuthorityCheckResponse::Device(Box::new(
+        outcome,
+    )))
 }
 
 #[cfg(test)]
@@ -752,6 +846,8 @@ mod tests {
             linearized_at: now,
             expires_at: now + jiff::SignedDuration::from_secs(30),
             accepted_commit_id: Some(StreamCommitId::from_digest([0xee; 32])),
+            delegation_depth: Some(0),
+            min_chain_cert_expires_at: None,
         }
     }
 
@@ -933,5 +1029,40 @@ mod tests {
                 "{expected:?} must not carry the origin-derived selector"
             );
         }
+    }
+
+    #[test]
+    fn private_authority_check_parses_device_and_endpoint_bundle_requests() {
+        let now =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+        let bundle_json = serde_json::json!({
+            "account_id": {
+                "principal_id": PRINCIPAL,
+                "station_id": STATION,
+            },
+            "requested_at": arkret_canonical::format_timestamp_canonical(now),
+        });
+        let parsed: PrivateCurrentAuthorityCheckRequest =
+            serde_json::from_value(bundle_json.clone()).expect("bundle request parses");
+        assert!(matches!(
+            parsed,
+            PrivateCurrentAuthorityCheckRequest::AccountEndpointBundle { .. }
+        ));
+
+        let mut forged = bundle_json;
+        forged["extra"] = serde_json::json!("forbidden");
+        assert!(serde_json::from_value::<PrivateCurrentAuthorityCheckRequest>(forged).is_err());
+
+        let mut denied = allow_outcome();
+        denied.decision = AccountDeviceRevocationAdmissionDecision::Revoked;
+        denied.authorization_event_id = None;
+        denied.device_generation_ref = None;
+        denied.accepted_commit_id = None;
+        denied.delegation_depth = None;
+        denied.min_chain_cert_expires_at = None;
+        let encoded = serde_json::to_value(&denied).expect("denied outcome serializes");
+        let members = encoded.as_object().expect("JSON object");
+        assert!(!members.contains_key("delegation_depth"));
+        assert!(!members.contains_key("min_chain_cert_expires_at"));
     }
 }

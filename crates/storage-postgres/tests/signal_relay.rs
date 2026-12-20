@@ -143,8 +143,16 @@ async fn same_principal_at_two_stations_keeps_distinct_admitted_relay_envelopes(
     assert_eq!(rows.len(), 2);
     assert_ne!(rows[0].sender_actor_id, rows[1].sender_actor_id);
     assert_eq!(
-        rows[0].envelope.sender_actor_id.signing_principal_id().unwrap(),
-        rows[1].envelope.sender_actor_id.signing_principal_id().unwrap()
+        rows[0]
+            .envelope
+            .sender_actor_id
+            .signing_principal_id()
+            .unwrap(),
+        rows[1]
+            .envelope
+            .sender_actor_id
+            .signing_principal_id()
+            .unwrap()
     );
     assert_ne!(
         rows[0]

@@ -1389,7 +1389,13 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         "a producer other than the authorizing device is a registered precondition failure"
     );
     let mut bad_proof = write.clone();
-    bad_proof.commit.event.producer_proof.as_mut().unwrap().jws = Some("invalid".to_owned());
+    bad_proof
+        .commit
+        .event
+        .producer_proof
+        .as_mut()
+        .unwrap()
+        .signature = Some("invalid".to_owned());
     let bad_proof = transactions
         .commit_revoke_proposal(bad_proof)
         .await
@@ -2123,7 +2129,8 @@ async fn key_backup_active_series_pointer_unit_commits_only_at_the_active_device
     ));
     // A tampered producer proof is rejected even when the record is valid.
     let mut tampered = author.event(valid.clone(), 31);
-    tampered.producer_proof.as_mut().unwrap().jws = Some("invalid".to_owned());
+    tampered.producer_proof.as_mut().unwrap().signature =
+        Some(arkret_canonical::base64url_encode([0_u8; 64]));
     let tampered_commit = station_successor(&head, &tampered, &station_did, 1);
     rejected.push((
         "tampered producer proof",
@@ -2232,12 +2239,8 @@ async fn key_backup_active_series_pointer_unit_commits_only_at_the_active_device
         .unwrap()
         .unwrap();
     assert_eq!(active.authority_commit_id, first_commit.commit_id);
-    assert_eq!(
-        active.secret_storage,
-        BackupActiveSeriesPointer::Active {
-            active_series_id: series.clone(),
-            series_pointer_version: 1,
-        }
+    assert!(
+        matches!(&active.secret_storage, BackupActiveSeriesPointer::Active { active_series_id, series_pointer_revision: 1, .. } if *active_series_id == series.clone())
     );
     let page = backups
         .confirmed_list_page_for_device(
@@ -2329,12 +2332,8 @@ async fn key_backup_active_series_pointer_unit_commits_only_at_the_active_device
         .unwrap()
         .unwrap();
     assert_eq!(reread.authority_commit_id, second_commit.commit_id);
-    assert_eq!(
-        reread.secret_storage,
-        BackupActiveSeriesPointer::Active {
-            active_series_id: next_series,
-            series_pointer_version: 2,
-        }
+    assert!(
+        matches!(&reread.secret_storage, BackupActiveSeriesPointer::Active { active_series_id, series_pointer_revision: 2, .. } if *active_series_id == next_series)
     );
     assert!(
         PgDeviceRevocationStore { pool: pool.clone() }
@@ -3251,12 +3250,8 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
         .unwrap()
         .unwrap();
     assert_eq!(after.authority_commit_id, pointer_a_commit.commit_id);
-    assert_eq!(
-        after.secret_storage,
-        BackupActiveSeriesPointer::Active {
-            active_series_id: rotation_series,
-            series_pointer_version: 2,
-        }
+    assert!(
+        matches!(&after.secret_storage, BackupActiveSeriesPointer::Active { active_series_id, series_pointer_revision: 2, .. } if *active_series_id == rotation_series)
     );
     // A fresh pool rebuilds the same fold from durable rows only.
     let restarted = Db::connect(&support::contract_database_url(), Default::default())
@@ -3905,7 +3900,7 @@ async fn security_rotation_worker_units_and_erase_completion_are_atomic() {
     assert_eq!(before_switch.authority_commit_id, covering.commit_id);
     assert!(matches!(
         &before_switch.secret_storage,
-        BackupActiveSeriesPointer::Active { active_series_id, series_pointer_version: 1 }
+        BackupActiveSeriesPointer::Active { active_series_id, series_pointer_revision: 1, .. }
             if *active_series_id == series_one
     ));
 
@@ -3972,12 +3967,8 @@ async fn security_rotation_worker_units_and_erase_completion_are_atomic() {
         .unwrap()
         .unwrap();
     assert_eq!(after.authority_commit_id, switch_commit.commit_id);
-    assert_eq!(
-        after.secret_storage,
-        BackupActiveSeriesPointer::Active {
-            active_series_id: series.clone(),
-            series_pointer_version: 2,
-        }
+    assert!(
+        matches!(&after.secret_storage, BackupActiveSeriesPointer::Active { active_series_id, series_pointer_revision: 2, .. } if *active_series_id == series.clone())
     );
     // Exact replay of the switch returns the first result and adds nothing.
     let replayed = transactions
@@ -4420,7 +4411,7 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
     let founding_authorize: DeviceAuthorizePayload =
         serde_json::from_value(serde_json::to_value(&fixture.events[1].payload).unwrap()).unwrap();
     let initial_core = founding_authorize
-        .account_generation_cert
+        .account_generation_certificate
         .unwrap()
         .initial_recovery_policy;
     let genesis = assemble(station.clone(), fixture);
@@ -4545,7 +4536,7 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
                          seed| {
         let mut payload = serde_json::json!({"policy_id": policy.policy_id, "value": policy});
         if let Some(cert) = cert {
-            payload["recovery_policy_cert"] = serde_json::to_value(cert).unwrap();
+            payload["recovery_policy_certificate"] = serde_json::to_value(cert).unwrap();
         }
         device_history_fixture::sign_event(
             arkret_wire::test_support::raw_event_at(
@@ -4864,7 +4855,7 @@ fn accountability_grant_event(
             "verification_method": method,
             "payload_digest": format!("sha256:{}", "0".repeat(64)),
             "created_at": arkret_canonical::format_timestamp_canonical(not_before),
-            "jws": ""
+            "signature": "A".repeat(86)
         }
     });
     if let Some(expires_at) = expires_at {
@@ -4872,14 +4863,18 @@ fn accountability_grant_event(
             serde_json::json!(arkret_canonical::format_timestamp_canonical(expires_at));
     }
     let mut grant: AccountabilityGrantPayload = serde_json::from_value(value).unwrap();
-    grant.proof.payload_digest = Some(grant.payload_digest().unwrap());
-    grant.proof.jws = Some(
-        arkret_signatures::sign_ed25519_detached_jws(
-            &SigningKey::from_bytes(&proof_seed),
-            &grant.canonical_proof_binding_bytes().unwrap(),
+    let payload_digest = grant.payload_digest().unwrap();
+    grant.proof.payload_digest = Some(payload_digest.clone());
+    let unsigned = grant.proof.unsigned_with_digest(payload_digest);
+    grant.proof = unsigned
+        .finalize(
+            arkret_signatures::sign_ed25519_detached_jws(
+                &SigningKey::from_bytes(&proof_seed),
+                &grant.canonical_proof_binding_bytes().unwrap(),
+            )
+            .unwrap(),
         )
-        .unwrap(),
-    );
+        .unwrap();
     device_history_fixture::sign_event(
         arkret_wire::test_support::raw_event(
             EventKind::IdentityAccountabilityGrant.as_str(),
@@ -4947,7 +4942,7 @@ async fn profile_update_commits_actor_profile_current_and_rejects_forbidden_patc
         &realm_id,
         &method,
         seed,
-        EventKind::ProfileCreate,
+        EventKind::ActorProfileCreate,
         serde_json::json!({"object": {
             "principal_id": account.principal_id,
             "actor_kind": "user",
@@ -5025,7 +5020,7 @@ async fn profile_update_commits_actor_profile_current_and_rejects_forbidden_patc
             &realm_id,
             &method,
             seed,
-            EventKind::ProfileUpdate,
+            EventKind::ActorProfileUpdate,
             payload,
         )
     };
@@ -5035,7 +5030,7 @@ async fn profile_update_commits_actor_profile_current_and_rejects_forbidden_patc
         &realm_id,
         &method,
         seed,
-        EventKind::ProfileCreate,
+        EventKind::ActorProfileCreate,
         serde_json::json!({"object": {
             "principal_id": account.principal_id,
             "actor_kind": "user",
@@ -5202,7 +5197,7 @@ async fn profile_accountability_requires_active_grant_at_commit_cut() {
         &subject_realm,
         &subject_method,
         subject_seed,
-        EventKind::ProfileCreate,
+        EventKind::ActorProfileCreate,
         serde_json::json!({"object": {
             "principal_id": subject.principal_id,
             "actor_kind": "service",
@@ -5341,7 +5336,7 @@ async fn profile_accountability_requires_active_grant_at_commit_cut() {
         &subject_realm,
         &subject_method,
         subject_seed,
-        EventKind::ProfileUpdate,
+        EventKind::ActorProfileUpdate,
         serde_json::json!({
             "actor_profile_id": created.profile.id,
             "patch": {"display_name": "Renamed service"}
@@ -5365,7 +5360,7 @@ async fn profile_accountability_requires_active_grant_at_commit_cut() {
         &subject_realm,
         &subject_method,
         subject_seed,
-        EventKind::ProfileUpdate,
+        EventKind::ActorProfileUpdate,
         serde_json::json!({
             "actor_profile_id": created.profile.id,
             "patch": {"accountable_principal_ids": {"$op": "unset"}}
@@ -5857,7 +5852,7 @@ async fn agent_profile_accountability_follows_the_provision_projection() {
         &agent_realm,
         &agent_method,
         agent_seed,
-        EventKind::ProfileCreate,
+        EventKind::ActorProfileCreate,
         serde_json::json!({"object": {
             "principal_id": agent.principal_id,
             "actor_kind": "service",
@@ -5918,7 +5913,7 @@ async fn agent_profile_accountability_follows_the_provision_projection() {
         &agent_realm,
         &agent_method,
         agent_seed,
-        EventKind::ProfileUpdate,
+        EventKind::ActorProfileUpdate,
         serde_json::json!({
             "actor_profile_id": created.profile.id,
             "patch": {"display_name": "Renamed agent"}
@@ -6325,6 +6320,7 @@ fn agent_key_authorization(
             )
             .unwrap(),
         },
+        candidate_issued_at: at,
         not_before: at,
         expires_at: at + jiff::SignedDuration::from_hours(24),
     };
@@ -6349,7 +6345,7 @@ fn agent_key_authorization(
         .finish(&proposal, at, &issuer_key, issuer_signature)
         .unwrap();
     payload.expires_at = Some(cert.expires_at);
-    payload.endpoint_capability_cert = Some(cert);
+    payload.endpoint_capability_certificate = Some(cert);
     serde_json::to_value(payload).unwrap()
 }
 
@@ -7021,7 +7017,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     };
     let paused_commit = committed(
         admit(
-            &status(EventKind::SelfAgentPause, "pause", "active"),
+            &status(EventKind::AgentPause, "pause", "active"),
             &revoked_commit,
             None,
         )
@@ -7033,7 +7029,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     );
     assert_eq!(
         admit(
-            &status(EventKind::SelfAgentResume, "resume", "active"),
+            &status(EventKind::AgentResume, "resume", "active"),
             &paused_commit,
             None,
         )
@@ -7044,7 +7040,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     );
     let deactivated_commit = committed(
         admit(
-            &status(EventKind::SelfAgentDeactivate, "deactivate", "paused"),
+            &status(EventKind::AgentDeactivate, "deactivate", "paused"),
             &paused_commit,
             None,
         )

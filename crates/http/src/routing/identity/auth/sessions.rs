@@ -422,7 +422,7 @@ fn recovery_operation_for_request(method: &str, path: &str) -> Option<&'static s
             Some(ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1)
         }
         ("GET", "/_arkret/self/keys/backups") => {
-            Some(ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1)
+            Some(ServiceOperationId::SELF_KEYS_BACKUP_READ_LIST_V1)
         }
         ("POST", "/_arkret/self/keys/lookup") => Some(ServiceOperationId::SELF_KEYS_READ_LOOKUP_V1),
         ("POST", "/_arkret/self/security-transactions") => {
@@ -447,7 +447,7 @@ fn recovery_operation_for_request(method: &str, path: &str) -> Option<&'static s
         _ if method == "POST"
             && path_template_matches("/_arkret/self/keys/backups/{backup_id}/unlock", path) =>
         {
-            Some(ServiceOperationId::SELF_KEYS_BACKUPS_COMMAND_UNLOCK_V1)
+            Some(ServiceOperationId::SELF_KEYS_BACKUP_COMMAND_UNLOCK_V1)
         }
         _ if method == "GET"
             && path_template_matches(
@@ -480,8 +480,8 @@ fn agent_recipient_operation(method: &str, path: &str) -> Option<&'static str> {
         | ServiceOperationId::SelfMlsContentRecoveryResourceGetV1
         | ServiceOperationId::SelfMlsRecoveryScopeCommandReconcileV1
         | ServiceOperationId::SelfKeysKeypackageDisposalReadResolveV1
-        | ServiceOperationId::SelfKeysBackupsReadListV1
-        | ServiceOperationId::SelfKeysBackupsResourceReplaceV1
+        | ServiceOperationId::SelfKeysBackupReadListV1
+        | ServiceOperationId::SelfKeysBackupResourceReplaceV1
         | ServiceOperationId::SelfBlobResourceGetV1
         | ServiceOperationId::SelfBlobResourceHeadV1),
     ) = ServiceOperationId::from_http_request(method, path)
@@ -1022,12 +1022,12 @@ mod tests {
             (
                 "GET",
                 "/_arkret/self/keys/backups",
-                ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1,
+                ServiceOperationId::SELF_KEYS_BACKUP_READ_LIST_V1,
             ),
             (
                 "PUT",
                 "/_arkret/self/keys/backups/ak:backup:example",
-                ServiceOperationId::SELF_KEYS_BACKUPS_RESOURCE_REPLACE_V1,
+                ServiceOperationId::SELF_KEYS_BACKUP_RESOURCE_REPLACE_V1,
             ),
             (
                 "GET",
@@ -1107,7 +1107,7 @@ mod tests {
             ),
             (
                 "GET",
-                "/_arkret/self/realm-state-snapshot/ak:realm_snapshot:example",
+                "/_arkret/self/realm-state-snapshots/ak:realm_snapshot:example",
                 ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_RESOURCE_GET_V1,
             ),
             (
@@ -1193,7 +1193,7 @@ mod tests {
             ("GET", "/_arkret/self/realms/ak:realm:example/streams/extra"),
             (
                 "POST",
-                "/_arkret/self/realm-state-snapshot/ak:realm_snapshot:example",
+                "/_arkret/self/realm-state-snapshots/ak:realm_snapshot:example",
             ),
             (
                 "GET",

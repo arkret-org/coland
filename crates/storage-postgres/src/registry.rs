@@ -501,11 +501,13 @@ impl coland_storage::EndpointAuthorityStore for PgPersistenceStore {
     }
     async fn register_endpoint_reconfirmation(
         &self,
-        candidate: &arkret_wire::EndpointCapabilityProposal,
+        issuer_device_id: &arkret_wire::DeviceId,
+        candidate: &arkret_wire::EndpointCapabilityCandidatePopInput,
         at: arkret_canonical::Timestamp,
     ) -> coland_storage::PersistenceResult<coland_storage::EndpointReconfirmation> {
         crate::endpoint_authority::register_reconfirmation(
             &self.authority_commits.pool,
+            issuer_device_id,
             candidate,
             at,
         )

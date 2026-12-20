@@ -1,9 +1,10 @@
 use std::time::Duration;
 
 use arkret_models_kernel::device_pairing::{
-    DevicePairingBootstrap, DevicePairingResolveRequestBody, DevicePairingStatusRequestBody,
-    DevicePairingStatusResponseBody,
+    DevicePairingResolveRequestBody, DevicePairingResolveResponseBody,
+    DevicePairingStatusRequestBody, DevicePairingStatusResponseBody,
 };
+use arkret_wire::AccountId;
 use async_trait::async_trait;
 use reqwest::StatusCode;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
@@ -24,13 +25,21 @@ pub trait AccountAuthorityDevicePairingPort: Send + Sync {
         &self,
         state: &AppState,
         request: &DevicePairingResolveRequestBody,
-    ) -> Result<DevicePairingBootstrap, AppError>;
+        authenticated_account_id: Option<AccountId>,
+    ) -> Result<DevicePairingResolveResponseBody, AppError>;
 
     async fn status(
         &self,
         state: &AppState,
         request: &DevicePairingStatusRequestBody,
     ) -> Result<DevicePairingStatusResponseBody, AppError>;
+}
+
+#[derive(serde::Serialize)]
+struct PrivateDevicePairingResolveRequest<'a> {
+    pairing_token: &'a arkret_wire::NonEmptyString,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    authenticated_account_id: Option<&'a AccountId>,
 }
 
 /// Production Station -> Account Authority private TCB transport.
@@ -47,8 +56,13 @@ impl AccountAuthorityDevicePairingPort for PrivateAccountAuthorityDevicePairing 
         &self,
         state: &AppState,
         request: &DevicePairingResolveRequestBody,
-    ) -> Result<DevicePairingBootstrap, AppError> {
-        post_json(state, RESOLVE_PATH, "device pairing resolve", request).await
+        authenticated_account_id: Option<AccountId>,
+    ) -> Result<DevicePairingResolveResponseBody, AppError> {
+        let payload = PrivateDevicePairingResolveRequest {
+            pairing_token: &request.pairing_token,
+            authenticated_account_id: authenticated_account_id.as_ref(),
+        };
+        post_json(state, RESOLVE_PATH, "device pairing resolve", &payload).await
     }
 
     async fn status(
@@ -185,5 +199,36 @@ mod tests {
         let headers = private_headers_with_credential("shared-secret").unwrap();
         assert_eq!(headers[AUTHORIZATION], "Bearer shared-secret");
         assert_eq!(headers.len(), 2);
+    }
+
+    #[test]
+    fn private_resolve_request_serializes_anonymous_and_authenticated_shapes() {
+        let token = arkret_wire::NonEmptyString::new("A".repeat(32)).unwrap();
+        let anon = PrivateDevicePairingResolveRequest {
+            pairing_token: &token,
+            authenticated_account_id: None,
+        };
+        let anon_json = serde_json::to_value(&anon).unwrap();
+        assert_eq!(
+            anon_json,
+            serde_json::json!({ "pairing_token": token.as_str() })
+        );
+
+        let account_id = AccountId::new(
+            arkret_wire::DidCoreId::new("ak:did_core:webvh:z6mkfixture:alice.example").unwrap(),
+            arkret_wire::DidCoreId::new("ak:did_core:web:coland.example").unwrap(),
+        );
+        let authed = PrivateDevicePairingResolveRequest {
+            pairing_token: &token,
+            authenticated_account_id: Some(&account_id),
+        };
+        let authed_json = serde_json::to_value(&authed).unwrap();
+        assert_eq!(
+            authed_json,
+            serde_json::json!({
+                "pairing_token": token.as_str(),
+                "authenticated_account_id": account_id,
+            })
+        );
     }
 }

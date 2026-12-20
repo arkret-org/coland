@@ -418,7 +418,7 @@ impl NotificationStore for PgNotificationStore {
              RETURNING recipient_actor_id) \
              UPDATE notifications SET \
               projection_action = 'remove', \
-              projection_data = jsonb_build_object('reason','expired'), \
+              projection_data = jsonb_build_object('reason_code','expired'), \
               projection_position = nextval('notification_projection_position_seq'), \
               updated_at = NOW() \
              WHERE id IN (SELECT id FROM notifications \
@@ -775,7 +775,7 @@ mod tests {
     fn ordinary_removal_row_requires_the_ordinary_reason_vocabulary() {
         let mut row = ordinary_row();
         row.projection_action = Some("remove".to_owned());
-        row.projection_data = Some(serde_json::json!({"reason":"access_revoked"}));
+        row.projection_data = Some(serde_json::json!({"reason_code":"access_revoked"}));
         let delta = row.to_delta().unwrap();
         assert_eq!(
             delta.ordinary_removal_reason(),

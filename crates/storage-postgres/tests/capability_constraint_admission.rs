@@ -139,7 +139,7 @@ fn grant<'a>(
                 "grant": {
                     "schema": "ak.schema.capability.v1",
                     "realm_id": realm_id,
-                    "issuer_id": founder_actor(),
+                    "issuer_actor_id": founder_actor(),
                     "subject": subject,
                     "actions": actions,
                     "resources": [{"kind": "realm", "realm_id": realm_id}],
@@ -1215,7 +1215,7 @@ async fn issuer_did_path_qualifies_only_the_original_delegation_route() {
         uow.commit_event(parent.clone()).await.unwrap();
         let event = &parent.authority_commit.event;
         let mut body = event.payload["grant"].clone();
-        body["issuer_id"] = json!(issuer);
+        body["issuer_actor_id"] = json!(issuer);
         body["subject"] = json!(recipient);
         body["constraints"] = json!([{"constraint_kind":"authority_control","effect":"allow","max_authority_depth":0}]);
         body["issuer_authority_refs"] = json!([{"kind":"grant","grant_id":arkret_wire::GrantId::from_event_id(&event.event_id)}]);

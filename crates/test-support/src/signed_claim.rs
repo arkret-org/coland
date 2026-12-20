@@ -5,7 +5,7 @@ use arkret_wire::*;
 
 #[allow(clippy::too_many_arguments)]
 pub fn issue(
-    endpoint_auth_bundle_id: Option<EndpointAuthBundleId>,
+    endpoint_bundle_id: Option<EndpointAuthBundleId>,
     scope: &ScopeRef,
     requester: &ActorId,
     target: &ActorId,
@@ -22,7 +22,7 @@ pub fn issue(
     seed: &[u8; 32],
 ) -> KeyPackageClaimAttestation {
     let mut proof = KeyPackageClaimAttestation {
-        endpoint_auth_bundle_id,
+        endpoint_bundle_id,
         leaf_allocation_digest: None,
         issuer_station_id: target.as_account_id().unwrap().station_id.clone(),
         source_station_id: requester.as_account_id().unwrap().station_id.clone(),

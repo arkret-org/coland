@@ -517,41 +517,42 @@ impl OriginFixture {
                 serde_json::to_value(&controller.history.events[1].payload).unwrap(),
             )
             .unwrap();
+        let founding_bundle = controller.history.founding_endpoint();
+        let min_chain_cert_expires_at = founding_bundle
+            .bundle
+            .capability_certificates
+            .iter()
+            .map(|c| c.expires_at)
+            .min();
+        let expires_at = (at + SignedDuration::from_secs(30))
+            .min(
+                authorization
+                    .expires_at
+                    .unwrap_or(arkret_canonical::Timestamp::MAX),
+            )
+            .min(min_chain_cert_expires_at.unwrap_or(arkret_canonical::Timestamp::MAX));
         let directory = arkret_models_identity::AccountDeviceSignerEvidence {
-            device_projection_attestation:
-                arkret_signatures::device_projection::sign_device_projection_attestation(
-                    arkret_models_crypto::DeviceProjectionAttestationCore {
-                        endpoint_auth_bundle_id: controller
-                            .history
-                            .founding_endpoint()
-                            .endpoint_auth_bundle_id,
-                        account_id: controller.history.account.clone(),
-                        device_id: controller.history.founding_device_id.clone(),
-                        device_signing_key_did: arkret_wire::DidKey::new(
-                            authorization.device_public_key_did.as_str(),
-                        )
-                        .unwrap(),
-                        hpke_key: arkret_wire::NonEmptyString::new(authorization.hpke_key.as_str())
-                            .unwrap(),
-                        device_authorize_event_id: controller.history.events[1].event_id.clone(),
-                        authorized_device_generation: 1,
-                        device_status: arkret_models_crypto::DeviceStatus::Active,
-                        authorization_window: arkret_models_crypto::DeviceAuthorizationWindow {
-                            not_before: authorization.not_before,
-                            expires_at: None,
-                        },
-                        attested_at: at,
-                        expires_at: at + SignedDuration::from_mins(5),
-
-                        owner_transfer_acceptance_intent_digest: None,
-                    },
+            endpoint_liveness_attestation:
+                arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
+                    founding_bundle.endpoint_bundle_id.clone(),
+                    controller.history.events[1].event_id.clone(),
+                    at,
+                    expires_at,
+                    min_chain_cert_expires_at,
+                    None,
                     method.clone(),
                     &issuer,
                 )
                 .unwrap(),
             service_resolution: history.clone(),
         };
-        arkret_identity::account_device_signer_evidence::verify_historical_account_device_signer_evidence(&directory,&controller.history.account,&controller.history.founding_device_id).unwrap();
+        arkret_identity::account_device_signer_evidence::verify_historical_account_device_signer_evidence_with_bundle(
+            &directory,
+            &founding_bundle,
+            &controller.history.account,
+            &controller.history.founding_device_id,
+        )
+        .unwrap();
         let local_id = format!("agent-{}", uuid::Uuid::now_v7().simple());
         let next_root = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
             SigningKey::from_bytes(&[102; 32])

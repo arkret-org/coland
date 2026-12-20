@@ -62,22 +62,39 @@ pub(super) async fn accepted_authorization(
 ) -> PersistenceResult<()> {
     let (replacement, _) = endpoint(event)?;
     let realm = event.require_realm_id().map_err(unavailable)?;
-    let controller = event.executed_by.as_ref().and_then(arkret_wire::ActorId::as_account_id)
+    let controller = event
+        .executed_by
+        .as_ref()
+        .and_then(arkret_wire::ActorId::as_account_id)
         .ok_or_else(|| unavailable("missing native controller"))?;
-    let (original, commit) = super::content_recovery_source::original(conn, &event.event_id, &realm).await?;
+    let (original, commit) =
+        super::content_recovery_source::original(conn, &event.event_id, &realm).await?;
     if original != *event || commit.governance_generation != 0 {
         return Err(unavailable("native authorization original differs"));
     }
-    let (owner_pcr, provision, reference) = crate::agent_provisioning::declared_agent_provision_snapshot_in_connection(conn, &realm)
-        .await.map_err(crate::PgTransactionError::into_persistence)?
-        .ok_or_else(|| unavailable("native authorization has no accepted provision"))?;
-    if replacement.actor_id.as_account_id().is_none_or(|agent| provision.agent_id != agent.principal_id)
-        || provision.controller_principal_id != controller.principal_id {
+    let (owner_pcr, provision, reference) =
+        crate::agent_provisioning::declared_agent_provision_snapshot_in_connection(conn, &realm)
+            .await
+            .map_err(crate::PgTransactionError::into_persistence)?
+            .ok_or_else(|| unavailable("native authorization has no accepted provision"))?;
+    if replacement
+        .actor_id
+        .as_account_id()
+        .is_none_or(|agent| provision.agent_id != agent.principal_id)
+        || provision.controller_principal_id != controller.principal_id
+    {
         return Err(unavailable("native authorization provision differs"));
     }
     crate::agent_interaction_current_states::require_owned_controller_source(
-        conn, &original, &commit, controller, &owner_pcr, "agent_pcr_controller", Some(&reference),
-    ).await?;
+        conn,
+        &original,
+        &commit,
+        controller,
+        &owner_pcr,
+        "agent_pcr_controller",
+        Some(&reference),
+    )
+    .await?;
     Ok(())
 }
 
@@ -95,7 +112,10 @@ pub(crate) async fn retain_replacement(
         return Ok(());
     }
     let (replacement, _) = endpoint(event)?;
-    let account = event.actor_id.as_account_id().ok_or_else(|| unavailable("has no Account"))?;
+    let account = event
+        .actor_id
+        .as_account_id()
+        .ok_or_else(|| unavailable("has no Account"))?;
     let rows = sql_query("SELECT e.envelope AS payload FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$1::text) AND c.stream_position<$2 AND e.state='committed' AND e.kind='ak.agent.key.authorize' AND e.envelope->'actor_id'=$3 ORDER BY c.stream_position")
         .bind::<Text,_>(event.require_realm_id().map_err(unavailable)?.as_str())
         .bind::<diesel::sql_types::BigInt,_>(i64::try_from(commit.stream_position).map_err(unavailable)?)
@@ -106,14 +126,26 @@ pub(crate) async fn retain_replacement(
         let (prior, _) = endpoint(&original)?;
         accepted_authorization(conn, &original).await?;
         if prior.signature_key_base64url == replacement.signature_key_base64url {
-            return Err(PersistenceError::Conflict("failed_precondition: reused Agent recovery key".into()));
+            return Err(PersistenceError::Conflict(
+                "failed_precondition: reused Agent recovery key".into(),
+            ));
         }
         old.insert(prior.authorization_event_ref, prior.endpoint);
     }
-    if payload.supersedes.iter().any(|prior| !old.contains_key(&prior.authorized_event_ref)) {
+    if payload
+        .supersedes
+        .iter()
+        .any(|prior| !old.contains_key(&prior.authorized_event_ref))
+    {
         return Err(unavailable("superseded authorization original is absent"));
     }
-    super::replacement_freshness::check_mls_history(conn, account, &old, &replacement.signature_key_base64url).await?;
+    super::replacement_freshness::check_mls_history(
+        conn,
+        account,
+        &old,
+        &replacement.signature_key_base64url,
+    )
+    .await?;
     super::content_recovery_preparation::retain_endpoint(conn, replacement, commit, None).await
 }
 

@@ -78,7 +78,7 @@ fn push_route_payload(expected: u64, revoked: bool) -> serde_json::Value {
             "push_route": ROUTE,
             "registration_intent_digest":format!("sha256:{}", "a".repeat(64)),
             "revoked": true,
-            "expected_server_revision": expected,
+            "expected_server_revision": (expected).to_string(),
         })
     } else {
         json!({
@@ -89,7 +89,7 @@ fn push_route_payload(expected: u64, revoked: bool) -> serde_json::Value {
             "push_gateway_id": GATEWAY,
             "encryption_key": "base64url-public-key",
             "capabilities": ["chat"],
-            "expected_server_revision": expected,
+            "expected_server_revision": (expected).to_string(),
         })
     }
 }
@@ -480,12 +480,12 @@ async fn push_route_revision_cas_replays_exactly_and_refuses_stale_writes_with_z
     let stale = push_route(0, false, 2);
     assert_eq!(
         refused(store.submit(&stale).await.unwrap()),
-        ActorPrivateEventRefusal::CasConflict
+        ActorPrivateEventRefusal::PushRevisionConflict(1)
     );
     let skipped = push_route(5, false, 3);
     assert_eq!(
         refused(store.submit(&skipped).await.unwrap()),
-        ActorPrivateEventRefusal::CasConflict
+        ActorPrivateEventRefusal::PushRevisionConflict(1)
     );
     assert_eq!(count(&pool, "actor_private_events").await, 1);
     assert_eq!(

@@ -247,7 +247,7 @@ async fn verify_self_event_producer_key_inner(
     let bytes = arkret_signatures::EventProofBuilder::new()
         .envelope_bytes(event)
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-    let verified = arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    let verified = arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         proof,
         &bytes,
         &event.actor_id,
@@ -295,7 +295,7 @@ pub(crate) async fn verify_account_device_producer(
     let bytes = arkret_signatures::EventProofBuilder::new()
         .envelope_bytes(event)
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         proof,
         &bytes,
         &event.actor_id,
@@ -335,7 +335,7 @@ pub(crate) async fn verify_mimi_binding_producer(
     let bytes = arkret_signatures::EventProofBuilder::new()
         .envelope_bytes(event)
         .map_err(|e| rejected(e.to_string()))?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         proof,
         &bytes,
         &event.actor_id,

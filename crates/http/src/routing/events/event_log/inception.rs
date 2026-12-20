@@ -14,7 +14,9 @@ pub(super) fn principal_control_genesis_shape(
             .get("actor_id")
             .cloned()
             .and_then(|value| serde_json::from_value::<arkret_wire::ActorId>(value).ok())
-            .is_some_and(|actor| actor.signing_principal_id().map(|id| id.as_str()) == Some(actor_id))
+            .is_some_and(|actor| {
+                actor.signing_principal_id().map(|id| id.as_str()) == Some(actor_id)
+            })
 }
 
 fn principal_control_genesis_anchor_version(

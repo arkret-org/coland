@@ -10,8 +10,7 @@ impl DeviceCredentials<'_> {
         event: &arkret_wire::Event,
         destination: &arkret_wire::DidCoreId,
         body_digest: &arkret_wire::Hash,
-    ) -> PersistenceResult<Option<arkret_models_crypto::ForwardDeviceProjectionAttestationCore>>
-    {
+    ) -> PersistenceResult<Option<coland_storage::PreparedAccountDeviceForwardSource>> {
         self.persistence
             .account_device_signer_evidence()
             .prepare_non_managed_forward_current(event, destination, body_digest)
@@ -82,7 +81,7 @@ impl DeviceCredentials<'_> {
         component: &arkret_models_crypto::realm_owner_transfer::RealmOwnerTransferAcceptance,
     ) -> PersistenceResult<
         Option<(
-            arkret_models_crypto::DeviceProjectionAttestationCore,
+            coland_storage::PreparedEndpointLivenessAttestation,
             arkret_wire::CommittedEventRef,
         )>,
     > {

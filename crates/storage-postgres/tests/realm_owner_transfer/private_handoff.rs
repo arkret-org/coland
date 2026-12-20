@@ -69,9 +69,7 @@ async fn private_inventory_scenario() {
         tokio::task::yield_now().await;
     }
     let later = ordinary_realm::case_future(|| fixture.fresh_witness()).await;
-    assert!(
-        later.device_projection_attestation.attestation.attested_at > fixture.commit().committed_at
-    );
+    assert!(later.endpoint_liveness_attestation.attested_at > fixture.commit().committed_at);
 
     let change = ordinary_realm::next_human_request_for_actor(
         &fixture.request.authority_commit,
@@ -154,11 +152,7 @@ async fn private_inventory_scenario() {
 
     // A historical accepted source remains valid after its short current-use
     // deadline. This is an actual clock boundary, not a fabricated timestamp.
-    let expiry = fixture
-        .w1
-        .device_projection_attestation
-        .attestation
-        .expires_at;
+    let expiry = fixture.w1.endpoint_liveness_attestation.expires_at;
     if let Ok(remaining) =
         std::time::Duration::try_from(expiry - arkret_canonical::Timestamp::now())
     {

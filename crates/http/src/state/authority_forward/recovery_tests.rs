@@ -149,29 +149,32 @@ async fn foreign_request(
         unreachable!("constructed an Event forward");
     };
     let evidence = forward.producer_device_evidence.unwrap();
-    let core = &evidence.device_projection_attestation.attestation;
+    let attestation = &evidence.endpoint_liveness_attestation;
     assert!(
-        core.attested_at >= at,
+        attestation.attested_at >= at,
         "attestation predates the forwarded event"
     );
     let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-        (&evidence, &forward.service_resolutions),
+        (&evidence, &forward.service_resolutions, &forward.endpoint_auth_bundles),
         &request.authority_commit.event,
         &joining.pcr.history.account.station_id,
         &governor.pcr.history.account.station_id,
-        &core.event_authorization.forward_body_digest,
+        &evidence.event_authorization.forward_body_digest,
         arkret_canonical::DigestSuite::Sha256,
-        core.attested_at,
+        attestation.attested_at,
     )
     .unwrap()
     .into_fact();
+    let attested_at = attestation.attested_at;
+    let bundle_entry = forward.endpoint_auth_bundles.first().cloned();
     request.authority_commit.producer_signer_fact = Some(fact.clone().into());
     request.authority_commit.commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
-    request.authority_commit.commit.committed_at = core.attested_at;
+    request.authority_commit.commit.committed_at = attested_at;
     request.self_producer_guard = None;
-    request.forwarded_producer_evidence = Some(
-        ForwardedProducerDeviceEvidence::new(evidence, forward.service_resolutions, fact).unwrap(),
-    );
+    let mut retained =
+        ForwardedProducerDeviceEvidence::new(evidence, forward.service_resolutions, fact).unwrap();
+    retained.endpoint_auth_bundle = bundle_entry;
+    request.forwarded_producer_evidence = Some(retained);
     historical_human::seal_commit(
         &mut request.authority_commit.commit,
         &governor.pcr.history.station_did,
@@ -861,7 +864,7 @@ async fn accepted_forward_witness_recovery_scenario() {
         serde_json::from_value(serde_json::json!({"grant": {
             "schema":"ak.schema.capability.v1",
             "realm_id":previous.event.require_realm_id().unwrap(),
-            "issuer_id":owner,
+            "issuer_actor_id":owner,
             "subject":actor,
             "actions":["ak.message.create"],
             "resources":[{"kind":"realm","realm_id":previous.event.require_realm_id().unwrap()}],
@@ -1715,7 +1718,7 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
         serde_json::from_value(serde_json::json!({"grant": {
             "schema":"ak.schema.capability.v1",
             "realm_id":previous.event.require_realm_id().unwrap(),
-            "issuer_id":owner,
+            "issuer_actor_id":owner,
             "subject":actor,
             "actions":["ak.message.create"],
             "resources":[{"kind":"realm","realm_id":previous.event.require_realm_id().unwrap()}],
@@ -2486,7 +2489,7 @@ fn accepted_own_leave_scenario(
             serde_json::from_value(serde_json::json!({"grant": {
                 "schema":"ak.schema.capability.v1",
                 "realm_id":previous.event.require_realm_id().unwrap(),
-                "issuer_id":owner,
+                "issuer_actor_id":owner,
                 "subject":actor,
                 "actions":["ak.message.create"],
                 "resources":[{"kind":"realm","realm_id":previous.event.require_realm_id().unwrap()}],
@@ -2604,12 +2607,24 @@ fn accepted_own_leave_scenario(
                 .unwrap();
             let forward = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
                 arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody {
-            endpoint_auth_bundles:Vec::new(),
-            service_resolutions:terminal.forwarded_producer_evidence.as_ref().unwrap().service_resolutions.clone(),branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
+                    endpoint_auth_bundles: terminal
+                        .forwarded_producer_evidence
+                        .as_ref()
+                        .unwrap()
+                        .endpoint_auth_bundle
+                        .iter()
+                        .cloned()
+                        .collect(),
+                    service_resolutions: terminal.forwarded_producer_evidence.as_ref().unwrap().service_resolutions.clone(),
+                    branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
                     event_submission: original,
                     producer_device_evidence: Some(terminal.forwarded_producer_evidence.as_ref().unwrap().evidence.clone()),
-                    producer_agent_evidence: None, successor_device_evidence: None, mls_group_state_material: None, content_backup_sources: None,
-                });
+                    producer_agent_evidence: None,
+                    successor_device_evidence: None,
+                    mls_group_state_material: None,
+                    content_backup_sources: None,
+                },
+            );
             store
                 .freeze_forwarded_peer_request(ev, &forward, None, lc.committed_at)
                 .await

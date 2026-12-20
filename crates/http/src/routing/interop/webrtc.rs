@@ -1,10 +1,10 @@
 //! RTC media handlers.
 //!
 //! Surfaces:
-//! - `POST /_arkret/self/rtc/ice-configurations/resolve` (TURN / STUN list)
-//! - `POST /_arkret/self/rtc/media-tokens/issue` (media token exchange, AKP-0010)
+//! - `POST /_arkret/self/calls/ice-configurations/resolve` (TURN / STUN list)
+//! - `POST /_arkret/self/calls/media-tokens/issue` (media token exchange, AKP-0010)
 //!
-//! - `POST /_arkret/peer/rtc/media-tokens/issue` (home Station exchange at the assigned issuer)
+//! - `POST /_arkret/peer/calls/media-tokens/issue` (home Station exchange at the assigned issuer)
 //!
 //! All three are stateless with
 //! respect to any ephemeral signaling session: the media token issuer reads the
@@ -51,17 +51,17 @@ use crate::wire::{
 
 /// Spec-canonical RTC media surface. Mounted under the `self` trust segment by
 /// `interop::router()` so the only spec-registered media paths resolve at
-/// `/_arkret/self/rtc/ice-configurations/resolve` and `/_arkret/self/rtc/media-tokens/issue` (see
-/// `contract-registry.json` / the OpenAPI binding). Call signalling travels
+/// `/_arkret/self/calls/ice-configurations/resolve` and `/_arkret/self/calls/media-tokens/issue`
+/// (see `contract-registry.json` / the OpenAPI binding). Call signalling travels
 /// encrypted inside the Signal Extension; the durable call model is the
 /// composite call-cell state model. Token/ICE authz and focus/ban read the
 /// independent durable cells directly.
 pub(super) fn protocol_router() -> Router {
     Router::new()
-        // Home Station ICE config (`/_arkret/self/rtc/ice-configurations/resolve`).
-        .push(Router::with_path("rtc/ice-configurations/resolve").post(arkret_ice_config))
-        // AKP-0010 — media token exchange (`/_arkret/self/rtc/media-tokens/issue`).
-        .push(Router::with_path("rtc/media-tokens/issue").post(arkret_rtc_token))
+        // Home Station ICE config (`/_arkret/self/calls/ice-configurations/resolve`).
+        .push(Router::with_path("calls/ice-configurations/resolve").post(arkret_ice_config))
+        // AKP-0010 — media token exchange (`/_arkret/self/calls/media-tokens/issue`).
+        .push(Router::with_path("calls/media-tokens/issue").post(arkret_rtc_token))
 }
 
 pub(crate) const LIVEKIT_ADMISSION_PATH: &str = "/_coland/media/livekit/admission";
@@ -444,13 +444,16 @@ struct IceConfigRequestContext {
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.self.rtc.ice_configuration.read.resolve",
+        operation_id = "ak.self.call.ice_configuration.read.resolve",
         summary = "Get media ICE configuration",
         tags("media")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.rtc.ice_configuration.read.resolve.v1"))]
+#[tracing::instrument(
+    skip_all,
+    fields(op = "ak.self.call.ice_configuration.read.resolve.v1")
+)]
 async fn arkret_ice_config(
     aa: AuthArgs,
     body: JsonBody<MediaIceConfigurationRequestBody>,
@@ -2041,7 +2044,7 @@ mod tests {
         let focus = MediaProviderConfig {
             provider: MediaProviderKind::LiveKit,
             focus_id: "livekit_test".to_owned(),
-            token_endpoint: "https://station.example/_arkret/self/rtc/media-tokens/issue"
+            token_endpoint: "https://station.example/_arkret/self/calls/media-tokens/issue"
                 .to_owned(),
             connect_url: format!("ws://127.0.0.1:{port}"),
         };
@@ -2159,7 +2162,8 @@ mod tests {
         let focus = MediaProviderConfig {
             provider: MediaProviderKind::ArkretNative,
             focus_id: "arkret_native_test".to_owned(),
-            token_endpoint: "https://media.example/_arkret/self/rtc/media-tokens/issue".to_owned(),
+            token_endpoint: "https://media.example/_arkret/self/calls/media-tokens/issue"
+                .to_owned(),
             connect_url: "https://media.example".to_owned(),
         };
         let issued_at = arkret_canonical::Timestamp::now();
@@ -2211,7 +2215,7 @@ mod tests {
                 "foci": [{
                     "focus_id": "fra-1",
                     "focus_kind": "livekit",
-                    "token_endpoint": "https://media.example/_arkret/self/rtc/media-tokens/issue",
+                    "token_endpoint": "https://media.example/_arkret/self/calls/media-tokens/issue",
                     "connect_url": "wss://media.example"
                 }]
             }
@@ -2233,7 +2237,7 @@ mod tests {
                 .map(|focus_id| MediaProviderConfig {
                     provider: MediaProviderKind::ArkretNative,
                     focus_id: focus_id.to_owned(),
-                    token_endpoint: "https://media.example/_arkret/self/rtc/media-tokens/issue"
+                    token_endpoint: "https://media.example/_arkret/self/calls/media-tokens/issue"
                         .to_owned(),
                     connect_url: "https://media.example".to_owned(),
                 })
@@ -2258,7 +2262,7 @@ mod tests {
             let focus = MediaProviderConfig {
                 provider: MediaProviderKind::ArkretNative,
                 focus_id: "界".repeat(length),
-                token_endpoint: "https://media.example/_arkret/self/rtc/media-tokens/issue"
+                token_endpoint: "https://media.example/_arkret/self/calls/media-tokens/issue"
                     .to_owned(),
                 connect_url: "https://media.example".to_owned(),
             };

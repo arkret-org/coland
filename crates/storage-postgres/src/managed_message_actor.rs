@@ -592,7 +592,7 @@ async fn require_applet_producer_inner(
     let bytes = arkret_signatures::EventProofBuilder::new()
         .envelope_bytes(event)
         .map_err(denied)?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         proof,
         &bytes,
         &event.actor_id,
@@ -633,8 +633,8 @@ async fn require_applet_producer_inner(
         let account_self = matches!(
             event.kind.as_str(),
             arkret_wire::CapabilityActionId::INVITE_ACCEPT
-                | arkret_wire::event_kind_str::PROFILE_CREATE
-                | arkret_wire::event_kind_str::PROFILE_UPDATE
+                | arkret_wire::event_kind_str::ACTOR_PROFILE_CREATE
+                | arkret_wire::event_kind_str::ACTOR_PROFILE_UPDATE
                 | arkret_wire::CapabilityActionId::CAPABILITY_RELINQUISH
         ) || (event.kind == EventKind::MemberState
             && event.payload.get("member_actor_id")

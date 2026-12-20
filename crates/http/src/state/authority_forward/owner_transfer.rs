@@ -9,7 +9,8 @@ use coland_storage::OwnerTransferSuccessorSource;
 
 use super::{AppState, temporarily_unavailable, wire_refusal};
 
-pub(in crate::state) fn received(
+pub(in crate::state) async fn received(
+    state: &AppState,
     event: &Event,
     evidence: AccountDeviceSignerEvidence,
     at: arkret_canonical::Timestamp,
@@ -18,8 +19,16 @@ pub(in crate::state) fn received(
     let intent = payload
         .acceptance_intent(&event.scope_ref, &event.actor_id)
         .map_err(wire_refusal)?;
+    let entry = state
+        .endpoint_authority()
+        .endpoint_auth_bundle_by_id(&evidence.endpoint_liveness_attestation.endpoint_bundle_id)
+        .await
+        .map_err(|_| {
+            temporarily_unavailable("successor endpoint authority bundle is unavailable")
+        })?;
     arkret_identity::account_device_signer_evidence::verify_owner_transfer_successor_evidence(
         &evidence,
+        &entry,
         &intent,
         &payload.successor_acceptance,
         at,
@@ -76,5 +85,5 @@ pub(in crate::state) async fn acquire(
     let evidence =
         crate::routing::identity::keys::owner_transfer_successor_evidence(state, &component)
             .await?;
-    received(event, evidence, arkret_canonical::Timestamp::now())
+    received(state, event, evidence, arkret_canonical::Timestamp::now()).await
 }

@@ -23,15 +23,15 @@ fn unavailable(error: impl std::fmt::Display) -> AppError {
 pub(super) fn self_router() -> Router {
     Router::new()
         .push(Router::with_path("consents/current").post(self_current))
-        .push(Router::with_path("rtc/invitations").post(self_send))
+        .push(Router::with_path("calls/invitations").post(self_send))
 }
 pub(super) fn peer_router() -> Router {
     Router::new()
         .push(Router::with_path("consents/current").post(peer_current))
-        .push(Router::with_path("rtc/invitations/admission/resolve").post(peer_admission))
-        .push(Router::with_path("rtc/invitations/relay").post(peer_relay))
+        .push(Router::with_path("calls/invitations/admission/resolve").post(peer_admission))
+        .push(Router::with_path("calls/invitations/relay").post(peer_relay))
         .push(
-            Router::with_path("rtc/media-tokens/issue")
+            Router::with_path("calls/media-tokens/issue")
                 .post(super::interop::webrtc::peer_rtc_token),
         )
 }
@@ -717,7 +717,7 @@ pub(crate) async fn fresh_admission(
         let outcome: CallInvitationAdmissionDecision = remote_post(
             state,
             &holder.station_id,
-            "/_arkret/peer/rtc/invitations/admission/resolve",
+            "/_arkret/peer/calls/invitations/admission/resolve",
             request,
         )
         .await?;
@@ -783,7 +783,7 @@ pub(crate) async fn fresh_admission(
         remote_post(
             state,
             &service,
-            "/_arkret/peer/rtc/invitations/admission/resolve",
+            "/_arkret/peer/calls/invitations/admission/resolve",
             request,
         )
         .await?
@@ -1129,7 +1129,7 @@ async fn self_send(
             let result: Result<CallInvitationSendResponseBody, _> = remote_post(
                 &state,
                 &destination,
-                "/_arkret/peer/rtc/invitations/relay",
+                "/_arkret/peer/calls/invitations/relay",
                 &request,
             )
             .await;

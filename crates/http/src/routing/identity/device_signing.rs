@@ -408,17 +408,55 @@ mod tests {
         let start = "2026-09-01T00:00:00.000Z"
             .parse::<arkret_canonical::Timestamp>()
             .unwrap();
+        let ed_raw = [7u8; 32];
+        let hpke_raw = [9u8; 32];
+        let ed_did = format!(
+            "did:key:{}",
+            arkret_canonical::ed25519_pubkey_to_did_key_multibase(&ed_raw)
+        );
+        let hpke_multibase =
+            arkret_canonical::encode_multibase_base58btc([&[0xec, 1][..], &hpke_raw].concat());
+        let sig = arkret_canonical::base64url_encode([0u8; 64]);
         let mut authorization: DeviceAuthorizePayload = serde_json::from_value(json!({
+            "account_generation_certificate": {
+                "account_id": {
+                    "principal_id": "ak:did_core:web:alice.example",
+                    "station_id": "ak:did_core:web:station.example"
+                },
+                "device_generation": 1,
+                "anchor_device_id": "ak:device:01904100-0000-7000-8000-a11ce0000001",
+                "anchor_signing_key": arkret_canonical::base64url_encode(ed_raw),
+                "anchor_hpke_key": arkret_canonical::base64url_encode(hpke_raw),
+                "anchor_algorithms": ["ak.mls.v1"],
+                "initial_recovery_policy": {
+                    "policy_revision": 1,
+                    "policy_digest": format!("sha256:{}", "0".repeat(64)),
+                    "custody_mode": "self_custodial",
+                    "methods": [],
+                    "cooldown_ms": 0,
+                    "not_before": "2026-09-01T00:00:00.000Z"
+                },
+                "previous_generation_cert_digest": null,
+                "previous_policy_digest": null,
+                "issued_at": "2026-09-01T00:00:00.000Z",
+                "anchor_device_pop_signature": sig,
+                "authority_proof": {
+                    "method": "did_root",
+                    "signer_kids": ["did:web:alice.example#root-1"],
+                    "device_witnesses": [],
+                    "signatures": [sig]
+                }
+            },
             "device_id": "ak:device:01904100-0000-7000-8000-a11ce0000001",
-            "device_public_key_did": "did:key:z6MkFixture",
-            "hpke_key": "z6LSFixture",
+            "device_public_key_did": ed_did,
+            "hpke_key": hpke_multibase,
             "algorithms": ["ak.mls.v1"],
             "device_key_algorithm": "Ed25519",
             "authorized_by": "ak:did_core:web:alice.example",
             "authorized_device_generation": 1,
             "not_before": "2026-09-01T00:00:00.000Z",
             "authorization_binding_kind": "registration_anchor",
-            "device_signature": "c2ln"
+            "device_signature": sig
         }))
         .unwrap();
         assert!(!device_authorization_is_effective_at(

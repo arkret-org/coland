@@ -85,7 +85,7 @@ async fn verify_native_genesis_producer(
         bytes: arkret_canonical::base64url_decode(key.public_key_base64url.as_str())
             .map_err(temporary)?,
     };
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         proof,
         &arkret_signatures::EventProofBuilder::new()
             .envelope_bytes(event)
@@ -2436,7 +2436,7 @@ async fn open_forwarded_join(
                         .and_then(|id| {
                             page.endpoint_auth_bundles
                                 .iter()
-                                .find(|entry| &entry.endpoint_auth_bundle_id == id)
+                                .find(|entry| &entry.endpoint_bundle_id == id)
                         })
                         .cloned();
                     original = Some((full.clone(), fact, bundle));
@@ -2830,7 +2830,7 @@ async fn store_scanned(
                             evidence
                                 .bundles
                                 .iter()
-                                .find(|entry| &entry.endpoint_auth_bundle_id == id)
+                                .find(|entry| &entry.endpoint_bundle_id == id)
                         })
                         .cloned(),
                     genesis_event_ref: None,

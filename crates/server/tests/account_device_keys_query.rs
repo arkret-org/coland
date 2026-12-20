@@ -57,15 +57,16 @@ fn accepted_device_has_retained_signed_projection() {
             .unwrap()
             .expect("complete signer evidence was retained");
         assert_eq!(stored.signer_evidence_ref().unwrap(), reference);
+        let recovered = stored
+            .endpoint_liveness_attestation
+            .recover_device_projection(&fixture.history.founding_endpoint())
+            .unwrap();
         assert_eq!(
             row["device_projection"]["device_signing_key_did"],
-            stored
-                .device_projection_attestation
-                .attestation
-                .device_signing_key_did
-                .as_str(),
+            recovered.projection.device_signing_key_did.as_str(),
         );
         assert!(row.get("device_projection_attestation").is_none());
+        assert!(row.get("endpoint_liveness_attestation").is_none());
 
         let unrelated = arkret_wire::AccountId::new(
             arkret_wire::project_did_to_core_id(

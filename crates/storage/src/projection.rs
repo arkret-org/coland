@@ -1213,7 +1213,7 @@ mod capability_grant_current_state_tests {
             "id": GRANT_ID,
             "schema": "ak.schema.capability.v1",
             "realm_id": REALM_ID,
-            "issuer_id": subject(),
+            "issuer_actor_id": subject(),
             "subject": subject(),
             "actions": ["ak.message.create"],
             "resources": [{"kind":"realm", "realm_id":REALM_ID}],

@@ -172,7 +172,6 @@ pub(super) async fn register(
             let request = PushRegistrationHandoffRequestBody::Active {
                 registration_id,
                 push_target_id,
-                device_id: input.body.device_id.clone(),
                 push_key: input.body.push_key.clone(),
                 platform: input.body.platform.clone(),
                 app_id: input.body.app_id.clone(),
@@ -865,7 +864,6 @@ fn local_registration(
     let PushRegistrationHandoffRequestBody::Active {
         registration_id,
         push_target_id,
-        device_id,
         push_key,
         platform,
         app_id,
@@ -884,7 +882,7 @@ fn local_registration(
                 AppError::internal(format!("push registration id projection failed: {error}"))
             })?,
         account_id: account_id.clone(),
-        device_id: device_id.clone(),
+        device_id: intent.local_route.device_id.clone(),
         push_gateway: format!("{origin}/"),
         push_key: push_key.clone(),
         platform: platform.clone(),
@@ -934,6 +932,12 @@ fn outcome_from_record(
 
 fn service_storage_error(error: coland_services::ServiceError) -> AppError {
     let detail = error.to_string();
+    if let coland_services::ServiceError::Conflict(message) = &error
+        && let Some(revision) = coland_storage::push_conflict_revision(message)
+    {
+        return crate::app_error!(CasConflict, "push route revision changed")
+            .with_wire_detail("current_revision", revision.to_string());
+    }
     if error.is_conflict_kind() {
         AppError::conflict("push registration state changed concurrently")
             .with_private_detail(detail)
@@ -1024,7 +1028,6 @@ mod tests {
         serde_json::from_value(json!({
             "registration_id": registration_id,
             "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
-            "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
             "state": "active",
             "push_key": "provider-secret",
             "platform": "desktop",
@@ -1050,7 +1053,7 @@ mod tests {
         let source = DidCoreId::new("ak:did_core:web:station.example").unwrap();
         let destination = DidCoreId::new("ak:did_core:web:push.example").unwrap();
         let request = request("registration_0123456789abcdef");
-        let device_id = request.device_id().clone();
+        let device_id = DeviceId::new("ak:device:01904100-0000-7000-8000-000000000001").unwrap();
         let digest = Hash::new(format!("sha256:{}", "2".repeat(64))).unwrap();
         let now = "2026-09-22T12:00:00Z"
             .parse::<arkret_canonical::Timestamp>()
@@ -1076,7 +1079,6 @@ mod tests {
             let mut receipt = arkret_push::PushRegistrationInstallationReceipt {
                 registration_id: request.registration_id().clone(),
                 push_target_id: request.push_target_id().clone(),
-                device_id: request.device_id().clone(),
                 state: PushRegistrationHandoffState::Active,
                 request_digest: request.request_digest().unwrap(),
                 source_station_id: source,
@@ -1091,8 +1093,14 @@ mod tests {
                         "ak:did_core:web:station.example".to_owned(),
                     )),
                     proof_purpose: None,
-                    signature: None,
-                    jws: Some("fixture..signature".to_owned()),
+                    signature: Some(
+                        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+                            [7_u8; 64],
+                        ))
+                        .unwrap()
+                        .into_string(),
+                    ),
+                    jws: None,
                 },
             };
             receipt.proof.payload_digest = Some(receipt.expected_payload_digest().unwrap());
@@ -1108,7 +1116,6 @@ mod tests {
         let revoked = PushRegistrationHandoffRequestBody::Revoked {
             registration_id: active.registration_id.clone(),
             push_target_id: active_request.push_target_id().clone(),
-            device_id: active_request.device_id().clone(),
         };
         PushRegistrationHandoffIntentRecord::prepare(
             active.source_station_id,

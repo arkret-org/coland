@@ -69,7 +69,7 @@ async fn real_lifecycle_writer_wins_before_owner_account_source_is_read() {
         barrier.batch_execute(BARRIER_CLEANUP).await.unwrap();
         assert!(owner_waited.is_ok(), "Owner must actually wait for the product account writer");
         assert!(owner_result.is_err(), "a committed native deactivation refuses first acceptance");
-        assert!(native_owner::now() < fixture.w1.device_projection_attestation.attestation.expires_at,
+        assert!(native_owner::now() < fixture.w1.endpoint_liveness_attestation.expires_at,
             "this negative must be a lifecycle refusal, not expiry of C's observation");
         assert_eq!(native_owner::root_value(&pool, &fixture.realm).await, before);
         let mut conn = pool.get().await.unwrap();

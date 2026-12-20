@@ -558,7 +558,7 @@ async fn observed_reader(fixture: &Fixture) -> coland_storage::HumanPcrHistoryRe
                 .require_realm_id()
                 .unwrap()
                 .clone(),
-            binding_version: 1,
+            binding_revision: 1,
             status_sequence: 1,
             previous_account_status_record_id: None,
             status: arkret_models_kernel::objects::account_status::AccountStatus::Active,
@@ -799,8 +799,11 @@ async fn fixture_with_damage(
     let original: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
         serde_json::from_value(serde_json::to_value(&pcr.history.events[1].payload).unwrap())
             .unwrap();
-    let old = original.account_generation_cert.unwrap();
-    let replacement = authorize_payload.account_generation_cert.as_mut().unwrap();
+    let old = original.account_generation_certificate.unwrap();
+    let replacement = authorize_payload
+        .account_generation_certificate
+        .as_mut()
+        .unwrap();
     replacement.initial_recovery_policy = old.initial_recovery_policy.clone();
     replacement.previous_generation_cert_digest = Some(hash(&old));
     replacement.previous_policy_digest = Some(hash(&old.initial_recovery_policy));
@@ -930,7 +933,7 @@ async fn fixture_with_damage(
         .await
         .unwrap();
     let reanchor_payload = DeviceReanchorPayload {
-        account_generation_cert: authorize_payload.account_generation_cert.clone(),
+        account_generation_certificate: authorize_payload.account_generation_certificate.clone(),
         recovery_authority_kind: RecoveryAuthorityKind::PcrPolicy,
         recovery_policy_id: policy_id.clone(),
         recovery_policy_revision: 1,
@@ -1352,7 +1355,7 @@ async fn assert_recovery_original_has_immutable_signer(slot: usize) {
         selector: returned,
         key,
         accepted_at,
-        endpoint_auth_bundle_id,
+        endpoint_bundle_id,
     }) = outcome
     else {
         panic!("accepted recovery original {slot} lacks its immutable historical signer");
@@ -1360,7 +1363,7 @@ async fn assert_recovery_original_has_immutable_signer(slot: usize) {
     let bundle = fixture
         .state
         .test_persistence()
-        .endpoint_auth_bundle_by_id(&endpoint_auth_bundle_id)
+        .endpoint_auth_bundle_by_id(&endpoint_bundle_id)
         .await
         .unwrap();
     bundle.validate_content_address().unwrap();
@@ -1377,7 +1380,7 @@ async fn assert_recovery_original_has_immutable_signer(slot: usize) {
     let expected_key = SigningKey::from_bytes(&REPLACEMENT_SIGNING_SEED).verifying_key();
     let bytes = arkret_canonical::base64url_decode(key.public_key_base64url.as_str()).unwrap();
     assert_eq!(bytes, expected_key.to_bytes());
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         proof,
         &arkret_signatures::EventProofBuilder::new()
             .envelope_bytes(&target.event)
@@ -1453,7 +1456,7 @@ async fn recovery_policy_retains_its_immutable_historical_signer_after_replaceme
         selector: returned,
         key,
         accepted_at,
-        endpoint_auth_bundle_id,
+        endpoint_bundle_id,
     }) = outcome
     else {
         panic!("accepted recovery policy lost its original signer after the old Device was fenced");
@@ -1461,7 +1464,7 @@ async fn recovery_policy_retains_its_immutable_historical_signer_after_replaceme
     let bundle = fixture
         .state
         .test_persistence()
-        .endpoint_auth_bundle_by_id(&endpoint_auth_bundle_id)
+        .endpoint_auth_bundle_by_id(&endpoint_bundle_id)
         .await
         .unwrap();
     bundle.validate_content_address().unwrap();
@@ -1758,12 +1761,17 @@ async fn completed_recovery_device_is_admitted_without_inventory_projection() {
         .await
         .unwrap()
         .expect("the complete signed authoring root is retained");
+    let bundle_entry = keys
+        .endpoint_auth_bundles
+        .iter()
+        .find(|entry| entry.endpoint_bundle_id == row.endpoint_bundle_id)
+        .expect("keys query response carries the EndpointAuthBundleEntry for the device row");
+    let recovered = retained
+        .endpoint_liveness_attestation
+        .recover_device_projection(bundle_entry)
+        .unwrap();
     assert_eq!(
-        retained
-            .device_projection_attestation
-            .attestation
-            .device_signing_key_did
-            .as_str(),
+        recovered.projection.device_signing_key_did.as_str(),
         payload.device_public_key_did.as_str(),
     );
     assert!(
@@ -1983,7 +1991,7 @@ async fn policy_revocation_write(fixture: &mut Fixture) -> RecoveryPolicyPublica
             serde_json::to_value(&fixture.pcr.history.events[1].payload).unwrap(),
         )
         .unwrap();
-    let generation = founding.account_generation_cert.unwrap();
+    let generation = founding.account_generation_certificate.unwrap();
     let previous = generation.initial_recovery_policy;
     let mut policy = previous.clone();
     policy.policy_revision = revoke.policy_revision;
@@ -2010,7 +2018,7 @@ async fn policy_revocation_write(fixture: &mut Fixture) -> RecoveryPolicyPublica
     )];
     let event = fixture.pcr.history.event(
         EventKind::PolicySet,
-        json!({"policy_id":revoke.policy_id,"value":revoke,"recovery_policy_cert":certificate}),
+        json!({"policy_id":revoke.policy_id,"value":revoke,"recovery_policy_certificate":certificate}),
     );
     fixture.pcr.history.append(vec![event.clone()]);
     let commit = fixture.pcr.history.commits.last().unwrap().clone();

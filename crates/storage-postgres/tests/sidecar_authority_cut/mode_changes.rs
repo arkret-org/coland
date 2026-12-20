@@ -958,7 +958,7 @@ pub(super) async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_
     let previous_bindings = group.verified_leaf_bindings().unwrap();
     let frozen = group.export_state_record().unwrap();
     let mut pause = ordinary_realm::event_for_actor(
-        EventKind::SelfAgentPause,
+        EventKind::AgentPause,
         ScopeRef::Realm {
             realm_id: agent_genesis
                 .event

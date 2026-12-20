@@ -1,11 +1,11 @@
 //! Build the one-use signed admission for a post-Genesis membership fixture.
 use arkret_wire::{
-    EventAdmissionSubmission, Hash, MembershipCompensationAction, MembershipCompensationDelegation,
-    MembershipCompensationDelegationCore, MembershipCompensationDelegationRef, MlsGroupValue,
+    Base64UrlString, EventAdmissionSubmission, Hash, KeypackageClaimId, MlsGroupValue,
     MlsJoinAdmissionReceipt, MlsJoinCommitment, MlsJoinReservation, MlsJoinSigner,
-    ProtocolSignature,
+    MlsJoinTimeoutCompensation,
 };
 use coland_storage::AuthorityCommitTransaction;
+use ed25519_dalek::Signer as _;
 
 pub fn signed_submission(
     join: &AuthorityCommitTransaction,
@@ -81,40 +81,31 @@ pub fn signed_submission(
         commitment,
         receipt,
     };
-    let core = MembershipCompensationDelegationCore {
-        admission_id: id,
-        join_event_ref: event.event_id.clone(),
-        join_commit_ref: None,
-        reservation_digest: Some(digest(serde_json::json!(&reservation))),
-        subject_id: target.actor_id,
-        executor_id: committer.actor_id,
-        executor_service_id: reservation.issuer_station_id,
-        verification_method: committer.verification_method,
-        resource_realm_id: event.require_realm_id().expect("Realm fixture"),
+    let verification_method = event
+        .producer_proof
+        .as_ref()
+        .map(|proof| proof.verification_method.clone())
+        .unwrap_or(target.verification_method);
+    let mut compensation = MlsJoinTimeoutCompensation {
+        realm_id: reservation.realm_id.clone(),
+        join_commit_id: join.commit.commit_id.clone(),
+        allocated_leaf_index: 1,
+        keypackage_ref: digest(serde_json::json!(["keypackage", id])),
+        claim_id: KeypackageClaimId::new(format!("ak:keypackage_claim:{id}")).unwrap(),
+        remove_proposal_or_commit_digest: digest(serde_json::json!(["remove", id])),
         expires_at: reservation.expires_at,
-        action: MembershipCompensationAction::Leave,
+        verification_method,
+        signature: Base64UrlString::new(arkret_canonical::base64url_encode([0u8; 64])).unwrap(),
     };
-    let mut delegation = MembershipCompensationDelegation {
-        delegation_id: MembershipCompensationDelegationRef::new(format!(
-            "ak:membership_compensation_delegation:{}",
-            arkret_canonical::canonical_sha256(&core).unwrap()
-        ))
-        .unwrap(),
-        core,
-        proof: ProtocolSignature {
-            verification_method: target.verification_method,
-            created_at: now,
-            jws: String::new(),
-        },
-    };
-    delegation.proof.jws = arkret_signatures::jws::sign_jws_ed25519(
-        &delegation.signing_bytes().unwrap(),
-        &ed25519_dalek::SigningKey::from_bytes(&target_key),
-    )
-    .unwrap();
+    let signing_key = ed25519_dalek::SigningKey::from_bytes(&target_key);
+    let sig_bytes = signing_key
+        .sign(&compensation.signing_bytes().unwrap())
+        .to_bytes();
+    compensation.signature =
+        Base64UrlString::new(arkret_canonical::base64url_encode(sig_bytes)).unwrap();
     let mut source = EventAdmissionSubmission::new(event.clone());
     source.mls_join_admission_receipt = Some(Box::new(receipt));
-    source.membership_compensation_delegation = Some(Box::new(delegation));
+    source.mls_join_timeout_compensation = Some(Box::new(compensation));
     source.validate().unwrap();
     source
 }

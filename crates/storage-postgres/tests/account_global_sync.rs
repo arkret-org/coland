@@ -193,7 +193,7 @@ async fn holder_current_event_changes_only_with_successful_cas_and_the_private_s
             arkret_wire::EventKind::AccountDataSet,
             &principal,
             &station,
-            serde_json::json!({"key":key,"expected_server_revision":expected,"body":{"v":value}}),
+            serde_json::json!({"key":key,"expected_server_revision":(expected).to_string(),"body":{"v":value}}),
             now + jiff::SignedDuration::from_millis(offset),
         )
     };
@@ -487,10 +487,10 @@ async fn racing_stream_commit_accepts_only_one_event_and_rolls_back_the_loser() 
             domain: None,
             audience: None,
             proof_purpose: None,
-            signature: None,
-            jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+            signature: Some(arkret_wire::test_support::structural_only_event_signature(
                 &event_digest,
             )),
+            jws: None,
         });
         let record = coland_storage::CanonicalEventRecord {
             event_id: event.event_id.to_string(),
@@ -646,7 +646,7 @@ async fn account_blocklist_value_replays_exactly_and_cas_conflict_rolls_back_eve
                 arkret_wire::EventKind::AccountDataSet,
                 &principal,
                 &station,
-                serde_json::json!({"key": key, "expected_server_revision": expected, "body": value}),
+                serde_json::json!({"key": key, "expected_server_revision": (expected).to_string(), "body": value}),
                 now + jiff::SignedDuration::from_millis(offset),
             ),
             value,

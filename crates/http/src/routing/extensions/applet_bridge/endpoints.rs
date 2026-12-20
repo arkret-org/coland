@@ -109,7 +109,7 @@ async fn resolve_ghost(
 pub(in crate::routing::extensions) fn protocol_router() -> Router {
     Router::new()
         .push(
-            Router::with_path("peer/applets/{applet_id}/configuration")
+            Router::with_path("peer/applets/{applet_id}/configurations")
                 .post(super::configuration::peer_submit),
         )
         .push(
@@ -141,7 +141,7 @@ pub(in crate::routing::extensions) fn protocol_router() -> Router {
                     .push(
                         Router::with_path("{applet_id}")
                             .push(
-                                Router::with_path("configuration")
+                                Router::with_path("configurations")
                                     .post(super::configuration::self_submit),
                             )
                             .push(

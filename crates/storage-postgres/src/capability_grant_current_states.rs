@@ -2340,7 +2340,7 @@ mod tests {
         let refusal = require_delegable_parent(&parent).unwrap_err();
         assert_eq!(
             refusal.conflict_code(),
-            Some(coland_storage::ConflictCode::FailedPrecondition)
+            Some(coland_storage::ConflictCode::AuthorityRegrantDenied)
         );
         assert!(refusal.to_string().contains("authority_regrant_denied"));
         parent.issuer_authority_refs = vec![IssuerAuthorityRef::Grant {
@@ -2352,7 +2352,7 @@ mod tests {
         let refusal = require_delegable_parent(&parent).unwrap_err();
         assert_eq!(
             refusal.conflict_code(),
-            Some(coland_storage::ConflictCode::FailedPrecondition)
+            Some(coland_storage::ConflictCode::AuthorityRegrantDenied)
         );
         assert!(refusal.to_string().contains("authority_regrant_denied"));
     }

@@ -41,36 +41,47 @@ async fn require_private_originals(
     unit: &MembershipCompensationUnitSubmission,
 ) -> ServiceResult<()> {
     let event = &unit.event_submission.event;
-    let evidence = &unit.membership_compensation_evidence;
-    let delegation = &evidence.delegation;
-    let cert = &evidence.terminal_certificate;
-    let join = cert
-        .join_commit_ref
-        .as_ref()
-        .or(delegation.core.join_commit_ref.as_ref())
-        .ok_or_else(|| invalid("missing original membership Commit"))?;
+    let comp = &unit
+        .membership_compensation_evidence
+        .mls_join_timeout_compensation;
+    let join = &comp.join_commit_id;
+    let realm_id = event
+        .require_realm_id()
+        .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?;
     let original = state
         .authority_commits()
-        .compensation_activation(
-            &event
-                .require_realm_id()
-                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
-            join,
-        )
+        .compensation_activation(&realm_id, join)
         .await?
-        .filter(|source| source.delegation == *delegation && &source.join.commit.commit_id == join)
+        .filter(|source| source.delegation == *comp && &source.join.commit.commit_id == join)
         .ok_or_else(|| invalid("compensation has no matching activated delegation"))?;
+    let executor = event
+        .executed_by
+        .as_ref()
+        .ok_or_else(|| invalid("compensation requires an explicit executor"))?;
+    let r = &original.receipt.reservation;
+    let allowed_executor = match executor {
+        ActorId::Service { service_id } => {
+            service_id == &r.issuer_station_id || service_id == &state.service_core_id()
+        }
+        ActorId::Account { .. } => {
+            executor == &r.committer.actor_id
+                || executor == &r.successor.actor_id
+                || executor == &r.target.actor_id
+        }
+        _ => false,
+    };
+    if !allowed_executor {
+        return Err(invalid(
+            "compensation executor is not authorized by the join reservation",
+        ));
+    }
     let source = &original.join;
     let fact = state
         .authority_commits()
         .producer_signer_fact(&source.event, &source.commit)
         .await?
         .ok_or_else(|| invalid("original membership signer unavailable"))?;
-    let suite = event
-        .require_realm_id()
-        .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
-        .digest_suite_code()
-        .digest_suite();
+    let suite = realm_id.digest_suite_code().digest_suite();
     fact.validate_commit_binding(
         &arkret_wire::CommittedEventFullView {
             event: source.event.clone(),
@@ -87,52 +98,25 @@ async fn require_private_originals(
     .map_err(bad_signature)?;
     let author = fact
         .as_account_device()
-        .filter(|f| f.verification_method == delegation.proof.verification_method)
-        .ok_or_else(|| invalid("delegation is not signed by the original member Event Device"))?;
-    let key = arkret_signatures::PublicKeyMaterial::Ed25519Raw {
-        bytes: arkret_canonical::base64url_decode(author.key.public_key_base64url.as_str())
-            .map_err(bad_signature)?,
-    };
-    let verifier = arkret_signatures::Ed25519DetachedJwsVerifier::new();
-    verifier
-        .verify_detached_jws(
-            &delegation.proof.jws,
-            &delegation.signing_bytes().map_err(invalid)?,
-            &key,
-        )
-        .map_err(bad_signature)?;
-    let issuer = &original.receipt.reservation.issuer_station_id;
-    if issuer != &cert.issuer_id || cert.certified_at != cert.proof.created_at {
-        return Err(invalid(
-            "terminal certificate signer or time differs from the receipt",
-        ));
-    }
+        .filter(|f| f.verification_method == comp.verification_method)
+        .ok_or_else(|| invalid("compensation is not signed by the original member Event Device"))?;
+    let author_bytes: [u8; 32] =
+        arkret_canonical::base64url_decode(author.key.public_key_base64url.as_str())
+            .map_err(bad_signature)?
+            .try_into()
+            .map_err(|_| bad_signature("expected 32-byte Ed25519 author key"))?;
+    arkret_identity::mls_join_delegation::verify_mls_join_timeout_compensation_signature(
+        comp,
+        &author_bytes,
+    )
+    .map_err(bad_signature)?;
+    let issuer = &r.issuer_station_id;
     let history = station_history(state, issuer).await?;
     arkret_identity::keypackage_claim_receipt::verify_mls_join_receipt_signature(
         &original.receipt,
         &history,
     )
-    .map_err(bad_signature)?;
-    let document =
-        arkret_identity::authenticated_service_document_at(&history, issuer, cert.certified_at)
-            .map_err(bad_signature)?;
-    let method = &cert.proof.verification_method;
-    arkret_identity::validate_verification_method_relationship(
-        &document,
-        method,
-        &document.id,
-        arkret_identity::DidVerificationRelationship::AssertionMethod,
-    )
-    .map_err(bad_signature)?;
-    let key = arkret_identity::public_key_material_from_document(&document, method)
-        .map_err(bad_signature)?;
-    verifier
-        .verify_detached_jws(
-            &cert.proof.jws,
-            &cert.signing_bytes().map_err(invalid)?,
-            &key,
-        )
-        .map_err(bad_signature)
+    .map_err(bad_signature)
 }
 
 async fn existing(
@@ -188,8 +172,18 @@ pub(super) async fn peer(
 ) -> ServiceResult<MembershipCompensationAcceptanceOutcome> {
     request.validate().map_err(invalid)?;
     let unit = &request.atomic_submission;
-    let core = &unit.membership_compensation_evidence.delegation.core;
-    if core.executor_service_id != peer.source_service_id
+    let executor = unit
+        .event_submission
+        .event
+        .executed_by
+        .as_ref()
+        .ok_or_else(|| invalid("compensation requires an explicit executor"))?;
+    let executor_service_id = match executor {
+        ActorId::Service { service_id } => service_id,
+        ActorId::Account { account_id } => &account_id.station_id,
+        _ => return Err(invalid("invalid compensation executor actor class")),
+    };
+    if executor_service_id != &peer.source_service_id
         || super::authority_locator::verified_governor(
             state,
             &unit
@@ -207,7 +201,7 @@ pub(super) async fn peer(
     if let Some(original) = existing(state, unit).await? {
         return Ok(original);
     }
-    let source = match (&core.executor_id, request.producer_device_evidence) {
+    let source = match (executor, request.producer_device_evidence) {
         (ActorId::Service { service_id }, None) => MembershipCompensationExecutorSource::Station(
             Box::new(station_history(state, service_id).await?),
         ),
@@ -231,12 +225,10 @@ pub(super) async fn submit_self(
 ) -> ServiceResult<MembershipCompensationAcceptanceOutcome> {
     unit.validate().map_err(invalid)?;
     let event = &unit.event_submission.event;
-    let core = &unit.membership_compensation_evidence.delegation.core;
     let actor = crate::routing::identity::session_actor::validated_session_actor(state, session)
         .await
         .map_err(invalid)?;
-    if core.executor_service_id != state.service_core_id()
-        || core.executor_id != actor
+    if actor.as_account_id().map(|a| &a.station_id) != Some(&state.service_core_id())
         || event.executed_by.as_ref() != Some(&actor)
     {
         return Err(invalid("compensation requires the designated executor"));

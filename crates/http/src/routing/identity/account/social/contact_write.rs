@@ -2489,7 +2489,7 @@ mod device_authorization_account_tests {
         if let Some(pred) = predecessor {
             payload["predecessor_event_id"] = serde_json::json!(pred);
         }
-        serde_json::from_value(serde_json::json!({"event_id":EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[version as u8;32]),"kind":"ak.contact.requested","actor_id":holder,"created_at":"2026-10-21T00:00:00.000Z","realm_id":"ak:realm:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19","scope_ref":{"kind":"realm","realm_id":"ak:realm:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19"},"payload":payload})).unwrap()
+        serde_json::from_value(serde_json::json!({"event_id":EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[version as u8;32]),"kind":"ak.contact.requested","actor_id":holder,"created_at":"2026-10-21T00:00:00.000Z","scope_ref":{"kind":"realm","realm_id":"ak:realm:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19"},"payload":payload})).unwrap()
     }
     #[test]
     fn request_slot_coordinates_preserve_each_full_direction_and_lifetime_version() {

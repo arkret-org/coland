@@ -11,14 +11,13 @@ use arkret_models_identity::{DeviceSummaryVerificationSource, DeviceSummaryVerif
 use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_wire::{AccountId, DidUrl, OpaqueLocalId, TrustDomainId};
 use async_trait::async_trait;
+pub use coland_domain::identity::{ContactRecord, ContactRequestSlotState};
+pub use coland_storage::MimiConsentCorrelationRecord as MimiConsentCorrelation;
 use coland_storage::{AccountPk, AgentRuntimeEnqueueOutcome, EnqueueAgentRuntimeMessage};
 use parking_lot::Mutex;
 use serde_json::Value;
 
 use crate::ServiceError;
-
-pub use coland_domain::identity::{ContactRecord, ContactRequestSlotState};
-pub use coland_storage::MimiConsentCorrelationRecord as MimiConsentCorrelation;
 
 /// The coordinates the sole accepted `ak.direct_conversation.bound` settles.
 ///
@@ -1493,7 +1492,6 @@ pub trait KeyBackupPort: Send + Sync {
         gate: &coland_storage::KeyBackupDeleteGate,
         challenge_id: &str,
         backup: Value,
-        recovery_session_id: Option<&str>,
         now: Timestamp,
     ) -> ServiceResult<bool>;
     async fn prune_expired_delete_challenges(&self, now: Timestamp) -> ServiceResult<usize>;
@@ -1791,11 +1789,10 @@ impl KeyBackupService {
         gate: &coland_storage::KeyBackupDeleteGate,
         challenge_id: &str,
         backup: Value,
-        recovery_session_id: Option<&str>,
         now: Timestamp,
     ) -> ServiceResult<bool> {
         self.backups
-            .consume_delete_challenge(gate, challenge_id, backup, recovery_session_id, now)
+            .consume_delete_challenge(gate, challenge_id, backup, now)
             .await
     }
 

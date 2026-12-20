@@ -125,8 +125,9 @@ fn realm_link_query(req: &Request) -> Result<RealmLinkListQuery, AppError> {
         req.uri().query().unwrap_or_default().as_bytes(),
     ))
     .map_err(|error| match error {
-        RealmLinkListQueryError::InvalidCursor => AppError::param_invalid(error.to_string())
-            .with_reason_code(arkret_wire::ReasonCode::INVALID_CURSOR),
+        RealmLinkListQueryError::InvalidCursor => {
+            crate::app_error!(CursorInvalid, error.to_string())
+        }
         _ => crate::app_error!(QueryInvalid, error.to_string()),
     })
 }

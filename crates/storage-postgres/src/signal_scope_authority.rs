@@ -1532,7 +1532,7 @@ mod typed_replay_tests {
         ));
         let root_event = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [8; 32]);
         let root_ref = json!({"kind":"realm_root", "realm_id":realm_id(), "authority_event_id":root_event, "authority_generation":"0"});
-        let grant: CapabilityGrant = serde_json::from_value(json!({"id":id,"schema":"ak.schema.capability.v1","realm_id":realm_id(),"issuer_id":actor,"subject":actor,"actions":PRODUCT_ACTIONS,"resources":[{"kind":"realm","realm_id":realm_id()}],"issuer_authority_refs":[root_ref],"authority_root_ref":root_ref,"authority_depth":1,"status":"active","issued_at":arkret_canonical::format_timestamp_canonical(at())})).unwrap();
+        let grant: CapabilityGrant = serde_json::from_value(json!({"id":id,"schema":"ak.schema.capability.v1","realm_id":realm_id(),"issuer_actor_id":actor,"subject":actor,"actions":PRODUCT_ACTIONS,"resources":[{"kind":"realm","realm_id":realm_id()}],"issuer_authority_refs":[root_ref],"authority_root_ref":root_ref,"authority_depth":1,"status":"active","issued_at":arkret_canonical::format_timestamp_canonical(at())})).unwrap();
         let mut cut = Cut {
             snapshot_root_generation: Some(0),
             snapshot_root_controller: Some(actor.clone()),
@@ -1623,7 +1623,7 @@ mod typed_replay_tests {
             let actor = event(EventKind::MemberState, json!({})).actor_id;
             let event = event(
                 EventKind::MemberState,
-                json!({"member_actor_id": actor, "membership": membership}),
+                json!({"realm_id": realm_id(), "member_actor_id": actor, "membership": membership}),
             );
             let commit = commit(&event, position as u64 + 1);
             let mut cut = Cut::default();

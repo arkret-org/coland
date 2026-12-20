@@ -520,7 +520,7 @@ fn page_bundles(
     use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
     let mut chosen = std::collections::BTreeMap::new();
     for entry in entries {
-        let id = &entry.endpoint_auth_bundle_id;
+        let id = &entry.endpoint_bundle_id;
         let selected = records.iter().any(|record| match record {
             MlsRosterRecord::Genesis {
                 leaf_signature_key_base64url,
@@ -542,13 +542,13 @@ fn page_bundles(
             }
             MlsRosterRecord::Add {
                 claim_attestation, ..
-            } => claim_attestation.endpoint_auth_bundle_id.as_ref() == Some(id),
+            } => claim_attestation.endpoint_bundle_id.as_ref() == Some(id),
             MlsRosterRecord::Recovery {
                 producer_signer_fact,
                 ..
             } => match producer_signer_fact {
-                Fact::AgentRuntime(f) => &f.endpoint_auth_bundle_id == id,
-                Fact::AccountDevice(f) => &f.endpoint_auth_bundle_id == id,
+                Fact::AgentRuntime(f) => &f.endpoint_bundle_id == id,
+                Fact::AccountDevice(f) => &f.endpoint_bundle_id == id,
                 _ => false,
             },
         });
@@ -1064,9 +1064,7 @@ mod tests {
         let mut wire = vec![0, 1];
         wire.extend(arkret_canonical::base64url_decode(&package.keypackage).unwrap());
         let mut attestation = arkret_wire::KeyPackageClaimAttestation {
-            endpoint_auth_bundle_id: Some(
-                fixture.endpoint_auth_bundle.endpoint_auth_bundle_id.clone(),
-            ),
+            endpoint_bundle_id: Some(fixture.endpoint_auth_bundle.endpoint_bundle_id.clone()),
             issuer_station_id: station.clone(),
             source_station_id: station.clone(),
             claim_request_id: Base64UrlString::new("0123456789012345678901").unwrap(),

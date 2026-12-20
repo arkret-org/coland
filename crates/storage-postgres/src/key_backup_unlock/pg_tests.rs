@@ -388,7 +388,7 @@ impl Fixture {
         let witness = json!({
             "envelope_digest": arkret_canonical::canonical_sha256(&packet).unwrap(),
             "signer_actor": packet.actor_id, "signer_device": packet.signature_proof.device_id,
-            "authorization_event_id": packet.signature_proof.device_authorize_event_id,
+            "authorization_event_ref": packet.signature_proof.device_authorize_event_id,
             "source_head": source.stream_commit_id, "generation": source.device_generation_ref,
             "public_key_did": format!("did:key:{}", arkret_canonical::ed25519_pubkey_to_did_key_multibase(writer.verifying_key().as_bytes())),
             "accepted_at": arkret_canonical::format_timestamp_canonical(now)

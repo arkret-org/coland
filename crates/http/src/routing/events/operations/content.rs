@@ -78,7 +78,7 @@ fn audience_mention_nodes(
 /// `registry/reducer-managed-path-registry.json`.
 pub(crate) fn patched_object_kind(kind: &arkret_wire::EventKind) -> Option<&'static str> {
     match kind {
-        arkret_wire::EventKind::ProfileUpdate => Some("actor_profile"),
+        arkret_wire::EventKind::ActorProfileUpdate => Some("actor_profile"),
         arkret_wire::EventKind::RelationUpdate => Some("relation"),
         arkret_wire::EventKind::SpaceUpdate => Some("space"),
         arkret_wire::EventKind::StrandUpdate | arkret_wire::EventKind::StrandTracksUpdate => {

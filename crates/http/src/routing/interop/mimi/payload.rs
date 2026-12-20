@@ -392,7 +392,7 @@ mod directory_endpoint_tests {
                 );
                 assert!(
                     url.path()
-                        .starts_with(&format!("{prefix}/_arkret/open/mimi/"))
+                        .starts_with(&format!("{prefix}/_arkret/peer/mimi/"))
                 );
             }
         }

@@ -1,14 +1,12 @@
 //! Finite successor consent, sourced from the one native Human Device verifier.
 use arkret_canonical::Timestamp;
 use arkret_models_crypto::realm_owner_transfer::RealmOwnerTransferAcceptance;
-use arkret_models_crypto::{
-    DeviceAuthorizationWindow, DeviceProjectionAttestationCore, DeviceStatus,
-};
 use arkret_models_kernel::account_status::{AccountStatusReceipt, AccountStatusRecord};
 use arkret_models_kernel::events_payloads::device_identity::{
     DeviceAuthorizationBindingKind, DeviceAuthorizationScopes,
 };
-use arkret_wire::{ActorId, DidKey};
+use arkret_wire::ActorId;
+use coland_storage::PreparedEndpointLivenessAttestation;
 
 use super::*;
 
@@ -146,7 +144,7 @@ async fn source(
     component: &RealmOwnerTransferAcceptance,
     at: Timestamp,
     lifecycle_deadline: Option<Timestamp>,
-) -> PersistenceResult<(DeviceProjectionAttestationCore, CommittedEventRef)> {
+) -> PersistenceResult<(PreparedEndpointLivenessAttestation, CommittedEventRef)> {
     component
         .validate()
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
@@ -183,6 +181,19 @@ async fn source(
         },
     )
     .map_err(|e| PersistenceError::Conflict(format!("signature_invalid: {e}")))?;
+    let endpoint_bundle = crate::endpoint_authority::resolve_in_connection(
+        conn,
+        account,
+        &source.key.authorization_ref.event_id,
+        at,
+    )
+    .await?;
+    let min_chain_cert_expires_at = endpoint_bundle
+        .bundle
+        .capability_certificates
+        .iter()
+        .map(|c| c.expires_at)
+        .min();
     let deadline = at
         .checked_add(jiff::SignedDuration::from_secs(30))
         .ok_or_else(|| unavailable("deadline overflows"))?;
@@ -192,35 +203,23 @@ async fn source(
                 .expires_at
                 .unwrap_or(arkret_canonical::Timestamp::MAX),
         )
+        .min(min_chain_cert_expires_at.unwrap_or(arkret_canonical::Timestamp::MAX))
         .min(lifecycle_deadline.unwrap_or(arkret_canonical::Timestamp::MAX));
     if expires_at <= at {
         return Err(denied("current source deadline elapsed"));
     }
     joined(conn, component).await?;
+    let endpoint_bundle_id = endpoint_bundle.endpoint_bundle_id.clone();
     Ok((
-        DeviceProjectionAttestationCore {
-            endpoint_auth_bundle_id: crate::endpoint_authority::resolve_in_connection(
-                conn,
-                account,
-                &source.key.authorization_ref.event_id,
-                at,
-            )
-            .await?
-            .endpoint_auth_bundle_id,
+        PreparedEndpointLivenessAttestation {
+            endpoint_bundle,
+            endpoint_bundle_id,
             account_id: account.clone(),
             device_id: device,
-            device_signing_key_did: DidKey::new(payload.device_public_key_did.to_string())
-                .map_err(unavailable)?,
-            hpke_key: payload.hpke_key,
             device_authorize_event_id: source.key.authorization_ref.event_id.clone(),
-            authorized_device_generation: payload.authorized_device_generation,
-            device_status: DeviceStatus::Active,
             attested_at: at,
             expires_at,
-            authorization_window: DeviceAuthorizationWindow {
-                not_before: payload.not_before,
-                expires_at: payload.expires_at,
-            },
+            min_chain_cert_expires_at,
             owner_transfer_acceptance_intent_digest: Some(
                 component.intent.digest().map_err(unavailable)?,
             ),
@@ -232,7 +231,7 @@ async fn source(
 pub(super) async fn prepare(
     pool: &PgPool,
     component: &RealmOwnerTransferAcceptance,
-) -> PersistenceResult<Option<(DeviceProjectionAttestationCore, CommittedEventRef)>> {
+) -> PersistenceResult<Option<(PreparedEndpointLivenessAttestation, CommittedEventRef)>> {
     component
         .validate()
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
@@ -273,17 +272,22 @@ pub(super) async fn retain(
     authorization: &CommittedEventRef,
     component: &RealmOwnerTransferAcceptance,
 ) -> PersistenceResult<SignerEvidenceRef> {
-    let core = &evidence.device_projection_attestation.attestation;
+    let attestation = &evidence.endpoint_liveness_attestation;
+    let entry = crate::endpoint_authority::by_id(pool, &attestation.endpoint_bundle_id).await?;
+    let recovered = attestation
+        .recover_device_projection(&entry)
+        .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
     arkret_identity::account_device_signer_evidence::verify_owner_transfer_successor_evidence(
         evidence,
+        &entry,
         &component.intent,
         &component.acceptance,
-        core.attested_at,
+        attestation.attested_at,
     )
     .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
     let reference = evidence.signer_evidence_ref().map_err(unavailable)?;
     let body = serde_json::to_value(evidence).map_err(PersistenceError::database)?;
-    let account = &core.account_id;
+    let account = &recovered.account_id;
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_,PgTransactionError,_>(async |conn| {
         let holder=crate::pcr_private_authority::lock_holder(conn,account,Some(&account.station_id)).await?;
@@ -291,15 +295,23 @@ pub(super) async fn retain(
             return Err(denied("original source differs from the locked PCR").into());
         }
         let deadline=lifecycle(conn,account,&holder.realm_id).await?;
-        let (expected,exact)=source(conn,component,core.attested_at,deadline).await?;
-        if &expected!=core || &exact!=authorization {
+        let (expected,exact)=source(conn,component,attestation.attested_at,deadline).await?;
+        if expected.endpoint_bundle_id != attestation.endpoint_bundle_id
+            || expected.account_id != recovered.account_id
+            || expected.device_id != recovered.device_id
+            || expected.device_authorize_event_id != attestation.device_authorize_event_id
+            || expected.attested_at != attestation.attested_at
+            || expected.expires_at != attestation.expires_at
+            || expected.owner_transfer_acceptance_intent_digest != attestation.owner_transfer_acceptance_intent_digest
+            || &exact != authorization
+        {
             return Err(denied("signed projection differs from its exact locked native source").into());
         }
         sql_query("INSERT INTO account_device_signer_evidence(evidence_ref,principal_id,station_id,device_id,authorization_event_id,authorization_commit_id,attested_at,evidence_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(evidence_ref) DO NOTHING")
             .bind::<Text,_>(reference.as_ref()).bind::<Text,_>(account.principal_id.as_str())
-            .bind::<Text,_>(account.station_id.as_str()).bind::<Text,_>(core.device_id.as_str())
+            .bind::<Text,_>(account.station_id.as_str()).bind::<Text,_>(recovered.device_id.as_str())
             .bind::<Text,_>(authorization.event_id.as_str()).bind::<Text,_>(authorization.commit_id.as_str())
-            .bind::<Timestamptz,_>(core.attested_at).bind::<Jsonb,_>(&body)
+            .bind::<Timestamptz,_>(attestation.attested_at).bind::<Jsonb,_>(&body)
             .execute(&mut *conn).await?;
         let stored=sql_query("SELECT evidence_json,authorization_commit_id FROM account_device_signer_evidence WHERE evidence_ref=$1 FOR SHARE")
             .bind::<Text,_>(reference.as_ref()).get_result::<ArchiveRow>(&mut *conn).await?;
@@ -315,7 +327,7 @@ pub(super) async fn retain(
             return Err(denied("native authorization changed at the final writer").into());
         }
         arkret_identity::account_device_signer_evidence::verify_owner_transfer_successor_evidence(
-            evidence,&component.intent,&component.acceptance,final_at,
+            evidence,&entry,&component.intent,&component.acceptance,final_at,
         ).map_err(|e|denied(e.to_string()))?;
         Ok(())
     }).await.map_err(retention_transaction_error)?;

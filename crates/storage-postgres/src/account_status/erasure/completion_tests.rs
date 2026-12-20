@@ -47,7 +47,7 @@ fn signed_status(
             account_authority_id: fixture.station.clone(),
             account_id: account.clone(),
             principal_control_realm_id: pcr.clone(),
-            binding_version: 1,
+            binding_revision: 1,
             status_sequence: previous.map_or(1, |record| record.status_sequence + 1),
             previous_account_status_record_id: previous
                 .map(|record| record.account_status_record_id.clone()),

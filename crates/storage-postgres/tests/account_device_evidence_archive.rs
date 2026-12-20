@@ -1,25 +1,19 @@
 use arkret_identity::build_authenticated_webvh_service_resolution;
-use arkret_models_crypto::{
-    DeviceAuthorizationWindow, DeviceProjectionAttestationCore, DeviceStatus,
-};
 use arkret_models_identity::service_identity::{CanonicalServiceUrl, ServiceRegistrationKey};
 use arkret_models_identity::{
     AccountDeviceSignerEvidence, IdentityBindingPurpose, IdentityCreationControlProofKind,
     PCR_GENESIS_UNIT_KINDS, UnsignedIdentityCreationControlProof,
     UnsignedIdentityCreationControlProofBody,
 };
-use arkret_models_kernel::events_payloads::device_identity::{
-    DeviceAuthorizePayload, device_authorize_payload_digest,
-};
+use arkret_models_kernel::events_payloads::device_identity::device_authorize_payload_digest;
 use arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput;
-use arkret_signatures::device_projection::sign_device_projection_attestation;
+use arkret_signatures::device_projection::sign_endpoint_liveness_attestation;
 use arkret_signatures::webvh::{
     ServiceRegistrationInceptionInput, prepare_service_registration_inception,
 };
 use arkret_wire::{
-    AccountId, CommittedEventRef, DeviceId, Did, DidCoreId, DidKey, DidUrl, Hash, IdempotencyKey,
-    NonEmptyString, PcrGenesisUnit, ServiceKind, StreamCommitAuthorityRef, TrustDomainId,
-    WebOrigin,
+    AccountId, CommittedEventRef, DeviceId, Did, DidCoreId, DidUrl, Hash, IdempotencyKey,
+    PcrGenesisUnit, ServiceKind, StreamCommitAuthorityRef, TrustDomainId, WebOrigin,
 };
 use coland_storage::authority_ports::*;
 use coland_storage::{AuthorityCommitTransaction, CurrentRealmAuthority, PcrGenesisCommitUnit};
@@ -195,10 +189,6 @@ async fn exact_signed_root_is_immutable_and_scoped_after_real_pcr_genesis() {
         stream_ref: fixture.commits[1].stream_ref.clone(),
         stream_position: fixture.commits[1].stream_position,
     };
-    let payload: DeviceAuthorizePayload = serde_json::from_value(serde_json::Value::Object(
-        fixture.events[1].payload.clone().into_iter().collect(),
-    ))
-    .unwrap();
     let attested_at: arkret_canonical::Timestamp = "2026-09-24T00:00:00Z".parse().unwrap();
     let service_resolution = build_authenticated_webvh_service_resolution(
         station.clone(),
@@ -209,31 +199,26 @@ async fn exact_signed_root_is_immutable_and_scoped_after_real_pcr_genesis() {
         attested_at,
     )
     .unwrap();
-    let attestation = sign_device_projection_attestation(
-        DeviceProjectionAttestationCore {
-            endpoint_auth_bundle_id: fixture.founding_endpoint().endpoint_auth_bundle_id,
-            account_id: fixture.account.clone(),
-            device_id: fixture.founding_device_id.clone(),
-            device_signing_key_did: DidKey::new(payload.device_public_key_did.as_str()).unwrap(),
-            hpke_key: NonEmptyString::new(payload.hpke_key.as_str()).unwrap(),
-            device_authorize_event_id: source.event_id.clone(),
-            authorized_device_generation: 1,
-            device_status: DeviceStatus::Active,
-            authorization_window: DeviceAuthorizationWindow {
-                not_before: payload.not_before,
-                expires_at: None,
-            },
-            attested_at,
-            expires_at: attested_at + SignedDuration::from_mins(5),
-
-            owner_transfer_acceptance_intent_digest: None,
-        },
+    let founding_endpoint = fixture.founding_endpoint();
+    let min_chain_cert_expires_at = founding_endpoint
+        .bundle
+        .capability_certificates
+        .iter()
+        .map(|c| c.expires_at)
+        .min();
+    let attestation = sign_endpoint_liveness_attestation(
+        founding_endpoint.endpoint_bundle_id.clone(),
+        source.event_id.clone(),
+        attested_at,
+        attested_at + SignedDuration::from_secs(30),
+        min_chain_cert_expires_at,
+        None,
         DidUrl::new(inception.did_key_id.clone()).unwrap(),
         &SigningKey::from_bytes(&inception.did_key_seed),
     )
     .unwrap();
     let evidence = AccountDeviceSignerEvidence {
-        device_projection_attestation: attestation,
+        endpoint_liveness_attestation: attestation,
         service_resolution,
     };
     let archive = PgAccountDeviceSignerEvidenceArchive::new(pool.clone());
@@ -419,30 +404,45 @@ async fn exact_signed_root_is_immutable_and_scoped_after_real_pcr_genesis() {
         serde_json::to_value(&evidence).unwrap()
     );
     let mut forged = evidence.clone();
-    forged
-        .device_projection_attestation
-        .attestation
-        .authorized_device_generation = 2;
+    forged.endpoint_liveness_attestation.expires_at += SignedDuration::from_secs(1);
     assert!(archive.retain(&forged, &source).await.is_err());
 
-    // This is a genuine origin signature over the wrong device key. Its
-    // cryptography succeeds, but the accepted authority Event did not grant it.
-    let mut wrong_key_core = evidence.device_projection_attestation.attestation.clone();
-    wrong_key_core.device_signing_key_did = DidKey::new(format!(
-        "did:key:{}",
-        arkret_canonical::ed25519_pubkey_to_did_key_multibase(
-            &SigningKey::from_bytes(&[44; 32]).verifying_key().to_bytes(),
+    // This is a genuine origin signature over a bundle with the wrong device key.
+    // Its cryptography succeeds, but the accepted authority Event did not grant it.
+    let mut wrong_bundle = founding_endpoint.clone();
+    wrong_bundle.bundle.generation_entries[0]
+        .certificate
+        .anchor_signing_key =
+        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+            SigningKey::from_bytes(&[44; 32]).verifying_key().to_bytes(),
+        ))
+        .unwrap();
+    wrong_bundle.endpoint_bundle_id = wrong_bundle.bundle.content_id().unwrap();
+    {
+        let mut conn = pool.get().await.unwrap();
+        diesel::sql_query(
+            "INSERT INTO endpoint_authority_bundles(bundle_id, original, source_event_id) VALUES($1, $2, $3)",
         )
-    ))
-    .unwrap();
-    let wrong_key_attestation = sign_device_projection_attestation(
-        wrong_key_core,
+        .bind::<Text, _>(wrong_bundle.endpoint_bundle_id.as_str())
+        .bind::<diesel::sql_types::Jsonb, _>(serde_json::to_value(&wrong_bundle).unwrap())
+        .bind::<Text, _>(source.event_id.as_str())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    let wrong_key_attestation = sign_endpoint_liveness_attestation(
+        wrong_bundle.endpoint_bundle_id,
+        source.event_id.clone(),
+        attested_at,
+        attested_at + SignedDuration::from_secs(30),
+        None,
+        None,
         DidUrl::new(inception.did_key_id.clone()).unwrap(),
         &SigningKey::from_bytes(&inception.did_key_seed),
     )
     .unwrap();
     let wrong_key_evidence = AccountDeviceSignerEvidence {
-        device_projection_attestation: wrong_key_attestation,
+        endpoint_liveness_attestation: wrong_key_attestation,
         service_resolution: evidence.service_resolution.clone(),
     };
     let error = archive

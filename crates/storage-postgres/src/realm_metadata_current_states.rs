@@ -237,7 +237,7 @@ fn validate_override_payload(
         let root = path.split('.').next().unwrap_or(path.as_str());
         if !OVERRIDE_ALLOWED_ROOTS.contains(&root) {
             return Err(schema_violation(format!(
-                "ak.profile.realm_override patch path `{path}` is not an allowed display path"
+                "ak.actor_profile.realm_override patch path `{path}` is not an allowed display path"
             )));
         }
     }
@@ -277,7 +277,7 @@ async fn override_commit_order(
     let rows = diesel::sql_query(
         "SELECT a.item AS payload FROM jsonb_array_elements($1) a(item)
          JOIN canonical_events e ON e.envelope->>'event_id' || ':0' = a.item->>'tag_id'
-            AND e.kind='ak.profile.realm_override' AND e.state='committed'
+            AND e.kind='ak.actor_profile.realm_override' AND e.state='committed'
             AND e.envelope->'payload'=a.item->'value'
          JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=$2
             AND c.stream_ref->>'kind'='realm'
@@ -429,7 +429,7 @@ async fn commit_profile_realm_override_inner(
     commit: &arkret_wire::StreamCommit,
     enforce_authority: bool,
 ) -> PersistenceResult<()> {
-    if event.kind != arkret_wire::EventKind::ProfileRealmOverride {
+    if event.kind != arkret_wire::EventKind::ActorProfileRealmOverride {
         return Ok(());
     }
     let event_realm_id =
@@ -445,7 +445,7 @@ async fn commit_profile_realm_override_inner(
         require_profile_owner(conn, &payload.actor_profile_id, &event.actor_id).await?;
         if event.executed_by.is_some() || event.applet_id.is_some() {
             return Err(PersistenceError::Conflict(format!(
-                "{}: ak.profile.realm_override must be self-authored without delegation",
+                "{}: ak.actor_profile.realm_override must be self-authored without delegation",
                 ConflictCode::CapabilityDenied
             )));
         }
@@ -582,9 +582,9 @@ mod review_guard_tests {
         for (i, name) in [(1, "last"), (2, "first")] {
             let event =
                 arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [i; 32]);
-            let value = json!({"actor_profile_id":profile,"target_realm_id":realm,"patch":{"display_name":name}});
+            let value = json!({"actor_profile_id":profile,"patch":{"display_name":name}});
             assertions.push(json!({"tag_id":format!("{event}:0"),"value":value}));
-            diesel::sql_query("INSERT INTO canonical_events VALUES($1,'ak.profile.realm_override','committed',$2)")
+            diesel::sql_query("INSERT INTO canonical_events VALUES($1,'ak.actor_profile.realm_override','committed',$2)")
                 .bind::<BigInt,_>(i64::from(i)).bind::<Jsonb,_>(json!({"event_id":event,"payload":value})).execute(&mut *conn).await.unwrap();
             diesel::sql_query(
                 "INSERT INTO stream_commits VALUES($1,$2,'{\"kind\":\"realm\"}',3-$1)",

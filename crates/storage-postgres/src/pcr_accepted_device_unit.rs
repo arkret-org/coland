@@ -347,7 +347,7 @@ pub(crate) async fn admit_accepted_device_unit_in_connection(
                 &format!("accepted-device proof envelope is invalid: {error}"),
             )
         })?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         proof,
         &envelope_bytes,
         &event.actor_id,

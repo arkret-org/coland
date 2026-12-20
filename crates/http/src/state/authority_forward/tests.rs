@@ -5,15 +5,12 @@ use super::*;
 use crate::routing::federation::outbox::PeerSubmitResponse;
 
 pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
-    use arkret_models_crypto::{
-        AccountDeviceEventAuthorization, DeviceAuthorizationWindow, DeviceStatus,
-        ForwardDeviceProjectionAttestationCore,
-    };
+    use arkret_models_identity::AccountDeviceEventAuthorization;
     use arkret_models_identity::service_identity::{CanonicalServiceUrl, ServiceRegistrationKey};
     use arkret_signatures::webvh::{
         ServiceRegistrationInceptionInput, prepare_service_registration_inception,
     };
-    use arkret_wire::{DeviceId, Did, DidKey, DidUrl, EventId, ServiceKind};
+    use arkret_wire::{DeviceId, Did, DidUrl, EventId, ServiceKind};
 
     let at = "2026-09-25T09:59:00.000Z"
         .parse::<arkret_canonical::Timestamp>()
@@ -93,30 +90,28 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
     let source = &holder.commits[1];
     let source_event = &source.event_ref;
     let source_commit = source.commit_id.clone();
-    let payload: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
-        serde_json::from_value(serde_json::to_value(&holder.events[1].payload).unwrap()).unwrap();
-    let device_public = ed25519_dalek::SigningKey::from_bytes(&[0x71; 32])
-        .verifying_key()
-        .to_bytes();
-    let core = ForwardDeviceProjectionAttestationCore {
-        endpoint_auth_bundle_id: Some(endpoint.endpoint_auth_bundle_id.clone()),
-        account_id: producer.account_id.clone(),
-        device_id: device,
-        device_signing_key_did: DidKey::new(format!(
-            "did:key:{}",
-            arkret_canonical::ed25519_pubkey_to_did_key_multibase(&device_public)
-        ))
-        .unwrap(),
-        hpke_key: payload.hpke_key,
-        device_authorize_event_id: source_event.clone(),
-        authorized_device_generation: 1,
-        device_status: DeviceStatus::Active,
-        authorization_window: DeviceAuthorizationWindow {
-            not_before: at - jiff::SignedDuration::from_hours((1) * 24),
-            expires_at: None,
-        },
-        attested_at: at,
-        expires_at: at + jiff::SignedDuration::from_mins(5),
+    let min_chain_cert_expires_at = endpoint
+        .bundle
+        .capability_certificates
+        .iter()
+        .map(|c| c.expires_at)
+        .min();
+    let expires_at = (at + jiff::SignedDuration::from_secs(30))
+        .min(min_chain_cert_expires_at.unwrap_or(arkret_canonical::Timestamp::MAX));
+    let evidence = arkret_models_identity::ForwardAccountDeviceSignerEvidence {
+        endpoint_liveness_attestation:
+            arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
+                endpoint.endpoint_bundle_id.clone(),
+                source_event.clone(),
+                at,
+                expires_at,
+                min_chain_cert_expires_at,
+                None,
+                DidUrl::new(prepared.did_key_id.clone()).unwrap(),
+                &ed25519_dalek::SigningKey::from_bytes(&prepared.did_key_seed),
+            )
+            .unwrap(),
+        service_resolution_index: 0,
         event_authorization: AccountDeviceEventAuthorization {
             event_id: event.event_id.clone(),
             verification_method: event
@@ -140,16 +135,6 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
             governance_generation: 0,
             accepted_at: source.committed_at,
         },
-    };
-    let evidence = arkret_models_identity::ForwardAccountDeviceSignerEvidence {
-        device_projection_attestation:
-            arkret_signatures::device_projection::sign_forward_device_projection_attestation(
-                core,
-                DidUrl::new(prepared.did_key_id.clone()).unwrap(),
-                &ed25519_dalek::SigningKey::from_bytes(&prepared.did_key_seed),
-            )
-            .unwrap(),
-        service_resolution_index: 0,
     };
     evidence
         .validate_binding(

@@ -147,11 +147,12 @@ impl coland_storage::EndpointAuthorityStore for FaultInjectingStore {
     }
     async fn register_endpoint_reconfirmation(
         &self,
-        candidate: &arkret_wire::EndpointCapabilityProposal,
+        issuer_device_id: &arkret_wire::DeviceId,
+        candidate: &arkret_wire::EndpointCapabilityCandidatePopInput,
         at: arkret_canonical::Timestamp,
     ) -> coland_storage::PersistenceResult<coland_storage::EndpointReconfirmation> {
         self.inner
-            .register_endpoint_reconfirmation(candidate, at)
+            .register_endpoint_reconfirmation(issuer_device_id, candidate, at)
             .await
     }
     async fn endpoint_reconfirmation(

@@ -267,7 +267,7 @@ async fn owned_agent_exact_current_is_issuer_only_even_after_membership_ends() {
     // live owned-source authoring, identity verification or membership admission.
     let value = serde_json::json!({
         "id":grant_id,"schema":"ak.schema.capability.v1","realm_id":realm,
-        "issuer_id":arkret_wire::ActorId::account(controller.clone()),"subject":arkret_wire::ActorId::account(agent.clone()),
+        "issuer_actor_id":arkret_wire::ActorId::account(controller.clone()),"subject":arkret_wire::ActorId::account(agent.clone()),
         "actions":["ak.message.create"],"resources":[{"kind":"realm","realm_id":realm}],
         "constraints":[{"constraint_kind":"authority_control","effect":"allow","max_authority_depth":0,"authority_regrant_allowed":false}],
         "issuer_authority_refs":[reference.clone()],"authority_depth":1,"authority_root_ref":reference,
@@ -992,10 +992,10 @@ fn event(
         domain: None,
         audience: None,
         proof_purpose: None,
-        signature: None,
-        jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+        signature: Some(arkret_wire::test_support::structural_only_event_signature(
             &digest,
         )),
+        jws: None,
     });
     event
 }
@@ -1021,9 +1021,10 @@ fn rebind_authorization_ref(
     )
     .unwrap();
     let proof = event.producer_proof.as_mut().unwrap();
-    proof.jws = Some(arkret_wire::test_support::structural_only_detached_jws(
+    proof.signature = Some(arkret_wire::test_support::structural_only_event_signature(
         &digest,
     ));
+    proof.jws = None;
     request.authority_commit.commit.event_ref = event.event_id.clone();
     request.authority_commit.commit.commit_id = arkret_wire::StreamCommitId::from_digest(
         arkret_canonical::sha256_bytes(format!("message:{}", event.event_id).as_bytes()),
@@ -1358,7 +1359,7 @@ fn set_default_strand_request(
     let realm_id = previous_event.require_realm_id().expect("Realm fixture");
     let actor = previous_event.actor_id.as_account_id().unwrap();
     let event = event(
-        arkret_wire::EventKind::RealmSetDefaultStrand,
+        arkret_wire::EventKind::RealmDefaultStrandSet,
         arkret_wire::ScopeRef::Realm {
             realm_id: realm_id.clone(),
         },
@@ -2196,7 +2197,7 @@ async fn account_summary_version_count(
 
 /// The creator's account summary is derived from the typed current rows in
 /// the same transaction as the Commits that establish them: the bootstrap
-/// unit yields membership and title, `ak.realm.set_default_strand` a new
+/// unit yields membership and title, `ak.realm.default_strand.set` a new
 /// revision with the default Strand, and a failed Commit leaves no summary.
 #[tokio::test]
 async fn account_summary_follows_bootstrap_and_default_strand_in_the_commit_transaction() {
@@ -4773,7 +4774,7 @@ fn source_if_human(
         // Structural fixture placeholders are signed with the key material of
         // the actual accepted Human fixture. Explicit device-proof negatives
         // remain untouched; source authority still comes only from PG below.
-        let expected_structural = arkret_wire::test_support::structural_only_detached_jws(
+        let expected_structural = arkret_wire::test_support::structural_only_event_signature(
             &request.authority_commit.event.event_id.event_digest(),
         );
         if request
@@ -4781,7 +4782,10 @@ fn source_if_human(
             .event
             .producer_proof
             .as_ref()
-            .is_some_and(|proof| proof.jws.as_deref() == Some(expected_structural.as_str()))
+            .is_some_and(|proof| {
+                proof.signature.as_deref() == Some(expected_structural.as_str())
+                    && proof.jws.is_none()
+            })
             && let Some(event) =
                 human_profile::sign_fixture_event(request.authority_commit.event.clone())
         {
@@ -4863,7 +4867,7 @@ fn invite_grant_request<'a>(
                 "grant": {
                     "schema": "ak.schema.capability.v1",
                     "realm_id": realm_id,
-                    "issuer_id": unit.transactions[0].event.actor_id,
+                    "issuer_actor_id": unit.transactions[0].event.actor_id,
                     "subject": arkret_wire::ActorId::account(subject.clone()),
                     "actions": actions,
                     "resources": [{"kind": "realm", "realm_id": realm_id}],
@@ -5665,7 +5669,7 @@ async fn expired_invite_slot_replacement_uses_commit_time_and_survives_old_revok
             .find(|(key, ..)| key == &slot)
             .unwrap()
             .1,
-        serde_json::json!({"create_event_id": replacement_event})
+        serde_json::json!({"create_event_id": replacement_event, "expires_at": serde_json::to_value(&replacement.authority_commit.event.payload).unwrap()["expires_at"]})
     );
     let late_revoke = source_if_human(
         &pool,
@@ -5696,7 +5700,7 @@ async fn expired_invite_slot_replacement_uses_commit_time_and_survives_old_revok
             .find(|(key, ..)| key == &slot)
             .unwrap()
             .1,
-        serde_json::json!({"create_event_id": replacement_event})
+        serde_json::json!({"create_event_id": replacement_event, "expires_at": serde_json::to_value(&replacement.authority_commit.event.payload).unwrap()["expires_at"]})
     );
     let third = realm_event_request_as(
         &late_revoke,
@@ -5797,7 +5801,7 @@ async fn invite_revoke_releases_live_target_and_stale_previous_state_fails() {
     assert_eq!(
         slot_value(&families),
         (
-            serde_json::json!({"create_event_id": first_event_id}),
+            serde_json::json!({"create_event_id": first_event_id, "expires_at": serde_json::to_value(&create.authority_commit.event.payload).unwrap()["expires_at"]}),
             create.authority_commit.commit.commit_id.to_string()
         )
     );
@@ -5861,7 +5865,7 @@ async fn invite_revoke_releases_live_target_and_stale_previous_state_fails() {
     let second = arkret_wire::InviteId::from_event_id(&second_event_id);
     assert_eq!(
         slot_value(&invite_families(&pool, &realm_id).await).0,
-        serde_json::json!({"create_event_id": second_event_id})
+        serde_json::json!({"create_event_id": second_event_id, "expires_at": serde_json::to_value(&reinvite.authority_commit.event.payload).unwrap()["expires_at"]})
     );
 
     // Cancel: the invitee binding is exact, the invitee may only decline, and

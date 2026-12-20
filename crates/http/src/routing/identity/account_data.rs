@@ -669,7 +669,7 @@ mod tests {
                 .unwrap(),
             },
             actor.clone(),
-            json!({"key": "ak.dnd_schedule", "expected_server_revision": 0, "tombstone": true}),
+            json!({"key": "ak.dnd_schedule", "expected_server_revision": "0", "tombstone": true}),
             arkret_canonical::Timestamp::now(),
         )
         .unwrap();
@@ -914,31 +914,25 @@ mod tests {
     #[test]
     fn private_account_data_requires_encrypted_content() {
         let key = "ak.saved.v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA";
-        assert!(
-            validate_private_account_data_content(
-                key,
-                &json!({"encrypted_payload": encrypted_envelope(key)}),
-            )
-            .is_ok()
-        );
+        assert!(validate_private_account_data_content(key, &encrypted_envelope(key)).is_ok());
         assert!(
             validate_private_account_data_content(
                 "ak.account.blocklist",
-                &json!({"encrypted_payload": encrypted_envelope("ak.account.blocklist")}),
+                &encrypted_envelope("ak.account.blocklist"),
             )
             .is_ok()
         );
         assert!(
             validate_private_account_data_content(
                 "ak.push_rules",
-                &json!({"encrypted_payload": encrypted_envelope("ak.push_rules")}),
+                &encrypted_envelope("ak.push_rules"),
             )
             .is_ok()
         );
         assert!(
             validate_private_account_data_content(
                 "ak.presence.preference",
-                &json!({"encrypted_payload": encrypted_envelope("ak.presence.preference")}),
+                &encrypted_envelope("ak.presence.preference"),
             )
             .is_ok()
         );

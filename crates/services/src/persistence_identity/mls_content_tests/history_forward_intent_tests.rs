@@ -51,7 +51,7 @@ async fn source(
     .unwrap();
     let archive = PgAccountDeviceSignerEvidenceArchive::new(pool.clone());
     request.service_resolutions.push(resolution);
-    let core = archive
+    let mut prepared = archive
         .prepare_non_managed_forward_current(
             event,
             &account.station_id,
@@ -60,13 +60,24 @@ async fn source(
         .await
         .unwrap()
         .unwrap();
+    request.endpoint_auth_bundles = vec![prepared.endpoint_bundle.clone()];
+    prepared.event_authorization.forward_body_digest =
+        authority_forward_body_digest(&request).unwrap();
     request.producer_device_evidence = Some(ForwardAccountDeviceSignerEvidence {
-        device_projection_attestation:
-            arkret_signatures::device_projection::sign_forward_device_projection_attestation(
-                core, method, &key,
+        endpoint_liveness_attestation:
+            arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
+                prepared.endpoint_bundle_id,
+                prepared.device_authorize_event_id,
+                prepared.attested_at,
+                prepared.expires_at,
+                prepared.min_chain_cert_expires_at,
+                None,
+                method,
+                &key,
             )
             .unwrap(),
         service_resolution_index: 0,
+        event_authorization: prepared.event_authorization,
     });
     request.validate().unwrap();
     request
@@ -154,10 +165,7 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
         assert_eq!(queued(&pool, event).await, None);
 
         let mut bad = evidence.clone();
-        bad.device_projection_attestation
-            .attestation
-            .event_authorization
-            .forward_body_digest =
+        bad.event_authorization.forward_body_digest =
             arkret_wire::Hash::new(arkret_canonical::sha256_digest(b"changed-body")).unwrap();
         assert!(
             archive
@@ -193,7 +201,7 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
             assert_eq!(queued(&pool, event).await, None);
         }
         let mut writer = pool.get().await.unwrap();
-        writer.batch_execute("CREATE FUNCTION test_forward_source_writer_abort() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NOT EXISTS(SELECT 1 FROM canonical_events e WHERE (e.envelope->>'event_id')=(NEW.evidence_json #>> '{device_projection_attestation,attestation,event_authorization,event_id}') AND e.state='queued') THEN RAISE EXCEPTION 'test source lacks queued original'; END IF; RAISE EXCEPTION 'test injected source writer failure'; END $$; CREATE TRIGGER test_forward_source_writer_abort BEFORE INSERT ON account_device_signer_evidence FOR EACH ROW EXECUTE FUNCTION test_forward_source_writer_abort();")
+        writer.batch_execute("CREATE FUNCTION test_forward_source_writer_abort() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NOT EXISTS(SELECT 1 FROM canonical_events e WHERE (e.envelope->>'event_id')=(NEW.evidence_json #>> '{evidence,event_authorization,event_id}') AND e.state='queued') THEN RAISE EXCEPTION 'test source lacks queued original'; END IF; RAISE EXCEPTION 'test injected source writer failure'; END $$; CREATE TRIGGER test_forward_source_writer_abort BEFORE INSERT ON account_device_signer_evidence FOR EACH ROW EXECUTE FUNCTION test_forward_source_writer_abort();")
             .await.unwrap();
         let failed = if full_request {
             archive

@@ -172,8 +172,7 @@ async fn check_revocation(
 
 pub(super) fn cursor_error(error: CursorAuthorityError) -> AppError {
     match error {
-        CursorAuthorityError::ParamInvalid(message) => AppError::param_invalid(message)
-            .with_reason_code(arkret_wire::ReasonCode::INVALID_CURSOR),
+        CursorAuthorityError::ParamInvalid(message) => crate::app_error!(CursorInvalid, message),
         CursorAuthorityError::Expired => crate::app_error!(CursorExpired, "cursor has expired"),
         CursorAuthorityError::IntegrityInvalid => {
             crate::app_error!(CursorIntegrityInvalid, "cursor does not bind this query")
@@ -211,7 +210,7 @@ mod tests {
                 false,
                 "cursor_integrity_invalid",
             ),
-            (original.clone(), false, true, "cursor_revoked"),
+            (original.clone(), false, true, "cursor_expired"),
             (original.clone(), false, false, "ok"),
         ] {
             let mut reads = 0;

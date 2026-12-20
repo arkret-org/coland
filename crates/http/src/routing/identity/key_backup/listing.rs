@@ -14,7 +14,7 @@ struct PagePosition {
 
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.self.keys.backups.read.list", tags("identity"))
+    salvo::oapi::endpoint(operation_id = "ak.self.keys.backup.read.list", tags("identity"))
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(crate) async fn list_key_backups(
@@ -87,7 +87,7 @@ pub(crate) async fn list_key_backups(
         backup_kind,
         limit,
         depot,
-        arkret_wire::ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1,
+        arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_READ_LIST_V1,
     )
     .await
     .and_then(|(page, guard)| {
@@ -143,7 +143,7 @@ async fn list(
     let state = depot.get_typed::<AppState>().expect("state injected");
     crate::routing::events::require_agent_session_scope(
         &session,
-        arkret_wire::ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1,
+        arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_READ_LIST_V1,
     )?;
     let actor =
         crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
@@ -169,10 +169,7 @@ async fn list(
             .into_inner()
             .map(arkret_wire::Cursor::new)
             .transpose()
-            .map_err(|error| {
-                AppError::param_invalid(error.to_string())
-                    .with_reason_code(arkret_wire::ReasonCode::INVALID_CURSOR)
-            })?,
+            .map_err(|error| crate::app_error!(CursorInvalid, error.to_string()))?,
         limit: Some(limit),
     };
     let decoded = query
@@ -414,8 +411,7 @@ fn invalid_cursor(error: impl std::fmt::Display) -> AppError {
 pub(super) fn cursor_authority_error(error: arkret_server::CursorAuthorityError) -> AppError {
     match error {
         arkret_server::CursorAuthorityError::ParamInvalid(message) => {
-            AppError::param_invalid(message)
-                .with_reason_code(arkret_wire::ReasonCode::INVALID_CURSOR)
+            crate::app_error!(CursorInvalid, message)
         }
         arkret_server::CursorAuthorityError::Expired => {
             crate::app_error!(CursorExpired, "cursor has expired")
@@ -444,11 +440,8 @@ mod cursor_error_tests {
         use arkret_server::CursorAuthorityError;
         let syntax =
             cursor_authority_error(CursorAuthorityError::ParamInvalid("invalid wire".into()));
-        assert_eq!(syntax.code, arkret_wire::ErrorCode::ParamInvalid);
-        assert_eq!(
-            syntax.reason_code.as_deref(),
-            Some(arkret_wire::ReasonCode::INVALID_CURSOR)
-        );
+        assert_eq!(syntax.code, arkret_wire::ErrorCode::CursorInvalid);
+        assert_eq!(syntax.reason_code.as_deref(), None);
         assert_eq!(
             cursor_authority_error(CursorAuthorityError::Expired).code,
             arkret_wire::ErrorCode::CursorExpired

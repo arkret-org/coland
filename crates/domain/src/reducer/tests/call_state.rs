@@ -392,7 +392,7 @@ fn recording_start_requires_consent_before_both_facets_are_written() {
             "recording_id": recording_id,
             "capture_producer":{"kind":"media_service","service_id":"ak:did_core:web:capture.example"},
             "capture_kind": "recording",
-            "mode": "audio_video",
+            "recording_media_kind": "audio_video",
             "visible_notice": true,
             "capture_metadata": {
                 "key_ref": key_ref,
@@ -457,7 +457,7 @@ fn accepted_capture_results_do_not_reopen_permission_or_overwrite_pending_on_sto
         TEST_REALM,
         serde_json::json!({
         "call_id":call_id,"recording_id":"segment","capture_producer":{"kind":"media_service","service_id":"ak:did_core:web:media.example"},
-        "capture_kind":"recording","mode":"audio","visible_notice":true,
+        "capture_kind":"recording","recording_media_kind":"audio","visible_notice":true,
         "capture_metadata":{"key_ref":capture_key_ref(),"retention":{"consent_confirmed":true}}}),
     );
     expect_call_state_projected(apply_call(&mut state, &start, &hlc));
@@ -498,7 +498,7 @@ fn accepted_capture_results_do_not_reopen_permission_or_overwrite_pending_on_sto
         TEST_REALM,
         serde_json::json!({
         "call_id":call_id,"recording_id":"segment","capture_producer":{"kind":"media_service","service_id":"ak:did_core:web:media.example"},
-        "capture_kind":"transcript","mode":"audio","visible_notice":true,
+        "capture_kind":"transcript","recording_media_kind":"audio","visible_notice":true,
         "capture_metadata":{"key_ref":capture_key_ref(),"retention":{"consent_confirmed":true}}}),
     );
     expect_rejected(

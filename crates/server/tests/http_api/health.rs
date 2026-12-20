@@ -138,7 +138,7 @@ async fn health_and_describe_work_body() {
     ));
     assert!(advertises_operation(
         &describe,
-        "ak.self.keys.backups.resource.replace.v1"
+        "ak.self.keys.backup.resource.replace.v1"
     ));
     assert!(advertises_operation(
         &describe,

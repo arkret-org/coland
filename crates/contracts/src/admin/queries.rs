@@ -362,8 +362,8 @@ mod tests {
         let wire = serde_json::json!({
             "selector":{"kind":"capability_grant","grant_id":grant},
             "revision":{"commit_id":commit,"stream_position":2},
-            "value":{"id":grant,"schema":arkret_wire::SchemaId::CAPABILITY_V1,
-                "realm_id":realm,"issuer_id":actor,"subject":actor,
+            "value":{
+                "realm_id":realm,"issuer_actor_id":actor,"subject":actor,
                 "actions":[arkret_wire::CapabilityActionId::MESSAGE_CREATE],
                 "resources":[{"kind":"realm","realm_id":realm}],
                 "issuer_authority_refs":[root],"authority_depth":1,"authority_root_ref":root,

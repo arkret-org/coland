@@ -240,10 +240,13 @@ async fn realm_requester_retains_exact_original_even_without_an_allocated_packag
         .unwrap(),
     };
     body.requester_account_id = None;
-    body.requester_actor_id = Some(arkret_wire::ActorId::realm(arkret_wire::RealmActorId::new(
-        body.intended_scope.require_realm_id().unwrap().clone(),
-        arkret_wire::DidCoreId::new("ak:did_core:webvh:zRealmRequesterFixture").unwrap(),
-    ).unwrap()));
+    body.requester_actor_id = Some(arkret_wire::ActorId::realm(
+        arkret_wire::RealmActorId::new(
+            body.intended_scope.require_realm_id().unwrap().clone(),
+            arkret_wire::DidCoreId::new("ak:did_core:webvh:zRealmRequesterFixture").unwrap(),
+        )
+        .unwrap(),
+    ));
     resign(&mut body, &SigningKey::from_bytes(&[171; 32]));
     assert_eq!(
         worker.record_peer_claim_attempt(&body).await.unwrap(),

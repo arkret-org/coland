@@ -87,7 +87,7 @@ pub(crate) async fn accept(
     event
         .verify_producer_proof_self_consistency(suite)
         .map_err(invalid)?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         event
             .producer_proof
             .as_ref()

@@ -47,6 +47,8 @@ struct ConfirmedPointerRow {
     pointer_value: Option<Value>,
     #[diesel(sql_type = Nullable<Jsonb>)]
     pointer_commit_json: Option<Value>,
+    #[diesel(sql_type = BigInt)]
+    tail_mutation_revision: i64,
 }
 
 fn invalid(message: impl Into<String>) -> PersistenceError {
@@ -132,7 +134,7 @@ pub(crate) async fn commit_key_backup_pointer_in_connection(
         .map_err(|error| PersistenceError::Conflict(error.reason_code().to_owned()))?;
     if prior
         .as_ref()
-        .is_some_and(|prior| record.series_pointer_version <= prior.series_pointer_version)
+        .is_some_and(|prior| record.series_pointer_revision <= prior.series_pointer_revision)
     {
         return Err(PersistenceError::Conflict(
             "key_backup_active_series_pointer_version_not_advanced".to_owned(),
@@ -450,7 +452,7 @@ pub(crate) async fn commit_key_backup_pointer_unit_in_connection(
     let envelope_bytes = arkret_signatures::EventProofBuilder::new()
         .envelope_bytes(event)
         .map_err(|error| invalid(format!("KeyBackup pointer envelope is invalid: {error}")))?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         proof,
         &envelope_bytes,
         &event.actor_id,
@@ -590,7 +592,9 @@ pub(crate) async fn confirmed_key_backup_pointer_basis_in_connection(
                 b.current_commit_id AS pointer_commit_id, \
                 b.current_event_id AS pointer_event_id, \
                 b.current_stream_position AS pointer_position, \
-                b.value AS pointer_value, c.commit_json AS pointer_commit_json \
+                b.value AS pointer_value, c.commit_json AS pointer_commit_json, \
+                COALESCE((SELECT r.series_tail_mutation_revision FROM key_backup_tail_revisions r \
+                          WHERE r.actor_id=$4 AND r.series_id=b.value->>'active_series_id'), 0) AS tail_mutation_revision \
          FROM principal_resolutions p \
          JOIN realm_authorities a ON a.realm_id=p.pcr_realm_id \
                                   AND a.service_id=p.station_id \
@@ -612,6 +616,7 @@ pub(crate) async fn confirmed_key_backup_pointer_basis_in_connection(
     .bind::<Text, _>(account_id.principal_id.as_str())
     .bind::<Text, _>(account_id.station_id.as_str())
     .bind::<Text, _>(&current_key)
+    .bind::<Text, _>(actor.to_string())
     .get_result::<ConfirmedPointerRow>(&mut *conn)
     .await
     .optional()
@@ -680,12 +685,15 @@ pub(crate) async fn confirmed_key_backup_pointer_basis_in_connection(
             }
             validate_key_backup_active_series_record(&record)
                 .map_err(|error| invalid(error.to_string()))?;
-            if record.series_pointer_version == 0 {
+            if record.series_pointer_revision == 0 {
                 return Err(invalid("stored KeyBackup pointer version is zero"));
             }
+            let series_tail_mutation_revision = u64::try_from(row.tail_mutation_revision)
+                .map_err(|_| invalid("stored KeyBackup tail mutation revision is negative"))?;
             BackupActiveSeriesPointer::Active {
                 active_series_id: record.active_series_id,
-                series_pointer_version: record.series_pointer_version,
+                series_pointer_revision: record.series_pointer_revision,
+                series_tail_mutation_revision,
             }
         }
         _ => return Err(invalid("KeyBackup pointer provenance is incomplete")),
@@ -795,20 +803,15 @@ mod tests {
         let database = crate::test_database::TestDatabase::lease().await;
         let pool = database.pool();
         let account = account();
-        let realm_id = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
-            arkret_canonical::DigestSuite::Sha256,
-            [1; 32],
-        ));
         let genesis = arkret_wire::test_support::raw_event(
             arkret_wire::EventKind::RealmCreate.as_str(),
-            arkret_wire::ScopeRef::Realm {
-                realm_id: realm_id.clone(),
-            },
+            arkret_wire::ScopeRef::Genesis,
             account.principal_id.clone(),
             account.station_id.clone(),
             serde_json::json!({"genesis":true}),
         )
         .unwrap();
+        let realm_id = arkret_wire::RealmId::from_event_id(&genesis.event_id);
         let genesis_commit = commit(genesis.event_id.clone(), realm_id.clone(), 0, None);
         let mut conn = pg_conn(&pool).await.unwrap();
         sql_query(
@@ -863,7 +866,7 @@ mod tests {
             "actor_id":ActorId::account(account.clone()),
             "backup_kind":"secret_storage",
             "active_series_id":"ak:backup_series:01964137-1000-7000-8000-000000000000",
-            "series_pointer_version":1,
+            "series_pointer_revision": "1",
             "previous_series_ids":[],
             "source_commit_ref":{"stream_commit_id":genesis_commit.commit_id,"device_generation":1},
             "issued_at":"2026-09-24T00:00:00.000Z",
@@ -967,7 +970,7 @@ mod tests {
         assert!(matches!(
             active.secret_storage,
             BackupActiveSeriesPointer::Active {
-                series_pointer_version: 1,
+                series_pointer_revision: 1,
                 ..
             }
         ));
@@ -987,7 +990,7 @@ mod tests {
         // An accepted successor without its typed current projection makes
         // the read unavailable; it must not return the earlier pointer.
         let mut later_payload = serde_json::to_value(&event.payload).unwrap();
-        later_payload["series_pointer_version"] = serde_json::json!(2);
+        later_payload["series_pointer_revision"] = serde_json::json!("2");
         later_payload["source_commit_ref"]["stream_commit_id"] =
             serde_json::to_value(&successor.commit_id).unwrap();
         let later_event = arkret_wire::test_support::raw_event(

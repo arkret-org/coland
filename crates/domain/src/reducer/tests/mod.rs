@@ -120,8 +120,12 @@ pub(super) fn derived_event_id_for_actor(
         );
     arkret_wire::test_support::raw_event_at(
         object_kind.as_ref(),
-        arkret_wire::event_envelope::ScopeRef::Realm {
-            realm_id: arkret_identifiers::RealmId::new(realm_id).unwrap(),
+        if object_kind.as_ref() == arkret_wire::EventKind::RealmCreate.as_str() {
+            arkret_wire::event_envelope::ScopeRef::RealmGenesis
+        } else {
+            arkret_wire::event_envelope::ScopeRef::Realm {
+                realm_id: arkret_identifiers::RealmId::new(realm_id).unwrap(),
+            }
         },
         actor_id.clone(),
         actor_id,

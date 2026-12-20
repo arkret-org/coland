@@ -421,7 +421,7 @@ async fn local_agent_producer(
     event
         .verify_producer_proof_self_consistency(suite)
         .map_err(|error| invalid(error.to_string()))?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         proof,
         &arkret_signatures::EventProofBuilder::new()
             .envelope_bytes(event)

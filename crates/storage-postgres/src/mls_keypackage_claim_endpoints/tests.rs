@@ -7,7 +7,11 @@ use ed25519_dalek::SigningKey;
 
 use super::*;
 
-fn fixture() -> (KeyPackageClaimRecord, MlsClaimRemoteDeviceEvidence) {
+fn fixture() -> (
+    KeyPackageClaimRecord,
+    MlsClaimRemoteDeviceEvidence,
+    arkret_wire::EndpointAuthBundleEntry,
+) {
     let key = SigningKey::from_bytes(&[118; 32]);
     let multibase =
         arkret_canonical::ed25519_pubkey_to_did_key_multibase(key.verifying_key().as_bytes());
@@ -59,17 +63,13 @@ fn fixture() -> (KeyPackageClaimRecord, MlsClaimRemoteDeviceEvidence) {
     .unwrap();
     let account = originals.account;
     let bundle = originals.endpoint_auth_bundle;
-    let bundle_id = bundle.endpoint_auth_bundle_id.clone();
-    let hpke = &bundle.bundle.generation_entries[0]
+    let bundle_id = bundle.endpoint_bundle_id.clone();
+    let anchor_algorithms = bundle.bundle.generation_entries[0]
         .certificate
-        .anchor_hpke_key;
-    let hpke_key = arkret_canonical::encode_multibase_base58btc(
-        [
-            &[0xec, 1][..],
-            &arkret_canonical::base64url_decode(hpke.as_str()).unwrap(),
-        ]
-        .concat(),
-    );
+        .anchor_algorithms
+        .iter()
+        .map(|alg| arkret_wire::NonEmptyString::new(alg.clone()).unwrap())
+        .collect::<Vec<_>>();
     let device_key = SigningKey::from_bytes(&[119; 32]);
     let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
         ActorId::account(account.clone()),
@@ -78,37 +78,18 @@ fn fixture() -> (KeyPackageClaimRecord, MlsClaimRemoteDeviceEvidence) {
     )
     .unwrap();
     let package = identity
-        .with_endpoint_auth_bundle(bundle)
+        .with_endpoint_auth_bundle(bundle.clone())
         .unwrap()
         .key_package_record()
         .unwrap();
     let event = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [121; 32]);
-    let core = DeviceProjectionAttestationCore {
-        endpoint_auth_bundle_id: bundle_id.clone(),
-        account_id: account.clone(),
-        device_id: device.clone(),
-        device_signing_key_did: arkret_wire::DidKey::new(format!(
-            "did:key:{}",
-            arkret_canonical::ed25519_pubkey_to_did_key_multibase(
-                device_key.verifying_key().as_bytes()
-            )
-        ))
-        .unwrap(),
-        hpke_key: arkret_wire::NonEmptyString::new(hpke_key).unwrap(),
-        device_authorize_event_id: event.clone(),
-        authorized_device_generation: 1,
-        device_status: DeviceStatus::Active,
-        attested_at: at,
-        expires_at: at + jiff::SignedDuration::from_secs(60),
-        authorization_window: DeviceAuthorizationWindow {
-            not_before: at,
-            expires_at: None,
-        },
-
-        owner_transfer_acceptance_intent_digest: None,
-    };
-    let attestation = arkret_signatures::device_projection::sign_device_projection_attestation(
-        core,
+    let attestation = arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
+        bundle_id.clone(),
+        event.clone(),
+        at,
+        at + jiff::SignedDuration::from_secs(30),
+        None,
+        None,
         DidUrl::new(format!("{did}#{multibase}")).unwrap(),
         &key,
     )
@@ -123,14 +104,14 @@ fn fixture() -> (KeyPackageClaimRecord, MlsClaimRemoteDeviceEvidence) {
             },
         },
         record: PeerDeviceKeyView {
-            endpoint_auth_bundle_id: bundle_id.clone(),
+            endpoint_bundle_id: bundle_id.clone(),
             signer_evidence_ref: arkret_wire::SignerEvidenceRef::new(format!(
                 "ak:signer_evidence:sha256:{}",
                 "a".repeat(64)
             ))
             .unwrap(),
-            trust_algorithms: vec![],
-            device_projection_attestation: attestation,
+            trust_algorithms: anchor_algorithms,
+            endpoint_liveness_attestation: attestation,
         },
         issuer_resolution: resolution,
     };
@@ -185,13 +166,17 @@ fn fixture() -> (KeyPackageClaimRecord, MlsClaimRemoteDeviceEvidence) {
         revocation_status: None,
         last_resort: None,
     };
-    (claim, evidence)
+    (claim, evidence, bundle)
 }
 
 #[test]
 fn remote_device_delivery_requires_original_signature_generation_and_real_leaf() {
-    let (claim, evidence) = fixture();
-    let accepted = remote_device_window(&claim, std::slice::from_ref(&evidence)).unwrap();
+    let (claim, evidence, bundle) = fixture();
+    let bundles = std::slice::from_ref(&bundle);
+    let accepted =
+        remote_device_window_with_bundles(&claim, std::slice::from_ref(&evidence), bundles)
+            .unwrap();
+    assert!(remote_device_window(&claim, std::slice::from_ref(&evidence)).is_ok());
     assert!(accepted.permits_at(arkret_canonical::Timestamp::now()));
     assert!(
         !accepted
@@ -201,22 +186,24 @@ fn remote_device_delivery_requires_original_signature_generation_and_real_leaf()
     historical.expires_at = arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1);
     // Device proof remains current; the separate locked ledger decides whether
     // this is a consumed recovery or unavailable expired material.
-    assert!(remote_device_window(&historical, std::slice::from_ref(&evidence)).is_ok());
-    assert!(remote_device_window(&claim, &[]).is_err());
-    assert!(remote_device_window(&claim, &[evidence.clone(), evidence.clone()]).is_err());
+    assert!(
+        remote_device_window_with_bundles(&historical, std::slice::from_ref(&evidence), bundles)
+            .is_ok()
+    );
+    assert!(remote_device_window_with_bundles(&claim, &[], bundles).is_err());
+    assert!(
+        remote_device_window_with_bundles(&claim, &[evidence.clone(), evidence.clone()], bundles)
+            .is_err()
+    );
     let mut changed = evidence.clone();
     changed
         .generation
         .generation_state
         .current_device_generation += 1;
-    assert!(remote_device_window(&claim, &[changed]).is_err());
+    assert!(remote_device_window_with_bundles(&claim, &[changed], bundles).is_err());
     let mut changed = evidence.clone();
-    changed
-        .record
-        .device_projection_attestation
-        .attestation
-        .expires_at += jiff::SignedDuration::from_secs(1);
-    assert!(remote_device_window(&claim, &[changed]).is_err());
+    changed.record.endpoint_liveness_attestation.expires_at -= jiff::SignedDuration::from_secs(1);
+    assert!(remote_device_window_with_bundles(&claim, &[changed], bundles).is_err());
     let mut changed = evidence.clone();
     let mut document = changed
         .issuer_resolution
@@ -227,35 +214,52 @@ fn remote_device_delivery_requires_original_signature_generation_and_real_leaf()
         .raw_properties
         .insert("assertionMethod".into(), serde_json::json!([]));
     changed.issuer_resolution.normalized_did_document = document.try_into().unwrap();
-    assert!(remote_device_window(&claim, &[changed]).is_err());
+    assert!(remote_device_window_with_bundles(&claim, &[changed], bundles).is_err());
     let mut changed = claim.clone();
     changed.device_authorize_event_id = Some(EventId::from_digest(
         arkret_canonical::DigestSuite::Sha256,
         [122; 32],
     ));
-    assert!(remote_device_window(&changed, std::slice::from_ref(&evidence)).is_err());
+    assert!(
+        remote_device_window_with_bundles(&changed, std::slice::from_ref(&evidence), bundles)
+            .is_err()
+    );
+    let other_originals = arkret_test_kit::pcr_genesis::HumanPcrOriginalsFixture::webvh(
+        arkret_test_kit::pcr_genesis::HumanPcrFixtureInput {
+            station_id: &evidence.account_id.station_id,
+            endpoint: &"https://claim.example/".parse().unwrap(),
+            root_seed: [113; 32],
+            next_root_seed: [114; 32],
+            device_seed: [120; 32],
+            device_hpke_private_key: [117; 32],
+            device_id: claim.device_id.clone().unwrap(),
+            genesis_salt: arkret_wire::GenesisSalt::new(
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            )
+            .unwrap(),
+            created_at: evidence.record.endpoint_liveness_attestation.attested_at
+                - jiff::SignedDuration::from_hours(1),
+        },
+    )
+    .unwrap();
     let other = arkret_mls::ArkretMlsIdentity::new_human_device(
         claim.actor_id.clone(),
         claim.device_id.clone().unwrap(),
         arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(SigningKey::from_bytes(&[120; 32])),
     )
     .unwrap()
-    .with_endpoint_auth_bundle(
-        arkret_test_kit::endpoint_auth::codec_only_anchor(
-            claim.actor_id.as_account_id().unwrap().clone(),
-            claim.device_id.clone().unwrap(),
-            [120; 32],
-        )
-        .unwrap(),
-    )
+    .with_endpoint_auth_bundle(other_originals.endpoint_auth_bundle)
     .unwrap()
     .key_package_record()
     .unwrap();
     let mut unbound = claim.clone();
-    unbound.claim_attestation.endpoint_auth_bundle_id = None;
-    assert!(remote_device_window(&unbound, std::slice::from_ref(&evidence)).is_err());
+    unbound.claim_attestation.endpoint_bundle_id = None;
+    assert!(
+        remote_device_window_with_bundles(&unbound, std::slice::from_ref(&evidence), bundles)
+            .is_err()
+    );
     changed = claim;
     changed.keypackage = other.keypackage;
     changed.keypackage_ref = other.keypackage_ref.to_string();
-    assert!(remote_device_window(&changed, &[evidence]).is_err());
+    assert!(remote_device_window_with_bundles(&changed, &[evidence], bundles).is_err());
 }

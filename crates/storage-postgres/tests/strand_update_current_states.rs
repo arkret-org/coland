@@ -556,7 +556,7 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
         .find(|row| row.strand_id == discussion.strand_id)
         .unwrap();
     assert_eq!(listed.title.as_deref(), Some("Accepted title"));
-    assert!(listed.is_default);
+    assert!(listed.is_default_strand);
     let outsider = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
         arkret_wire::DidCoreId::new("ak:did_core:web:read-outsider.example").unwrap(),
         ordinary_realm::station(),

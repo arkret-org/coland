@@ -344,7 +344,7 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
     .optional()?;
     if let Some(known) = known {
         if payload
-            .recovery_policy_cert
+            .recovery_policy_certificate
             .as_ref()
             .is_some_and(|cert| cert.republication_device_approval.is_some())
             && write.approval.is_none()
@@ -389,7 +389,7 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
     }
 
     if payload
-        .recovery_policy_cert
+        .recovery_policy_certificate
         .as_ref()
         .is_some_and(|cert| cert.republication_device_approval.is_some())
     {
@@ -458,7 +458,7 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
     )?;
     // This decision depends on the locked accepted PCR history, not on
     // the revision supplied by the caller.
-    if current.is_some() != payload.recovery_policy_cert.is_some() {
+    if current.is_some() != payload.recovery_policy_certificate.is_some() {
         return Err(rejected(
             ConflictCode::FailedPrecondition,
             "first recovery policy must omit the certificate and a successor must carry it",
@@ -514,7 +514,7 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
                 &format!("recovery policy proof envelope is invalid: {error}"),
             )
         })?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         proof,
         &envelope_bytes,
         &event.actor_id,

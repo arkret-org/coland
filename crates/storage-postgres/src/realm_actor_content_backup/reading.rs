@@ -222,7 +222,7 @@ pub(crate) async fn head_in_connection(
     head_for_action(
         conn,
         context,
-        arkret_wire::ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1,
+        arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_READ_LIST_V1,
     )
     .await
 }
@@ -327,6 +327,22 @@ pub(crate) async fn head_for_action(
             admission: source.admission,
         });
     }
+    #[derive(QueryableByName)]
+    struct TailRevRow {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        rev: i64,
+    }
+    let tail_rev = sql_query(
+        "SELECT COALESCE((SELECT r.series_tail_mutation_revision FROM key_backup_tail_revisions r \
+          WHERE r.actor_id=$1 AND r.series_id=$2), 0) AS rev",
+    )
+    .bind::<Text, _>(actor.to_string())
+    .bind::<Text, _>(record.active_series_id.as_str())
+    .get_result::<TailRevRow>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    let series_tail_mutation_revision =
+        u64::try_from(tail_rev.rev).map_err(|_| unavailable("negative tail mutation revision"))?;
     Ok(RealmActorBackupSeriesHeadResponseBody {
         purpose: RealmActorBackupSeriesHeadResponseBodyPurpose::Value,
         realm_actor_id: actor
@@ -346,7 +362,8 @@ pub(crate) async fn head_for_action(
             authority_commit_id: preparation.selection_ref.commit_id,
             secret_storage: BackupActiveSeriesPointer::Active {
                 active_series_id: record.active_series_id.clone(),
-                series_pointer_version: record.series_pointer_version,
+                series_pointer_revision: record.series_pointer_revision,
+                series_tail_mutation_revision,
             },
         },
         items,
@@ -376,7 +393,7 @@ pub(crate) async fn native_head(
         NativeDelivery::boxed_guard(
             held,
             coland_storage::RealmActorBackupReader::Device(Box::new(context.clone())),
-            arkret_wire::ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1,
+            arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_READ_LIST_V1,
             expected_head,
         ),
     ))
@@ -585,7 +602,7 @@ pub(crate) async fn native_inventory_delivery(
     Ok(NativeDelivery::boxed_guard(
         held,
         coland_storage::RealmActorBackupReader::Manager(Box::new(reader.clone())),
-        arkret_wire::ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1,
+        arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_READ_LIST_V1,
         None,
     ))
 }

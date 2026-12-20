@@ -276,7 +276,7 @@ pub(super) async fn archived_completion(
         let bytes = arkret_signatures::EventProofBuilder::new()
             .envelope_bytes(event)
             .map_err(unavailable)?;
-        arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+        arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
             event
                 .producer_proof
                 .as_ref()

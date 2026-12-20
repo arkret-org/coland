@@ -44,7 +44,7 @@ fn directory_evidence_service_error(error: coland_services::ServiceError) -> App
 /// signer-evidence provider is available.
 ///
 /// This is the **origin** shape of `device-lifecycle.md` §8.2: the signed
-/// `device_projection_attestation` plus the `signer_evidence_ref` that locates
+/// `endpoint_liveness_attestation` plus the `signer_evidence_ref` that locates
 /// the immutable `account_device` evidence retaining it. It is what the
 /// Station-to-Station surface (§8.2.1) returns verbatim; it is **never**
 /// handed to a client. The client-facing row is produced from a *verified*
@@ -78,14 +78,13 @@ pub(crate) async fn attested_device_record(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| AppError::internal(error.to_string()))?;
     Ok(Some(PeerDeviceKeyView {
-        endpoint_auth_bundle_id: evidence
-            .device_projection_attestation
-            .attestation
-            .endpoint_auth_bundle_id
+        endpoint_bundle_id: evidence
+            .endpoint_liveness_attestation
+            .endpoint_bundle_id
             .clone(),
         signer_evidence_ref,
         trust_algorithms,
-        device_projection_attestation: evidence.device_projection_attestation,
+        endpoint_liveness_attestation: evidence.endpoint_liveness_attestation,
     }))
 }
 
@@ -136,9 +135,8 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
         arkret_wire::CommittedEventRef,
     )>,
 > {
-    use arkret_models_crypto::{DeviceAuthorizationWindow, DeviceProjectionAttestationCore};
     use arkret_models_identity::AccountDeviceSignerEvidence;
-    use arkret_wire::{ActorId, DidKey};
+    use arkret_wire::ActorId;
     use coland_services::ServiceError;
 
     if account_id.station_id != state.service_core_id() || facet.status != DeviceStatus::Active {
@@ -174,14 +172,6 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
         arkret_canonical::Timestamp::from_millisecond(crate::wire::now().as_millisecond())
             .ok()
             .ok_or_else(|| ServiceError::internal("current attestation time is invalid"))?;
-    let expires_at = (attested_at + jiff::SignedDuration::from_mins(5)).min(
-        authorization
-            .expires_at
-            .unwrap_or(arkret_canonical::Timestamp::MAX),
-    );
-    if expires_at <= attested_at {
-        return Ok(None);
-    }
     let service_resolution = Box::pin(
         crate::routing::system::service_resolution::current_authenticated_service_resolution(state),
     )
@@ -206,6 +196,22 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
                 "current user endpoint authorization unavailable: {error}"
             ))
         })?;
+    let min_chain_cert_expires_at = bundle
+        .bundle
+        .capability_certificates
+        .iter()
+        .map(|cert| cert.expires_at)
+        .min();
+    let expires_at = (attested_at + jiff::SignedDuration::from_secs(30))
+        .min(
+            authorization
+                .expires_at
+                .unwrap_or(arkret_canonical::Timestamp::MAX),
+        )
+        .min(min_chain_cert_expires_at.unwrap_or(arkret_canonical::Timestamp::MAX));
+    if expires_at <= attested_at {
+        return Ok(None);
+    }
     if !device_endpoint_matches(
         &bundle,
         account_id,
@@ -222,25 +228,13 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
     ) {
         return Ok(None);
     }
-    let attestation = arkret_signatures::device_projection::sign_device_projection_attestation(
-        DeviceProjectionAttestationCore {
-            endpoint_auth_bundle_id: bundle.endpoint_auth_bundle_id,
-            account_id: account_id.clone(),
-            device_id: device_id.clone(),
-            device_signing_key_did: DidKey::new(authorization.device_public_key_did.to_string())
-                .map_err(|error| ServiceError::internal(error.to_string()))?,
-            hpke_key: authorization.hpke_key.clone(),
-            device_authorize_event_id: selector.authorization_ref.event_id.clone(),
-            authorized_device_generation: authorization.authorized_device_generation,
-            device_status: DeviceStatus::Active,
-            authorization_window: DeviceAuthorizationWindow {
-                not_before: authorization.not_before,
-                expires_at: authorization.expires_at,
-            },
-            attested_at,
-            expires_at,
-            owner_transfer_acceptance_intent_digest: None,
-        },
+    let attestation = arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
+        bundle.endpoint_bundle_id,
+        selector.authorization_ref.event_id.clone(),
+        attested_at,
+        expires_at,
+        min_chain_cert_expires_at,
+        None,
         state
             .service_verification_method("station-signing")
             .map_err(|error| ServiceError::internal(error.to_string()))?,
@@ -248,7 +242,7 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
     )
     .map_err(|error| ServiceError::internal(error.to_string()))?;
     let evidence = AccountDeviceSignerEvidence {
-        device_projection_attestation: attestation,
+        endpoint_liveness_attestation: attestation,
         service_resolution,
     };
     Ok(Some((evidence, selector.authorization_ref)))
@@ -261,12 +255,10 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
 /// path run byte-identical generation and status rules.
 fn attested_row_is_current(
     record: &PeerDeviceKeyView,
+    entry: &arkret_wire::EndpointAuthBundleEntry,
     generation: &arkret_models_crypto::AccountDeviceGenerationEntry,
 ) -> bool {
-    let attested = &record.device_projection_attestation.attestation;
-    attested.device_status == DeviceStatus::Active
-        && attested.authorized_device_generation
-            == generation.generation_state.current_device_generation
+    record.is_usable_in_generation(entry, Some(&generation.generation_state))
 }
 
 /// Compare every locally projected byte with the leaf authenticated by the
@@ -342,7 +334,7 @@ async fn device_dictionary<'a>(
             .endpoint_auth_bundle_by_id(id)
             .await
             .map_err(|_| AppError::not_found("endpoint authority unavailable"))?;
-        if &entry.endpoint_auth_bundle_id != id || entry.validate_content_address().is_err() {
+        if &entry.endpoint_bundle_id != id || entry.validate_content_address().is_err() {
             return Err(AppError::not_found("endpoint authority unavailable"));
         }
         rows.push(entry);
@@ -371,36 +363,46 @@ async fn verified_remote_device_projection(
     if record
         .validate_attestation_binding(account_id, device_id)
         .is_err()
-        || !attested_row_is_current(record, generation)
     {
         return None;
     }
-    let attestation = &record.device_projection_attestation;
-    let document =
-        super::current_signer_evidence::current_device_projection_document(state, attestation)
-            .await
-            .ok()?;
-    super::current_signer_evidence::verify_current_device_projection(
-        attestation,
-        &document,
-        arkret_canonical::Timestamp::now(),
-    )
-    .ok()?;
-    let core = &attestation.attestation;
-    if core.endpoint_auth_bundle_id != record.endpoint_auth_bundle_id {
+    let attestation = &record.endpoint_liveness_attestation;
+    if attestation.endpoint_bundle_id != record.endpoint_bundle_id {
         return None;
     }
     let entry = bundles
         .iter()
-        .find(|entry| entry.endpoint_auth_bundle_id == core.endpoint_auth_bundle_id)?;
+        .find(|entry| entry.endpoint_bundle_id == attestation.endpoint_bundle_id)?;
+    let recovered = record
+        .validate_bundle_binding(entry, account_id, device_id)
+        .ok()?;
+    if !attested_row_is_current(record, entry, generation) {
+        return None;
+    }
+    let document = super::current_signer_evidence::current_device_projection_document(
+        state,
+        attestation,
+        &account_id.station_id,
+    )
+    .await
+    .ok()?;
+    super::current_signer_evidence::verify_current_device_projection(
+        attestation,
+        &account_id.station_id,
+        recovered.min_chain_cert_expires_at,
+        &document,
+        arkret_canonical::Timestamp::now(),
+    )
+    .ok()?;
+    let projection = &recovered.projection;
     if !device_endpoint_matches(
         entry,
         account_id,
         device_id,
-        core.device_signing_key_did.as_str(),
-        core.hpke_key.as_str(),
+        projection.device_signing_key_did.as_str(),
+        projection.hpke_key.as_str(),
         record.trust_algorithms.iter().map(|v| v.as_str()),
-        core.authorized_device_generation,
+        projection.authorized_device_generation,
     ) {
         return None;
     }
@@ -410,12 +412,14 @@ async fn verified_remote_device_projection(
             entry,
             account_id,
             device_id,
-            &core.device_authorize_event_id,
+            &attestation.device_authorize_event_id,
             arkret_canonical::Timestamp::now(),
         )
         .await
         .ok()?;
-    record.project_verified_row(account_id, device_id).ok()
+    record
+        .project_verified_row(entry, account_id, device_id)
+        .ok()
 }
 
 #[cfg_attr(
@@ -520,10 +524,18 @@ async fn keys_query(
             let Some(generation) = generation_entry.as_ref() else {
                 continue;
             };
-            if !attested_row_is_current(&record, generation) {
+            let Ok(bundle_entry) = state
+                .endpoint_authority()
+                .endpoint_auth_bundle_by_id(&record.endpoint_bundle_id)
+                .await
+            else {
+                continue;
+            };
+            if !attested_row_is_current(&record, &bundle_entry, generation) {
                 continue;
             }
-            let Ok(projected) = record.project_verified_row(&account_id, &device_id) else {
+            let Ok(projected) = record.project_verified_row(&bundle_entry, &account_id, &device_id)
+            else {
                 continue;
             };
             actor_keys.insert(device_id, projected);
@@ -647,7 +659,7 @@ async fn keys_query(
                     entry
                         .device_keys
                         .values()
-                        .map(|key| &key.endpoint_auth_bundle_id)
+                        .map(|key| &key.endpoint_bundle_id)
                 })
                 .collect(),
         )
@@ -861,10 +873,17 @@ pub(crate) async fn current_device_projection_for_signer(
                 current_device_generation: generation.current_ref,
             },
         };
-        if !attested_row_is_current(&record, &generation) {
+        let bundle_entry = state
+            .endpoint_authority()
+            .endpoint_auth_bundle_by_id(&record.endpoint_bundle_id)
+            .await
+            .ok()?;
+        if !attested_row_is_current(&record, &bundle_entry, &generation) {
             return None;
         }
-        return record.project_verified_row(account, device).ok();
+        return record
+            .project_verified_row(&bundle_entry, account, device)
+            .ok();
     }
     let request = arkret_models_crypto::PeerKeysQueryRequestBody {
         request_id: arkret_wire::RequestId::new_v7_at(
@@ -1007,27 +1026,35 @@ async fn peer_keys_query(
             continue;
         }
         if let Some(component) = &body.owner_transfer_acceptance {
-            if let Some((evidence, reference, trust_algorithms)) =
+            if let Some((evidence, reference, trust_algorithms, bundle_entry)) =
                 owner_transfer::issue_current(state, component)
                     .await
                     .map_err(directory_evidence_service_error)?
             {
-                let core = &evidence.device_projection_attestation.attestation;
+                let recovered = evidence
+                    .endpoint_liveness_attestation
+                    .recover_device_projection(&bundle_entry)
+                    .map_err(|error| AppError::internal(error.to_string()))?;
                 device_generations.push(arkret_models_crypto::AccountDeviceGenerationEntry {
-                    account_id: core.account_id.clone(),
+                    account_id: recovered.account_id.clone(),
                     generation_state: arkret_models_crypto::keys::DeviceGenerationState {
-                        current_device_generation: core.authorized_device_generation,
+                        current_device_generation: recovered
+                            .projection
+                            .authorized_device_generation,
                     },
                 });
                 device_keys.push(arkret_models_crypto::PeerQueryAccountDeviceEntry {
-                    account_id: core.account_id.clone(),
+                    account_id: recovered.account_id,
                     device_keys: BTreeMap::from([(
-                        core.device_id.clone(),
+                        recovered.device_id,
                         PeerDeviceKeyView {
-                            endpoint_auth_bundle_id: core.endpoint_auth_bundle_id.clone(),
+                            endpoint_bundle_id: evidence
+                                .endpoint_liveness_attestation
+                                .endpoint_bundle_id
+                                .clone(),
                             signer_evidence_ref: reference,
                             trust_algorithms,
-                            device_projection_attestation: evidence.device_projection_attestation,
+                            endpoint_liveness_attestation: evidence.endpoint_liveness_attestation,
                         },
                     )]),
                 });
@@ -1089,7 +1116,7 @@ async fn peer_keys_query(
                     entry
                         .device_keys
                         .values()
-                        .map(|key| &key.endpoint_auth_bundle_id)
+                        .map(|key| &key.endpoint_bundle_id)
                 })
                 .collect(),
         )
@@ -1251,5 +1278,103 @@ mod tests {
             "ak:did_core:web:alice.example",
             "z6MkAuthorizedDeviceKey",
         ));
+    }
+
+    #[test]
+    fn endpoint_liveness_attestation_is_closed_6_plus_1_and_enforces_parent_cert_ceiling() {
+        let signing_key = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32]);
+        let station_id = arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap();
+        let method = arkret_wire::DidUrl::new("did:web:station.example#station-signing").unwrap();
+        let bundle_id = arkret_wire::EndpointAuthBundleId::new(format!(
+            "ak:endpoint_bundle:sha256:{}",
+            "e".repeat(64)
+        ))
+        .unwrap();
+        let auth_event_id =
+            arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x33; 32]);
+        let attested_at =
+            arkret_canonical::Timestamp::from_utc_calendar(2026, 9, 25, 10, 0, 0).unwrap();
+        let expires_at = attested_at + jiff::SignedDuration::from_secs(30);
+
+        let attestation = arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
+            bundle_id.clone(),
+            auth_event_id.clone(),
+            attested_at,
+            expires_at,
+            None,
+            None,
+            method.clone(),
+            &signing_key,
+        )
+        .unwrap();
+
+        let encoded = serde_json::to_value(&attestation).unwrap();
+        let keys = encoded.as_object().unwrap();
+        assert!(keys.len() <= 7);
+        assert_eq!(keys.len(), 6);
+        for forbidden in [
+            "account_id",
+            "device_id",
+            "device_signing_key_did",
+            "hpke_key",
+            "authorized_device_generation",
+            "device_status",
+            "authorization_window",
+            "proof",
+            "attestation",
+        ] {
+            assert!(
+                !keys.contains_key(forbidden),
+                "EndpointLivenessAttestation must not carry redundant field `{forbidden}`"
+            );
+        }
+
+        let digest = arkret_wire::Hash::new(format!("sha256:{}", "a".repeat(64))).unwrap();
+        let with_intent = arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
+            bundle_id.clone(),
+            auth_event_id.clone(),
+            attested_at,
+            expires_at,
+            None,
+            Some(digest),
+            method.clone(),
+            &signing_key,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&with_intent)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .len(),
+            7
+        );
+
+        // A signature-valid <= 30s EndpointLivenessAttestation whose expires_at
+        // exceeds a parent/leaf EndpointCapabilityCert.expires_at MUST fail closed.
+        let earlier_chain_cap = attested_at + jiff::SignedDuration::from_secs(20);
+        assert!(
+            arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
+                bundle_id,
+                auth_event_id,
+                attested_at,
+                expires_at,
+                Some(earlier_chain_cap),
+                None,
+                method,
+                &signing_key,
+            )
+            .is_err()
+        );
+        assert!(
+            arkret_signatures::device_projection::verify_endpoint_liveness_attestation(
+                &attestation,
+                &station_id,
+                Some(earlier_chain_cap),
+                &signing_key.verifying_key(),
+                attested_at,
+            )
+            .is_err()
+        );
     }
 }

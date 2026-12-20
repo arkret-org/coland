@@ -363,7 +363,7 @@ fn verify_portable_event(event: &Event, station: &str) -> Result<()> {
     );
     ensure!(event.actor_id.fixed_route_service_id() == Some(&station_core(station)?));
     let producer = event.producer_proof.as_ref().context("producer proof")?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         producer,
         &arkret_signatures::EventProofBuilder::new().envelope_bytes(event)?,
         &event.actor_id,

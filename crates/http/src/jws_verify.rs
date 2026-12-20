@@ -1650,10 +1650,9 @@ mod did_binding_tests {
         let binding_bytes = proof
             .canonical_binding_bytes(&event_digest, &actor)
             .expect("binding bytes");
-        proof.jws = Some(detached_jws_with_header(
-            &key,
-            &serde_json::json!({"alg": "Ed25519"}),
-            &binding_bytes,
+        proof.jws = None;
+        proof.signature = Some(arkret_canonical::base64url_encode(
+            ed25519_dalek::Signer::sign(&key, &binding_bytes).to_bytes(),
         ));
 
         verify_registered_identity_resolution_event_proof_async(
@@ -1685,10 +1684,9 @@ mod did_binding_tests {
         let binding_bytes = proof
             .canonical_binding_bytes(&event_digest, &actor)
             .expect("binding bytes");
-        proof.jws = Some(detached_jws_with_header(
-            &key,
-            &serde_json::json!({"alg": "Ed25519"}),
-            &binding_bytes,
+        proof.jws = None;
+        proof.signature = Some(arkret_canonical::base64url_encode(
+            ed25519_dalek::Signer::sign(&key, &binding_bytes).to_bytes(),
         ));
 
         verify_registered_identity_resolution_event_proof_async(

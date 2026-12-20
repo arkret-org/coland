@@ -180,7 +180,12 @@ pub struct KeyBackupUnlockCommand<'a> {
 #[derive(Clone, Debug)]
 pub struct KeyBackupDeleteGate {
     pub basis: KeyBackupPointerBasis,
+    pub tail_backup_id: arkret_wire::BackupId,
+    pub root_authority_commit_ref: arkret_wire::StreamCommitId,
+    pub policy_authority_commit_ref: Option<arkret_wire::StreamCommitId>,
+    pub require_active_policy: bool,
     pub quorum_devices: Vec<arkret_wire::DeviceId>,
+    pub initiating_device: Option<arkret_wire::DeviceId>,
     pub expected_policy: Option<Value>,
     pub replay: crate::IdempotencyRecord,
 }
@@ -389,7 +394,6 @@ pub trait KeyBackupStore: Send + Sync {
         gate: &KeyBackupDeleteGate,
         challenge_id: &str,
         backup: Value,
-        recovery_session_id: Option<&str>,
         now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool>;
 

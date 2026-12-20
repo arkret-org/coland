@@ -350,7 +350,9 @@ async fn obsolete_private_cursor_context_returns_resync_frame() {
             "snapshot_expires_at_ms": (arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_millisecond(),
             "offsets": {},
             "completed": [],
-            "positions": {}
+            "positions": {},
+            "pending_page_offset": 0,
+            "pending_projection_position": 0
         })),
         ..SyncCursor::default()
     };
@@ -1872,7 +1874,7 @@ async fn events_query_cursor_uses_stream_purpose_and_binds_filter_digest() {
     let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     let token_value = decode_sync_cursor_value(&token).expect("events query cursor decodes");
     assert_eq!(
-        token_value.get("purpose").and_then(Value::as_str),
+        token_value.get("cursor_kind").and_then(Value::as_str),
         Some(STREAM_CURSOR_PURPOSE)
     );
     let handle = token_value

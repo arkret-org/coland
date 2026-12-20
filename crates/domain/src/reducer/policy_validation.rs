@@ -465,7 +465,9 @@ pub fn principal_admission_gate_allows(
     let Ok(actor_id) = serde_json::from_str::<arkret_wire::ActorId>(member) else {
         return false;
     };
-    let Some(member_id) = actor_id.signing_principal_id() else { return false; };
+    let Some(member_id) = actor_id.signing_principal_id() else {
+        return false;
+    };
     if did_list_contains(gate, "denied_principal_ids", member_id.as_str()) {
         return false;
     }
@@ -738,13 +740,16 @@ mod policy_bundle_component_tests {
             realm.clone(),
             &arkret_wire::EventId::new(format!("ak:event:{VALID_DIGEST}")).unwrap(),
         ));
-        let managed = arkret_wire::ActorId::realm(arkret_wire::RealmActorId::new(
-            realm,
-            arkret_wire::DidCoreId::new(
-                "ak:did_core:webvh:QmYepDTUYgxGZKUhGA3vq68E2zgymy8AwkbADakLwXT8tV",
+        let managed = arkret_wire::ActorId::realm(
+            arkret_wire::RealmActorId::new(
+                realm,
+                arkret_wire::DidCoreId::new(
+                    "ak:did_core:webvh:QmYepDTUYgxGZKUhGA3vq68E2zgymy8AwkbADakLwXT8tV",
+                )
+                .unwrap(),
             )
             .unwrap(),
-        ).unwrap());
+        );
         let gate = json!({ "allowed_actor_ids": [&ghost, &managed] });
         let allows = |actor: &arkret_wire::ActorId| {
             principal_admission_gate_allows(

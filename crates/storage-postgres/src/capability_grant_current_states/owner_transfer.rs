@@ -23,14 +23,10 @@ pub(crate) fn require_deadline(
     source: &OwnerTransferSuccessorSource,
     at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
-    let core = &source.evidence().device_projection_attestation.attestation;
-    if at < core.attested_at
-        || at >= core.expires_at
-        || at < core.authorization_window.not_before
-        || core
-            .authorization_window
-            .expires_at
-            .is_some_and(|expiry| at >= expiry)
+    let attestation = &source.evidence().endpoint_liveness_attestation;
+    if at < attestation.attested_at
+        || at >= attestation.expires_at
+        || attestation.expires_at - attestation.attested_at > jiff::SignedDuration::from_secs(30)
     {
         return Err(unavailable(
             "successor observation expired after the last accepting wait",
@@ -209,28 +205,52 @@ pub(crate) async fn require_author_current(
         let forwarded = forwarded.ok_or_else(|| {
             unavailable("foreign root controller has no complete original forward source")
         })?;
-        let core = &forwarded.evidence.device_projection_attestation.attestation;
+        let attestation = &forwarded.evidence.endpoint_liveness_attestation;
+        let source = &forwarded.evidence.event_authorization;
+        let entry = match forwarded.endpoint_auth_bundle.as_ref() {
+            Some(entry) => entry.clone(),
+            None => {
+                crate::endpoint_authority::by_id_in_connection(
+                    conn,
+                    &attestation.endpoint_bundle_id,
+                )
+                .await?
+            }
+        };
+        let recovered = attestation
+            .recover_device_projection(&entry)
+            .map_err(denied)?;
         let verified = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-            (&forwarded.evidence, &forwarded.service_resolutions), event, &producer.account_id.station_id,
+            (&forwarded.evidence, &forwarded.service_resolutions, std::slice::from_ref(&entry)),
+            event,
+            &producer.account_id.station_id,
             &transaction.expected_authority.service_id,
-            &core.event_authorization.forward_body_digest,
-            event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.digest_suite_code().digest_suite(), at,
-        ).map_err(|error| match error.error_code() {
+            &source.forward_body_digest,
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .digest_suite_code()
+                .digest_suite(),
+            at,
+        )
+        .map_err(|error| match error.error_code() {
             Some(arkret_wire::ErrorCode::DeviceUnauthorized) => {
                 unavailable("root controller forward observation does not cover the final acceptance cut")
             }
             _ => denied(error),
-        })?.into_fact();
+        })?
+        .into_fact();
         if verified != *original || forwarded.producer_signer_fact != *original {
             return Err(denied(
                 "foreign root controller source differs from its original signature",
             ));
         }
+        let window = &recovered.projection.authorization_window;
         Ok((
-            core.authorization_window.not_before.max(core.attested_at),
+            window.not_before.max(attestation.attested_at),
             Some(
-                core.expires_at.min(
-                    core.authorization_window
+                attestation.expires_at.min(
+                    window
                         .expires_at
                         .unwrap_or(arkret_canonical::Timestamp::MAX),
                 ),
@@ -338,6 +358,14 @@ pub(crate) async fn require_source(
     }
     known_account_denials(conn, &producer.account_id).await?;
     known_account_denials(conn, account).await?;
+    let attestation = &source.evidence().endpoint_liveness_attestation;
+    let entry =
+        crate::endpoint_authority::by_id_in_connection(conn, &attestation.endpoint_bundle_id)
+            .await?;
+    let recovered = attestation
+        .recover_device_projection(&entry)
+        .map_err(denied)?;
+    let projection = &recovered.projection;
     if account.station_id == transaction.expected_authority.service_id {
         let pcr = native_successor_pcr(conn, account).await?;
         crate::realm_authorization_cut::RealmAuthorizationCut::read(
@@ -361,21 +389,29 @@ pub(crate) async fn require_source(
         .await
         .map_err(crate::PgTransactionError::into_persistence)?
         .ok_or_else(|| unavailable("local successor current PCR cut is unavailable"))?;
-        let core = &source.evidence().device_projection_attestation.attestation;
         if cut.authority.realm_id != pcr
             || cut.admission() != arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
-            || cut.authority.current_generation != Some(core.authorized_device_generation)
+            || cut.authority.current_generation != Some(projection.authorized_device_generation)
             || cut
                 .authority
                 .authorization
                 .as_ref()
                 .is_none_or(|authorization| {
-                    authorization.event_id != core.device_authorize_event_id
+                    let expires_consistent = match (
+                        authorization.payload.expires_at,
+                        projection.authorization_window.expires_at,
+                    ) {
+                        (None, None) => true,
+                        (Some(leaf_exp), Some(min_exp)) => min_exp <= leaf_exp,
+                        _ => false,
+                    };
+                    authorization.event_id != attestation.device_authorize_event_id
                         || authorization.payload.device_public_key_did.as_str()
-                            != core.device_signing_key_did.as_str()
-                        || authorization.payload.hpke_key != core.hpke_key
-                        || authorization.payload.not_before != core.authorization_window.not_before
-                        || authorization.payload.expires_at != core.authorization_window.expires_at
+                            != projection.device_signing_key_did.as_str()
+                        || authorization.payload.hpke_key != projection.hpke_key
+                        || authorization.payload.not_before
+                            != projection.authorization_window.not_before
+                        || !expires_consistent
                 })
         {
             return Err(denied("local successor Device source is no longer current"));
@@ -389,6 +425,7 @@ pub(crate) async fn require_source(
     ] {
         arkret_identity::account_device_signer_evidence::verify_owner_transfer_successor_evidence(
             source.evidence(),
+            &entry,
             &intent,
             &payload.successor_acceptance,
             at,

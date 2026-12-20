@@ -274,6 +274,11 @@ fn submit_refusal(refusal: ActorPrivateEventRefusal) -> AppError {
         ActorPrivateEventRefusal::DuplicateConflict(detail) => {
             crate::app_error!(DuplicateConflict, "{detail}")
         }
+        ActorPrivateEventRefusal::PushRevisionConflict(revision) => crate::app_error!(
+            CasConflict,
+            "expected_server_revision is not the current push route revision"
+        )
+        .with_wire_detail("current_revision", revision.to_string()),
         ActorPrivateEventRefusal::CasConflict => crate::app_error!(
             CasConflict,
             "expected_server_revision is not the current push route revision"

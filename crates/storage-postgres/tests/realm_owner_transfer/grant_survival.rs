@@ -59,7 +59,7 @@ fn grant_payload(
     };
     json!({"grant":{
         "schema":"ak.schema.capability.v1", "realm_id":realm,
-        "issuer_id":issuer, "subject":subject, "actions":["ak.message.create"],
+        "issuer_actor_id":issuer, "subject":subject, "actions":["ak.message.create"],
         "resources":[{"kind":"realm","realm_id":realm}],
         "constraints":[{"constraint_kind":"temporal","constraint_subkind":"window",
             "effect":"allow","expires_at":arkret_canonical::format_timestamp_canonical(
@@ -273,7 +273,7 @@ async fn third_grantees_accepted_authority_survives_owner_transfer_but_revocatio
 
         let mut delegated = original_payload;
         let child = &mut delegated["grant"];
-        child["issuer_id"] = json!(d);
+        child["issuer_actor_id"] = json!(d);
         child["subject"] = json!(a);
         child["issuer_authority_refs"] = json!([{"kind":"grant","grant_id":grant_id}]);
         child["constraints"][1] = json!({"constraint_kind":"authority_control","effect":"allow","max_authority_depth":0});

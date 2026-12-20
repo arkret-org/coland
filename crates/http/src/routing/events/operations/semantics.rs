@@ -181,7 +181,9 @@ fn validate_typed_payload_shapes(
             }
             Ok(())
         }
-        arkret_wire::EventKind::ProfileCreate | arkret_wire::EventKind::ProfileUpdate => Ok(()),
+        arkret_wire::EventKind::ActorProfileCreate | arkret_wire::EventKind::ActorProfileUpdate => {
+            Ok(())
+        }
         _ => Ok(()),
     }
 }

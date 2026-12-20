@@ -213,7 +213,7 @@ fn validate_pcr_genesis_producer_proofs(
         let bytes = arkret_signatures::EventProofBuilder::new()
             .envelope_bytes(event)
             .map_err(|error| invalid(format!("PCR Event canonicalization failed: {error}")))?;
-        arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+        arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
             proof,
             &bytes,
             &event.actor_id,
@@ -559,7 +559,7 @@ impl AuthorityCommitApplication {
         self.store()
             .prepare_account_device_signer_fact(event, at)
             .await?
-            .map(|fact| fact.endpoint_auth_bundle_id)
+            .map(|fact| fact.endpoint_bundle_id)
             .ok_or_else(|| {
                 ServiceError::protocol(
                     arkret_wire::ErrorCode::DependencyMissing,
@@ -1195,7 +1195,7 @@ impl AuthorityCommitApplication {
                 }
                 let fact =
                     HistoricalProducerSignerFact::AgentRuntime(AgentRuntimeHistoricalSignerFact {
-                        endpoint_auth_bundle_id: entry.endpoint_auth_bundle_id,
+                        endpoint_bundle_id: entry.endpoint_bundle_id,
                         kind: AgentRuntimeHistoricalSignerFactKind::AgentRuntime,
                         event_ref: event.event_id.clone(),
                         actor_id: endpoint.actor_id.clone(),

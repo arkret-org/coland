@@ -390,7 +390,10 @@ async fn commit_invite_create(
                 "Invite slot target differs from its accepted creation",
             ));
         }
-        if commit.committed_at < prior.expires_at {
+        if occupant.expires_at != prior.expires_at {
+            return Err(corrupt("Invite expiry differs from its accepted creation"));
+        }
+        if commit.committed_at < occupant.expires_at {
             return Err(coded(
                 ConflictCode::InviteLiveTargetOccupied,
                 occupant.create_event_id,
@@ -442,6 +445,7 @@ async fn commit_invite_create(
         &key,
         &Some(InviteLiveTargetOccupant {
             create_event_id: event.event_id.clone(),
+            expires_at: payload.expires_at,
         }),
         commit,
     )

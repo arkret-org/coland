@@ -158,7 +158,7 @@ fn signed_status(
                 .require_realm_id()
                 .expect("Realm event")
                 .clone(),
-            binding_version: 1,
+            binding_revision: 1,
             status_sequence: previous.map_or(1, |old| old.status_sequence + 1),
             previous_account_status_record_id: previous
                 .map(|old| old.account_status_record_id.clone()),

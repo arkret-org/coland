@@ -163,7 +163,7 @@ async fn verify_registered_genesis(
     let bytes = arkret_signatures::proof::EventProofBuilder::new()
         .envelope_bytes(genesis)
         .map_err(invalid)?;
-    arkret_signatures::proof::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         proof,
         &bytes,
         &genesis.actor_id,

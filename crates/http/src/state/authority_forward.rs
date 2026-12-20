@@ -22,8 +22,8 @@ use arkret_models_collaboration::authority_commit::{
 };
 use arkret_models_identity::{AccountDeviceSignerEvidence, ForwardAccountDeviceSignerEvidence};
 use arkret_models_kernel::authority_commit::{
-    PeerAuthorityForwardEventRequestBody,
-    PeerAuthorityForwardMlsRequestBody, SelfAuthoritySubmitRequestBody,
+    PeerAuthorityForwardEventRequestBody, PeerAuthorityForwardMlsRequestBody,
+    SelfAuthoritySubmitRequestBody,
 };
 use arkret_wire::{
     AuthoritySubmitResponseBody, DidCoreId, ErrorCode, Event, EventAdmissionSubmission,
@@ -80,7 +80,7 @@ pub(super) fn verify_forwarded_producer(
     };
     let verified =
         arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-            (evidence, service_resolutions),
+            (evidence, service_resolutions, bundles),
             event,
             source,
             &state.service_core_id(),
@@ -95,12 +95,15 @@ pub(super) fn verify_forwarded_producer(
             )
         })?;
     let fact = verified.into_fact();
-    arkret_wire::validate_endpoint_auth_dictionary(bundles, [&fact.endpoint_auth_bundle_id])
+    arkret_wire::validate_endpoint_auth_dictionary(bundles, [&fact.endpoint_bundle_id])
         .map_err(wire_refusal)?;
     let entry = bundles
         .first()
         .ok_or_else(|| temporarily_unavailable("missing forwarded user authority"))?;
-    let core = &evidence.device_projection_attestation.attestation;
+    let recovered = evidence
+        .endpoint_liveness_attestation
+        .recover_device_projection(entry)
+        .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
     let anchor = &entry
         .bundle
         .generation_entries
@@ -118,21 +121,18 @@ pub(super) fn verify_forwarded_producer(
             hpke_key: anchor.anchor_hpke_key.clone(),
             algorithms: anchor.anchor_algorithms.clone(),
         });
-    let hpke = arkret_canonical::decode_multibase_base58btc(core.hpke_key.as_str())
-        .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
-    if anchor.device_generation != core.authorized_device_generation
-        || !matches!(&subject,arkret_wire::EndpointSubject::HumanDevice{device_id,signing_key,hpke_key,..} if device_id==&core.device_id && signing_key==&fact.key.public_key_base64url && hpke.strip_prefix(&[0xec,1]).is_some_and(|k|arkret_canonical::base64url_encode(k)==hpke_key.as_str()))
-    {
+    if recovered.signing_key_base64url != fact.key.public_key_base64url {
         return Err(ServiceError::SchemaViolation(
             "user endpoint differs from device attestation".into(),
         ));
     }
     let pins = arkret_wire::EndpointAuthPins::default();
-    let verifier = arkret_identity::WebvhEndpointVerifier::new(entry, &core.account_id, now, &pins)
-        .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+    let verifier =
+        arkret_identity::WebvhEndpointVerifier::new(entry, &recovered.account_id, now, &pins)
+            .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
     arkret_signatures::endpoint_auth::verify_endpoint_auth_bundle(
         entry,
-        &core.account_id,
+        &recovered.account_id,
         &subject,
         now,
         &verifier,
@@ -175,7 +175,7 @@ pub(super) async fn resolve_forwarded_producer(
         body_digest,
         now,
     )? {
-        let key = forwarded_producer_key(Some(&device.evidence))?;
+        let key = forwarded_producer_key(&device)?;
         return Ok((
             super::authority_self_event_unit::AdmittedProducer::Forwarded(Box::new(device)),
             key,
@@ -430,19 +430,74 @@ pub(crate) async fn admit_forwarded_event(
         return Ok(outcome);
     }
     require_content_backup_source_presence(&[event], request.content_backup_sources.as_deref())?;
+    let producer_id = request
+        .producer_device_evidence
+        .as_ref()
+        .map(|e| &e.endpoint_liveness_attestation.endpoint_bundle_id)
+        .or_else(|| {
+            request
+                .producer_agent_evidence
+                .as_ref()
+                .map(|e| &e.endpoint_bundle_id)
+        });
+    let successor_id = request
+        .successor_device_evidence
+        .as_ref()
+        .map(|e| &e.endpoint_liveness_attestation.endpoint_bundle_id);
+    if successor_id.is_some() {
+        arkret_wire::validate_endpoint_auth_dictionary(
+            &request.endpoint_auth_bundles,
+            producer_id.into_iter().chain(successor_id),
+        )
+        .map_err(wire_refusal)?;
+    }
+    let producer_entries: Vec<_> = if successor_id.is_some() {
+        request
+            .endpoint_auth_bundles
+            .iter()
+            .filter(|entry| Some(&entry.endpoint_bundle_id) == producer_id)
+            .cloned()
+            .collect()
+    } else {
+        request.endpoint_auth_bundles.clone()
+    };
     let (producer, key) = resolve_forwarded_producer(
         state,
         peer,
         event,
         request.producer_device_evidence.as_ref(),
         &request.service_resolutions,
-        &request.endpoint_auth_bundles,
+        &producer_entries,
         request.producer_agent_evidence.as_ref(),
         &arkret_models_kernel::authority_commit::authority_forward_body_digest(&request)
             .map_err(wire_refusal)?,
         now,
     )
     .await?;
+
+    if let Some(succ) = request.successor_device_evidence.as_ref()
+        && let Some(entry) = request
+            .endpoint_auth_bundles
+            .iter()
+            .find(|e| e.endpoint_bundle_id == succ.endpoint_liveness_attestation.endpoint_bundle_id)
+    {
+        let recovered = succ
+            .endpoint_liveness_attestation
+            .recover_device_projection(entry)
+            .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+        if recovered.account_id.station_id != state.service_core_id() {
+            state
+                .endpoint_authority()
+                .verify_and_store_remote_endpoint_bundle(
+                    entry,
+                    &recovered.account_id,
+                    &recovered.device_id,
+                    &succ.endpoint_liveness_attestation.device_authorize_event_id,
+                    now,
+                )
+                .await?;
+        }
+    }
 
     if let Some(outcome) = super::authority_port::refuse_unrouted_event(state, event).await? {
         return Ok(outcome);
@@ -469,11 +524,12 @@ pub(crate) async fn admit_forwarded_event(
         &request.event_submission,
         producer,
         super::authority_self_event_unit::SelfEventUnitEffects {
-            owner_transfer_successor: request
-                .successor_device_evidence
-                .clone()
-                .map(|evidence| owner_transfer::received(event, evidence, now))
-                .transpose()?,
+            owner_transfer_successor: match request.successor_device_evidence.clone() {
+                Some(evidence) => {
+                    Some(owner_transfer::received(state, event, evidence, now).await?)
+                }
+                None => None,
+            },
             content_backup_source: request
                 .content_backup_sources
                 .as_ref()
@@ -575,23 +631,18 @@ pub(crate) async fn admit_forwarded_mls(
     let producer_id = request
         .producer_device_evidence
         .as_ref()
-        .and_then(|e| {
-            e.device_projection_attestation
-                .attestation
-                .endpoint_auth_bundle_id
-                .as_ref()
-        })
+        .map(|e| &e.endpoint_liveness_attestation.endpoint_bundle_id)
         .or_else(|| {
             request
                 .producer_agent_evidence
                 .as_ref()
-                .map(|e| &e.endpoint_auth_bundle_id)
+                .map(|e| &e.endpoint_bundle_id)
         });
     let claim_ids = request
         .mls_add_claim_sources
         .iter()
         .flatten()
-        .filter_map(|source| source.claim_attestation.endpoint_auth_bundle_id.as_ref());
+        .filter_map(|source| source.claim_attestation.endpoint_bundle_id.as_ref());
     arkret_wire::validate_endpoint_auth_dictionary(
         &request.endpoint_auth_bundles,
         producer_id.into_iter().chain(claim_ids),
@@ -600,7 +651,7 @@ pub(crate) async fn admit_forwarded_mls(
     let producer_entries: Vec<_> = request
         .endpoint_auth_bundles
         .iter()
-        .filter(|entry| Some(&entry.endpoint_auth_bundle_id) == producer_id)
+        .filter(|entry| Some(&entry.endpoint_bundle_id) == producer_id)
         .cloned()
         .collect();
     let (producer, key) = resolve_forwarded_producer(
@@ -638,25 +689,29 @@ pub(crate) async fn admit_forwarded_mls(
 /// The attested device key a verified forwarded producer proof verified
 /// under; the same producer seals the Commit's Welcomes with it.
 fn forwarded_producer_key(
-    evidence: Option<&ForwardAccountDeviceSignerEvidence>,
+    retained: &ForwardedProducerDeviceEvidence,
 ) -> ServiceResult<arkret_signatures::PublicKeyMaterial> {
-    let evidence = evidence.ok_or_else(|| {
-        ServiceError::internal("a verified forwarded human producer carries its evidence")
+    let raw = arkret_canonical::base64url_decode(
+        retained
+            .producer_signer_fact
+            .key
+            .public_key_base64url
+            .as_str(),
+    )
+    .map_err(|_| {
+        ServiceError::protocol(
+            ErrorCode::SignatureInvalid,
+            "attested device signing key is not base64url",
+        )
     })?;
-    let multibase = evidence
-        .device_projection_attestation
-        .attestation
-        .device_signing_key_did
-        .as_str()
-        .strip_prefix("did:key:")
-        .ok_or_else(|| {
-            ServiceError::protocol(
-                ErrorCode::SignatureInvalid,
-                "attested device signing key is not did:key",
-            )
-        })?;
+    let raw: [u8; 32] = raw.try_into().map_err(|_| {
+        ServiceError::protocol(
+            ErrorCode::SignatureInvalid,
+            "attested device signing key must be 32 bytes",
+        )
+    })?;
     Ok(arkret_signatures::PublicKeyMaterial::Ed25519Multibase {
-        value: multibase.to_owned(),
+        value: arkret_canonical::ed25519_pubkey_to_did_key_multibase(&raw),
     })
 }
 
@@ -743,12 +798,12 @@ async fn include_add_bundles(
         .mls_add_claim_sources
         .iter()
         .flatten()
-        .filter_map(|source| source.claim_attestation.endpoint_auth_bundle_id.as_ref())
+        .filter_map(|source| source.claim_attestation.endpoint_bundle_id.as_ref())
     {
         if !request
             .endpoint_auth_bundles
             .iter()
-            .any(|e| &e.endpoint_auth_bundle_id == id)
+            .any(|e| &e.endpoint_bundle_id == id)
         {
             request.endpoint_auth_bundles.push(
                 state
@@ -760,7 +815,7 @@ async fn include_add_bundles(
     }
     request
         .endpoint_auth_bundles
-        .sort_by(|a, b| a.endpoint_auth_bundle_id.cmp(&b.endpoint_auth_bundle_id));
+        .sort_by(|a, b| a.endpoint_bundle_id.cmp(&b.endpoint_bundle_id));
     Ok(())
 }
 
@@ -807,7 +862,7 @@ async fn fresh_device_request_inner(
                     crate::wire::now(),
                 )
                 .await?;
-            if agent.endpoint_auth_bundle_id != entry.endpoint_auth_bundle_id {
+            if agent.endpoint_bundle_id != entry.endpoint_bundle_id {
                 return Err(temporarily_unavailable(
                     "Agent endpoint changed while signing",
                 ));
@@ -859,18 +914,30 @@ async fn fresh_device_request_inner(
     // The attached original participates in the same business digest as the
     // authorization. Freeze it before signing and recheck the locked origin
     // cut in retain_forward_request.
-    let id = prepared
-        .device
-        .endpoint_auth_bundle_id
-        .as_ref()
-        .ok_or_else(|| temporarily_unavailable("origin lacks an accepted user endpoint"))?;
     let entry = state
         .endpoint_authority()
-        .endpoint_auth_bundle_by_id(id)
+        .endpoint_auth_bundle_by_id(&prepared.endpoint_bundle_id)
         .await?;
-    prepared.device.event_authorization.forward_body_digest = match request {
+    prepared.event_authorization.forward_body_digest = match request {
         PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(v) => {
             v.endpoint_auth_bundles = vec![entry];
+            if let Some(succ) = v.successor_device_evidence.as_ref() {
+                let succ_id = &succ.endpoint_liveness_attestation.endpoint_bundle_id;
+                if !v
+                    .endpoint_auth_bundles
+                    .iter()
+                    .any(|b| &b.endpoint_bundle_id == succ_id)
+                {
+                    v.endpoint_auth_bundles.push(
+                        state
+                            .endpoint_authority()
+                            .endpoint_auth_bundle_by_id(succ_id)
+                            .await?,
+                    );
+                    v.endpoint_auth_bundles
+                        .sort_by(|a, b| a.endpoint_bundle_id.cmp(&b.endpoint_bundle_id));
+                }
+            }
             arkret_models_kernel::authority_commit::authority_forward_body_digest(v)
         }
         PeerAuthoritySubmitRequestBody::AuthorityForwardMls(v) => {
@@ -881,18 +948,23 @@ async fn fresh_device_request_inner(
         _ => unreachable!("checked forward branch"),
     }
     .map_err(wire_refusal)?;
-    let attestation =
-        arkret_signatures::device_projection::sign_forward_device_projection_attestation(
-            prepared.device,
-            state
-                .service_verification_method("station-signing")
-                .map_err(ServiceError::internal)?,
-            state.station_signing_key().as_ref(),
-        )
-        .map_err(wire_refusal)?;
+    let attestation = arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
+        prepared.endpoint_bundle_id,
+        prepared.device_authorize_event_id,
+        prepared.attested_at,
+        prepared.expires_at,
+        prepared.min_chain_cert_expires_at,
+        None,
+        state
+            .service_verification_method("station-signing")
+            .map_err(ServiceError::internal)?,
+        state.station_signing_key().as_ref(),
+    )
+    .map_err(wire_refusal)?;
     let evidence = ForwardAccountDeviceSignerEvidence {
-        device_projection_attestation: attestation,
+        endpoint_liveness_attestation: attestation,
         service_resolution_index: 0,
+        event_authorization: prepared.event_authorization,
     };
     match request {
         PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(v) => {
@@ -942,25 +1014,30 @@ pub(crate) async fn fresh_non_managed_device_evidence(
     ) {
         return Err(refusal);
     }
-    let Some(forward_core) = state
+    let Some(prepared) = state
         .device_credentials()
         .prepare_non_managed_forward_current_signer_evidence(event, destination, body_digest)
         .await?
     else {
         return Ok(None);
     };
-    let attestation =
-        arkret_signatures::device_projection::sign_forward_device_projection_attestation(
-            forward_core,
-            state
-                .service_verification_method("station-signing")
-                .map_err(ServiceError::internal)?,
-            state.station_signing_key().as_ref(),
-        )
-        .map_err(wire_refusal)?;
+    let attestation = arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
+        prepared.endpoint_bundle_id,
+        prepared.device_authorize_event_id,
+        prepared.attested_at,
+        prepared.expires_at,
+        prepared.min_chain_cert_expires_at,
+        None,
+        state
+            .service_verification_method("station-signing")
+            .map_err(ServiceError::internal)?,
+        state.station_signing_key().as_ref(),
+    )
+    .map_err(wire_refusal)?;
     let evidence = ForwardAccountDeviceSignerEvidence {
-        device_projection_attestation: attestation,
+        endpoint_liveness_attestation: attestation,
         service_resolution_index: 0,
+        event_authorization: prepared.event_authorization,
     };
     // Same original PCR lock re-prepares every immutable field and checks the
     // fresh projection before retaining the complete signed origin root.
@@ -1143,7 +1220,7 @@ pub(crate) async fn fresh_producer_agent_evidence(
         )
         .await?;
     let evidence = AgentProducerEvidence {
-        endpoint_auth_bundle_id: entry.endpoint_auth_bundle_id.clone(),
+        endpoint_bundle_id: entry.endpoint_bundle_id.clone(),
         authenticated_signer_evidence: signer,
         agent_authority_state_evidence: AgentAuthorityStateEvidence {
             schema: arkret_wire::NonEmptyString::new(
@@ -2491,12 +2568,12 @@ pub(super) async fn prepare_control_source(
         event.kind,
         arkret_wire::EventKind::AgentKeyAuthorize
             | arkret_wire::EventKind::AgentKeyRevoke
-            | arkret_wire::EventKind::SelfAgentPause
-            | arkret_wire::EventKind::SelfAgentResume
-            | arkret_wire::EventKind::SelfAgentDeactivate
+            | arkret_wire::EventKind::AgentPause
+            | arkret_wire::EventKind::AgentResume
+            | arkret_wire::EventKind::AgentDeactivate
     ) || (matches!(
         event.kind,
-        arkret_wire::EventKind::ProfileCreate | arkret_wire::EventKind::ProfileUpdate
+        arkret_wire::EventKind::ActorProfileCreate | arkret_wire::EventKind::ActorProfileUpdate
     ) && event
         .executed_by
         .as_ref()
@@ -2516,11 +2593,11 @@ pub(super) async fn prepare_control_source(
         arkret_wire::EventKind::RealmCreate
             | arkret_wire::EventKind::AgentKeyAuthorize
             | arkret_wire::EventKind::AgentKeyRevoke
-            | arkret_wire::EventKind::SelfAgentPause
-            | arkret_wire::EventKind::SelfAgentResume
-            | arkret_wire::EventKind::SelfAgentDeactivate
-            | arkret_wire::EventKind::ProfileCreate
-            | arkret_wire::EventKind::ProfileUpdate
+            | arkret_wire::EventKind::AgentPause
+            | arkret_wire::EventKind::AgentResume
+            | arkret_wire::EventKind::AgentDeactivate
+            | arkret_wire::EventKind::ActorProfileCreate
+            | arkret_wire::EventKind::ActorProfileUpdate
     );
     let dependency = if let Some(root) =
         prepare_directory_device_evidence(state, event, !transactional_origin).await?

@@ -294,7 +294,7 @@ pub type AppletCommitAuthor = std::sync::Arc<
             Option<&arkret_wire::CommitStreamHead>,
             arkret_canonical::Timestamp,
             Option<&arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
-            Option<&arkret_models_crypto::DeviceProjectionAttestationCore>,
+            Option<&crate::PreparedEndpointLivenessAttestation>,
         ) -> PersistenceResult<(
             arkret_wire::StreamCommit,
             Option<arkret_models_identity::AccountDeviceSignerEvidence>,

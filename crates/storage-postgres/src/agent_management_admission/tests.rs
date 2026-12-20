@@ -735,12 +735,16 @@ fn serve_restricts_public_action_paths_and_preserves_private_sidecar_execution()
     let shared = execution_event(arkret_wire::ScopeRef::Realm {
         realm_id: realm.clone(),
     });
-    let sidecar = execution_event(arkret_wire::ScopeRef::Realm {
-        realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
-            arkret_canonical::DigestSuite::Sha256,
-            [75; 32],
-        )),
-    });
+    let sidecar = arkret_wire::test_support::raw_event_for_actor_at(
+        arkret_wire::EventKind::ReadCursorAdvance.as_str(),
+        arkret_wire::ScopeRef::Realm {
+            realm_id: realm.clone(),
+        },
+        ActorId::account(account("agent")),
+        json!({}),
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
+    )
+    .unwrap();
     let restriction = policy(Some(vec!["ak.message.create"]), vec!["serve"], "deny");
     let actions = ["ak.message.create", "ak.reaction.add", "ak.realm.owner"];
     assert_eq!(
@@ -854,16 +858,37 @@ fn public_realm_serve_matches_exact_strand_resource_and_requires_signed_scope_fa
     }]);
     restrict.validate().unwrap();
     assert!(
-        check_signed_execution(&[restrict], &["ak.message.create"], &target, &facts, &event)
-            .unwrap()
-            .is_empty()
+        check_signed_execution(
+            std::slice::from_ref(&restrict),
+            &["ak.message.create"],
+            &target,
+            &facts,
+            &event
+        )
+        .unwrap()
+        .is_empty()
     );
+    assert!(
+        check_signed_execution(
+            &[restrict],
+            &["ak.message.create"],
+            &WireResourceSelector::realm(realm()),
+            &facts,
+            &event
+        )
+        .unwrap()
+        .is_empty()
+    );
+    let invalid_fact = OperationFacts {
+        strand_id: Some("not-a-strand".to_owned()),
+        ..OperationFacts::default()
+    };
     assert!(
         check_signed_execution(
             &[],
             &["ak.message.create"],
-            &target,
-            &OperationFacts::default(),
+            &WireResourceSelector::realm(realm()),
+            &invalid_fact,
             &event
         )
         .is_err()
@@ -1104,7 +1129,7 @@ fn authorization_default_deny_needs_whole_domain_allow_and_never_current_object_
 fn execution_uses_exact_object_identity_and_does_not_preempt_unrelated_content_action() {
     let raw=arkret_wire::test_support::raw_event_for_actor_at(
         arkret_wire::EventKind::MessageCreate.as_str(), arkret_wire::ScopeRef::Realm {realm_id:realm()},
-        ActorId::account(account("agent")), json!({"strand_id":"ak:strand:AT47eNekH0_aKZyIMsXq_s1FAWdYXC71_CUxQ5O478t-","track_name":"main"}),
+        ActorId::account(account("agent")), json!({"strand_id":"ak:strand:AT47eNekH0_aKZyIMsXq_s1FAWdYXC71_CUxQ5O478t-","track_name":"discussion"}),
         arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())).unwrap();
     let mut restriction = policy(Some(vec!["ak.message.create"]), vec!["execute"], "deny");
     restriction.rules[0].resources = Some(vec![PolicyResourceSelector {

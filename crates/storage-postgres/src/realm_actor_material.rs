@@ -349,7 +349,7 @@ pub(crate) async fn read(
                             Some(device_id.as_str()),
                         ),
                         CurrentSelector::RealmActorProfile { .. } => {
-                            (arkret_wire::event_kind_str::PROFILE_CREATE, None)
+                            (arkret_wire::event_kind_str::ACTOR_PROFILE_CREATE, None)
                         }
                         _ => return Err(unavailable("mandatory private current is absent")),
                     };

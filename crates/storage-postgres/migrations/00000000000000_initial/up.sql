@@ -255,13 +255,22 @@ CREATE TABLE public.agent_action_requests (
     request jsonb NOT NULL,
     workflow_state text NOT NULL,
     accepted_event_id text NOT NULL,
+    accepted_at timestamp with time zone NOT NULL DEFAULT clock_timestamp(),
     expires_at timestamp with time zone NOT NULL,
     rejection_id text,
+    attestation jsonb,
+    terminal_decision jsonb,
     CONSTRAINT agent_action_requests_pk PRIMARY KEY (controller_account_key, agent_id, request_id),
     CONSTRAINT agent_action_requests_event_key UNIQUE (accepted_event_id),
-    CONSTRAINT agent_action_requests_state_check CHECK (workflow_state IN ('requested', 'rejected')),
+    CONSTRAINT agent_action_requests_state_check CHECK (workflow_state IN ('requested', 'approved', 'rejected', 'closed_expired')),
     CONSTRAINT agent_action_requests_rejection_check CHECK (
         (workflow_state = 'rejected') = (rejection_id IS NOT NULL)
+    ),
+    CONSTRAINT agent_action_requests_attestation_check CHECK (
+        attestation IS NULL OR jsonb_typeof(attestation) = 'object'
+    ),
+    CONSTRAINT agent_action_requests_terminal_decision_check CHECK (
+        terminal_decision IS NULL OR jsonb_typeof(terminal_decision) = 'object'
     ),
     CONSTRAINT agent_action_requests_request_check CHECK (
         request->>'request_id' = request_id AND request->>'agent_id' = agent_id
@@ -270,6 +279,9 @@ CREATE TABLE public.agent_action_requests (
 
 CREATE INDEX agent_action_requests_candidate_idx
     ON public.agent_action_requests (agent_id, (request->>'request_canonical_digest'));
+
+CREATE INDEX agent_action_requests_controller_page_idx
+    ON public.agent_action_requests (controller_account_key, accepted_at, accepted_event_id);
 
 -- ak.private.agent.rejection.v1: one controller rejection per (controller
 -- AccountId, agent_id, rejection_id), written in the transaction that turns
@@ -2631,8 +2643,27 @@ CREATE TABLE public.key_backup_list_revisions (
     actor_id text PRIMARY KEY,
     revision bigint NOT NULL CHECK (revision > 0)
 );
+-- Independent of list pagination and the signed pointer. Keep the counter
+-- across deletions so restoring the same tail cannot restore an old challenge.
+CREATE TABLE public.key_backup_tail_revisions (
+    actor_id text NOT NULL,
+    series_id text NOT NULL,
+    series_tail_mutation_revision bigint NOT NULL CHECK (series_tail_mutation_revision > 0),
+    PRIMARY KEY (actor_id, series_id)
+);
 CREATE FUNCTION public.advance_key_backup_list_revision() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+    IF TG_OP = 'DELETE' OR (TG_OP = 'UPDATE' AND
+        (OLD.actor_id, OLD.series_id) IS DISTINCT FROM (NEW.actor_id, NEW.series_id)) THEN
+        INSERT INTO public.key_backup_tail_revisions VALUES (OLD.actor_id, OLD.series_id, 1)
+        ON CONFLICT (actor_id, series_id) DO UPDATE SET
+            series_tail_mutation_revision = key_backup_tail_revisions.series_tail_mutation_revision + 1;
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        INSERT INTO public.key_backup_tail_revisions VALUES (NEW.actor_id, NEW.series_id, 1)
+        ON CONFLICT (actor_id, series_id) DO UPDATE SET
+            series_tail_mutation_revision = key_backup_tail_revisions.series_tail_mutation_revision + 1;
+    END IF;
     IF TG_OP = 'DELETE' OR (TG_OP = 'UPDATE' AND OLD.actor_id IS DISTINCT FROM NEW.actor_id) THEN
         INSERT INTO public.key_backup_list_revisions(actor_id, revision) VALUES (OLD.actor_id, 1)
         ON CONFLICT(actor_id) DO UPDATE SET revision = key_backup_list_revisions.revision + 1;
@@ -2665,6 +2696,9 @@ CREATE INDEX key_backups_device_idx ON public.key_backups USING btree (device_id
 -- `consumed_at` is the single-use flag: it is set under
 -- `WHERE consumed_at IS NULL`, so two concurrent DELETE requests consume exactly once.
 CREATE TABLE public.key_backup_delete_challenges (
+    active_series_id text NOT NULL,
+    series_pointer_revision bigint NOT NULL CHECK (series_pointer_revision > 0),
+    series_tail_mutation_revision bigint NOT NULL CHECK (series_tail_mutation_revision > 0),
     challenge_id text NOT NULL,
     principal_id text NOT NULL CHECK (principal_id LIKE 'ak:did_core:%'),
     station_id text NOT NULL CHECK (station_id LIKE 'ak:did_core:%'),
@@ -5602,7 +5636,9 @@ CREATE TABLE invite_live_target_current_states (
  updated_at TIMESTAMPTZ NOT NULL,
  PRIMARY KEY(realm_id,invitee_account_id),
  CHECK(jsonb_typeof(value)='null' OR (jsonb_typeof(value)='object'
-  AND (value - 'create_event_id')='{}'::jsonb
+  AND (value - 'create_event_id' - 'expires_at')='{}'::jsonb
+  AND value ?& ARRAY['create_event_id','expires_at']
+  AND jsonb_typeof(value->'expires_at')='string'
   AND jsonb_typeof(value->'create_event_id')='string'))
 );
 CREATE UNIQUE INDEX invite_live_target_current_states_occupant
@@ -6004,7 +6040,7 @@ CREATE TABLE key_backup_active_series_current_states (
  CHECK(value->>'schema'='ak.schema.key_backup_active_series.v1'),
  CHECK(value->'actor_id'=actor_id),
  CHECK(value->>'backup_kind'=backup_kind),
- CHECK((value->>'series_pointer_version')::bigint >= 1)
+ CHECK((value->>'series_pointer_revision')::bigint >= 1)
 );
 
 -- Append-only accepted endpoint originals. The high-water mark is locked per
@@ -6378,11 +6414,38 @@ CREATE TABLE agent_action_approval_current_states (
  updated_at TIMESTAMPTZ NOT NULL,
  PRIMARY KEY(realm_id,approval_id),
  UNIQUE(controller_actor_key,approval_nonce),
+ request_event_id TEXT,
+ UNIQUE(controller_actor_key,realm_id,request_event_id),
+ CHECK (request_event_id IS NULL OR (value ? 'request_id')),
  CHECK(value->>'approval_id'=approval_id),
  CHECK(value->>'approved_event_id'=approved_event_id),
  CHECK(value->>'approval_nonce'=approval_nonce)
 );
 CREATE INDEX agent_action_approval_target_idx ON agent_action_approval_current_states(realm_id,approved_event_id,controller_actor_key);
+
+CREATE TABLE public.verified_agent_request_attestations (
+    approve_event_id TEXT PRIMARY KEY,
+    request_event_id TEXT NOT NULL,
+    attestation JSONB NOT NULL CHECK (jsonb_typeof(attestation) = 'object'),
+    staged_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE TABLE public.agent_action_request_terminals (
+    realm_id TEXT NOT NULL,
+    controller_actor_key TEXT NOT NULL,
+    request_event_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    attestation JSONB CHECK (attestation IS NULL OR jsonb_typeof(attestation) = 'object'),
+    decision_kind TEXT NOT NULL CHECK (decision_kind IN ('approved', 'closed_expired')),
+    approve_event_id TEXT,
+    commit_id TEXT NOT NULL,
+    stream_position BIGINT,
+    committed_at TIMESTAMPTZ NOT NULL,
+    decision JSONB NOT NULL CHECK (jsonb_typeof(decision) = 'object'),
+    PRIMARY KEY (realm_id, controller_actor_key, request_event_id),
+    CHECK ((decision_kind = 'approved') = (approve_event_id IS NOT NULL))
+);
 
 -- Every Pin home keeps its exact accepting stream and effective roster, including an empty roster after removal.
 CREATE TABLE pin_current_states (
@@ -6528,17 +6591,17 @@ CREATE TABLE public.realm_actor_backup_series (
     actor_id jsonb NOT NULL,
     effective_scope jsonb NOT NULL,
     active_series_id text NOT NULL,
-    series_pointer_version bigint NOT NULL CHECK (series_pointer_version >= 1),
+    series_pointer_revision bigint NOT NULL CHECK (series_pointer_revision >= 1),
     record jsonb NOT NULL CHECK (jsonb_typeof(record) = 'object'),
     source jsonb NOT NULL CHECK (jsonb_typeof(source) = 'object'),
-    PRIMARY KEY (realm_id, actor_id, effective_scope, series_pointer_version),
+    PRIMARY KEY (realm_id, actor_id, effective_scope, series_pointer_revision),
     FOREIGN KEY (realm_id, actor_id) REFERENCES public.realm_actor_backup_namespaces(realm_id, actor_id),
     CHECK (effective_scope->>'kind' = 'realm'),
     CHECK (effective_scope->>'realm_id' = realm_id),
     CHECK (record->'actor_id' = actor_id),
     CHECK (record->'effective_scope' = effective_scope),
     CHECK (record->>'active_series_id' = active_series_id),
-    CHECK ((record->>'series_pointer_version')::bigint = series_pointer_version)
+    CHECK ((record->>'series_pointer_revision')::bigint = series_pointer_revision)
 );
 CREATE TABLE public.realm_actor_backup_recipients (
     realm_id text NOT NULL,

@@ -214,10 +214,7 @@ pub(super) fn events_query_cursor_error(error: SyncCursorError) -> coland_http::
     match error {
         SyncCursorError::Unavailable(message) => crate::app_error!(TemporarilyUnavailable, message),
         SyncCursorError::Expired => crate::app_error!(CursorExpired, "cursor has expired",),
-        // encoding.md §8.3 closed set: syntax/schema failures pin the top-level
-        // `param_invalid` code with reason `invalid_cursor`.
-        SyncCursorError::Invalid(message) => coland_http::error::AppError::param_invalid(message)
-            .with_reason_code(arkret_wire::ReasonCode::INVALID_CURSOR),
+        SyncCursorError::Invalid(message) => crate::app_error!(CursorInvalid, message),
         SyncCursorError::Mismatch(message) | SyncCursorError::Integrity(message) => {
             crate::app_error!(CursorIntegrityInvalid, message,)
         }
@@ -248,10 +245,9 @@ fn canonical_query_page(
     limit: usize,
 ) -> Result<(Vec<usize>, bool), coland_http::error::AppError> {
     let position = |id: &str| {
-        ids.iter().position(|value| *value == id).ok_or_else(|| {
-            coland_http::error::AppError::param_invalid("cursor position unavailable")
-                .with_reason_code(arkret_wire::ReasonCode::INVALID_CURSOR)
-        })
+        ids.iter()
+            .position(|value| *value == id)
+            .ok_or_else(|| crate::app_error!(CursorInvalid, "cursor position unavailable"))
     };
     let start = after
         .map(position)
@@ -259,10 +255,10 @@ fn canonical_query_page(
         .map_or(0, |index| index + 1);
     let end = before.map(position).transpose()?.unwrap_or(ids.len());
     if end < start {
-        return Err(
-            coland_http::error::AppError::param_invalid("cursor bounds are reversed")
-                .with_reason_code(arkret_wire::ReasonCode::INVALID_CURSOR),
-        );
+        return Err(crate::app_error!(
+            CursorInvalid,
+            "cursor bounds are reversed"
+        ));
     }
     let indices: Vec<_> = if backward {
         (start..end).rev().take(limit).collect()

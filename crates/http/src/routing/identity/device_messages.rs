@@ -5,7 +5,8 @@
 //!   idempotency_key)` so duplicate retries return 200 without re-queueing. The idempotency key is
 //!   supplied via the `Idempotency-Key` request header.
 //! - `GET /_arkret/self/device-messages` — pull pending to-device messages for the bound
-//!   session/device. A `from` cursor is read-only pagination state; it never prunes the queue.
+//!   session/device. A `cursor` query parameter is read-only pagination state; it never prunes the
+//!   queue.
 //! - `POST /_arkret/self/device-messages/ack` — consume a bearer ack token and prune the messages
 //!   covered by that delivery batch.
 
@@ -865,7 +866,7 @@ pub(crate) async fn fanout_actor_private_update(
 #[tracing::instrument(skip_all, fields(op = "ak.self.device_messages.read.list.v1"))]
 async fn get_device_messages(
     aa: AuthArgs,
-    after: QueryParam<String, false>,
+    cursor: QueryParam<String, false>,
     limit: QueryParam<u32, false>,
     depot: &mut Depot,
     req: &mut Request,
@@ -874,14 +875,14 @@ async fn get_device_messages(
     if let Ok(native) = depot
         .get_typed::<crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice>(
     ) {
-        let after = after.into_inner();
+        let cursor = cursor.into_inner();
         return crate::boxed_future(|| {
-            native::list(state, native, after.as_deref(), limit.into_inner())
+            native::list(state, native, cursor.as_deref(), limit.into_inner())
         })
         .await;
     }
     let session = aa.authenticated_session(state, req).await?;
-    let cursor = after.into_inner();
+    let cursor = cursor.into_inner();
     let cursor_position = match cursor {
         Some(cursor) => match parse_device_messages_cursor(
             &cursor,
@@ -899,8 +900,7 @@ async fn get_device_messages(
                 return Err(crate::app_error!(CursorExpired, "cursor has expired",));
             }
             Err(SyncCursorError::Invalid(message)) => {
-                return Err(AppError::param_invalid(message)
-                    .with_reason_code(arkret_wire::ReasonCode::INVALID_CURSOR));
+                return Err(crate::app_error!(CursorInvalid, message));
             }
             Err(SyncCursorError::Mismatch(message)) => {
                 return Err(crate::app_error!(CursorIntegrityInvalid, message));

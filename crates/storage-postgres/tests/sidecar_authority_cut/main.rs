@@ -1683,7 +1683,7 @@ fn owned_consumer_signed_request(
     let envelope = arkret_signatures::EventProofBuilder::new()
         .envelope_bytes(&event)
         .unwrap();
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         event.producer_proof.as_ref().unwrap(),
         &envelope,
         &event.actor_id,

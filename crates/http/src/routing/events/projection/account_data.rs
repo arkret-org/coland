@@ -35,7 +35,9 @@ pub(super) async fn project_account_data_set(
     let Some(expected_revision) = operation
         .payload
         .get("expected_server_revision")
-        .and_then(Value::as_u64)
+        .and_then(|v| {
+            arkret_canonical::serde_helpers::replace_expected_int64_decimal::deserialize(v).ok()
+        })
     else {
         tracing::warn!(
             owner,
@@ -142,7 +144,7 @@ mod tests {
             arkret_wire::RealmId::new("ak:realm:Abeq9pC3fxOERl1X0ivHa5cJCBy41KfYu5LKvGfPFq5K")
                 .unwrap(),
             arkret_wire::EventKind::AccountDataSet.as_str(),
-            json!({"key":"ak.dnd_schedule","expected_server_revision":0,"body":{"value":"uncommitted"}}),
+            json!({"key":"ak.dnd_schedule","expected_server_revision":"0","body":{"value":"uncommitted"}}),
         );
         operation.context.sender = actor.clone();
         project_account_data_set(

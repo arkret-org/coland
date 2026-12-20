@@ -82,10 +82,10 @@ fn request_event(holder: &ContactPeer, peer: &ContactPeer, realm_id: &RealmId) -
         domain: None,
         audience: None,
         proof_purpose: None,
-        signature: None,
-        jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+        signature: Some(arkret_wire::test_support::structural_only_event_signature(
             &digest,
         )),
+        jws: None,
     });
     event
 }

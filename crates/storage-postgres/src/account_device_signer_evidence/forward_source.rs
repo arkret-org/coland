@@ -1,10 +1,8 @@
 //! Shared forward-only source from independently verified native Device roots.
 
-use arkret_models_crypto::{
-    AccountDeviceEventAuthorization, DeviceAuthorizationWindow, DeviceStatus,
-    ForwardDeviceProjectionAttestationCore,
-};
+use arkret_models_identity::AccountDeviceEventAuthorization;
 use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
+use coland_storage::PreparedAccountDeviceForwardSource;
 
 use super::*;
 
@@ -20,6 +18,8 @@ pub(crate) struct PreparedForwardDeviceSource {
     pub account: arkret_wire::AccountId,
     pub device: arkret_wire::DeviceId,
     pub payload: DeviceAuthorizePayload,
+    pub endpoint_bundle: arkret_wire::EndpointAuthBundleEntry,
+    pub min_chain_cert_expires_at: Option<arkret_canonical::Timestamp>,
     pub authorization_event_id: arkret_wire::EventId,
     pub fact: arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
     pub attested_at: arkret_canonical::Timestamp,
@@ -125,18 +125,30 @@ pub(crate) async fn prepare_context_in_connection(
     {
         return Err(denied("forward source differs from its exact native revision").into());
     }
-    let expires_at = (attested_at + jiff::SignedDuration::from_mins(5)).min(
-        payload
-            .expires_at
-            .unwrap_or(arkret_canonical::Timestamp::MAX),
-    );
-    if expires_at <= arkret_canonical::Timestamp::now() {
+    let endpoint_bundle =
+        crate::endpoint_authority::by_id_in_connection(conn, &fact.endpoint_bundle_id).await?;
+    let min_chain_cert_expires_at = endpoint_bundle
+        .bundle
+        .capability_certificates
+        .iter()
+        .map(|c| c.expires_at)
+        .min();
+    let expires_at = (attested_at + jiff::SignedDuration::from_secs(30))
+        .min(
+            payload
+                .expires_at
+                .unwrap_or(arkret_canonical::Timestamp::MAX),
+        )
+        .min(min_chain_cert_expires_at.unwrap_or(arkret_canonical::Timestamp::MAX));
+    if expires_at <= attested_at || expires_at <= arkret_canonical::Timestamp::now() {
         return Err(denied("forward source deadline elapsed").into());
     }
     Ok(Some(PreparedForwardDeviceSource {
         account: producer.account_id,
         device: producer.device_id,
         payload: payload.clone(),
+        endpoint_bundle,
+        min_chain_cert_expires_at,
         authorization_event_id: accepted.event_id.clone(),
         fact,
         attested_at,
@@ -149,52 +161,62 @@ impl PreparedForwardDeviceSource {
         &self,
         destination: &arkret_wire::DidCoreId,
         body_digest: &arkret_wire::Hash,
-    ) -> Result<ForwardDeviceProjectionAttestationCore, PgTransactionError> {
-        let payload = &self.payload;
+    ) -> Result<PreparedAccountDeviceForwardSource, PgTransactionError> {
         let fact = &self.fact;
-        let core = ForwardDeviceProjectionAttestationCore {
-            endpoint_auth_bundle_id: Some(fact.endpoint_auth_bundle_id.clone()),
+        let event_authorization = AccountDeviceEventAuthorization {
+            event_id: fact.event_id.clone(),
+            verification_method: fact.verification_method.clone(),
+            destination_service_id: destination.clone(),
+            forward_body_digest: body_digest.clone(),
+            authorization_ref: fact.key.authorization_ref.clone(),
+            revision: fact.key.revision.clone(),
+            governance_generation: fact.key.governance_generation,
+            accepted_at: fact.accepted_at,
+        };
+        if !event_authorization
+            .forward_body_digest
+            .as_str()
+            .starts_with("sha256:")
+            || event_authorization.authorization_ref.event_id != self.authorization_event_id
+            || !matches!(
+                &event_authorization.authorization_ref.stream_ref,
+                arkret_wire::StreamRef::Realm { .. }
+            )
+            || event_authorization.authorization_ref.stream_position
+                > event_authorization.revision.stream_position
+            || (event_authorization.authorization_ref.commit_id
+                == event_authorization.revision.commit_id
+                && event_authorization.authorization_ref.stream_position
+                    != event_authorization.revision.stream_position)
+            || event_authorization.accepted_at > self.attested_at
+        {
+            return Err(PersistenceError::SchemaViolation(
+                "forward device event_authorization does not bind an exact covering original authorization source".into(),
+            )
+            .into());
+        }
+        Ok(PreparedAccountDeviceForwardSource {
+            endpoint_bundle: self.endpoint_bundle.clone(),
+            endpoint_bundle_id: fact.endpoint_bundle_id.clone(),
             account_id: self.account.clone(),
             device_id: self.device.clone(),
-            device_signing_key_did: arkret_wire::DidKey::new(
-                payload.device_public_key_did.to_string(),
-            )
-            .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?,
-            hpke_key: payload.hpke_key.clone(),
             device_authorize_event_id: self.authorization_event_id.clone(),
-            authorized_device_generation: payload.authorized_device_generation,
-            device_status: DeviceStatus::Active,
             attested_at: self.attested_at,
             expires_at: self.expires_at,
-            authorization_window: DeviceAuthorizationWindow {
-                not_before: payload.not_before,
-                expires_at: payload.expires_at,
-            },
-            event_authorization: AccountDeviceEventAuthorization {
-                event_id: fact.event_id.clone(),
-                verification_method: fact.verification_method.clone(),
-                destination_service_id: destination.clone(),
-                forward_body_digest: body_digest.clone(),
-                authorization_ref: fact.key.authorization_ref.clone(),
-                revision: fact.key.revision.clone(),
-                governance_generation: fact.key.governance_generation,
-                accepted_at: fact.accepted_at,
-            },
-        };
-        core.validate_event_authorization()
-            .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
-        Ok(core)
+            min_chain_cert_expires_at: self.min_chain_cert_expires_at,
+            event_authorization,
+        })
     }
 }
 
-/// Existing Human callers retain exactly the same signed-core contract.
+/// Prepare the locked forward liveness inputs and event authorization.
 pub(crate) async fn prepare_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     destination: &arkret_wire::DidCoreId,
     body_digest: &arkret_wire::Hash,
     attested_at: arkret_canonical::Timestamp,
-) -> Result<Option<ForwardDeviceProjectionAttestationCore>, PgTransactionError> {
+) -> Result<Option<PreparedAccountDeviceForwardSource>, PgTransactionError> {
     prepare_context_in_connection(conn, event, attested_at)
         .await?
         .map(|prepared| prepared.attestation(destination, body_digest))

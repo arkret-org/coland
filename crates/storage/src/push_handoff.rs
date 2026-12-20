@@ -8,6 +8,20 @@ use serde::Serialize;
 
 use super::{PersistenceError, PersistenceResult, async_trait};
 
+const PUSH_REVISION_PREFIX: &str = "cas_conflict: push_route_current_revision=";
+
+/// Preserve only the revision from the locked, authenticated route across the
+/// persistence/service conflict boundary. Never derive it from a successor.
+pub fn push_revision_conflict(revision: u64) -> PersistenceError {
+    PersistenceError::Conflict(format!("{PUSH_REVISION_PREFIX}{revision}"))
+}
+
+pub fn push_conflict_revision(detail: &str) -> Option<u64> {
+    let value = detail.strip_prefix(PUSH_REVISION_PREFIX)?;
+    let revision = value.parse::<u64>().ok()?;
+    (revision.to_string() == value).then_some(revision)
+}
+
 /// Local delivery state for one durable public Push Gateway desired intent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PushRegistrationHandoffIntentStatus {
@@ -95,11 +109,7 @@ pub struct PushRegistrationHandoffRouteLocator {
 }
 
 impl PushRegistrationHandoffRouteLocator {
-    pub fn validate_for(
-        &self,
-        source_station_id: &DidCoreId,
-        request: &PushRegistrationHandoffRequestBody,
-    ) -> PersistenceResult<()> {
+    pub fn validate_for(&self, source_station_id: &DidCoreId) -> PersistenceResult<()> {
         self.account_id
             .validate()
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
@@ -111,11 +121,6 @@ impl PushRegistrationHandoffRouteLocator {
         if self.push_route_id.trim().is_empty() {
             return Err(PersistenceError::SchemaViolation(
                 "push handoff local route id must not be empty".to_owned(),
-            ));
-        }
-        if &self.device_id != request.device_id() {
-            return Err(PersistenceError::SchemaViolation(
-                "push handoff local device differs from the Gateway request".to_owned(),
             ));
         }
         Ok(())
@@ -170,7 +175,7 @@ impl PushRegistrationHandoffIntentRecord {
         let request_digest = request
             .request_digest()
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        local_route.validate_for(&source_station_id, request)?;
+        local_route.validate_for(&source_station_id)?;
         if device_authorization.principal_id != local_route.account_id.principal_id
             || device_authorization.station_id != source_station_id
             || device_authorization.device_id != local_route.device_id.as_str()
@@ -208,7 +213,6 @@ impl PushRegistrationHandoffIntentRecord {
             || self.desired_state != PushRegistrationHandoffState::Revoked
             || active.state() != PushRegistrationHandoffState::Active
             || active.registration_id() != &self.registration_id
-            || active.device_id() != revoke.device_id()
             || active.push_target_id() != revoke.push_target_id()
         {
             return Err(PersistenceError::Conflict(
@@ -267,8 +271,7 @@ impl PushRegistrationHandoffIntentRecord {
             ));
         }
         let request = self.request()?;
-        self.local_route
-            .validate_for(&self.source_station_id, &request)?;
+        self.local_route.validate_for(&self.source_station_id)?;
         if self.device_authorization.principal_id != self.local_route.account_id.principal_id
             || self.device_authorization.station_id != self.source_station_id
             || self.device_authorization.device_id != self.local_route.device_id.as_str()
@@ -328,7 +331,6 @@ impl PushRegistrationHandoffIntentRecord {
         let PushRegistrationHandoffRequestBody::Active {
             registration_id,
             push_target_id,
-            device_id,
             push_key,
             platform,
             app_id,
@@ -343,7 +345,6 @@ impl PushRegistrationHandoffIntentRecord {
         };
         if registration.registration_id.as_str() != registration_id.as_str()
             || registration.push_target_id != push_target_id
-            || registration.device_id != device_id
             || registration.push_key != push_key
             || registration.platform != platform
             || registration.app_id != app_id
@@ -410,7 +411,6 @@ pub fn apply_push_registration_desired_intent(
         && stored.destination_gateway_id == candidate.destination_gateway_id
         && stored.registration_id == candidate.registration_id
         && stored_request.push_target_id() == candidate_request.push_target_id()
-        && stored_request.device_id() == candidate_request.device_id()
     {
         let mut revoked = candidate.clone();
         if stored.status == PushRegistrationHandoffIntentStatus::AwaitingReceipt {
@@ -681,7 +681,6 @@ mod tests {
         serde_json::from_value(json!({
             "registration_id": "registration_0123456789abcdef",
             "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
-            "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
             "state": "active",
             "push_key": "provider-secret",
             "platform": "apns",
@@ -754,7 +753,6 @@ mod tests {
         let mut receipt = PushRegistrationInstallationReceipt {
             registration_id: request.registration_id().clone(),
             push_target_id: request.push_target_id().clone(),
-            device_id: request.device_id().clone(),
             state: request.state(),
             request_digest: request.request_digest().unwrap(),
             source_station_id: source.clone(),
@@ -768,8 +766,14 @@ mod tests {
                 domain: None,
                 audience: Some(Audience::Single(source.as_str().to_owned())),
                 proof_purpose: None,
-                signature: None,
-                jws: Some("fixture..signature".to_owned()),
+                signature: Some(
+                    arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+                        [7_u8; 64],
+                    ))
+                    .unwrap()
+                    .into_string(),
+                ),
+                jws: None,
             },
         };
         receipt.proof.payload_digest = Some(receipt.expected_payload_digest().unwrap());
@@ -781,11 +785,18 @@ mod tests {
         let (source, destination) = identities();
         let now = arkret_canonical::Timestamp::now();
         let active = active_request();
-        let route = local_route(&source, &destination, active.device_id());
+        let route = local_route(
+            &source,
+            &destination,
+            &DeviceId::new("ak:device:01904100-0000-7000-8000-000000000001").unwrap(),
+        );
         let active_record = PushRegistrationHandoffIntentRecord::prepare(
             source.clone(),
             route.clone(),
-            device_authorization(&source, active.device_id()),
+            device_authorization(
+                &source,
+                &DeviceId::new("ak:device:01904100-0000-7000-8000-000000000001").unwrap(),
+            ),
             client_input_digest('1'),
             &active,
             now,
@@ -809,14 +820,16 @@ mod tests {
         let revoked: PushRegistrationHandoffRequestBody = serde_json::from_value(json!({
             "registration_id": "registration_0123456789abcdef",
             "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
-            "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
             "state": "revoked"
         }))
         .unwrap();
         let revoked_record = PushRegistrationHandoffIntentRecord::prepare(
             source.clone(),
             route,
-            device_authorization(&source, revoked.device_id()),
+            device_authorization(
+                &source,
+                &DeviceId::new("ak:device:01904100-0000-7000-8000-000000000001").unwrap(),
+            ),
             client_input_digest('2'),
             &revoked,
             now,
@@ -840,8 +853,15 @@ mod tests {
         let prepared_at = arkret_canonical::Timestamp::now();
         let record = PushRegistrationHandoffIntentRecord::prepare(
             source.clone(),
-            local_route(&source, &destination, request.device_id()),
-            device_authorization(&source, request.device_id()),
+            local_route(
+                &source,
+                &destination,
+                &DeviceId::new("ak:device:01904100-0000-7000-8000-000000000001").unwrap(),
+            ),
+            device_authorization(
+                &source,
+                &DeviceId::new("ak:device:01904100-0000-7000-8000-000000000001").unwrap(),
+            ),
             client_input_digest('1'),
             &request,
             prepared_at,
@@ -897,11 +917,18 @@ mod tests {
         let (source, destination) = identities();
         let active = active_request();
         let prepared_at = arkret_canonical::Timestamp::now();
-        let route = local_route(&source, &destination, active.device_id());
+        let route = local_route(
+            &source,
+            &destination,
+            &DeviceId::new("ak:device:01904100-0000-7000-8000-000000000001").unwrap(),
+        );
         let active_record = PushRegistrationHandoffIntentRecord::prepare(
             source.clone(),
             route.clone(),
-            device_authorization(&source, active.device_id()),
+            device_authorization(
+                &source,
+                &DeviceId::new("ak:device:01904100-0000-7000-8000-000000000001").unwrap(),
+            ),
             client_input_digest('1'),
             &active,
             prepared_at,
@@ -910,14 +937,16 @@ mod tests {
         let revoked: PushRegistrationHandoffRequestBody = serde_json::from_value(json!({
             "registration_id": active.registration_id(),
             "push_target_id": active.push_target_id(),
-            "device_id": active.device_id(),
             "state": "revoked"
         }))
         .unwrap();
         let revoked_candidate = PushRegistrationHandoffIntentRecord::prepare(
             source.clone(),
             route.clone(),
-            device_authorization(&source, revoked.device_id()),
+            device_authorization(
+                &source,
+                &DeviceId::new("ak:device:01904100-0000-7000-8000-000000000001").unwrap(),
+            ),
             client_input_digest('2'),
             &revoked,
             prepared_at + jiff::SignedDuration::from_secs(1),
@@ -962,14 +991,20 @@ mod tests {
             serde_json::from_value(json!({
                 "registration_id": active.registration_id(),
                 "push_target_id": active.push_target_id(),
-                "device_id": "ak:device:01904100-0000-7000-8000-000000000002",
                 "state": "revoked"
             }))
             .unwrap();
         let wrong_device_revoke = PushRegistrationHandoffIntentRecord::prepare(
             source.clone(),
-            local_route(&source, &destination, wrong_device_revoke.device_id()),
-            device_authorization(&source, wrong_device_revoke.device_id()),
+            local_route(
+                &source,
+                &destination,
+                &DeviceId::new("ak:device:01904100-0000-7000-8000-000000000002").unwrap(),
+            ),
+            device_authorization(
+                &source,
+                &DeviceId::new("ak:device:01904100-0000-7000-8000-000000000002").unwrap(),
+            ),
             client_input_digest('2'),
             &wrong_device_revoke,
             prepared_at + jiff::SignedDuration::from_secs(1),
@@ -1027,7 +1062,10 @@ mod tests {
         let other_active = PushRegistrationHandoffIntentRecord::prepare(
             source.clone(),
             route,
-            device_authorization(&source, other_active.device_id()),
+            device_authorization(
+                &source,
+                &DeviceId::new("ak:device:01904100-0000-7000-8000-000000000001").unwrap(),
+            ),
             client_input_digest('3'),
             &other_active,
             prepared_at + jiff::SignedDuration::from_secs(2),

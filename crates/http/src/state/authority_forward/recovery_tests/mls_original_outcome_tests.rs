@@ -31,6 +31,8 @@ fn complete_with_material(
         human.pcr.history.founding_device_id.clone(),
         arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(key),
     )
+    .unwrap()
+    .with_endpoint_auth_bundle(human.pcr.history.founding_endpoint())
     .unwrap();
     let inception = MlsGovernanceBindingPayload::realm(realm.clone(), None, 0, 0, 0).unwrap();
     let mut group = identity
@@ -433,34 +435,37 @@ async fn known_mls_result_does_not_hide_opposite_or_mixed_producer_evidence() {
         let PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(ordinary) =
             crate::state::authority_forward::tests::forwarded_request(0x7b) else { unreachable!() };
         let device = ordinary.producer_device_evidence.unwrap();
-        let core = &device.device_projection_attestation.attestation;
-        let issued_at = arkret_canonical::format_timestamp_canonical(core.attested_at);
-        let expires_at = arkret_canonical::format_timestamp_canonical(core.expires_at);
+        let attestation = &device.endpoint_liveness_attestation;
+        let bundle = ordinary.endpoint_auth_bundles.as_slice().first().unwrap();
+        let account_id = &bundle.bundle.account_id;
+        let issued_at = arkret_canonical::format_timestamp_canonical(attestation.attested_at);
+        let expires_at = arkret_canonical::format_timestamp_canonical(attestation.expires_at);
         let digest = format!("sha256:{}", "0".repeat(64));
         let agent: arkret_models_identity::AgentProducerEvidence = serde_json::from_value(serde_json::json!({
+            "endpoint_bundle_id": attestation.endpoint_bundle_id,
             "authenticated_signer_evidence":{
-                "signer_kind":"agent", "subject_id":core.account_id.principal_id,
-                "verification_method":device.device_projection_attestation.proof.verification_method,
+                "signer_kind":"agent", "subject_id":account_id.principal_id,
+                "verification_method":attestation.verification_method,
                 "public_key_jwk":{"kty":"OKP","crv":"Ed25519","x":arkret_canonical::base64url_encode([1u8;32])},
-                "authority_commit_id":core.event_authorization.authorization_ref.commit_id,
+                "authority_commit_id":device.event_authorization.authorization_ref.commit_id,
                 "resolved_at":issued_at
             },
             "agent_authority_state_evidence":{
                 "schema":arkret_wire::SchemaId::AGENT_AUTHORITY_STATE_EVIDENCE_V1,
                 "state_digest":digest,
                 "attestation":{
-                    "authority_id":core.account_id.station_id,
-                    "verification_method":device.device_projection_attestation.proof.verification_method,
+                    "authority_id":account_id.station_id,
+                    "verification_method":attestation.verification_method,
                     "state_digest":digest,"issued_at":issued_at,"expires_at":expires_at,
                     "proof":{"kind":"detached_jws","jws":"invalid-negative-fixture"}
                 }
             },
             "controller_account_gate_attestation":{
                 "schema":arkret_models_identity::agent_signer_evidence::ControllerAccountGateAttestation::SCHEMA_ID,
-                "principal_id":core.account_id.principal_id,"eligibility":"active","status":"active",
-                "basis":{"kind":"account_binding_default","binding_version":1,"binding_receipt_digest":digest},
-                "basis_digest":digest,"authority_id":core.account_id.station_id,
-                "verification_method":device.device_projection_attestation.proof.verification_method,
+                "principal_id":account_id.principal_id,"eligibility":"active","status":"active",
+                "basis":{"kind":"account_binding_default","binding_revision":1,"binding_receipt_digest":digest},
+                "basis_digest":digest,"authority_id":account_id.station_id,
+                "verification_method":attestation.verification_method,
                 "issued_at":issued_at,"expires_at":expires_at,
                 "proof":{"kind":"detached_jws","jws":"invalid-negative-fixture"}
             },

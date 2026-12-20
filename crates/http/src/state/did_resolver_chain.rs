@@ -1338,7 +1338,7 @@ mod tests {
         .expect_err("trust-domain mismatch must fail closed");
         assert!(err.contains("trust_domain mismatch"), "{err}");
 
-        describe["development_mode"] = json!(true);
+        describe["development_only"] = json!(true);
         let err = validate_webvh_provider_describe(
             &describe,
             Some("ak:did_core:web:webvh-provider.example"),

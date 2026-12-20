@@ -177,19 +177,60 @@ fn signed_device_authorize_payload(
     let principal_id = crate::test_actor_id_str(ALICE_DID);
     let account_id =
         arkret_wire::AccountId::new(principal_id.clone(), crate::test_event::station_id());
+    let device_id = arkret_identifiers::DeviceId::new(
+        "ak:device:019eefcb-5882-7861-bc30-3033fa32dcf6",
+    )
+    .unwrap();
+    let hpke_raw = [9u8; 32];
+    let hpke_multibase =
+        arkret_canonical::encode_multibase_base58btc([&[0xec, 1][..], &hpke_raw].concat());
+    let not_before: arkret_canonical::Timestamp = "2026-06-22T14:45:51Z".parse().unwrap();
+    let placeholder_sig =
+        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([0u8; 64])).unwrap();
     let mut payload = DeviceAuthorizePayload {
-        account_generation_cert: None,
-        endpoint_capability_cert: None,
+        account_generation_certificate: Some(arkret_wire::AccountGenerationCert {
+            account_id: account_id.clone(),
+            device_generation: 1,
+            anchor_device_id: device_id.clone(),
+            anchor_signing_key: arkret_wire::Base64UrlString::new(
+                arkret_canonical::base64url_encode(device_key.verifying_key().to_bytes()),
+            )
+            .unwrap(),
+            anchor_hpke_key: arkret_wire::Base64UrlString::new(
+                arkret_canonical::base64url_encode(hpke_raw),
+            )
+            .unwrap(),
+            anchor_algorithms: vec![
+                "ak.hpke_x25519_aead_chacha20poly1305.v1".to_owned(),
+                "ak.mls.v1".to_owned(),
+            ],
+            initial_recovery_policy: arkret_wire::EndpointRecoveryPolicyCore {
+                policy_revision: 1,
+                policy_digest: arkret_wire::Hash::new(format!("sha256:{}", "0".repeat(64)))
+                    .unwrap(),
+                custody_mode: arkret_wire::EndpointCustodyMode::SelfCustodial,
+                methods: vec![],
+                cooldown_ms: 0,
+                not_before,
+                expires_at: None,
+            },
+            previous_generation_cert_digest: None,
+            previous_policy_digest: None,
+            issued_at: not_before,
+            anchor_device_pop_signature: placeholder_sig.clone(),
+            authority_proof: arkret_wire::EndpointAuthorityProof {
+                method: arkret_wire::EndpointAuthorityMethod::DidRoot,
+                signer_kids: vec![arkret_wire::DidUrl::new(format!("{ALICE_DID}#root-1")).unwrap()],
+                device_witnesses: vec![],
+                recovery_service_audience: None,
+                signatures: vec![placeholder_sig],
+            },
+        }),
+        endpoint_capability_certificate: None,
         pairing_proof_context: None,
-        device_id: arkret_identifiers::DeviceId::new(
-            "ak:device:019eefcb-5882-7861-bc30-3033fa32dcf6",
-        )
-        .unwrap(),
+        device_id,
         device_public_key_did: arkret_wire::DidKey::new(device_public_key).unwrap(),
-        hpke_key: arkret_wire::NonEmptyString::new(
-            "z6LSgy7T8CEsMDMzk1e4EBFVX8CDXWWzvkFZWSXhsC97zjcM",
-        )
-        .unwrap(),
+        hpke_key: arkret_wire::NonEmptyString::new(hpke_multibase).unwrap(),
         algorithms: vec![
             arkret_wire::NonEmptyString::new("ak.hpke_x25519_aead_chacha20poly1305.v1").unwrap(),
             arkret_wire::NonEmptyString::new("ak.mls.v1").unwrap(),
@@ -197,7 +238,7 @@ fn signed_device_authorize_payload(
         device_key_algorithm: arkret_wire::NonEmptyString::new("Ed25519").unwrap(),
         authorized_by: DeviceOrPrincipalRef::Principal(principal_id),
         scopes: None,
-        not_before: "2026-06-22T14:45:51Z".parse().unwrap(),
+        not_before,
         expires_at: None,
         authorization_binding_kind: DeviceAuthorizationBindingKind::RegistrationAnchor,
         authorized_device_generation: 1,
@@ -950,7 +991,7 @@ fn accountable_profile_create(
     op(
         realm_id,
         seed,
-        "ak.profile.create",
+        "ak.actor_profile.create",
         json!({
             "sender": subject,
             "object": {
@@ -1060,7 +1101,7 @@ async fn profile_accountable_principal_committed_revoke_wins() {
     let profile = op(
         realm_id,
         "0000000007ac",
-        "ak.profile.update",
+        "ak.actor_profile.update",
         json!({
             "sender": AGENT_CORE_ID,
             "actor_profile_id": "ak:actor_profile:AQsHmGu_9sPOyJ4aG8VlWQBp8wGGhdC-BjfAaXqrIbk-",
@@ -1625,7 +1666,7 @@ async fn call_recording_start_defaults_to_record_capability() {
             "recording_id": "recording-904",
             "capture_producer":{"kind":"media_service","service_id":"ak:did_core:web:recorder.example"},
             "capture_kind": "recording",
-            "mode": "audio_video",
+            "recording_media_kind": "audio_video",
             "visible_notice": true,
             "capture_metadata": {
                 "key_ref":{"algorithm":"MLS","group_state_ref":arkret_identifiers::EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[8;32])},
@@ -1664,9 +1705,10 @@ async fn call_recording_start_transcript_requires_transcribe_capability() {
             "recording_id": "transcript-905",
             "capture_producer":{"kind":"media_service","service_id":"ak:did_core:web:recorder.example"},
             "capture_kind": "transcript",
-            "mode": "audio",
+            "recording_media_kind": "audio",
             "visible_notice": true,
             "capture_metadata": {
+                "key_ref":{"algorithm":"MLS","group_state_ref":arkret_identifiers::EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[8;32])},
                 "retention": {"consent_confirmed": true}
             }
         }),
@@ -1712,9 +1754,10 @@ async fn call_recording_start_transcript_allows_transcribe_capability() {
             "recording_id": "transcript-906",
             "capture_producer":{"kind":"media_service","service_id":"ak:did_core:web:recorder.example"},
             "capture_kind": "transcript",
-            "mode": "audio",
+            "recording_media_kind": "audio",
             "visible_notice": true,
             "capture_metadata": {
+                "key_ref":{"algorithm":"MLS","group_state_ref":arkret_identifiers::EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[8;32])},
                 "retention": {"consent_confirmed": true}
             }
         }),

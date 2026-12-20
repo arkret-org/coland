@@ -569,7 +569,7 @@ async fn admit_owner_profile(
         64,
     );
     let event = fixture.pcr.history.event(
-        EventKind::ProfileCreate,
+        EventKind::ActorProfileCreate,
         json!({"object":{
             "principal_id":fixture.pcr.history.account.principal_id,
             "actor_kind":"user","display_name":"Native content owner"
@@ -1385,7 +1385,7 @@ async fn encrypted_original_requires_real_root_backup_and_binds_one_immutable_ke
     );
     assert_eq!(
         Some(source.producer_signature.as_str()),
-        proof.effective_detached_jws().unwrap().rsplit('.').next()
+        proof.signature.as_deref()
     );
     assert!(source.expires_at <= package_expires);
     assert!(source.expires_at > source.attested_at);

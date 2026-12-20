@@ -437,10 +437,11 @@ async fn admit_mls_event_inner(
     let outcome = super::authority_self_event_unit::commit_event_unit(
         state,
         &EventAdmissionSubmission {
+            request_attestation: None,
             recovery_policy_approval: None,
             mls_group_state_material: None,
             mls_join_admission_receipt: None,
-            membership_compensation_delegation: None,
+            mls_join_timeout_compensation: None,
             event: event.clone(),
             approval_signatures: native_request
                 .as_ref()
@@ -1177,11 +1178,11 @@ async fn verify_welcomes(
         } else {
             (None, None)
         };
-        let claim_bundle = match (forward, proof.endpoint_auth_bundle_id.as_ref()) {
+        let claim_bundle = match (forward, proof.endpoint_bundle_id.as_ref()) {
             (Some((_, _, entries)), Some(id)) if owner != local => Some(
                 entries
                     .iter()
-                    .find(|e| &e.endpoint_auth_bundle_id == id)
+                    .find(|e| &e.endpoint_bundle_id == id)
                     .ok_or_else(|| failed_precondition("missing forwarded claim endpoint"))?
                     .clone(),
             ),

@@ -616,30 +616,32 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
     .await
     .unwrap();
     let evidence = forward.producer_device_evidence.unwrap();
-    let core = &evidence.device_projection_attestation.attestation;
+    let attestation = &evidence.endpoint_liveness_attestation;
     let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-        (&evidence, &forward.service_resolutions),
+        (&evidence, &forward.service_resolutions, &forward.endpoint_auth_bundles),
         &join.authority_commit.event,
         &member_account.station_id,
         &source.pcr.history.account.station_id,
-        &core.event_authorization.forward_body_digest,
+        &evidence.event_authorization.forward_body_digest,
         arkret_canonical::DigestSuite::Sha256,
-        core.attested_at,
+        attestation.attested_at,
     )
     .unwrap()
     .into_fact();
+    let attested_at = attestation.attested_at;
+    let bundle_entry = forward.endpoint_auth_bundles.as_slice().first().cloned();
     join.authority_commit.producer_signer_fact = Some(fact.clone().into());
     join.authority_commit.commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
-    join.authority_commit.commit.committed_at = core.attested_at;
+    join.authority_commit.commit.committed_at = attested_at;
     join.self_producer_guard = None;
-    join.forwarded_producer_evidence = Some(
-        coland_storage::ForwardedProducerDeviceEvidence::new(
-            evidence,
-            forward.service_resolutions,
-            fact,
-        )
-        .unwrap(),
-    );
+    let mut retained = coland_storage::ForwardedProducerDeviceEvidence::new(
+        evidence,
+        forward.service_resolutions,
+        fact,
+    )
+    .unwrap();
+    retained.endpoint_auth_bundle = bundle_entry;
+    join.forwarded_producer_evidence = Some(retained);
     // The author is the member; the governance Station seals the actual target.
     historical_human::seal_commit(
         &mut join.authority_commit.commit,
@@ -1295,7 +1297,7 @@ async fn later_pcr_revision_is_retryable_without_rewriting_or_authorizing_the_or
     let profile_at = pcr_head.commit.committed_at + jiff::SignedDuration::from_secs(2);
     let mut profile = ordinary_realm::next_human_request_for_actor(
         pcr_head,
-        arkret_wire::EventKind::ProfileCreate,
+        arkret_wire::EventKind::ActorProfileCreate,
         arkret_wire::ActorId::account(history.account.clone()),
         serde_json::json!({"object":{"principal_id":history.account.principal_id,
             "actor_kind":"user","display_name":"Verified cut race fixture"}}),

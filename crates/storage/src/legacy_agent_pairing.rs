@@ -230,8 +230,8 @@ impl AgentRuntimeApprovalRequestBody {
     }
 }
 
-/// Recompute the frozen historical controller approval digest. It binds the frozen candidate and the approval
-/// instance; refreshing the possession proof does not alter the approved
+/// Recompute the frozen historical controller approval digest. It binds the frozen candidate and
+/// the approval instance; refreshing the possession proof does not alter the approved
 /// intent, and the object carries neither the pairing secret nor a proof
 /// digest.
 #[allow(clippy::too_many_arguments)]

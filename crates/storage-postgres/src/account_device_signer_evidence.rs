@@ -95,7 +95,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
         component: &arkret_models_crypto::realm_owner_transfer::RealmOwnerTransferAcceptance,
     ) -> PersistenceResult<
         Option<(
-            arkret_models_crypto::DeviceProjectionAttestationCore,
+            coland_storage::PreparedEndpointLivenessAttestation,
             CommittedEventRef,
         )>,
     > {
@@ -116,8 +116,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
         event: &arkret_wire::Event,
         destination: &arkret_wire::DidCoreId,
         body_digest: &arkret_wire::Hash,
-    ) -> PersistenceResult<Option<arkret_models_crypto::ForwardDeviceProjectionAttestationCore>>
-    {
+    ) -> PersistenceResult<Option<coland_storage::PreparedAccountDeviceForwardSource>> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
             let Some(producer) = event
@@ -201,10 +200,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
                 .await?;
             }
             let digest = crate::managed_forward_source::digest(request)?;
-            let device =
-                forward_source::prepare_in_connection(conn, event, destination, &digest, at)
-                    .await?;
-            Ok(device.map(|device| coland_storage::PreparedAccountDeviceForwardSource { device }))
+            forward_source::prepare_in_connection(conn, event, destination, &digest, at).await
         })
         .await
         .map_err(retention_transaction_error)
@@ -225,13 +221,46 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
         let event = crate::managed_forward_source::event(request)?;
         let evidence = crate::managed_forward_source::device(request)?;
         let service_resolutions = crate::managed_forward_source::resolutions(request)?;
+        let bundles = match request {
+            arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(v) => v.endpoint_auth_bundles.as_slice(),
+            arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody::AuthorityForwardMls(v) => v.endpoint_auth_bundles.as_slice(),
+            _ => &[],
+        };
         let digest = crate::managed_forward_source::digest(request)?;
-        let core = &evidence.device_projection_attestation.attestation;
-        let source = &core.event_authorization;
-        let fact=arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-            (evidence, service_resolutions),event,&core.account_id.station_id,&source.destination_service_id,&digest,
-            event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.digest_suite_code().digest_suite(),core.attested_at,
-        ).map_err(|e|PersistenceError::SchemaViolation(e.to_string()))?.into_fact();
+        let attestation = &evidence.endpoint_liveness_attestation;
+        let source = &evidence.event_authorization;
+        let producer = event
+            .account_device_producer()
+            .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?
+            .ok_or_else(|| {
+                PersistenceError::SchemaViolation("forward request lacks Account Device".into())
+            })?;
+        let fallback_bundle;
+        let bundles_slice = if bundles.is_empty() {
+            fallback_bundle =
+                [
+                    crate::endpoint_authority::by_id(&self.pool, &attestation.endpoint_bundle_id)
+                        .await?,
+                ];
+            &fallback_bundle[..]
+        } else {
+            bundles
+        };
+        let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
+            (evidence, service_resolutions, bundles_slice),
+            event,
+            &producer.account_id.station_id,
+            &source.destination_service_id,
+            &digest,
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .digest_suite_code()
+                .digest_suite(),
+            attestation.attested_at,
+        )
+        .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?
+        .into_fact();
         let reference =
             coland_storage::forwarded_producer_device_evidence_ref(evidence, service_resolutions)?;
         let body = serde_json::to_value(coland_storage::ForwardEvidenceArchive {
@@ -243,19 +272,28 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
         conn.transaction::<_,PgTransactionError,_>(async |conn| {
             // The SDK-verified origin Account owns this first-forward private
             // copy. Fence it before the PCR, candidate Event or evidence row.
-            crate::pcr_private_authority::require_active_account_owner(conn,&core.account_id).await?;
+            crate::pcr_private_authority::require_active_account_owner(conn,&producer.account_id).await?;
             crate::managed_forward_source::lock_source(conn,event).await?;
             for final_check in [false,true] {
-                let current=forward_source::prepare_in_connection(conn,event,&source.destination_service_id,&digest,core.attested_at).await?;
-                if current.as_ref()!=Some(core) {
+                let current=forward_source::prepare_in_connection(conn,event,&source.destination_service_id,&digest,attestation.attested_at).await?;
+                let matches_current = current.as_ref().is_some_and(|prepared| {
+                    prepared.endpoint_bundle_id == attestation.endpoint_bundle_id
+                        && prepared.account_id == producer.account_id
+                        && prepared.device_id == producer.device_id
+                        && prepared.device_authorize_event_id == attestation.device_authorize_event_id
+                        && prepared.attested_at == attestation.attested_at
+                        && prepared.expires_at == attestation.expires_at
+                        && &prepared.event_authorization == source
+                });
+                if !matches_current {
                     return Err(PersistenceError::Conflict("device_unauthorized: origin Device or managed current changed before durable publication".into()).into());
                 }
                 if !final_check {
-                    crate::authority_commit::queue_event_in_connection(conn, event, core.attested_at).await?;
+                    crate::authority_commit::queue_event_in_connection(conn, event, attestation.attested_at).await?;
                     sql_query("INSERT INTO account_device_signer_evidence(evidence_ref,principal_id,station_id,device_id,authorization_event_id,authorization_commit_id,attested_at,evidence_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(evidence_ref) DO NOTHING")
-                        .bind::<Text,_>(reference.as_ref()).bind::<Text,_>(core.account_id.principal_id.as_str()).bind::<Text,_>(core.account_id.station_id.as_str())
-                        .bind::<Text,_>(core.device_id.as_str()).bind::<Text,_>(fact.key.authorization_ref.event_id.as_str()).bind::<Text,_>(fact.key.authorization_ref.commit_id.as_str())
-                        .bind::<Timestamptz,_>(core.attested_at).bind::<Jsonb,_>(&body).execute(&mut *conn).await?;
+                        .bind::<Text,_>(reference.as_ref()).bind::<Text,_>(producer.account_id.principal_id.as_str()).bind::<Text,_>(producer.account_id.station_id.as_str())
+                        .bind::<Text,_>(producer.device_id.as_str()).bind::<Text,_>(fact.key.authorization_ref.event_id.as_str()).bind::<Text,_>(fact.key.authorization_ref.commit_id.as_str())
+                        .bind::<Timestamptz,_>(attestation.attested_at).bind::<Jsonb,_>(&body).execute(&mut *conn).await?;
                     #[derive(QueryableByName)]
                     struct Stored { #[diesel(sql_type=Jsonb)] value:Value }
                     let stored=sql_query("SELECT evidence_json AS value FROM account_device_signer_evidence WHERE evidence_ref=$1 FOR SHARE")
@@ -304,7 +342,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
             return Ok(None);
         };
         let mut conn = crate::pg_db(&self.pool);
-        let rows = sql_query("SELECT evidence_json,authorization_commit_id FROM account_device_signer_evidence WHERE principal_id=$1 AND station_id=$2 AND device_id=$3 AND evidence_json #>> '{evidence,device_projection_attestation,attestation,event_authorization,event_id}'=$4")
+        let rows = sql_query("SELECT evidence_json,authorization_commit_id FROM account_device_signer_evidence WHERE principal_id=$1 AND station_id=$2 AND device_id=$3 AND evidence_json #>> '{evidence,event_authorization,event_id}'=$4")
             .bind::<Text,_>(producer.account_id.principal_id.as_str())
             .bind::<Text,_>(producer.account_id.station_id.as_str())
             .bind::<Text,_>(producer.device_id.as_str())
@@ -315,24 +353,31 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
                 evidence,
                 service_resolutions,
             } = serde_json::from_value(row.evidence_json).map_err(PersistenceError::database)?;
-            let core = &evidence.device_projection_attestation.attestation;
-            if core.event_authorization.destination_service_id != *governance
-                || core
-                    .event_authorization
-                    .authorization_ref
-                    .commit_id
-                    .as_str()
-                    != row.authorization_commit_id
+            let attestation = &evidence.endpoint_liveness_attestation;
+            let source = &evidence.event_authorization;
+            if source.destination_service_id != *governance
+                || source.authorization_ref.commit_id.as_str() != row.authorization_commit_id
             {
                 continue;
             }
+            let Ok(entry) =
+                crate::endpoint_authority::by_id(&self.pool, &attestation.endpoint_bundle_id).await
+            else {
+                continue;
+            };
             // Verify at the retained issuance time, never with today's device key.
             // The verified governing Commit pins the exact accepted source digest.
             let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-                (&evidence, &service_resolutions), event, &producer.account_id.station_id, governance,
-                &core.event_authorization.forward_body_digest,
-                event_realm_id.digest_suite_code().digest_suite(), core.attested_at,
-            ).map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?.into_fact();
+                (&evidence, &service_resolutions, std::slice::from_ref(&entry)),
+                event,
+                &producer.account_id.station_id,
+                governance,
+                &source.forward_body_digest,
+                event_realm_id.digest_suite_code().digest_suite(),
+                attestation.attested_at,
+            )
+            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?
+            .into_fact();
             if fact
                 .digest()
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?
@@ -368,8 +413,6 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
                 &service_resolutions,
             )? != *reference
                 || evidence
-                    .device_projection_attestation
-                    .attestation
                     .event_authorization
                     .authorization_ref
                     .commit_id
@@ -391,8 +434,18 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
         evidence: &arkret_models_identity::ForwardAccountDeviceSignerEvidence,
         service_resolutions: &[arkret_models_identity::AuthenticatedServiceResolution],
     ) -> PersistenceResult<SignerEvidenceRef> {
-        let core = &evidence.device_projection_attestation.attestation;
-        let source = &core.event_authorization;
+        let producer = event
+            .account_device_producer()
+            .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?
+            .ok_or_else(|| {
+                PersistenceError::SchemaViolation(
+                    "forward evidence requires an Account Device producer".into(),
+                )
+            })?;
+        let attestation = &evidence.endpoint_liveness_attestation;
+        let source = &evidence.event_authorization;
+        let entry =
+            crate::endpoint_authority::by_id(&self.pool, &attestation.endpoint_bundle_id).await?;
         let suite = event
             .require_realm_id()
             .map_err(coland_storage::PersistenceError::wire_validation)?
@@ -400,13 +453,13 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
             .digest_suite();
         let verified =
             arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-                (evidence, service_resolutions),
+                (evidence, service_resolutions, std::slice::from_ref(&entry)),
                 event,
-                &core.account_id.station_id,
+                &producer.account_id.station_id,
                 &source.destination_service_id,
                 &source.forward_body_digest,
                 suite,
-                core.attested_at,
+                attestation.attested_at,
             )
             .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
         let fact = verified.into_fact();
@@ -428,21 +481,32 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
                 return Err(PersistenceError::Conflict("invalid_request: this branch forbids managed producer provenance".into()).into());
             }
 
+            let matches_prepared = |prepared: Option<&coland_storage::PreparedAccountDeviceForwardSource>| {
+                prepared.is_some_and(|p| {
+                    p.endpoint_bundle_id == attestation.endpoint_bundle_id
+                        && p.account_id == producer.account_id
+                        && p.device_id == producer.device_id
+                        && p.device_authorize_event_id == attestation.device_authorize_event_id
+                        && p.attested_at == attestation.attested_at
+                        && p.expires_at == attestation.expires_at
+                        && &p.event_authorization == source
+                })
+            };
             let prepared = forward_source::prepare_in_connection(
-                conn, event, &source.destination_service_id, &source.forward_body_digest, core.attested_at,
+                conn, event, &source.destination_service_id, &source.forward_body_digest, attestation.attested_at,
             ).await?;
-            if prepared.as_ref() != Some(core) {
+            if !matches_prepared(prepared.as_ref()) {
                 return Err(PersistenceError::Conflict("forward origin source changed before issuance".into()).into());
             }
             // Source publication and its discoverable exact intent share the
             // producer's PCR lock. Recovery must see both or neither, even if
             // the caller crashes before retaining its transport wrapper.
-            crate::authority_commit::queue_event_in_connection(conn, event, core.attested_at).await?;
+            crate::authority_commit::queue_event_in_connection(conn, event, attestation.attested_at).await?;
             sql_query("INSERT INTO account_device_signer_evidence(evidence_ref,principal_id,station_id,device_id,authorization_event_id,authorization_commit_id,attested_at,evidence_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(evidence_ref) DO NOTHING")
-                .bind::<Text,_>(reference.as_ref()).bind::<Text,_>(core.account_id.principal_id.as_str())
-                .bind::<Text,_>(core.account_id.station_id.as_str()).bind::<Text,_>(core.device_id.as_str())
+                .bind::<Text,_>(reference.as_ref()).bind::<Text,_>(producer.account_id.principal_id.as_str())
+                .bind::<Text,_>(producer.account_id.station_id.as_str()).bind::<Text,_>(producer.device_id.as_str())
                 .bind::<Text,_>(fact.key.authorization_ref.event_id.as_str()).bind::<Text,_>(fact.key.authorization_ref.commit_id.as_str())
-                .bind::<Timestamptz,_>(core.attested_at).bind::<Jsonb,_>(&body).execute(&mut *conn).await?;
+                .bind::<Timestamptz,_>(attestation.attested_at).bind::<Jsonb,_>(&body).execute(&mut *conn).await?;
             let stored = sql_query("SELECT evidence_json,authorization_commit_id FROM account_device_signer_evidence WHERE evidence_ref=$1 FOR SHARE")
                 .bind::<Text,_>(reference.as_ref()).get_result::<ArchiveRow>(&mut *conn).await?;
             if stored.evidence_json != body || stored.authorization_commit_id != fact.key.authorization_ref.commit_id.as_str() {
@@ -451,9 +515,9 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
             bind_forward_original(conn, &reference, event).await?;
             // Writer waits and physical expiry cannot publish a stale source.
             let final_source = forward_source::prepare_in_connection(
-                conn, event, &source.destination_service_id, &source.forward_body_digest, core.attested_at,
+                conn, event, &source.destination_service_id, &source.forward_body_digest, attestation.attested_at,
             ).await?;
-            if final_source.as_ref() != Some(core) {
+            if !matches_prepared(final_source.as_ref()) {
                 return Err(PersistenceError::Conflict("forward origin source changed at its final writer".into()).into());
             }
             Ok(())
@@ -537,8 +601,7 @@ impl PgAccountDeviceSignerEvidenceArchive {
         authorization_ref: &CommittedEventRef,
     ) -> PersistenceResult<SignerEvidenceRef> {
         if evidence
-            .device_projection_attestation
-            .attestation
+            .endpoint_liveness_attestation
             .owner_transfer_acceptance_intent_digest
             .is_some()
         {
@@ -555,14 +618,23 @@ impl PgAccountDeviceSignerEvidenceArchive {
         authorization_ref: &CommittedEventRef,
         require_current: bool,
     ) -> PersistenceResult<SignerEvidenceRef> {
-        let core = &evidence.device_projection_attestation.attestation;
-        let account = &core.account_id;
-        let device = &core.device_id;
-        arkret_identity::account_device_signer_evidence::verify_historical_account_device_signer_evidence(
-            evidence, account, device,
+        let attestation = &evidence.endpoint_liveness_attestation;
+        let entry =
+            crate::endpoint_authority::by_id(&self.pool, &attestation.endpoint_bundle_id).await?;
+        let recovered = attestation
+            .recover_device_projection(&entry)
+            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+        let account = &recovered.account_id;
+        let device = &recovered.device_id;
+        let projection = &recovered.projection;
+        arkret_identity::account_device_signer_evidence::verify_historical_account_device_signer_evidence_with_bundle(
+            evidence,
+            &entry,
+            account,
+            device,
         )
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        if authorization_ref.event_id != core.device_authorize_event_id {
+        if authorization_ref.event_id != attestation.device_authorize_event_id {
             return Err(PersistenceError::SchemaViolation(
                 "account-device evidence names another authorization Event".into(),
             ));
@@ -614,7 +686,7 @@ impl PgAccountDeviceSignerEvidenceArchive {
             .bind::<Text, _>(authorization_ref.event_id.as_str())
             .bind::<Text, _>(arkret_wire::ActorId::account(account.clone()).to_string())
             .bind::<Text, _>(device.as_str())
-            .bind::<Text, _>(core.authorized_device_generation.to_string())
+            .bind::<Text, _>(projection.authorized_device_generation.to_string())
             .get_result::<AcceptedAuthorizationRow>(&mut *conn)
             .await
             .optional()?
@@ -628,15 +700,35 @@ impl PgAccountDeviceSignerEvidenceArchive {
             }
             let authorized: DeviceAuthorizePayload = serde_json::from_value(accepted.payload)
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+            let expires_consistent = match (
+                authorized.expires_at,
+                projection.authorization_window.expires_at,
+            ) {
+                (None, None) => true,
+                (Some(leaf_exp), Some(min_exp)) => min_exp <= leaf_exp,
+                _ => false,
+            };
             if authorized.device_id != *device
-                || authorized.authorized_device_generation != core.authorized_device_generation
-                || authorized.device_public_key_did.as_str() != core.device_signing_key_did.as_str()
-                || authorized.hpke_key != core.hpke_key
-                || authorized.not_before != core.authorization_window.not_before
-                || authorized.expires_at != core.authorization_window.expires_at
+                || authorized.authorized_device_generation != projection.authorized_device_generation
+                || authorized.device_public_key_did.as_str() != projection.device_signing_key_did.as_str()
+                || authorized.hpke_key != projection.hpke_key
+                || authorized.not_before != projection.authorization_window.not_before
+                || !expires_consistent
             {
                 return Err(PersistenceError::SchemaViolation(
                     "account-device attestation differs from accepted authorization payload".into(),
+                ).into());
+            }
+            let resolved_bundle = crate::endpoint_authority::resolve_in_connection(
+                conn,
+                account,
+                &authorization_ref.event_id,
+                attestation.attested_at,
+            )
+            .await?;
+            if resolved_bundle.endpoint_bundle_id != attestation.endpoint_bundle_id {
+                return Err(PersistenceError::SchemaViolation(
+                    "account-device endpoint_bundle_id differs from accepted authorization".into(),
                 ).into());
             }
             if require_current {
@@ -644,7 +736,7 @@ impl PgAccountDeviceSignerEvidenceArchive {
                     conn,
                     account,
                     device,
-                    core.attested_at,
+                    attestation.attested_at,
                 )
                 .await?
                 .ok_or_else(|| PersistenceError::Conflict(format!(
@@ -661,7 +753,7 @@ impl PgAccountDeviceSignerEvidenceArchive {
                         current.source_commit_id.as_str() != authorization_ref.commit_id.as_str()
                             || current.event_id != authorization_ref.event_id
                     })
-                    || cut.authority.current_generation != Some(core.authorized_device_generation)
+                    || cut.authority.current_generation != Some(projection.authorized_device_generation)
                 {
                     return Err(PersistenceError::Conflict(format!(
                         "{}: account-device attestation is not current at the confirmed PCR cut",
@@ -680,7 +772,7 @@ impl PgAccountDeviceSignerEvidenceArchive {
             .bind::<Text, _>(device.as_str())
             .bind::<Text, _>(authorization_ref.event_id.as_str())
             .bind::<Text, _>(authorization_ref.commit_id.as_str())
-            .bind::<Timestamptz, _>(core.attested_at)
+            .bind::<Timestamptz, _>(attestation.attested_at)
             .bind::<Jsonb, _>(&body)
             .execute(&mut *conn)
             .await?;
@@ -791,12 +883,6 @@ pub(crate) async fn retain_forwarded_producer_evidence_in_connection(
         .ok_or_else(|| {
             invalid("forwarded producer evidence requires an Account Device producer")
         })?;
-    let core = &retained.evidence.device_projection_attestation.attestation;
-    if core.account_id != producer.account_id || core.device_id != producer.device_id {
-        return Err(invalid(
-            "forwarded producer evidence attests another Account or device",
-        ));
-    }
     if commit.event_ref != event.event_id
         || coland_storage::forwarded_producer_device_evidence_ref(
             &retained.evidence,
@@ -811,18 +897,26 @@ pub(crate) async fn retain_forwarded_producer_evidence_in_connection(
         .endpoint_auth_bundle
         .as_ref()
         .ok_or_else(|| invalid("missing forwarded user endpoint proof"))?;
-    let core = &retained.evidence.device_projection_attestation.attestation;
-    if core.endpoint_auth_bundle_id.as_ref() != Some(&entry.endpoint_auth_bundle_id)
-        || entry.endpoint_auth_bundle_id != retained.producer_signer_fact.endpoint_auth_bundle_id
+    let attestation = &retained.evidence.endpoint_liveness_attestation;
+    if attestation.endpoint_bundle_id != entry.endpoint_bundle_id
+        || entry.endpoint_bundle_id != retained.producer_signer_fact.endpoint_bundle_id
     {
         return Err(invalid("forwarded endpoint ID differs"));
+    }
+    let recovered = attestation
+        .recover_device_projection(entry)
+        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+    if recovered.account_id != producer.account_id || recovered.device_id != producer.device_id {
+        return Err(invalid(
+            "forwarded producer evidence attests another Account or device",
+        ));
     }
     crate::endpoint_authority::retain_remote(
         conn,
         entry,
         &producer.account_id,
         &producer.device_id,
-        &core.device_authorize_event_id,
+        &attestation.device_authorize_event_id,
         commit.committed_at,
     )
     .await
@@ -844,10 +938,10 @@ pub(crate) async fn retain_forwarded_producer_evidence_in_connection(
     )
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<Text, _>(reference_text)
-    .bind::<Text, _>(core.account_id.principal_id.as_str())
-    .bind::<Text, _>(core.account_id.station_id.as_str())
-    .bind::<Text, _>(core.device_id.as_str())
-    .bind::<Timestamptz, _>(core.attested_at)
+    .bind::<Text, _>(producer.account_id.principal_id.as_str())
+    .bind::<Text, _>(producer.account_id.station_id.as_str())
+    .bind::<Text, _>(producer.device_id.as_str())
+    .bind::<Timestamptz, _>(attestation.attested_at)
     .bind::<Jsonb, _>(&body)
     .execute(&mut *conn)
     .await

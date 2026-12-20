@@ -14,13 +14,15 @@ use arkret_models_identity::device_push_route::{
 use arkret_wire::ActorPrivateEventSubmitResponseBody;
 use coland_storage::{
     ActorPrivateEventEffect, ActorPrivateEventRefusal, ActorPrivateEventStore,
-    ActorPrivateEventSubmission, ActorPrivateEventSubmitResult,
+    ActorPrivateEventSubmission, ActorPrivateEventSubmitResult, AgentActionRequestControlCommand,
+    AgentActionRequestControlOperation, AgentActionRequestControlResponse,
+    HomeAgentActionRequestRecord,
 };
 
 use crate::{
-    AsyncConnection, AsyncPgConnection, BigInt, Binary, Jsonb, OptionalExtension, PersistenceError,
-    PersistenceResult, PgPool, PgTransactionError, QueryableByName, RunQueryDsl, Text, Timestamptz,
-    async_trait, pg_conn, sql_query,
+    AsyncConnection, AsyncPgConnection, BigInt, Binary, Jsonb, Nullable, OptionalExtension,
+    PersistenceError, PersistenceResult, PgPool, PgTransactionError, QueryableByName, RunQueryDsl,
+    Text, Timestamptz, async_trait, pg_conn, sql_query,
 };
 
 #[derive(Clone)]
@@ -102,6 +104,7 @@ fn bind_effect(submission: &ActorPrivateEventSubmission) -> PersistenceResult<()
                 && submission.event.actor_id.as_account_id() == Some(owner)
                 && payload.validate().is_ok()
         }
+        ActorPrivateEventEffect::AgentActionRequestControl(_) => false,
     };
     if !bound || submission.canonical_event_digest.len() != 32 {
         return Err(PersistenceError::SchemaViolation(
@@ -205,14 +208,15 @@ async fn apply_private_event(
                 sql_query(
                     "INSERT INTO agent_action_requests \
                      (controller_account_key, agent_id, request_id, request, workflow_state, \
-                      accepted_event_id, expires_at, rejection_id) \
-                     VALUES ($1,$2,$3,$4,'requested',$5,$6,NULL)",
+                      accepted_event_id, accepted_at, expires_at, rejection_id) \
+                     VALUES ($1,$2,$3,$4,'requested',$5,$6,$7,NULL)",
                 )
                 .bind::<Text, _>(&owner_key)
                 .bind::<Text, _>(payload.agent_id.as_str())
                 .bind::<Text, _>(&payload.request_id)
                 .bind::<Jsonb, _>(serde_json::to_value(payload).map_err(internal)?)
                 .bind::<Text, _>(event.event_id.as_str())
+                .bind::<Timestamptz, _>(submission.accepted_at)
                 .bind::<Timestamptz, _>(payload.expires_at)
                 .execute(&mut *conn)
                 .await?;
@@ -227,6 +231,9 @@ async fn apply_private_event(
         } => reject(conn, submission, &owner_key, payload, request_id).await?,
         ActorPrivateEventEffect::AgentParticipationSet(payload) => {
             participation_set(conn, submission, payload).await?
+        }
+        ActorPrivateEventEffect::AgentActionRequestControl(_) => {
+            return Err(internal("control operation reached private event ledger").into());
         }
     };
     let outcome = match decided {
@@ -368,7 +375,12 @@ async fn push_route(
                 Err(_) => return Ok(Err(ActorPrivateEventRefusal::CasConflict)),
             }
         }
-        ServerRevisionCasDecision::Conflict | ServerRevisionCasDecision::Overflow => {
+        ServerRevisionCasDecision::Conflict => {
+            return Ok(Err(ActorPrivateEventRefusal::PushRevisionConflict(
+                current.unwrap_or(0),
+            )));
+        }
+        ServerRevisionCasDecision::Overflow => {
             return Ok(Err(ActorPrivateEventRefusal::CasConflict));
         }
     };
@@ -523,6 +535,230 @@ async fn reject(
     }))
 }
 
+#[derive(QueryableByName)]
+struct HomeActionRequestRow {
+    #[diesel(sql_type = Text)]
+    agent_id: String,
+    #[diesel(sql_type = Text)]
+    request_id: String,
+    #[diesel(sql_type = Text)]
+    accepted_event_id: String,
+    #[diesel(sql_type = Timestamptz)]
+    accepted_at: arkret_canonical::Timestamp,
+    #[diesel(sql_type = Jsonb)]
+    request: serde_json::Value,
+    #[diesel(sql_type = Text)]
+    workflow_state: String,
+    #[diesel(sql_type = Nullable<Jsonb>)]
+    attestation: Option<serde_json::Value>,
+    #[diesel(sql_type = Nullable<Jsonb>)]
+    terminal_decision: Option<serde_json::Value>,
+}
+
+fn decode_home_request_row(
+    owner: &arkret_wire::AccountId,
+    row: HomeActionRequestRow,
+) -> PersistenceResult<HomeAgentActionRequestRecord> {
+    let agent_id = arkret_wire::DidCoreId::new(row.agent_id)
+        .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+    let accepted_event_id = arkret_wire::EventId::new(row.accepted_event_id)
+        .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+    let request = serde_json::from_value(row.request).map_err(PersistenceError::database)?;
+    let attestation = row
+        .attestation
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(PersistenceError::database)?;
+    let terminal_decision = if matches!(row.workflow_state.as_str(), "approved" | "closed_expired")
+    {
+        row.terminal_decision
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(PersistenceError::database)?
+    } else {
+        None
+    };
+    Ok(HomeAgentActionRequestRecord {
+        controller_account_id: owner.clone(),
+        agent_id,
+        request_id: row.request_id,
+        accepted_event_id,
+        accepted_at: row.accepted_at,
+        request,
+        workflow_state: row.workflow_state,
+        attestation,
+        terminal_decision,
+    })
+}
+
+async fn execute_control_in_connection(
+    conn: &mut AsyncPgConnection,
+    owner: &arkret_wire::AccountId,
+    operation: &AgentActionRequestControlOperation,
+) -> Result<(), PgTransactionError> {
+    let response = match &operation.command {
+        AgentActionRequestControlCommand::StageVerifiedRequestAttestation {
+            approve_event_id,
+            attestation,
+        } => {
+            crate::agent_confirmation_admission::stage_verified_request_attestation(
+                conn,
+                approve_event_id,
+                attestation,
+            )
+            .await?;
+            AgentActionRequestControlResponse::Unit
+        }
+        AgentActionRequestControlCommand::ListHomeAgentActionRequests {
+            through_accepted_at,
+            after,
+            limit,
+        } => {
+            crate::pcr_private_authority::require_active_account_owner(conn, owner).await?;
+            let max_rows =
+                i64::try_from(*limit).map_err(|_| internal("request page limit overflow"))?;
+            let rows = if let Some((after_at, after_event_id)) = after {
+                sql_query(
+                    "SELECT agent_id, request_id, accepted_event_id, accepted_at, request, \
+                            workflow_state, attestation, terminal_decision \
+                     FROM agent_action_requests \
+                     WHERE controller_account_key = $1 \
+                       AND workflow_state <> 'rejected' \
+                       AND (request->'target'->>'realm_id') IS NOT NULL \
+                       AND accepted_at <= $2 \
+                       AND (accepted_at > $3 OR (accepted_at = $3 AND accepted_event_id > $4)) \
+                     ORDER BY accepted_at ASC, accepted_event_id ASC \
+                     LIMIT $5",
+                )
+                .bind::<Text, _>(owner.to_string())
+                .bind::<Timestamptz, _>(*through_accepted_at)
+                .bind::<Timestamptz, _>(*after_at)
+                .bind::<Text, _>(after_event_id.as_str())
+                .bind::<BigInt, _>(max_rows)
+                .load::<HomeActionRequestRow>(&mut *conn)
+                .await
+                .map_err(PersistenceError::database)?
+            } else {
+                sql_query(
+                    "SELECT agent_id, request_id, accepted_event_id, accepted_at, request, \
+                            workflow_state, attestation, terminal_decision \
+                     FROM agent_action_requests \
+                     WHERE controller_account_key = $1 \
+                       AND workflow_state <> 'rejected' \
+                       AND (request->'target'->>'realm_id') IS NOT NULL \
+                       AND accepted_at <= $2 \
+                     ORDER BY accepted_at ASC, accepted_event_id ASC \
+                     LIMIT $3",
+                )
+                .bind::<Text, _>(owner.to_string())
+                .bind::<Timestamptz, _>(*through_accepted_at)
+                .bind::<BigInt, _>(max_rows)
+                .load::<HomeActionRequestRow>(&mut *conn)
+                .await
+                .map_err(PersistenceError::database)?
+            };
+            let mut records = Vec::with_capacity(rows.len());
+            for row in rows {
+                records.push(decode_home_request_row(owner, row)?);
+            }
+            AgentActionRequestControlResponse::Listed(records)
+        }
+        AgentActionRequestControlCommand::GetHomeAgentActionRequest { request_event_id } => {
+            crate::pcr_private_authority::require_active_account_owner(conn, owner).await?;
+            let row = sql_query(
+                "SELECT agent_id, request_id, accepted_event_id, accepted_at, request, \
+                        workflow_state, attestation, terminal_decision \
+                 FROM agent_action_requests \
+                 WHERE controller_account_key = $1 AND accepted_event_id = $2",
+            )
+            .bind::<Text, _>(owner.to_string())
+            .bind::<Text, _>(request_event_id.as_str())
+            .get_result::<HomeActionRequestRow>(&mut *conn)
+            .await
+            .optional()
+            .map_err(PersistenceError::database)?;
+            let record = row
+                .map(|r| decode_home_request_row(owner, r).map(Box::new))
+                .transpose()?;
+            AgentActionRequestControlResponse::Found(record)
+        }
+        AgentActionRequestControlCommand::CacheHomeRequestAttestation {
+            request_event_id,
+            attestation,
+        } => {
+            #[derive(QueryableByName)]
+            struct AttRow {
+                #[diesel(sql_type = Nullable<Jsonb>)]
+                attestation: Option<serde_json::Value>,
+            }
+            let row = sql_query(
+                "SELECT attestation FROM agent_action_requests \
+                 WHERE controller_account_key = $1 AND accepted_event_id = $2 FOR UPDATE",
+            )
+            .bind::<Text, _>(owner.to_string())
+            .bind::<Text, _>(request_event_id.as_str())
+            .get_result::<AttRow>(&mut *conn)
+            .await
+            .optional()
+            .map_err(PersistenceError::database)?
+            .ok_or_else(|| {
+                PersistenceError::NotFound("Agent action request is unavailable".into())
+            })?;
+            let final_att = if let Some(existing_json) = row.attestation {
+                serde_json::from_value(existing_json).map_err(PersistenceError::database)?
+            } else {
+                let att_json = serde_json::to_value(attestation.as_ref())
+                    .map_err(PersistenceError::database)?;
+                sql_query(
+                    "UPDATE agent_action_requests SET attestation = $3 \
+                     WHERE controller_account_key = $1 AND accepted_event_id = $2 \
+                       AND attestation IS NULL",
+                )
+                .bind::<Text, _>(owner.to_string())
+                .bind::<Text, _>(request_event_id.as_str())
+                .bind::<Jsonb, _>(att_json)
+                .execute(&mut *conn)
+                .await
+                .map_err(PersistenceError::database)?;
+                (**attestation).clone()
+            };
+            AgentActionRequestControlResponse::Attestation(Box::new(final_att))
+        }
+        AgentActionRequestControlCommand::RecordHomeRequestTerminalDecision {
+            request_event_id,
+            decision,
+        } => {
+            crate::agent_confirmation_admission::sync_local_request_terminal(
+                conn,
+                owner,
+                request_event_id,
+                decision,
+            )
+            .await?;
+            AgentActionRequestControlResponse::Unit
+        }
+        AgentActionRequestControlCommand::SettleGovernedAgentActionRequest {
+            governor_service_id,
+            attestation,
+            now,
+            require_member_relation,
+        } => {
+            let decision =
+                crate::agent_confirmation_admission::settle_governed_agent_action_request(
+                    conn,
+                    governor_service_id,
+                    attestation,
+                    *now,
+                    *require_member_relation,
+                )
+                .await?;
+            AgentActionRequestControlResponse::Settled(decision)
+        }
+    };
+    operation.put_response(response)?;
+    Ok(())
+}
+
 #[async_trait]
 impl ActorPrivateEventStore for PgActorPrivateEventStore {
     async fn replay(
@@ -540,6 +776,21 @@ impl ActorPrivateEventStore for PgActorPrivateEventStore {
         &self,
         submission: &ActorPrivateEventSubmission,
     ) -> PersistenceResult<ActorPrivateEventSubmitResult> {
+        if let ActorPrivateEventEffect::AgentActionRequestControl(operation) = &submission.effect {
+            let owner = submission.owner.clone();
+            let op = operation.clone();
+            let mut conn = pg_conn(&self.pool).await?;
+            conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+                execute_control_in_connection(conn, &owner, &op).await
+            })
+            .await
+            .map_err(PgTransactionError::into_persistence)?;
+            return Ok(ActorPrivateEventSubmitResult::Accepted(
+                ActorPrivateEventSubmitResponseBody::AgentActionRequest {
+                    accepted_event_id: submission.event.event_id.clone(),
+                },
+            ));
+        }
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
             submit_in_connection(conn, submission).await

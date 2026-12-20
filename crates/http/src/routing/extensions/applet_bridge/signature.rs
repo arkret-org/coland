@@ -48,8 +48,8 @@ pub(super) async fn require_authority_material_signature(
     ctrl: &mut FlowCtrl,
 ) {
     let verification=async {
-        let state=depot.get_typed::<AppState>().expect("state injected");
         if !inbound_transaction_signature_present(req) { return Err(applet_signature_error_required("Applet authority reads require Service RFC 9421 authentication")); }
+        let state=depot.get_typed::<AppState>().expect("state injected");
         http_signature::reject_content_encoding(req, || applet_signature_error_invalid("signed JSON cannot use Content-Encoding"))?;
         let bytes=req.payload().await.map_err(|e|AppError::json_invalid(e.to_string()))?.to_vec();
         let body: arkret_models_applet::applet_installation_authority::AppletAuthorityMaterialRequestBody=serde_json::from_slice(&bytes).map_err(|e|AppError::json_invalid(e.to_string()))?;
@@ -143,9 +143,9 @@ pub(crate) async fn verify_native_backup_manager_service(
             .filter(|operation| {
                 matches!(
                 *operation,
-                arkret_wire::ServiceOperationId::SelfKeysBackupsReadListV1
+                arkret_wire::ServiceOperationId::SelfKeysBackupReadListV1
                     | arkret_wire::ServiceOperationId::SelfKeysBackupUnlockChallengeCommandIssueV1
-                    | arkret_wire::ServiceOperationId::SelfKeysBackupsCommandUnlockV1
+                    | arkret_wire::ServiceOperationId::SelfKeysBackupCommandUnlockV1
             )
             })
             .ok_or_else(|| AppError::unauthenticated("Service native archive operation differs"))?;
@@ -157,7 +157,7 @@ pub(crate) async fn verify_native_backup_manager_service(
     verify_self_service(
         state,
         req,
-        operation == arkret_wire::ServiceOperationId::SelfKeysBackupsReadListV1,
+        operation == arkret_wire::ServiceOperationId::SelfKeysBackupReadListV1,
     )
     .await
 }

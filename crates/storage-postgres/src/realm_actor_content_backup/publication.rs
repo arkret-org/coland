@@ -40,7 +40,7 @@ pub(crate) async fn put_native(
         ).await?.ok_or_else(||super::unavailable("native publisher current Device is absent"))?;
         if current != endpoint.authority {return Err(super::unavailable("native publisher authorization changed").into());}
         let action = arkret_wire::CapabilityActionId::from_wire(
-            arkret_wire::ServiceOperationId::SELF_KEYS_BACKUPS_RESOURCE_REPLACE_V1,
+            arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_RESOURCE_REPLACE_V1,
         ).ok_or_else(||super::unavailable("native publication action is not registered"))?;
         let (registration,installation) = crate::applet_device_admission::installation_for_device(
             conn,&current,scope,&endpoint.service_did_document,&[action],accepted_at,true,
@@ -262,7 +262,7 @@ pub(super) async fn recover_in_connection(
 ) -> PersistenceResult<Option<RealmActorBackupPutResponseBody>> {
     let now = arkret_canonical::Timestamp::now();
     let action = arkret_wire::CapabilityActionId::from_wire(
-        arkret_wire::ServiceOperationId::SELF_KEYS_BACKUPS_RESOURCE_REPLACE_V1,
+        arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_RESOURCE_REPLACE_V1,
     )
     .ok_or_else(|| super::unavailable("native PUT action is not registered"))?;
     if credential_expires_at <= now

@@ -40,7 +40,7 @@ async fn moderation_case() {
     head = join.authority_commit;
     let grant = Box::pin(ordinary_realm::source_request(&pool, ordinary_realm::next_request_for_actor(
         &head, EventKind::CapabilityGrant, founder.clone(), json!({"grant":{
-            "schema":"ak.schema.capability.v1","realm_id":realm,"issuer_id":founder,"subject":actor,
+            "schema":"ak.schema.capability.v1","realm_id":realm,"issuer_actor_id":founder,"subject":actor,
             "actions":["ak.reaction.add","ak.reaction.remove"],"resources":[{"kind":"realm","realm_id":realm}],
             "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_id":root,"authority_generation":"0"}],
             "issued_at":arkret_canonical::format_timestamp_canonical(at)}}), at,

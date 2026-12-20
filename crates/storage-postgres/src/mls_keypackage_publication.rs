@@ -30,7 +30,12 @@ async fn require_current(
 ) -> PersistenceResult<()> {
     if record.effective_scope.as_ref() != Some(&guard.effective_scope)
         || record.owner_actor_id != guard.authority.actor_id
-        || record.actor_id != guard.authority.actor_id.require_signing_principal_id()?.as_str()
+        || record.actor_id
+            != guard
+                .authority
+                .actor_id
+                .require_signing_principal_id()?
+                .as_str()
         || record.device_id.as_deref() != Some(guard.authority.device_id.as_str())
         || record.device_authorize_event_id.as_deref()
             != Some(guard.authority.authorization_ref.event_id.as_str())
@@ -247,7 +252,7 @@ pub(crate) async fn require_native_publication(
         return Err(denied("publication differs from the original signed entry"));
     }
     if !body.endpoint_auth_bundles.is_empty()
-        || arkret_mls::endpoint_auth_bundle_id_from_key_package_bytes(&record.key_package_bytes)
+        || arkret_mls::endpoint_bundle_id_from_key_package_bytes(&record.key_package_bytes)
             .map_err(denied)?
             .is_some()
     {

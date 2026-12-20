@@ -1,11 +1,11 @@
 use arkret_canonical::Timestamp;
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
-use crate::legacy_agent_pairing::AgentRuntimeApprovalRequestBody;
 use arkret_wire::{DidUrl, EventId, Hash, OpaqueLocalId};
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::AccountPk;
+use crate::legacy_agent_pairing::AgentRuntimeApprovalRequestBody;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PendingAgentPairingCommitIntent {

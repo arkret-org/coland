@@ -1,5 +1,5 @@
 //! The Agent PCR control unit: `ak.agent.key.authorize`,
-//! `ak.agent.key.revoke` and `ak.self.agent.{pause,resume,deactivate}`
+//! `ak.agent.key.revoke` and `ak.agent.{pause,resume,deactivate}`
 //! (key-management.md sections 3.6 and 3.6.1).
 //!
 //! Each Event is authored as the Agent's complete account, executed by its
@@ -75,9 +75,9 @@ pub(crate) fn is_agent_control_kind(kind: &EventKind) -> bool {
         kind,
         EventKind::AgentKeyAuthorize
             | EventKind::AgentKeyRevoke
-            | EventKind::SelfAgentPause
-            | EventKind::SelfAgentResume
-            | EventKind::SelfAgentDeactivate
+            | EventKind::AgentPause
+            | EventKind::AgentResume
+            | EventKind::AgentDeactivate
     )
 }
 
@@ -85,8 +85,8 @@ pub(crate) fn is_agent_control_event(event: &arkret_wire::Event) -> bool {
     is_agent_control_kind(&event.kind)
         || (matches!(
             event.kind,
-            EventKind::ProfileCreate
-                | EventKind::ProfileUpdate
+            EventKind::ActorProfileCreate
+                | EventKind::ActorProfileUpdate
                 | EventKind::KeyBackupActiveSeries
                 | EventKind::MlsHistoryRecovery
         ) && event
@@ -214,9 +214,9 @@ pub(crate) async fn current_control_commit_id_optional(
              'ak.realm.create', \
              'ak.agent.key.authorize', \
              'ak.agent.key.revoke', \
-             'ak.self.agent.pause', \
-             'ak.self.agent.resume', \
-             'ak.self.agent.deactivate' \
+             'ak.agent.pause', \
+             'ak.agent.resume', \
+             'ak.agent.deactivate' \
            ) \
          ORDER BY c.stream_position DESC \
          LIMIT 1",
@@ -638,14 +638,14 @@ async fn admit_agent_control_in_connection(
     )
     .await?;
     match (&event.kind, lifecycle.as_deref()) {
-        (EventKind::SelfAgentPause, Some("paused")) => {
+        (EventKind::AgentPause, Some("paused")) => {
             return Err(rejected(
                 ConflictCode::AgentPaused,
                 "Agent is already paused",
             ));
         }
         (
-            EventKind::SelfAgentPause | EventKind::SelfAgentResume | EventKind::SelfAgentDeactivate,
+            EventKind::AgentPause | EventKind::AgentResume | EventKind::AgentDeactivate,
             Some("deactivated"),
         ) => {
             return Err(rejected(
@@ -735,7 +735,7 @@ async fn admit_agent_control_in_connection(
 
     let profile = if matches!(
         event.kind,
-        EventKind::ProfileCreate | EventKind::ProfileUpdate
+        EventKind::ActorProfileCreate | EventKind::ActorProfileUpdate
     ) {
         if !non_terminal {
             return Err(precondition(
@@ -898,7 +898,7 @@ async fn admit_agent_control_in_connection(
             )
             .await
         }
-        EventKind::ProfileCreate | EventKind::ProfileUpdate => {
+        EventKind::ActorProfileCreate | EventKind::ActorProfileUpdate => {
             crate::actor_profiles::write_profile_current_in_connection(
                 conn,
                 event,

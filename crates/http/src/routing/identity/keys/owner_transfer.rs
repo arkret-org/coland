@@ -21,6 +21,7 @@ pub(super) async fn issue_current(
         AccountDeviceSignerEvidence,
         arkret_wire::SignerEvidenceRef,
         Vec<arkret_wire::NonEmptyString>,
+        arkret_wire::EndpointAuthBundleEntry,
     )>,
 > {
     component.validate().map_err(|_| missing())?;
@@ -31,21 +32,26 @@ pub(super) async fn issue_current(
     if account.station_id != state.service_core_id() {
         return Ok(None);
     }
-    let Some((core, authorization)) = state
+    let Some((prepared, authorization)) = state
         .device_credentials()
         .prepare_owner_transfer_current(component)
         .await?
     else {
         return Ok(None);
     };
-    let trust_algorithms = original_algorithms(state, &core, &authorization).await?;
+    let trust_algorithms = original_algorithms(state, &prepared, &authorization).await?;
     let service_resolution = Box::pin(
         crate::routing::system::service_resolution::current_authenticated_service_resolution(state),
     )
     .await
     .map_err(|_| missing())?;
-    let attestation = arkret_signatures::device_projection::sign_device_projection_attestation(
-        core,
+    let attestation = arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
+        prepared.endpoint_bundle_id,
+        prepared.device_authorize_event_id,
+        prepared.attested_at,
+        prepared.expires_at,
+        prepared.min_chain_cert_expires_at,
+        prepared.owner_transfer_acceptance_intent_digest,
         state
             .service_verification_method("station-signing")
             .map_err(|_| missing())?,
@@ -53,7 +59,7 @@ pub(super) async fn issue_current(
     )
     .map_err(|_| missing())?;
     let evidence = AccountDeviceSignerEvidence {
-        device_projection_attestation: attestation,
+        endpoint_liveness_attestation: attestation,
         service_resolution,
     };
     let reference = match state
@@ -65,8 +71,13 @@ pub(super) async fn issue_current(
         Err(coland_storage::PersistenceError::Conflict(_)) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    verify(&evidence, component)?;
-    Ok(Some((evidence, reference, trust_algorithms)))
+    verify(&evidence, &prepared.endpoint_bundle, component)?;
+    Ok(Some((
+        evidence,
+        reference,
+        trust_algorithms,
+        prepared.endpoint_bundle,
+    )))
 }
 
 /// This is the exact immutable native authorizer selected by prepare, not a
@@ -74,7 +85,7 @@ pub(super) async fn issue_current(
 /// canonical echo even though this purpose grants no prekey access.
 async fn original_algorithms(
     state: &AppState,
-    core: &arkret_models_crypto::DeviceProjectionAttestationCore,
+    prepared: &coland_storage::PreparedEndpointLivenessAttestation,
     authorization: &arkret_wire::CommittedEventRef,
 ) -> ServiceResult<Vec<arkret_wire::NonEmptyString>> {
     let original = state
@@ -82,7 +93,7 @@ async fn original_algorithms(
         .committed_event(&authorization.event_id)
         .await?
         .ok_or_else(missing)?;
-    if authorization.event_id != core.device_authorize_event_id
+    if authorization.event_id != prepared.device_authorize_event_id
         || original.event.kind != arkret_wire::EventKind::DeviceAuthorize
         || original.event.event_id != authorization.event_id
         || original.commit.event_ref != authorization.event_id
@@ -105,19 +116,13 @@ async fn original_algorithms(
                 .event
                 .require_realm_id()
                 .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
-        || original.event.actor_id != arkret_wire::ActorId::account(core.account_id.clone())
+        || original.event.actor_id != arkret_wire::ActorId::account(prepared.account_id.clone())
     {
         return Err(missing());
     }
     let payload: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
         serde_json::from_value(json!(original.event.payload)).map_err(|_| missing())?;
-    if payload.device_id != core.device_id
-        || payload.device_public_key_did.as_str() != core.device_signing_key_did.as_str()
-        || payload.hpke_key != core.hpke_key
-        || payload.authorized_device_generation != core.authorized_device_generation
-        || payload.not_before != core.authorization_window.not_before
-        || payload.expires_at != core.authorization_window.expires_at
-    {
+    if payload.device_id != prepared.device_id {
         return Err(missing());
     }
     let mut algorithms = payload.algorithms;
@@ -128,10 +133,12 @@ async fn original_algorithms(
 
 fn verify(
     evidence: &AccountDeviceSignerEvidence,
+    entry: &arkret_wire::EndpointAuthBundleEntry,
     component: &RealmOwnerTransferAcceptance,
 ) -> ServiceResult<()> {
     arkret_identity::account_device_signer_evidence::verify_owner_transfer_successor_evidence(
         evidence,
+        entry,
         &component.intent,
         &component.acceptance,
         crate::wire::now(),
@@ -140,8 +147,8 @@ fn verify(
 }
 
 /// A acquires exactly one C source through the registered directory purpose.
-/// Remote rows retain C's original signed core; A independently acquires the
-/// method-native C history and addresses its own complete wrapper.
+/// Remote rows retain C's original signed liveness attestation; A independently
+/// acquires the method-native C history and addresses its own complete wrapper.
 pub(crate) async fn successor_evidence(
     state: &AppState,
     component: &RealmOwnerTransferAcceptance,
@@ -203,18 +210,34 @@ pub(crate) async fn successor_evidence(
         .find(|entry| &entry.account_id == account)
         .and_then(|entry| entry.device_keys.get(&device))
         .ok_or_else(missing)?;
-    if !super::attested_row_is_current(row, generation) {
+    let bundle_entry = outcome
+        .endpoint_auth_bundles
+        .iter()
+        .find(|entry| entry.endpoint_bundle_id == row.endpoint_bundle_id)
+        .ok_or_else(missing)?;
+    if !super::attested_row_is_current(row, bundle_entry, generation) {
         return Err(missing());
     }
+    state
+        .endpoint_authority()
+        .verify_and_store_remote_endpoint_bundle(
+            bundle_entry,
+            account,
+            &device,
+            &row.endpoint_liveness_attestation.device_authorize_event_id,
+            crate::wire::now(),
+        )
+        .await
+        .map_err(|_| missing())?;
     let service_resolution =
         super::super::agents::evidence::fetch_service_resolution(state, &account.station_id, None)
             .await
             .map_err(|_| missing())?;
     let evidence = AccountDeviceSignerEvidence {
-        device_projection_attestation: row.device_projection_attestation.clone(),
+        endpoint_liveness_attestation: row.endpoint_liveness_attestation.clone(),
         service_resolution,
     };
-    verify(&evidence, component)?;
+    verify(&evidence, bundle_entry, component)?;
     // Keep this complete independently assembled wrapper. Its archive address
     // is derived from these bytes by the actual keeper, never C's row ref.
     Ok(evidence)

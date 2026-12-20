@@ -228,6 +228,9 @@ pub(super) async fn complete(
         sql_query("DELETE FROM key_backups WHERE actor_id=$1")
             .bind::<Text, _>(&actor_key)
             .execute(&mut *conn).await?;
+        sql_query("DELETE FROM key_backup_tail_revisions WHERE actor_id=$1")
+            .bind::<Text, _>(&actor_key)
+            .execute(&mut *conn).await?;
         for statement in [
             "DELETE FROM account_datas WHERE actor_id=$1",
             "DELETE FROM account_data_changes WHERE actor_id=$1",

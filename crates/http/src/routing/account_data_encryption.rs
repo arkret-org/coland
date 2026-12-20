@@ -507,7 +507,7 @@ mod tests {
             private_key(),
             &json!({
                 "key": private_key(),
-                "body": encrypted_envelope(private_key()),
+                "encrypted_payload": encrypted_envelope(private_key()),
                 "updated_at": "2026-06-18T00:00:00.000Z"
             }),
         )
@@ -517,7 +517,7 @@ mod tests {
             private_key(),
             &json!({
                 "key": private_key(),
-                "body": {"collection_title": "Leaks"},
+                "encrypted_payload": {"collection_title": "Leaks"},
                 "updated_at": "2026-06-18T00:00:00.000Z"
             }),
         )

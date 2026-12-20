@@ -69,7 +69,7 @@ pub(super) async fn commit_recovery_unit_in_connection(
                         .map_err(PersistenceError::database)?,
                 )
                 .map_err(PersistenceError::database)?;
-            generation = p.account_generation_cert;
+            generation = p.account_generation_certificate;
         } else if commit.event.kind == arkret_wire::EventKind::DeviceAuthorize {
             let p: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
                 serde_json::from_value(
@@ -77,7 +77,7 @@ pub(super) async fn commit_recovery_unit_in_connection(
                         .map_err(PersistenceError::database)?,
                 )
                 .map_err(PersistenceError::database)?;
-            if generation.is_none() || p.account_generation_cert != generation {
+            if generation.is_none() || p.account_generation_certificate != generation {
                 return Err(PersistenceError::SchemaViolation(
                     "reanchor and replacement generation certificates differ".into(),
                 )

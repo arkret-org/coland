@@ -77,8 +77,11 @@ mod tests {
         let replacement = issue(second);
         for candidate in [true, false] {
             let mut invalid = original.clone();
-            let cert = invalid.endpoint_capability_cert.as_mut().unwrap();
-            let other = replacement.endpoint_capability_cert.as_ref().unwrap();
+            let cert = invalid.endpoint_capability_certificate.as_mut().unwrap();
+            let other = replacement
+                .endpoint_capability_certificate
+                .as_ref()
+                .unwrap();
             if candidate {
                 cert.candidate_pop_signature = other.candidate_pop_signature.clone()
             } else {
@@ -106,10 +109,7 @@ mod tests {
         let current = resolve_in_connection(&mut conn, &fixture.account, &b.event_id, second)
             .await
             .unwrap();
-        assert_ne!(
-            before.endpoint_auth_bundle_id,
-            current.endpoint_auth_bundle_id
-        );
+        assert_ne!(before.endpoint_bundle_id, current.endpoint_bundle_id);
         use arkret_signatures::endpoint_auth::{
             generation_certificate_input, sign_endpoint_input, sign_generation_anchor_pop,
         };
@@ -131,7 +131,7 @@ mod tests {
             },
         );
         let old = &current.bundle.generation_entries[0].certificate;
-        let cert = recovered.account_generation_cert.as_mut().unwrap();
+        let cert = recovered.account_generation_certificate.as_mut().unwrap();
         cert.initial_recovery_policy = old.initial_recovery_policy.clone();
         cert.previous_generation_cert_digest =
             Some(Hash::new(arkret_canonical::canonical_sha256(old).unwrap()).unwrap());
@@ -180,11 +180,12 @@ mod tests {
             issuer_device_id: device(3),
             endpoint_subject: subject.clone(),
             delegation_depth: 1,
+            candidate_issued_at: time,
             not_before: time,
             expires_at: time + jiff::SignedDuration::from_hours((5) * 24),
         };
         let proposal = propose(third);
-        let pending = register_reconfirmation(&pool, &proposal.clone().into(), third)
+        let pending = register_reconfirmation(&pool, &device(3), &proposal.pop_input(), third)
             .await
             .unwrap();
         assert!(pending.candidate_pop_signature.is_none());
@@ -226,19 +227,19 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(accepted.candidate_pop_signature.as_ref(), Some(&signature));
-        let early = third + jiff::SignedDuration::from_secs(900);
+        let early = third + jiff::SignedDuration::from_millis(899_999);
         assert!(
-            register_reconfirmation(&pool, &propose(early).into(), early)
+            register_reconfirmation(&pool, &device(3), &propose(early).pop_input(), early)
                 .await
                 .is_err()
         );
-        let later = third + jiff::SignedDuration::from_secs(901);
+        let later = third + jiff::SignedDuration::from_secs(900);
         assert!(
             reconfirmation(&pool, &fixture.account, &subject, None, None, later)
                 .await
                 .is_err()
         );
-        let next = register_reconfirmation(&pool, &propose(later).into(), later)
+        let next = register_reconfirmation(&pool, &device(3), &propose(later).pop_input(), later)
             .await
             .unwrap();
         assert_ne!(pending.candidate_digest, next.candidate_digest);
@@ -294,7 +295,7 @@ mod tests {
         final_payload.expires_at = Some(cert.expires_at);
         final_payload.device_signature =
             serde_json::from_value(serde_json::to_value(pop).unwrap()).unwrap();
-        final_payload.endpoint_capability_cert = Some(cert);
+        final_payload.endpoint_capability_certificate = Some(cert);
         final_payload.pairing_proof_context = None;
         final_payload.pairing_challenge_transcript_digest = None;
         arkret_signatures::verify_device_authorize_possession(&final_payload, &fixture.account)
@@ -309,10 +310,7 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(restored.bundle.capability_certificates.len(), 1);
-        assert_ne!(
-            restored.endpoint_auth_bundle_id,
-            current.endpoint_auth_bundle_id
-        );
+        assert_ne!(restored.endpoint_bundle_id, current.endpoint_bundle_id);
         assert!(
             authorize_device(&mut conn, &approved, later, None)
                 .await
@@ -342,7 +340,7 @@ mod tests {
         let entry = resolve_in_connection(&mut conn, account, &event.event_id, at)
             .await
             .unwrap();
-        let id = &entry.endpoint_auth_bundle_id;
+        let id = &entry.endpoint_bundle_id;
         assert_eq!(by_id_in_connection(&mut conn, id).await.unwrap(), entry);
         assert!(
             resolve_in_connection(&mut conn, account, &fixture.events[0].event_id, at)
@@ -357,7 +355,7 @@ mod tests {
         let publication = arkret_models_crypto::RecoveryPolicySetPayload {
             policy_id: fixture.initial_policy.policy_id.clone(),
             value: fixture.initial_policy.clone(),
-            recovery_policy_cert: None,
+            recovery_policy_certificate: None,
         };
         let disclosure = fixture.event(
             arkret_wire::EventKind::PolicySet,
@@ -561,7 +559,7 @@ pub(crate) async fn by_id_in_connection(
     .map_err(PersistenceError::database)?;
     let entry: EndpointAuthBundleEntry = serde_json::from_value(row.original).map_err(invalid)?;
     entry.validate_content_address().map_err(invalid)?;
-    if &entry.endpoint_auth_bundle_id != id {
+    if &entry.endpoint_bundle_id != id {
         return Err(invalid("stored bundle ID differs"));
     }
     Ok(entry)
@@ -589,7 +587,7 @@ impl Ledger {
         let mut bundle = self.root.clone();
         bundle.capability_certificates = grant.path.clone();
         let entry = EndpointAuthBundleEntry {
-            endpoint_auth_bundle_id: bundle.content_id().map_err(invalid)?,
+            endpoint_bundle_id: bundle.content_id().map_err(invalid)?,
             bundle,
         };
         let pins = arkret_wire::EndpointAuthPins::default();
@@ -646,7 +644,7 @@ impl Ledger {
          DO UPDATE SET original=EXCLUDED.original
          WHERE endpoint_authority_bundles.original=EXCLUDED.original",
             )
-            .bind::<Text, _>(entry.endpoint_auth_bundle_id.as_str())
+            .bind::<Text, _>(entry.endpoint_bundle_id.as_str())
             .bind::<Jsonb, _>(original)
             .bind::<Text, _>(event.event_id.as_str())
             .execute(conn)
@@ -822,8 +820,8 @@ pub(crate) async fn authorize_device(
     };
     let path = match (
         p.authorization_binding_kind,
-        p.account_generation_cert,
-        p.endpoint_capability_cert,
+        p.account_generation_certificate,
+        p.endpoint_capability_certificate,
     ) {
         (
             DeviceAuthorizationBindingKind::RegistrationAnchor
@@ -914,6 +912,8 @@ impl Ledger {
                     && g.active(cert.not_before)
             })
             .ok_or_else(|| invalid("unknown or inactive issuer"))?;
+        cert.validate_first_acceptance(at, issuer.path.len(), issuer.valid_until, None)
+            .map_err(invalid)?;
         self.verified_entry(issuer, at)?;
         let mut path = issuer.path.clone();
         path.push(cert);
@@ -1005,7 +1005,7 @@ pub(crate) async fn policy(
         .ok_or_else(|| invalid("missing account generation"))?;
     // The first PCR publication discloses the signed policy already committed
     // by the founding root. Only a successor advances the certificate chain.
-    let core = match &p.recovery_policy_cert {
+    let core = match &p.recovery_policy_certificate {
         None if generation == 1
             && current.policy_updates.is_empty()
             && value.policy_revision == 1
@@ -1041,7 +1041,7 @@ pub(crate) async fn policy(
     {
         return Err(invalid("policy projection differs"));
     }
-    if let Some(cert) = &p.recovery_policy_cert {
+    if let Some(cert) = &p.recovery_policy_certificate {
         let prior = current
             .policy_updates
             .last()
@@ -1168,7 +1168,7 @@ pub(crate) async fn agent(
         arkret_wire::EventKind::AgentKeyAuthorize => {
             let p: AgentKeyAuthorizePayload = serde_json::from_value(value).map_err(invalid)?;
             let cert = p
-                .endpoint_capability_cert
+                .endpoint_capability_certificate
                 .ok_or_else(|| invalid("missing runtime certificate"))?;
             let subject = cert.endpoint_subject.clone();
             let EndpointSubject::OwnedAgentRuntime {
@@ -1309,7 +1309,7 @@ pub(crate) async fn retain_claim_bundles(
         outcome
             .claims
             .iter()
-            .filter_map(|r| r.claim_attestation.endpoint_auth_bundle_id.as_ref()),
+            .filter_map(|r| r.claim_attestation.endpoint_bundle_id.as_ref()),
     )
     .map_err(invalid)?;
     for record in &outcome.claims {
@@ -1318,7 +1318,7 @@ pub(crate) async fn retain_claim_bundles(
         let entry = outcome
             .endpoint_auth_bundles
             .iter()
-            .find(|e| Some(&e.endpoint_auth_bundle_id) == proof.endpoint_auth_bundle_id.as_ref());
+            .find(|e| Some(&e.endpoint_bundle_id) == proof.endpoint_bundle_id.as_ref());
         retain_claim_endpoint(conn, proof, &bytes, entry).await?;
     }
     Ok(())
@@ -1330,11 +1330,8 @@ pub(crate) async fn retain_claim_endpoint(
     bytes: &[u8],
     entry: Option<&EndpointAuthBundleEntry>,
 ) -> Result<(), crate::PgTransactionError> {
-    let leaf =
-        arkret_mls::endpoint_auth_bundle_id_from_key_package_bytes(bytes).map_err(invalid)?;
-    if leaf != proof.endpoint_auth_bundle_id
-        || leaf.as_ref() != entry.map(|e| &e.endpoint_auth_bundle_id)
-    {
+    let leaf = arkret_mls::endpoint_bundle_id_from_key_package_bytes(bytes).map_err(invalid)?;
+    if leaf != proof.endpoint_bundle_id || leaf.as_ref() != entry.map(|e| &e.endpoint_bundle_id) {
         return Err(invalid("claim and KeyPackage endpoint differ").into());
     }
     let Some(actor) = proof.actor_id.as_account_id() else {
@@ -1427,7 +1424,7 @@ pub(crate) async fn retain_remote_subject(
     verify_endpoint_auth_bundle(entry, account, &subject, at, &verifier).map_err(invalid)?;
     pins.advance(entry).map_err(invalid)?;
     let affected = sql_query(RETAIN_REMOTE)
-        .bind::<Text, _>(entry.endpoint_auth_bundle_id.as_str())
+        .bind::<Text, _>(entry.endpoint_bundle_id.as_str())
         .bind::<Text, _>(&account_key)
         .bind::<Text, _>(authorization.as_str())
         .bind::<Jsonb, _>(&original)
@@ -1514,7 +1511,7 @@ pub(crate) async fn verify_replica_endpoint(
         cached = by_id_in_connection(conn, id).await?;
         &cached
     };
-    if &entry.endpoint_auth_bundle_id != id {
+    if &entry.endpoint_bundle_id != id {
         return Err(invalid("replica certificate ID differs").into());
     }
     let account = &entry.bundle.account_id;
@@ -1624,7 +1621,13 @@ pub(crate) async fn verify_replica_endpoint(
 }
 
 use arkret_signatures::endpoint_auth::candidate::EndpointCapabilityProposal;
-use arkret_wire::{Base64UrlString, EndpointCapabilityProposal as WireCandidate, Hash};
+use arkret_signatures::reconfirmation::{
+    candidate_pop_digest, candidate_pop_signing_input, verify_response_binding,
+};
+use arkret_wire::{
+    Base64UrlString, EndpointCapabilityCandidatePopInput as WireCandidate,
+    EndpointReconfirmationResponseBody, Hash,
+};
 use coland_storage::EndpointReconfirmation;
 
 #[derive(diesel::QueryableByName)]
@@ -1663,6 +1666,7 @@ pub(crate) async fn current_bundle(
 
 pub(crate) async fn register_reconfirmation(
     pool: &PgPool,
+    issuer_device_id: &DeviceId,
     candidate: &WireCandidate,
     at: Timestamp,
 ) -> PersistenceResult<EndpointReconfirmation> {
@@ -1670,7 +1674,7 @@ pub(crate) async fn register_reconfirmation(
         pool,
         &candidate.account_id,
         &candidate.endpoint_subject,
-        Some(candidate),
+        Some((issuer_device_id, candidate)),
         None,
         at,
     )
@@ -1702,8 +1706,7 @@ const FREEZE_EXCHANGE: &str = "
     THEN endpoint_reconfirmations.candidate_pop_signature ELSE NULL END
     WHERE (endpoint_reconfirmations.candidate=EXCLUDED.candidate
     AND endpoint_reconfirmations.candidate_digest=EXCLUDED.candidate_digest)
-    OR (endpoint_reconfirmations.candidate->>'not_before')::timestamptz + interval '900 seconds' < $6
-    OR (endpoint_reconfirmations.candidate->>'expires_at')::timestamptz <= $6";
+    OR (endpoint_reconfirmations.candidate->>'candidate_issued_at')::timestamptz + interval '900 seconds' <= $6";
 
 const LOAD_EXCHANGE: &str = "
     SELECT candidate, candidate_digest, candidate_pop_signature FROM endpoint_reconfirmations
@@ -1721,7 +1724,7 @@ async fn exchange(
     pool: &PgPool,
     account: &AccountId,
     subject: &EndpointSubject,
-    proposal: Option<&WireCandidate>,
+    proposal: Option<(&DeviceId, &WireCandidate)>,
     signed: Option<(&Hash, &Base64UrlString)>,
     at: Timestamp,
 ) -> PersistenceResult<EndpointReconfirmation> {
@@ -1750,14 +1753,36 @@ async fn exchange(
         let account_key = arkret_canonical::canonical_json_string(account).map_err(invalid)?;
         let subject_digest = arkret_canonical::canonical_sha256(subject).map_err(invalid)?;
         let generation_key = i64::try_from(generation).map_err(invalid)?;
-        if let Some(candidate) = proposal {
-            EndpointCapabilityProposal::from(candidate.clone())
-                .validate_exchange(at, generation)
-                .map_err(invalid)?;
+        if let Some((issuer_device_id, candidate)) = proposal {
+            if matches!(
+                &candidate.endpoint_subject,
+                EndpointSubject::HumanDevice { device_id, .. } if device_id == issuer_device_id
+            ) {
+                return Err(invalid("issuer cannot reconfirm itself").into());
+            }
+            let issuer = ledger
+                .grants
+                .iter()
+                .rev()
+                .find(|g| {
+                    g.generation == generation
+                        && subject_device(&g.subject) == Some(issuer_device_id)
+                        && g.active(at)
+                })
+                .ok_or_else(|| invalid("issuer is not active"))?;
+            ledger.verified_entry(issuer, at)?;
+            if issuer.path.len() >= 2 {
+                return Err(invalid("issuer cannot approve candidate window").into());
+            }
+            candidate_pop_signing_input(candidate).map_err(invalid)?;
+            if candidate.device_generation != generation
+                || candidate.candidate_issued_at > at + jiff::SignedDuration::from_secs(60)
+                || at - candidate.candidate_issued_at >= jiff::SignedDuration::from_secs(900)
+            {
+                return Err(invalid("stale or future candidate or rejected generation").into());
+            }
             let original = serde_json::to_value(candidate).map_err(invalid)?;
-            let digest = EndpointCapabilityProposal::from(candidate.clone())
-                .digest()
-                .map_err(invalid)?;
+            let digest = candidate_pop_digest(candidate).map_err(invalid)?;
             let written = sql_query(FREEZE_EXCHANGE)
                 .bind::<Text, _>(&account_key)
                 .bind::<BigInt, _>(generation_key)
@@ -1782,35 +1807,13 @@ async fn exchange(
             .pop()
             .ok_or_else(|| invalid("no pending reconfirmation"))?;
         let candidate: WireCandidate = serde_json::from_value(row.candidate).map_err(invalid)?;
-        let frozen = EndpointCapabilityProposal::from(candidate.clone());
-        frozen.validate_exchange(at, generation).map_err(invalid)?;
-        let digest = frozen.digest().map_err(invalid)?;
+        let digest = candidate_pop_digest(&candidate).map_err(invalid)?;
         if candidate.account_id != *account
             || candidate.device_generation != generation
             || candidate.endpoint_subject != *subject
             || digest.as_str() != row.candidate_digest
         {
             return Err(invalid("candidate identity differs").into());
-        }
-        let issuer = ledger
-            .grants
-            .iter()
-            .rev()
-            .find(|g| {
-                g.generation == generation
-                    && subject_device(&g.subject) == Some(&candidate.issuer_device_id)
-                    && g.active(at)
-                    && g.active(candidate.not_before)
-            })
-            .ok_or_else(|| invalid("issuer is not active"))?;
-        ledger.verified_entry(issuer, at)?;
-        if issuer.path.len() >= 2
-            || issuer.path.len() + 1 != candidate.delegation_depth as usize
-            || issuer
-                .valid_until
-                .is_some_and(|end| end < candidate.expires_at)
-        {
-            return Err(invalid("issuer cannot approve candidate window").into());
         }
         let mut pop = row
             .candidate_pop_signature
@@ -1821,12 +1824,16 @@ async fn exchange(
             if &digest != expected || pop.as_ref().is_some_and(|p| p != signature) {
                 return Err(invalid("conflicting candidate proof").into());
             }
-            frozen
-                .clone()
-                .with_candidate_pop(signature.clone())
-                .map_err(invalid)?
-                .verify()
-                .map_err(invalid)?;
+            verify_response_binding(
+                &EndpointReconfirmationResponseBody {
+                    candidate: candidate.clone(),
+                    candidate_digest: digest.clone(),
+                    current_endpoint_auth_bundle: ledger.root.clone(),
+                    candidate_pop_signature: Some(signature.clone()),
+                },
+                at,
+            )
+            .map_err(invalid)?;
             if pop.is_none() {
                 sql_query(STORE_CONFIRMATION)
                     .bind::<Text, _>(&account_key)
@@ -1838,13 +1845,16 @@ async fn exchange(
                 pop = Some(signature.clone());
             }
         }
-        if let Some(signature) = &pop {
-            frozen
-                .with_candidate_pop(signature.clone())
-                .map_err(invalid)?
-                .verify()
-                .map_err(invalid)?;
-        }
+        verify_response_binding(
+            &EndpointReconfirmationResponseBody {
+                candidate: candidate.clone(),
+                candidate_digest: digest.clone(),
+                current_endpoint_auth_bundle: ledger.root.clone(),
+                candidate_pop_signature: pop.clone(),
+            },
+            at,
+        )
+        .map_err(invalid)?;
         Ok(EndpointReconfirmation {
             candidate,
             candidate_digest: digest,
@@ -1868,12 +1878,14 @@ async fn validate_frozen_approval(
         issuer_device_id: cert.issuer_device_id.clone(),
         delegation_depth: cert.delegation_depth,
         endpoint_subject: cert.endpoint_subject.clone(),
+        candidate_issued_at: cert.candidate_issued_at,
         not_before: cert.not_before,
         expires_at: cert.expires_at,
     };
     proposal
         .validate_exchange(at, cert.device_generation)
         .map_err(invalid)?;
+    let pop_input = proposal.pop_input();
     let account_key = arkret_canonical::canonical_json_string(&cert.account_id).map_err(invalid)?;
     let subject_digest =
         arkret_canonical::canonical_sha256(&cert.endpoint_subject).map_err(invalid)?;
@@ -1893,8 +1905,8 @@ async fn validate_frozen_approval(
         return Err(invalid("missing pending reconfirmation"));
     }
     if let Some(row) = rows.as_slice().first() {
-        if row.candidate != serde_json::to_value(&proposal).map_err(invalid)?
-            || row.candidate_digest != proposal.digest().map_err(invalid)?.as_str()
+        if row.candidate != serde_json::to_value(&pop_input).map_err(invalid)?
+            || row.candidate_digest != candidate_pop_digest(&pop_input).map_err(invalid)?.as_str()
             || row.candidate_pop_signature.as_deref() != Some(cert.candidate_pop_signature.as_str())
         {
             return Err(invalid(

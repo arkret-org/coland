@@ -2809,20 +2809,16 @@ mod tests {
             .remove("approval_signatures");
         let event = &submission["event"];
         let source_commit = serde_json::json!({
+            "event_id": event["event_id"],
             "commit_id": "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
-            "realm_id": event["realm_id"],
             "stream_ref": event["scope_ref"],
             "stream_position": 0,
-            "previous_commit_ref": null,
-            "event_id": event["event_id"],
+            "previous_commit_id": null,
             "governance_generation": "0",
             "authority_ref": event["event_id"],
             "committed_at": "2026-09-20T00:00:00.000Z",
             "signature": {
-                "context": "ak.stream_commit_signature.v1",
-                "signature_algorithm": "Ed25519",
                 "verification_method": "did:web:station.example#authority",
-                "signed_digest": format!("sha256:{}", "4".repeat(64)),
                 "created_at": "2026-09-20T00:00:00.000Z",
                 "signature": "A".repeat(86)
             }

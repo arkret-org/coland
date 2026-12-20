@@ -225,7 +225,7 @@ pub(crate) async fn verify_device_signer_in_connection(
                 &format!("{what} proof envelope is invalid: {error}"),
             )
         })?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         proof,
         &envelope_bytes,
         &event.actor_id,
@@ -493,7 +493,7 @@ async fn locked_profile(
             #[diesel(sql_type=diesel::sql_types::Bool)]
             present: bool,
         }
-        let known=sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.profile.create' AND e.envelope->'actor_id'=$2 AND e.envelope->'scope_ref'=$3) AS present")
+        let known=sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.actor_profile.create' AND e.envelope->'actor_id'=$2 AND e.envelope->'scope_ref'=$3) AS present")
             .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(serde_json::json!(event.actor_id)).bind::<Jsonb,_>(serde_json::json!(event.scope_ref)).get_result::<Known>(&mut *conn).await?;
         if known.present {
             return Err(PersistenceError::Conflict(
@@ -598,11 +598,11 @@ pub(crate) async fn admit_profile_in_connection(
     let commit = &write.commit.commit;
     if !matches!(
         event.kind,
-        EventKind::ProfileCreate | EventKind::ProfileUpdate
+        EventKind::ActorProfileCreate | EventKind::ActorProfileUpdate
     ) {
         return Err(rejected(
             ConflictCode::SchemaViolation,
-            "the Actor Profile unit admits only ak.profile.create or ak.profile.update",
+            "the Actor Profile unit admits only ak.actor_profile.create or ak.actor_profile.update",
         ));
     }
     let signer = match verify_pcr_self_event(conn, &write.commit, None, WHAT).await? {
@@ -661,18 +661,18 @@ pub(crate) async fn materialize_profile_at_with_source(
     const WHAT: &str = "Actor Profile";
     let current = locked_profile(conn, event).await?;
     let next = match event.kind {
-        EventKind::ProfileCreate => {
+        EventKind::ActorProfileCreate => {
             if current.is_some() {
                 return Err(rejected(
                     ConflictCode::FailedPrecondition,
-                    "the Account and scope already have an accepted Actor Profile; submit ak.profile.update",
+                    "the Account and scope already have an accepted Actor Profile; submit ak.actor_profile.update",
                 ));
             }
             let create: ActorProfileCreatePayload = payload(event, WHAT)?;
             if create.object.principal_id.as_ref() != Some(&subject.principal_id) {
                 return Err(rejected(
                     ConflictCode::FailedPrecondition,
-                    "ak.profile.create principal_id is not the submitting actor",
+                    "ak.actor_profile.create principal_id is not the submitting actor",
                 ));
             }
             if event.executed_by.is_none() && create.object.agent_slug.is_some() {
@@ -696,7 +696,7 @@ pub(crate) async fn materialize_profile_at_with_source(
             if current.id.as_ref() != Some(&update.actor_profile_id) {
                 return Err(rejected(
                     ConflictCode::FailedPrecondition,
-                    "ak.profile.update actor_profile_id is not the Account and scope accepted Actor Profile",
+                    "ak.actor_profile.update actor_profile_id is not the Account and scope accepted Actor Profile",
                 ));
             }
             if current.principal_id.as_ref() != Some(&subject.principal_id) {

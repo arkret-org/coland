@@ -1531,7 +1531,7 @@ mod tests {
     fn upload_metadata_requires_closed_canonical_public_encryption() {
         for raw in [
             "encryption bnVsbA==",
-            "encryption eyJzY2hlbWUiOiJhay5ibG9iLnN0cmVhbV9hZWFkLnYxIn0=",
+            "encryption eyJlbmNyeXB0aW9uX3Byb2ZpbGUiOiJhay5ibG9iLnN0cmVhbV9hZWFkLnYxIn0=",
         ] {
             validate_upload_metadata(&parse_upload_metadata(raw).unwrap()).unwrap();
         }

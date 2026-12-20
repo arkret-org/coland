@@ -5,7 +5,7 @@ use arkret_models_kernel::mls_roster_authority::{
     MlsRosterAuthorityReadResponseBody,
 };
 use arkret_server::CursorBindingContext;
-use arkret_wire::{DidCoreId, ErrorCode, ReasonCode};
+use arkret_wire::{DidCoreId, ErrorCode};
 use coland_services::authority_commit::{
     MlsRosterAuthorityApplicationRead as Read, MlsRosterAuthorityPreflight as Preflight,
 };
@@ -29,8 +29,7 @@ fn unavailable() -> AppError {
 }
 
 fn invalid_cursor() -> AppError {
-    AppError::param_invalid("invalid MLS roster cursor")
-        .with_reason_code(ReasonCode::INVALID_CURSOR)
+    crate::app_error!(CursorInvalid, "invalid MLS roster cursor")
 }
 
 fn validate_cursor(cursor: Option<&str>) -> Result<(), AppError> {
@@ -606,19 +605,11 @@ fn governor_cursor_problem(status: u16, body: &[u8]) -> AppError {
     }
     match (status, ErrorCode::from_wire(problem.code())) {
         (400, Some(code @ ErrorCode::CursorIntegrityInvalid))
+        | (400, Some(code @ ErrorCode::CursorInvalid))
         | (410, Some(code @ ErrorCode::CursorExpired)) => AppError::from_rejection(
             code,
             "governance Station refused the MLS roster continuation",
         ),
-        (400, Some(ErrorCode::ParamInvalid))
-            if problem
-                .extensions
-                .get("reason_code")
-                .and_then(serde_json::Value::as_str)
-                == Some(ReasonCode::INVALID_CURSOR) =>
-        {
-            invalid_cursor()
-        }
         _ => unavailable(),
     }
 }
@@ -1104,13 +1095,15 @@ mod cursor_tests {
             },
             None,
         );
-        let caller = arkret_wire::AccountId::new(
-            DidCoreId::new("ak:did_core:web:roster-holder.example".to_owned()).unwrap(),
-            state.service_core_id(),
-        );
+        let fixture = coland_test_support::pcr_genesis::PcrGenesisFixture::new(state.service_did());
+        fixture
+            .admit_into(state.test_persistence().as_ref())
+            .await
+            .unwrap();
+        let caller = fixture.history.account.clone();
         let query =
             || serde_json::json!({"operation": "ak.self.mls.roster_authority.read.resolve.v1"});
-        let device = Some("ak:device:01964137-0000-7000-8000-0000000000a1".to_owned());
+        let device = Some(fixture.history.founding_device_id.to_string());
         let (page, marker) =
             RosterCursor::resolve(&state, &caller, device.clone(), None, query(), None)
                 .await

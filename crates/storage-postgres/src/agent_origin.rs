@@ -214,7 +214,8 @@ pub(crate) async fn retain_in_connection(
 /// Freeze one accepted control producer root in the original transaction.
 /// The required Directory sibling must have been obtained before acceptance;
 /// a later projection or a Forward sibling is not interchangeable with it.
-fn validate_control_source(
+async fn validate_control_source(
+    conn: &mut AsyncPgConnection,
     full: &arkret_wire::CommittedEventFullView,
     dependency: &arkret_models_identity::AgentSignerDependency,
     history: &arkret_models_identity::AuthenticatedServiceResolution,
@@ -250,27 +251,44 @@ fn validate_control_source(
                 .account_device_producer()
                 .map_err(invalid)?
                 .ok_or_else(|| invalid("control source is not a Human device"))?;
-            arkret_identity::account_device_signer_evidence::verify_historical_account_device_signer_evidence(
-                root,&producer.account_id,&producer.device_id,
-            ).map_err(invalid)?;
-            let core = &root.device_projection_attestation.attestation;
+            let attestation = &root.endpoint_liveness_attestation;
+            let entry = crate::endpoint_authority::by_id_in_connection(
+                conn,
+                &attestation.endpoint_bundle_id,
+            )
+            .await?;
+            let recovered =
+                arkret_identity::account_device_signer_evidence::verify_historical_account_device_signer_evidence_with_bundle(
+                    root,
+                    &entry,
+                    &producer.account_id,
+                    &producer.device_id,
+                )
+                .map_err(invalid)?;
+            let projection = &recovered.projection;
             let covers = |t| {
-                t >= core.authorization_window.not_before
-                    && core
+                t >= projection.authorization_window.not_before
+                    && projection
                         .authorization_window
                         .expires_at
                         .is_none_or(|end| t < end)
             };
-            if !core.device_status.is_active()
+            if attestation
+                .owner_transfer_acceptance_intent_digest
+                .is_some()
+                || !projection.device_status.is_active()
                 || !covers(event.created_at)
                 || !covers(commit.committed_at)
-                || core.attested_at > commit.committed_at
-                || commit.committed_at >= core.expires_at
+                || attestation.attested_at > commit.committed_at
+                || commit.committed_at >= attestation.expires_at
+                || recovered
+                    .min_chain_cert_expires_at
+                    .is_some_and(|cap| attestation.expires_at > cap)
             {
                 return Err(invalid("control original root does not cover acceptance"));
             }
             arkret_signatures::PublicKeyMaterial::Ed25519Multibase {
-                value: core
+                value: projection
                     .device_signing_key_did
                     .as_str()
                     .strip_prefix("did:key:")
@@ -333,7 +351,7 @@ fn validate_control_source(
     event
         .verify_producer_proof_self_consistency(suite)
         .map_err(invalid)?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         proof,
         &arkret_signatures::EventProofBuilder::new()
             .envelope_bytes(event)
@@ -394,7 +412,7 @@ pub(crate) async fn stage_control_source_in_connection(
     dependency: &arkret_models_identity::AgentSignerDependency,
     history: &arkret_models_identity::AuthenticatedServiceResolution,
 ) -> PersistenceResult<()> {
-    let body = validate_control_source(full, dependency, history)?;
+    let body = validate_control_source(conn, full, dependency, history).await?;
     // A candidate is a non-authoritative, bounded retry intent. Expiring it
     // cannot delete an accepted source: acceptance copies into another table
     // in the original admission transaction. A later retry must restage and
@@ -454,9 +472,9 @@ pub(crate) async fn accept_staged_control_source_in_connection(
         event.kind,
         arkret_wire::EventKind::AgentKeyAuthorize
             | arkret_wire::EventKind::AgentKeyRevoke
-            | arkret_wire::EventKind::SelfAgentPause
-            | arkret_wire::EventKind::SelfAgentResume
-            | arkret_wire::EventKind::SelfAgentDeactivate
+            | arkret_wire::EventKind::AgentPause
+            | arkret_wire::EventKind::AgentResume
+            | arkret_wire::EventKind::AgentDeactivate
     ) || (event.kind == arkret_wire::EventKind::RealmCreate
         && event
             .payload
@@ -484,7 +502,7 @@ pub(crate) async fn accept_staged_control_source_in_connection(
             "staged control original differs from accepted bytes",
         ));
     }
-    let body = validate_control_source(&full, &dependency, &history)?;
+    let body = validate_control_source(conn, &full, &dependency, &history).await?;
     sql_query("INSERT INTO agent_origin_control_sources(event_id,commit_id,source_json) VALUES($1,$2,$3) ON CONFLICT(event_id,commit_id) DO NOTHING")
         .bind::<Text,_>(event.event_id.as_str()).bind::<Text,_>(commit.commit_id.as_str())
         .bind::<Jsonb,_>(body.clone()).execute(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -690,7 +708,7 @@ pub(crate) async fn assemble_state_in_connection(
         arkret_wire::EventKind::RealmCreate => AgentLifecycleProvenance::Genesis {
             realm_create_event_id: lifecycle.0.event_id.clone(),
         },
-        arkret_wire::EventKind::SelfAgentResume => AgentLifecycleProvenance::Resume {
+        arkret_wire::EventKind::AgentResume => AgentLifecycleProvenance::Resume {
             resume_event_id: lifecycle.0.event_id.clone(),
         },
         _ => {

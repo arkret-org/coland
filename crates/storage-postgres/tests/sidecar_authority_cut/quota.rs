@@ -30,7 +30,7 @@ pub(super) async fn owned_consumer_quota_scenario() {
         .unwrap();
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     let default = Box::pin(ordinary_realm::source_request(&fixture.pool,
-        ordinary_realm::next_request_for_actor(&strand.authority_commit, EventKind::RealmSetDefaultStrand,
+        ordinary_realm::next_request_for_actor(&strand.authority_commit, EventKind::RealmDefaultStrandSet,
             ActorId::account(fixture.founder.clone()),
             serde_json::json!({"realm_id":realm,"strand_id":strand_id,"expected_default_strand_id":null}),
             at + jiff::SignedDuration::from_millis(1)))).await;

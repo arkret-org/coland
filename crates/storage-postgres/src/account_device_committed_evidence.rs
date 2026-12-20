@@ -1,12 +1,9 @@
 //! Original native Account Device roots, frozen with their acceptance Commit.
-use arkret_models_crypto::{
-    DeviceAuthorizationWindow, DeviceProjectionAttestationCore, DeviceStatus,
-};
 use arkret_models_identity::AccountDeviceSignerEvidence;
 use arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact;
 use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
-use arkret_wire::{DidCoreId, DidKey, Event, StreamCommit};
-use coland_storage::{PersistenceError, PersistenceResult};
+use arkret_wire::{DidCoreId, Event, StreamCommit};
+use coland_storage::{PersistenceError, PersistenceResult, PreparedEndpointLivenessAttestation};
 use diesel::sql_types::{Jsonb, Text, Timestamptz};
 use diesel::{QueryableByName, sql_query};
 use diesel_async::AsyncPgConnection;
@@ -39,7 +36,7 @@ pub(crate) async fn prepare_core(
     fact: &AccountDeviceHistoricalSignerFact,
     at: arkret_canonical::Timestamp,
     station: &DidCoreId,
-) -> PersistenceResult<DeviceProjectionAttestationCore> {
+) -> PersistenceResult<PreparedEndpointLivenessAttestation> {
     let producer = event
         .account_device_producer()
         .map_err(rejected)?
@@ -58,27 +55,33 @@ pub(crate) async fn prepare_core(
     if payload.device_id != producer.device_id {
         return Err(rejected("source authorization addresses another Device"));
     }
-    Ok(DeviceProjectionAttestationCore {
-        endpoint_auth_bundle_id: fact.endpoint_auth_bundle_id.clone(),
-        account_id: producer.account_id,
-        device_id: producer.device_id,
-        device_signing_key_did: DidKey::new(payload.device_public_key_did.as_str())
-            .map_err(rejected)?,
-        hpke_key: payload.hpke_key,
-        device_authorize_event_id: fact.key.authorization_ref.event_id.clone(),
-        authorized_device_generation: payload.authorized_device_generation,
-        device_status: DeviceStatus::Active,
-        authorization_window: DeviceAuthorizationWindow {
-            not_before: payload.not_before,
-            expires_at: payload.expires_at,
-        },
-        attested_at: at,
-        expires_at: (at + jiff::SignedDuration::from_mins(5)).min(
+    let endpoint_bundle =
+        crate::endpoint_authority::by_id_in_connection(conn, &fact.endpoint_bundle_id).await?;
+    let min_chain_cert_expires_at = endpoint_bundle
+        .bundle
+        .capability_certificates
+        .iter()
+        .map(|c| c.expires_at)
+        .min();
+    let expires_at = (at + jiff::SignedDuration::from_secs(30))
+        .min(
             payload
                 .expires_at
                 .unwrap_or(arkret_canonical::Timestamp::MAX),
-        ),
-
+        )
+        .min(min_chain_cert_expires_at.unwrap_or(arkret_canonical::Timestamp::MAX));
+    if expires_at <= at {
+        return Err(rejected("source authorization liveness window elapsed"));
+    }
+    Ok(PreparedEndpointLivenessAttestation {
+        endpoint_bundle,
+        endpoint_bundle_id: fact.endpoint_bundle_id.clone(),
+        account_id: producer.account_id,
+        device_id: producer.device_id,
+        device_authorize_event_id: fact.key.authorization_ref.event_id.clone(),
+        attested_at: at,
+        expires_at,
+        min_chain_cert_expires_at,
         owner_transfer_acceptance_intent_digest: None,
     })
 }
@@ -100,37 +103,25 @@ pub(crate) fn validate(
         return Err(rejected("missing or surplus original regular root"));
     };
     crate::producer_signer_keys::validate_account_device_fact_binding(event, commit, Some(fact))?;
-    arkret_identity::account_device_signer_evidence::verify_historical_account_device_signer_evidence(evidence, &producer.account_id, &producer.device_id).map_err(rejected)?;
-    let core = &evidence.device_projection_attestation.attestation;
-    let key = core
-        .device_signing_key_did
-        .as_str()
-        .strip_prefix("did:key:")
-        .ok_or_else(|| rejected("Device key is not did:key"))?;
-    let key = arkret_canonical::decode_ed25519_multibase(key).map_err(rejected)?;
-    if core.endpoint_auth_bundle_id != fact.endpoint_auth_bundle_id
-        || core.device_authorize_event_id != fact.key.authorization_ref.event_id
-        || arkret_canonical::base64url_encode(key) != fact.key.public_key_base64url.as_str()
-        || !core.device_status.is_active()
-        || core.attested_at > commit.committed_at
-        || commit.committed_at >= core.expires_at
-        || [
-            event.created_at,
-            event
-                .producer_proof
-                .as_ref()
-                .ok_or_else(|| rejected("producer proof absent"))?
-                .created_at,
-            commit.committed_at,
-        ]
-        .into_iter()
-        .any(|instant| {
-            instant < core.authorization_window.not_before
-                || core
-                    .authorization_window
-                    .expires_at
-                    .is_some_and(|end| instant >= end)
-        })
+    arkret_identity::account_device_signer_evidence::verify_historical_account_device_signer_evidence(
+        evidence,
+        &producer.account_id,
+        &producer.device_id,
+    )
+    .map_err(rejected)?;
+    let attestation = &evidence.endpoint_liveness_attestation;
+    event
+        .producer_proof
+        .as_ref()
+        .ok_or_else(|| rejected("producer proof absent"))?;
+    if attestation
+        .owner_transfer_acceptance_intent_digest
+        .is_some()
+        || attestation.endpoint_bundle_id != fact.endpoint_bundle_id
+        || attestation.device_authorize_event_id != fact.key.authorization_ref.event_id
+        || attestation.attested_at > commit.committed_at
+        || commit.committed_at >= attestation.expires_at
+        || attestation.expires_at - attestation.attested_at > jiff::SignedDuration::from_secs(30)
     {
         return Err(rejected(
             "regular root does not cover the original Commit and signer source",
@@ -145,16 +136,38 @@ pub(crate) async fn retain(
     fact: &AccountDeviceHistoricalSignerFact,
     evidence: &AccountDeviceSignerEvidence,
 ) -> PersistenceResult<()> {
-    let core = &evidence.device_projection_attestation.attestation;
+    let attestation = &evidence.endpoint_liveness_attestation;
+    let entry =
+        crate::endpoint_authority::by_id_in_connection(conn, &attestation.endpoint_bundle_id)
+            .await?;
+    let recovered = attestation
+        .recover_device_projection(&entry)
+        .map_err(rejected)?;
+    let projection = &recovered.projection;
     let source = sql_query("SELECT e.envelope->'payload' AS value FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND c.commit_id=$2 AND e.kind='ak.device.authorize' AND e.state='committed'")
         .bind::<Text,_>(fact.key.authorization_ref.event_id.as_str()).bind::<Text,_>(fact.key.authorization_ref.commit_id.as_str()).get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let source: DeviceAuthorizePayload = serde_json::from_value(source.value).map_err(rejected)?;
-    if source.device_id != core.device_id
-        || source.device_public_key_did.as_str() != core.device_signing_key_did.as_str()
-        || source.hpke_key != core.hpke_key
-        || source.authorized_device_generation != core.authorized_device_generation
-        || source.not_before != core.authorization_window.not_before
-        || source.expires_at != core.authorization_window.expires_at
+    let expires_consistent = match (
+        source.expires_at,
+        projection.authorization_window.expires_at,
+    ) {
+        (None, None) => true,
+        (Some(leaf_exp), Some(min_exp)) => min_exp <= leaf_exp,
+        _ => false,
+    };
+    if recovered.signing_key_base64url != fact.key.public_key_base64url
+        || recovered.device_id != fact.device_id
+        || source.device_id != recovered.device_id
+        || source.device_public_key_did.as_str() != projection.device_signing_key_did.as_str()
+        || source.hpke_key != projection.hpke_key
+        || source.authorized_device_generation != projection.authorized_device_generation
+        || source.not_before != projection.authorization_window.not_before
+        || !expires_consistent
+        || commit.committed_at < projection.authorization_window.not_before
+        || projection
+            .authorization_window
+            .expires_at
+            .is_some_and(|end| commit.committed_at >= end)
     {
         return Err(rejected(
             "original root differs from accepted Device authorization",
@@ -163,7 +176,7 @@ pub(crate) async fn retain(
     let reference = evidence.signer_evidence_ref().map_err(rejected)?;
     let body = serde_json::to_value(evidence).map_err(rejected)?;
     sql_query("INSERT INTO account_device_signer_evidence(evidence_ref,principal_id,station_id,device_id,authorization_event_id,authorization_commit_id,attested_at,evidence_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(evidence_ref) DO NOTHING")
-        .bind::<Text,_>(reference.as_ref()).bind::<Text,_>(core.account_id.principal_id.as_str()).bind::<Text,_>(core.account_id.station_id.as_str()).bind::<Text,_>(core.device_id.as_str()).bind::<Text,_>(core.device_authorize_event_id.as_str()).bind::<Text,_>(fact.key.authorization_ref.commit_id.as_str()).bind::<Timestamptz,_>(core.attested_at).bind::<Jsonb,_>(&body).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        .bind::<Text,_>(reference.as_ref()).bind::<Text,_>(recovered.account_id.principal_id.as_str()).bind::<Text,_>(recovered.account_id.station_id.as_str()).bind::<Text,_>(recovered.device_id.as_str()).bind::<Text,_>(attestation.device_authorize_event_id.as_str()).bind::<Text,_>(fact.key.authorization_ref.commit_id.as_str()).bind::<Timestamptz,_>(attestation.attested_at).bind::<Jsonb,_>(&body).execute(&mut *conn).await.map_err(PersistenceError::database)?;
     let stored = sql_query("SELECT evidence_json AS value FROM account_device_signer_evidence WHERE evidence_ref=$1 AND authorization_commit_id=$2")
         .bind::<Text,_>(reference.as_ref()).bind::<Text,_>(fact.key.authorization_ref.commit_id.as_str()).get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     if stored.value != body {

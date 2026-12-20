@@ -236,3 +236,43 @@ async fn check_entry(state: &AppState, p: &KeyPackageClaimAttestation) -> Result
         .await
         .map_err(|e| AppError::internal(e.to_string()))
 }
+
+/// Verify a governor-signed `MlsJoinClaimTerminalReceipt` (`ak.mls_join_claim_terminal_receipt.v1`)
+/// against the current verified governor of `receipt.realm_id`.
+pub async fn verify_join_claim_terminal_receipt(
+    state: &AppState,
+    receipt: &arkret_wire::MlsJoinClaimTerminalReceipt,
+) -> Result<arkret_models_identity::AuthenticatedServiceResolution, AppError> {
+    let located = crate::routing::realm_join::resolve_verified_authority_of_service(
+        state,
+        &receipt.realm_id,
+        &receipt.governor_service_id,
+    )
+    .await?;
+    if located.current_authority().service_id != receipt.governor_service_id {
+        return Err(AppError::new(
+            arkret_wire::ErrorCode::FailedPrecondition,
+            "terminal receipt governor is not the verified Realm governor",
+        ));
+    }
+    let history = if receipt.governor_service_id == state.service_core_id() {
+        crate::routing::system::service_resolution::current_authenticated_service_resolution(state)
+            .await?
+    } else {
+        crate::routing::identity::agents::evidence::fetch_service_resolution(
+            state,
+            &receipt.governor_service_id,
+            None,
+        )
+        .await
+        .map_err(|_| {
+            AppError::new(
+                arkret_wire::ErrorCode::FailedPrecondition,
+                "governor key history unavailable",
+            )
+        })?
+    };
+    arkret_identity::mls_join_delegation::verify_mls_join_claim_terminal_receipt(receipt, &history)
+        .map_err(|e| AppError::new(arkret_wire::ErrorCode::SignatureInvalid, e.to_string()))?;
+    Ok(history)
+}

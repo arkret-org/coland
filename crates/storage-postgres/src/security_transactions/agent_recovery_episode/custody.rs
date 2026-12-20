@@ -44,7 +44,8 @@ pub(in super::super) async fn custodian(
         held.finish().await?;
         return Ok(EpisodeRead::CurrentStatusRequired);
     }
-    let expires = crate::pcr_history_read::qualify(conn, reader, owner_pcr, &owner.station_id).await?;
+    let expires =
+        crate::pcr_history_read::qualify(conn, reader, owner_pcr, &owner.station_id).await?;
     crate::pcr_history_read::agent_control::qualify(conn, owner, owner_pcr, realm, agent).await?;
     // Recheck the latest episode under the controller and Agent writer locks.
     let next=sql_query("SELECT to_jsonb(authorization_event_ref) AS payload FROM content_recovery_episodes WHERE actor_id=$1 ORDER BY (pcr_cut->>'stream_position')::bigint DESC LIMIT 1 FOR SHARE")

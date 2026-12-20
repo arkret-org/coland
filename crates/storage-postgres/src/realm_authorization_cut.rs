@@ -2764,7 +2764,7 @@ impl RealmAuthorizationCut {
                 "realm_frozen: archived or frozen Realm refuses a new native backup".into(),
             ));
         }
-        self.require_membership_basis("ak.self.keys.backups.resource.replace.v1")
+        self.require_membership_basis("ak.self.keys.backup.resource.replace.v1")
     }
 
     pub(crate) fn require_native_archive_lifecycle(&self) -> PersistenceResult<()> {
@@ -4902,8 +4902,8 @@ mod operation_fact_tests {
         let parent_id = GrantId::from_event_id(&event(0x71));
         let child_id = GrantId::from_event_id(&event(0x72));
         let root_ref = json!({"kind":"realm_root","realm_id":realm,"authority_event_id":root_event,"authority_generation":"0"});
-        let parent:CapabilityGrant=serde_json::from_value(json!({"id":parent_id,"schema":"ak.schema.capability.v1","realm_id":realm,"issuer_id":owner,"subject":service,"actions":["ak.message.create","ak.event.read"],"resources":[{"kind":"realm","realm_id":realm}],"constraints":[{"constraint_kind":"authority_control","effect":"allow","authority_regrant_allowed":false,"max_authority_depth":0}],"issuer_authority_refs":[root_ref],"authority_depth":1,"authority_root_ref":root_ref,"issued_at":"2026-09-21T00:00:00.000Z","status":"active"})).unwrap();
-        let mut child:CapabilityGrant=serde_json::from_value(json!({"id":child_id,"schema":"ak.schema.capability.v1","realm_id":realm,"issuer_id":service,"subject":actor,"actions":["ak.message.create","ak.event.read"],"resources":[{"kind":"realm","realm_id":realm}],"constraints":[{"constraint_kind":"temporal","effect":"allow","applies_to_actions":["ak.event.read"],"expires_at":"2026-09-22T00:00:00.000Z"}],"issuer_authority_refs":[{"kind":"grant","grant_id":parent_id}],"authority_depth":2,"authority_root_ref":root_ref,"issued_at":"2026-09-21T00:00:00.000Z","status":"active"})).unwrap();
+        let parent:CapabilityGrant=serde_json::from_value(json!({"id":parent_id,"schema":"ak.schema.capability.v1","realm_id":realm,"issuer_actor_id":owner,"subject":service,"actions":["ak.message.create","ak.event.read"],"resources":[{"kind":"realm","realm_id":realm}],"constraints":[{"constraint_kind":"authority_control","effect":"allow","authority_regrant_allowed":false,"max_authority_depth":0}],"issuer_authority_refs":[root_ref],"authority_depth":1,"authority_root_ref":root_ref,"issued_at":"2026-09-21T00:00:00.000Z","status":"active"})).unwrap();
+        let mut child:CapabilityGrant=serde_json::from_value(json!({"id":child_id,"schema":"ak.schema.capability.v1","realm_id":realm,"issuer_actor_id":service,"subject":actor,"actions":["ak.message.create","ak.event.read"],"resources":[{"kind":"realm","realm_id":realm}],"constraints":[{"constraint_kind":"temporal","effect":"allow","applies_to_actions":["ak.event.read"],"expires_at":"2026-09-22T00:00:00.000Z"}],"issuer_authority_refs":[{"kind":"grant","grant_id":parent_id}],"authority_depth":2,"authority_root_ref":root_ref,"issued_at":"2026-09-21T00:00:00.000Z","status":"active"})).unwrap();
         let target = WireResourceSelector::realm(realm.clone());
         let at = "2026-09-23T00:00:00Z".parse().unwrap();
         assert!(
@@ -5141,7 +5141,7 @@ mod operation_fact_tests {
         ));
         let mut grant: CapabilityGrant = serde_json::from_value(json!({
             "id":grant_id,"schema":"ak.schema.capability.v1","realm_id":realm,
-            "issuer_id":controller,"subject":actor,"actions":[CapabilityActionId::POLICY_SET],
+            "issuer_actor_id":controller,"subject":actor,"actions":[CapabilityActionId::POLICY_SET],
             "resources":[{"kind":"realm","realm_id":realm}],
             "issuer_authority_refs":[root_ref],"authority_depth":1,"authority_root_ref":root_ref,
             "issued_at":"2026-09-21T00:00:00.000Z","status":"active"
@@ -5224,7 +5224,7 @@ mod operation_fact_tests {
             "authority_event_id":arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[23;32]),"authority_generation":"0"});
         let grant: CapabilityGrant = serde_json::from_value(json!({
             "id":child,"schema":"ak.schema.capability.v1","realm_id":realm,
-            "issuer_id":actor,"subject":actor,"actions":["ak.realm.actor.audit"],"resources":[target],
+            "issuer_actor_id":actor,"subject":actor,"actions":["ak.realm.actor.audit"],"resources":[target],
             "constraints":[],"issuer_authority_refs":[{"kind":"grant","grant_id":parent}],
             "authority_depth":2,"authority_root_ref":root,"issued_at":"2026-09-21T00:00:00.000Z","status":"revoked"
         })).unwrap();

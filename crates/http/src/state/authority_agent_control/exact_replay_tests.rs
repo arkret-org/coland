@@ -316,40 +316,38 @@ impl Fixture {
         .unwrap();
         let p: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
             serde_json::from_value(serde_json::to_value(&original.event.payload).unwrap()).unwrap();
+        let founding_bundle = self.pcr.history.founding_endpoint();
+        let min_chain_cert_expires_at = founding_bundle
+            .bundle
+            .capability_certificates
+            .iter()
+            .map(|c| c.expires_at)
+            .min();
+        let expires_at = (tx.commit.committed_at + SignedDuration::from_secs(30))
+            .min(p.expires_at.unwrap_or(arkret_canonical::Timestamp::MAX))
+            .min(min_chain_cert_expires_at.unwrap_or(arkret_canonical::Timestamp::MAX));
         let root = arkret_models_identity::AccountDeviceSignerEvidence {
-            device_projection_attestation:
-                arkret_signatures::device_projection::sign_device_projection_attestation(
-                    arkret_models_crypto::DeviceProjectionAttestationCore {
-                        endpoint_auth_bundle_id: self
-                            .pcr
-                            .history
-                            .founding_endpoint()
-                            .endpoint_auth_bundle_id,
-                        account_id: self.pcr.history.account.clone(),
-                        device_id: p.device_id,
-                        device_signing_key_did: arkret_wire::DidKey::new(
-                            p.device_public_key_did.as_str(),
-                        )
-                        .unwrap(),
-                        hpke_key: p.hpke_key,
-                        device_authorize_event_id: original.event.event_id,
-                        authorized_device_generation: p.authorized_device_generation,
-                        device_status: arkret_models_crypto::DeviceStatus::Active,
-                        authorization_window: arkret_models_crypto::DeviceAuthorizationWindow {
-                            not_before: p.not_before,
-                            expires_at: p.expires_at,
-                        },
-                        attested_at: tx.commit.committed_at,
-                        expires_at: tx.commit.committed_at + SignedDuration::from_mins(5),
-                        owner_transfer_acceptance_intent_digest: None,
-                    },
+            endpoint_liveness_attestation:
+                arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
+                    founding_bundle.endpoint_bundle_id.clone(),
+                    original.event.event_id,
+                    tx.commit.committed_at,
+                    expires_at,
+                    min_chain_cert_expires_at,
+                    None,
                     self.method.clone(),
                     self.state.station_signing_key().as_ref(),
                 )
                 .unwrap(),
             service_resolution: self.history.clone(),
         };
-        arkret_identity::account_device_signer_evidence::verify_historical_account_device_signer_evidence(&root,&self.pcr.history.account,&self.pcr.history.founding_device_id).unwrap();
+        arkret_identity::account_device_signer_evidence::verify_historical_account_device_signer_evidence_with_bundle(
+            &root,
+            &founding_bundle,
+            &self.pcr.history.account,
+            &self.pcr.history.founding_device_id,
+        )
+        .unwrap();
         let dependency = arkret_models_identity::AgentSignerDependency::AccountDevice {
             signer_resolution_evidence_ref: root.signer_evidence_ref().unwrap(),
             account_device_signer_evidence: root.into(),
@@ -443,7 +441,7 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
     f.accept(authorize).await;
     let revoke=f.control(EventKind::AgentKeyRevoke,serde_json::json!({"agent_id":f.agent.principal_id,"key_id":method,"revoked_by":f.pcr.history.account.principal_id,"revoked_at":arkret_canonical::format_timestamp_canonical(at)}));
     f.accept(revoke).await;
-    let pause=f.control(EventKind::SelfAgentPause,serde_json::json!({"transition":"pause","expected_status":"active","status_changed_at":arkret_canonical::format_timestamp_canonical(at)}));
+    let pause=f.control(EventKind::AgentPause,serde_json::json!({"transition":"pause","expected_status":"active","status_changed_at":arkret_canonical::format_timestamp_canonical(at)}));
     f.accept(pause).await;
     assert!(
         f.state
@@ -511,7 +509,7 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
     // A fresh controller-signed resume follows the registered transition even
     // after runtime-key revocation. Only its exact retry is a duplicate.
     let fresh = f.control(
-        EventKind::SelfAgentResume,
+        EventKind::AgentResume,
         serde_json::json!({
             "transition": "resume", "expected_status": "paused",
             "status_changed_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())
@@ -815,7 +813,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
     // controller lifecycle write and its immutable retry remain available.
     let at = arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now());
     let pause = f.control(
-        EventKind::SelfAgentPause,
+        EventKind::AgentPause,
         serde_json::json!({"transition":"pause","expected_status":"active","status_changed_at":at}),
     );
     let pause_transaction = f

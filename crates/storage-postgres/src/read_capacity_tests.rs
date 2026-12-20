@@ -126,7 +126,7 @@ async fn seed_history(
            (commit_id, realm_id, stream_key, stream_ref, stream_position, previous_commit_ref, \
             event_pk, governance_generation, commit_json, committed_at) \
          SELECT 'capacity-' || r || '-' || p, 'ak:realm:capacity-' || r, 'stream-' || r, \
-                '{{}}'::jsonb, p, \
+                jsonb_build_object('kind', 'realm', 'realm_id', 'ak:realm:capacity-' || r), p, \
                 CASE WHEN p = 0 THEN NULL ELSE 'capacity-' || r || '-' || (p - 1) END, \
                 e.pk, 0, '{{}}'::jsonb, now() \
          FROM generate_series({first}, {last}) r CROSS JOIN generate_series(0, {history} - 1) p \

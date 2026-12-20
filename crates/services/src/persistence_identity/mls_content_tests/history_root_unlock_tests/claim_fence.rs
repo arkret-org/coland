@@ -53,10 +53,13 @@ impl PreparedClaim {
         let admission = Arc::make_mut(&mut forged.admission);
         let request = &mut admission.request;
         let account = request.requester_account_id.take().unwrap();
-        request.requester_actor_id = Some(ActorId::realm(RealmActorId::new(
-            request.intended_scope.require_realm_id().unwrap().clone(),
-            account.principal_id,
-        ).unwrap()));
+        request.requester_actor_id = Some(ActorId::realm(
+            RealmActorId::new(
+                request.intended_scope.require_realm_id().unwrap().clone(),
+                account.principal_id,
+            )
+            .unwrap(),
+        ));
         let PeerKeyPackageRequesterAuthorization::Device {
             verification_method,
             requester_device_id,
@@ -496,7 +499,7 @@ async fn prepare(
     .unwrap();
     let leaf = arkret_mls::author_leaf_from_key_package_bytes(&row.key_package_bytes, 0).unwrap();
     let mut claim_attestation = KeyPackageClaimAttestation {
-        endpoint_auth_bundle_id: None,
+        endpoint_bundle_id: None,
         issuer_station_id: account.station_id.clone(),
         source_station_id: account.station_id.clone(),
         claim_request_id: request.claim_request_id.clone(),

@@ -197,7 +197,7 @@ async fn admit_in_connection(
             original.commit,
         ));
     }
-    let previous=sql_query("SELECT record AS value FROM realm_actor_backup_series WHERE realm_id=$1 AND actor_id=$2 AND effective_scope=$3 ORDER BY series_pointer_version DESC LIMIT 1 FOR UPDATE")
+    let previous=sql_query("SELECT record AS value FROM realm_actor_backup_series WHERE realm_id=$1 AND actor_id=$2 AND effective_scope=$3 ORDER BY series_pointer_revision DESC LIMIT 1 FOR UPDATE")
         .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(json!(record.actor_id)).bind::<Jsonb,_>(json!(scope))
         .get_result::<JsonRow>(&mut *conn).await.optional()?;
     let previous = previous
@@ -225,7 +225,7 @@ async fn admit_in_connection(
     validate_key_backup_active_series_transition(head.as_ref(), &record).map_err(refused)?;
     if previous
         .as_ref()
-        .is_some_and(|previous| record.series_pointer_version <= previous.series_pointer_version)
+        .is_some_and(|previous| record.series_pointer_revision <= previous.series_pointer_revision)
     {
         return Err(refused("native pointer must advance its exact scoped version").into());
     }
@@ -260,9 +260,9 @@ async fn admit_in_connection(
         stream_position: commit.stream_position,
     };
     let source = super::original_material(conn, &reference).await?;
-    sql_query("INSERT INTO realm_actor_backup_series(realm_id,actor_id,effective_scope,active_series_id,series_pointer_version,record,source) VALUES($1,$2,$3,$4,$5,$6,$7)")
+    sql_query("INSERT INTO realm_actor_backup_series(realm_id,actor_id,effective_scope,active_series_id,series_pointer_revision,record,source) VALUES($1,$2,$3,$4,$5,$6,$7)")
         .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(json!(record.actor_id)).bind::<Jsonb,_>(json!(scope))
-        .bind::<Text,_>(record.active_series_id.as_str()).bind::<BigInt,_>(i64::try_from(record.series_pointer_version).map_err(refused)?)
+        .bind::<Text,_>(record.active_series_id.as_str()).bind::<BigInt,_>(i64::try_from(record.series_pointer_revision).map_err(refused)?)
         .bind::<Jsonb,_>(json!(record)).bind::<Jsonb,_>(json!(source)).execute(&mut *conn).await?;
     let selector = CurrentSelector::RealmActorKeyBackupActiveSeries {
         actor_id: record.actor_id.clone(),
@@ -271,7 +271,7 @@ async fn admit_in_connection(
     };
     let value = RealmActorKeyBackupActiveSeriesValue {
         active_series_id: record.active_series_id,
-        series_pointer_version: record.series_pointer_version,
+        series_pointer_revision: record.series_pointer_revision,
         manager_ref: record
             .manager_ref
             .ok_or_else(|| refused("native manager ref absent"))?,

@@ -497,7 +497,7 @@ async fn validated_dictionary<
     let mut cache = BTreeMap::new();
     let mut deliver = BTreeSet::new();
     for row in rows {
-        let Some(id) = row.endpoint_auth_bundle_id().cloned() else {
+        let Some(id) = row.endpoint_bundle_id().cloned() else {
             continue;
         };
         let bundle = match cache.entry(id.clone()) {
@@ -505,7 +505,7 @@ async fn validated_dictionary<
             Entry::Vacant(slot) => load(id.clone())
                 .await
                 .filter(|entry| {
-                    entry.endpoint_auth_bundle_id == id && entry.validate_content_address().is_ok()
+                    entry.endpoint_bundle_id == id && entry.validate_content_address().is_ok()
                 })
                 .map(|entry| slot.insert(entry)),
         };
@@ -638,7 +638,7 @@ async fn current_device_key(
     };
     key.validate().ok()?;
     Some(SignerKeyResolution::CurrentDeviceResolved {
-        endpoint_auth_bundle_id: projection.endpoint_auth_bundle_id,
+        endpoint_bundle_id: projection.endpoint_bundle_id,
         selector: selector.clone(),
         key,
     })
@@ -879,7 +879,7 @@ async fn current_agent_key(
         realm_id,
     )
     .ok()?;
-    let owner = &payload.endpoint_capability_cert.as_ref()?.account_id;
+    let owner = &payload.endpoint_capability_certificate.as_ref()?.account_id;
     if owner.principal_id != payload.accountable_principal_id
         || owner.station_id != selector.actor().as_account_id()?.station_id
     {
@@ -895,7 +895,7 @@ async fn current_agent_key(
         .await
         .ok()?;
     let result = SignerKeyResolution::CurrentResolved {
-        endpoint_auth_bundle_id: entry.endpoint_auth_bundle_id.clone(),
+        endpoint_bundle_id: entry.endpoint_bundle_id.clone(),
         selector: selector.clone(),
         key,
     };
@@ -959,14 +959,13 @@ pub(crate) async fn current_agent_endpoint_key(
 
 pub(super) async fn current_device_projection_document(
     state: &AppState,
-    attestation: &arkret_models_crypto::DeviceProjectionAttestation,
+    attestation: &arkret_models_crypto::EndpointLivenessAttestation,
+    expected_station_id: &arkret_wire::DidCoreId,
 ) -> Result<arkret_identity::W3cDidDocument, AppError> {
     let unavailable = || AppError::not_found("current signer evidence is unavailable");
-    let did =
-        arkret_identity::verification_method_did(attestation.proof.verification_method.as_str())
-            .map_err(|_| unavailable())?;
-    if arkret_wire::project_did_to_core_id(&did).map_err(|_| unavailable())?
-        != attestation.attestation.account_id.station_id
+    let did = arkret_identity::verification_method_did(attestation.verification_method.as_str())
+        .map_err(|_| unavailable())?;
+    if &arkret_wire::project_did_to_core_id(&did).map_err(|_| unavailable())? != expected_station_id
     {
         return Err(unavailable());
     }
@@ -979,16 +978,18 @@ pub(super) async fn current_device_projection_document(
 }
 
 pub(super) fn verify_current_device_projection(
-    attestation: &arkret_models_crypto::DeviceProjectionAttestation,
+    attestation: &arkret_models_crypto::EndpointLivenessAttestation,
+    expected_station_id: &arkret_wire::DidCoreId,
+    min_chain_cert_expires_at: Option<arkret_canonical::Timestamp>,
     document: &arkret_identity::W3cDidDocument,
     now: arkret_canonical::Timestamp,
 ) -> Result<(), String> {
-    let method = &attestation.proof.verification_method;
+    let method = &attestation.verification_method;
     let did = arkret_identity::verification_method_did(method.as_str())
         .map_err(|error| error.to_string())?;
     if document.id != did
-        || arkret_wire::project_did_to_core_id(&did).map_err(|error| error.to_string())?
-            != attestation.attestation.account_id.station_id
+        || &arkret_wire::project_did_to_core_id(&did).map_err(|error| error.to_string())?
+            != expected_station_id
     {
         return Err("device projection issuer mismatch".to_owned());
     }
@@ -1001,8 +1002,10 @@ pub(super) fn verify_current_device_projection(
     .map_err(|error| error.to_string())?;
     let key = arkret_identity::jws::resolve_ed25519_pubkey_from_document(document, method.as_str())
         .map_err(|error| error.to_string())?;
-    arkret_signatures::device_projection::verify_device_projection_attestation(
+    arkret_signatures::device_projection::verify_endpoint_liveness_attestation(
         attestation,
+        expected_station_id,
+        min_chain_cert_expires_at,
         &key,
         now,
     )
@@ -1069,7 +1072,7 @@ mod dictionary_tests {
         })
         .unwrap();
         let package = fixture.endpoint_auth_bundle;
-        let id = package.endpoint_auth_bundle_id.clone();
+        let id = package.endpoint_bundle_id.clone();
         let selector = SignerKeyQuerySelector::CurrentAdmission {
             sender: CurrentSignerKeyQuerySender::AccountDevice {
                 actor: arkret_wire::ActorId::account(fixture.account),
@@ -1078,7 +1081,7 @@ mod dictionary_tests {
             },
         };
         let ok = SignerKeyResolution::CurrentDeviceResolved {
-            endpoint_auth_bundle_id: id.clone(),
+            endpoint_bundle_id: id.clone(),
             selector: selector.clone(),
             key: CurrentDeviceSigningKey {
                 public_key_base64url: arkret_wire::Base64UrlString::new(

@@ -447,6 +447,33 @@ pub(crate) async fn introspect_session_grant_cached(
     grant_secret: &str,
     force_fresh: bool,
 ) -> Result<SessionGrantValidationMetadata, AuthError> {
+    introspect_with_lease(state, grant_secret, force_fresh)
+        .await
+        .map(|(grant, _)| grant)
+}
+
+fn require_current_read(
+    state: &AppState,
+    secret: &str,
+    lease: &IntrospectionReadLease,
+) -> Result<(), AuthError> {
+    let key = introspection_cache_key_for(state, secret);
+    if !introspection_read_is_current_locked(
+        &mut INTROSPECTION_CACHE.lock(),
+        &key,
+        lease,
+        Instant::now(),
+    ) {
+        return Err(retired_introspection_read());
+    }
+    Ok(())
+}
+
+async fn introspect_with_lease(
+    state: &AppState,
+    grant_secret: &str,
+    force_fresh: bool,
+) -> Result<(SessionGrantValidationMetadata, IntrospectionReadLease), AuthError> {
     canonical_session_grant(grant_secret)?;
     let key = introspection_cache_key_for(state, grant_secret);
     if !force_fresh && let Some((grant, lease)) = cache_lookup(&key) {
@@ -460,7 +487,7 @@ pub(crate) async fn introspect_session_grant_cached(
         ) {
             return Err(retired_introspection_read());
         }
-        return Ok(grant);
+        return Ok((grant, lease));
     }
     let lease = begin_introspection_read_locked(
         &mut INTROSPECTION_CACHE.lock(),
@@ -484,7 +511,7 @@ pub(crate) async fn introspect_session_grant_cached(
     ) {
         return Err(retired_introspection_read());
     }
-    Ok(grant)
+    Ok((grant, lease))
 }
 
 fn retired_introspection_read() -> AuthError {
@@ -517,6 +544,7 @@ struct RequestAuthoritativeGrant {
     /// fresh also satisfies a later consumer that only needs the cached
     /// freshness; the reverse is not true and re-introspects.
     taken_fresh: bool,
+    lease: IntrospectionReadLease,
     authority_context: String,
     grant: SessionGrantValidationMetadata,
 }
@@ -529,14 +557,16 @@ pub(crate) async fn take_request_authoritative_grant(
     grant_secret: &str,
     force_fresh: bool,
 ) -> Result<SessionGrantValidationMetadata, AuthError> {
-    if let Some(grant) = memoized_grant(state, req, grant_secret, force_fresh) {
+    if let Some((grant, lease)) = memoized_grant(state, req, grant_secret, force_fresh) {
         require_introspection_metadata_context(state, &grant).await?;
+        require_current_read(state, grant_secret, &lease)?;
         return Ok(grant);
     }
-    let grant = introspect_session_grant_cached(state, grant_secret, force_fresh).await?;
+    let (grant, lease) = introspect_with_lease(state, grant_secret, force_fresh).await?;
     req.extensions_mut().insert(RequestAuthoritativeGrant {
         grant_secret: grant_secret.to_owned(),
         taken_fresh: force_fresh,
+        lease,
         authority_context: introspection_authority_context(state),
         grant: grant.clone(),
     });
@@ -550,12 +580,13 @@ async fn request_authoritative_grant(
     req: &Request,
     grant_secret: &str,
     force_fresh: bool,
-) -> Result<SessionGrantValidationMetadata, AuthError> {
-    if let Some(grant) = memoized_grant(state, req, grant_secret, force_fresh) {
+) -> Result<(SessionGrantValidationMetadata, IntrospectionReadLease), AuthError> {
+    if let Some((grant, lease)) = memoized_grant(state, req, grant_secret, force_fresh) {
         require_introspection_metadata_context(state, &grant).await?;
-        return Ok(grant);
+        require_current_read(state, grant_secret, &lease)?;
+        return Ok((grant, lease));
     }
-    introspect_session_grant_cached(state, grant_secret, force_fresh).await
+    introspect_with_lease(state, grant_secret, force_fresh).await
 }
 
 fn memoized_grant(
@@ -563,7 +594,7 @@ fn memoized_grant(
     req: &Request,
     grant_secret: &str,
     force_fresh: bool,
-) -> Option<SessionGrantValidationMetadata> {
+) -> Option<(SessionGrantValidationMetadata, IntrospectionReadLease)> {
     let memo = req.extensions().get::<RequestAuthoritativeGrant>()?;
     // The memo belongs to the exact token it was taken for. A request that
     // somehow presents a different credential gets its own authoritative read.
@@ -573,7 +604,7 @@ fn memoized_grant(
     {
         return None;
     }
-    Some(memo.grant.clone())
+    Some((memo.grant.clone(), memo.lease.clone()))
 }
 
 /// Raw coauth introspection (no cache). Reads `cnf_jkt`, `session_public_key`,
@@ -963,7 +994,7 @@ pub(crate) async fn grant_dpop_session(
     //    This is the request's single authoritative result: when the RFC 9421
     //    PoP hoop already took one for this request at this freshness or
     //    stricter, that exact result is reused instead of introspecting again.
-    let grant = request_authoritative_grant(state, req, grant_secret, force_fresh).await?;
+    let (grant, lease) = request_authoritative_grant(state, req, grant_secret, force_fresh).await?;
 
     // 5. audience == this service's service_id.
     if grant.audience_id.as_str() != state.service_id() {
@@ -987,6 +1018,15 @@ pub(crate) async fn grant_dpop_session(
     // 2. DPoP signature valid against the grant's cnf.jkt.
     verify_grant_dpop_request(state, req, grant_secret, Some(&grant.cnf_jkt)).await?;
 
+    // DPoP verification can yield after the original issuer observation.
+    require_current_read(state, grant_secret, &lease)?;
+    if grant.expires_at <= crate::wire::now() {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "auth_expired",
+            "session grant has expired",
+        ));
+    }
     Ok(session_from_verified_grant(
         state,
         grant_secret,
@@ -1456,6 +1496,10 @@ pub(crate) mod tests {
         cached.extensions_mut().insert(RequestAuthoritativeGrant {
             grant_secret: "token-a".to_owned(),
             taken_fresh: false,
+            lease: IntrospectionReadLease {
+                identity: Arc::new(()),
+                started_at: Instant::now(),
+            },
             authority_context: introspection_authority_context(&state),
             grant: grant.clone(),
         });
@@ -1470,6 +1514,10 @@ pub(crate) mod tests {
         fresh.extensions_mut().insert(RequestAuthoritativeGrant {
             grant_secret: "token-a".to_owned(),
             taken_fresh: true,
+            lease: IntrospectionReadLease {
+                identity: Arc::new(()),
+                started_at: Instant::now(),
+            },
             authority_context: introspection_authority_context(&state),
             grant,
         });
@@ -1531,6 +1579,23 @@ pub(crate) mod tests {
             count.load(Ordering::SeqCst),
             2,
             "force-fresh adds exactly one RTT"
+        );
+
+        invalidate_cached_grant(&state, &token);
+        assert!(
+            request_authoritative_grant(&state, &warm_request, &token, true)
+                .await
+                .is_err()
+        );
+        assert!(
+            take_request_authoritative_grant(&state, &mut request, &token, false)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            2,
+            "retired request cannot silently switch proofs"
         );
 
         INTROSPECTION_CACHE.lock().remove(&key);

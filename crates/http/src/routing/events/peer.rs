@@ -14,9 +14,7 @@ use arkret_models_kernel::account_lifecycle::{
     AccountStatusResolveRequestBody, AccountStatusResolveResponseBody,
 };
 use arkret_models_kernel::account_status::UnsignedAccountStatusReceipt;
-use arkret_models_kernel::authority_commit::{
-    DirectConversationFoundingMissingDependency, DirectConversationFoundingMissingDependencyList,
-};
+use arkret_models_kernel::authority_commit::DirectConversationFoundingMissingDependency;
 use arkret_models_kernel::principal_operations::{
     PcrGenesisAdmissionInput, PcrGenesisAdmissionResponseBody,
 };
@@ -43,9 +41,58 @@ const HEADER_DESTINATION_SERVICE_ID: &str = "destination-service-id";
 pub(super) fn router() -> Router {
     Router::new()
         .push(Router::with_path("events").post(peer_events_submit))
+        .push(
+            Router::with_path("agent-action-requests/settle")
+                .post(peer_agent_action_requests_settle),
+        )
         .push(Router::with_path("account-status").post(peer_account_status_submit))
         .push(Router::with_path("account-status/resolve").post(peer_account_status_resolve))
         .push(Router::with_path("signals/relay").post(peer_signal_relay))
+}
+
+#[salvo::handler]
+#[tracing::instrument(
+    skip_all,
+    fields(op = "ak.peer.agent.action_request.command.settle.v1")
+)]
+async fn peer_agent_action_requests_settle(
+    depot: &mut Depot,
+    req: &mut Request,
+) -> JsonResult<arkret_wire::AgentActionRequestDecision> {
+    let state = depot.get_typed::<AppState>().expect("state injected");
+    let peer = authenticated_peer_context(state, req, true).await?;
+    let raw_body = req
+        .payload()
+        .await
+        .map_err(|e| AppError::json_invalid(format!("unable to read peer settle body: {e}")))?;
+    let parsed_value = arkret_canonical::parse_json_rejecting_duplicate_keys(raw_body)
+        .map_err(|_| AppError::json_invalid("invalid peer settle JSON"))?;
+    let body: arkret_wire::AgentActionRequestSettleRequestBody =
+        serde_json::from_value(parsed_value)
+            .map_err(|e| schema_violation(format!("invalid peer settle request body: {e}")))?;
+    let attestation = &body.attestation;
+    attestation
+        .signing_bytes()
+        .map_err(|e| schema_violation(e.to_string()))?;
+    if peer.source_service_id != attestation.home_station_id
+        || attestation.controller_account_id.station_id != peer.source_service_id
+    {
+        return Err(AppError::capability_denied(
+            "peer settle caller is not the controller's home Station",
+        ));
+    }
+    crate::routing::identity::agents::action_requests::verify_home_request_attestation_at_station(
+        state,
+        attestation,
+    )
+    .await?;
+    let decision = crate::routing::identity::agents::action_requests::execute_governed_settle(
+        state,
+        attestation,
+        true,
+    )
+    .await?;
+    json_ok(decision)
 }
 
 #[handler]
@@ -1161,9 +1208,6 @@ async fn peer_events_submit(depot: &mut Depot, req: &mut Request, res: &mut Resp
             if error.conflict_code() == Some(coland_storage::ConflictCode::DependencyMissing)
                 && let Some(dependency) = founding_missing_dependency
             {
-                let details = DirectConversationFoundingMissingDependencyList {
-                    missing_dependencies: vec![dependency],
-                };
                 crate::error::render_problem_envelope(
                     res,
                     StatusCode::CONFLICT,
@@ -1173,8 +1217,9 @@ async fn peer_events_submit(depot: &mut Depot, req: &mut Request, res: &mut Resp
                         "the peer Station lacks a founding authority dependency",
                     )
                     .with_extension(
-                        "details",
-                        serde_json::to_value(details).expect("typed dependency list serializes"),
+                        "missing_dependencies",
+                        serde_json::to_value(vec![dependency])
+                            .expect("typed dependency list serializes"),
                     ),
                 );
                 return;
@@ -2140,7 +2185,7 @@ mod account_status_refresh_http_pg_tests {
                     account_authority_id: self.state.service_core_id(),
                     account_id: self.pcr.history.account.clone(),
                     principal_control_realm_id: self.pcr.unit.submission.pcr_realm_id.clone(),
-                    binding_version: 1,
+                    binding_revision: 1,
                     status_sequence: sequence,
                     previous_account_status_record_id: previous
                         .map(|record| record.account_status_record_id.clone()),

@@ -402,7 +402,14 @@ mod tests {
                 // complete envelope so `validate()` exercises the profile rule
                 // rather than tripping on a missing sibling field.
                 nonce: Some(
-                    arkret_wire::Base64UrlString::new("AAECAwQFBgcICQoL".to_owned()).unwrap(),
+                    arkret_wire::Base64UrlString::new(if name
+                        == arkret_models_crypto::key_backup::KeyBackupAeadName::Xchacha20Poly1305
+                    {
+                        arkret_canonical::base64url_encode([1u8; 24])
+                    } else {
+                        arkret_canonical::base64url_encode([1u8; 12])
+                    })
+                    .unwrap(),
                 ),
                 enc: None,
                 extra: Default::default(),

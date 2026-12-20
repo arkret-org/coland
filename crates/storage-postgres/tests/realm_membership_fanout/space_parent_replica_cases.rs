@@ -509,9 +509,9 @@ async fn snapshot_forwarded_request(
     .await
     .unwrap();
     let evidence = forward.producer_device_evidence.unwrap();
-    let core = &evidence.device_projection_attestation.attestation;
+    let attestation = &evidence.endpoint_liveness_attestation;
     let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-        (&evidence, &forward.service_resolutions),
+        (&evidence, &forward.service_resolutions, &forward.endpoint_auth_bundles),
         &request.authority_commit.event,
         &request
             .authority_commit
@@ -521,19 +521,19 @@ async fn snapshot_forwarded_request(
             .unwrap()
             .station_id,
         governing_station,
-        &core.event_authorization.forward_body_digest,
+        &evidence.event_authorization.forward_body_digest,
         arkret_canonical::DigestSuite::Sha256,
-        core.attested_at,
+        attestation.attested_at,
     )
     .unwrap()
     .into_fact();
     request.authority_commit.producer_signer_fact = Some(fact.clone().into());
     request.authority_commit.commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
-    request.authority_commit.commit.committed_at = core.attested_at;
+    request.authority_commit.commit.committed_at = attestation.attested_at;
     request.self_producer_guard = None;
     arkret_wire::validate_endpoint_auth_dictionary(
         &forward.endpoint_auth_bundles,
-        [&fact.endpoint_auth_bundle_id],
+        [&fact.endpoint_bundle_id],
     )
     .unwrap();
     let mut retained = coland_storage::ForwardedProducerDeviceEvidence::new(

@@ -1055,8 +1055,7 @@ pub(crate) fn cursor_revoke_error(error: SyncCursorError) -> coland_http::error:
         SyncCursorError::Revoked => {
             crate::app_error!(CursorExpired, "cursor has expired")
         }
-        SyncCursorError::Invalid(message) => coland_http::error::AppError::param_invalid(message)
-            .with_reason_code(arkret_wire::ReasonCode::INVALID_CURSOR),
+        SyncCursorError::Invalid(message) => crate::app_error!(CursorInvalid, message),
         _ => crate::app_error!(
             CursorIntegrityInvalid,
             "invalid cursor issuance or ownership"

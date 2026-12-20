@@ -58,7 +58,7 @@ async fn freeze(
         bundles.push(
             state
                 .endpoint_authority()
-                .endpoint_auth_bundle_by_id(&source.endpoint_auth_bundle_id)
+                .endpoint_auth_bundle_by_id(&source.endpoint_bundle_id)
                 .await?,
         );
         None
@@ -69,7 +69,7 @@ async fn freeze(
                 .authority_commits()
                 .direct_forward_device_bundle_id(&item.event, at)
                 .await?;
-            if !bundles.iter().any(|b| b.endpoint_auth_bundle_id == id) {
+            if !bundles.iter().any(|b| b.endpoint_bundle_id == id) {
                 bundles.push(
                     state
                         .endpoint_authority()
@@ -79,9 +79,9 @@ async fn freeze(
             }
         }
         bundles.sort_by(|a, b| {
-            a.endpoint_auth_bundle_id
+            a.endpoint_bundle_id
                 .as_str()
-                .cmp(b.endpoint_auth_bundle_id.as_str())
+                .cmp(b.endpoint_bundle_id.as_str())
         });
         // All four origin attestations are issued by this Station under one
         // pinned method version, so every index is zero.
@@ -293,23 +293,18 @@ pub(in crate::state) async fn accept(
     for (i, item) in forward.unit.events.iter().enumerate() {
         let device = forward.producer_device_evidences.as_ref().map(|d| &d[i]);
         let id = device
-            .and_then(|d| {
-                d.device_projection_attestation
-                    .attestation
-                    .endpoint_auth_bundle_id
-                    .as_ref()
-            })
+            .map(|d| &d.endpoint_liveness_attestation.endpoint_bundle_id)
             .or_else(|| {
                 forward
                     .producer_agent_evidence
                     .as_ref()
-                    .map(|a| &a.endpoint_auth_bundle_id)
+                    .map(|a| &a.endpoint_bundle_id)
             })
             .ok_or_else(|| missing("unbound founding producer"))?;
         let entry = request
             .endpoint_auth_bundles
             .iter()
-            .find(|entry| &entry.endpoint_auth_bundle_id == id)
+            .find(|entry| &entry.endpoint_bundle_id == id)
             .ok_or_else(|| missing("missing founding endpoint certificate"))?;
         let (producer, _) = resolve_forwarded_producer(
             state,

@@ -143,7 +143,7 @@ pub(crate) async fn submit_self(
         if event.actor_id.as_account_id().is_some()
             && matches!(
                 event.kind,
-                EventKind::ProfileCreate | EventKind::ProfileUpdate
+                EventKind::ActorProfileCreate | EventKind::ActorProfileUpdate
             )
         {
             return Err(ServiceError::protocol(
@@ -155,7 +155,7 @@ pub(crate) async fn submit_self(
     };
     if matches!(
         event.kind,
-        EventKind::ProfileCreate | EventKind::ProfileUpdate
+        EventKind::ActorProfileCreate | EventKind::ActorProfileUpdate
     ) && arkret_wire::GenesisGovernance::from_genesis(&origin.genesis_event)
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?
         .is_human()
@@ -308,7 +308,7 @@ async fn submit_account_profile(
     let payload = serde_json::to_value(&event.payload)
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
     let avatar = match event.kind {
-        EventKind::ProfileCreate => {
+        EventKind::ActorProfileCreate => {
             let create: ActorProfileCreatePayload = serde_json::from_value(payload)
                 .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
             if create.object.handle.is_some()
@@ -322,7 +322,7 @@ async fn submit_account_profile(
             }
             create.object.avatar_blob_ref
         }
-        EventKind::ProfileUpdate => {
+        EventKind::ActorProfileUpdate => {
             let update: ActorProfileUpdatePayload = serde_json::from_value(payload)
                 .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
             update

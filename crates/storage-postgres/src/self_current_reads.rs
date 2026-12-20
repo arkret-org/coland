@@ -1228,7 +1228,7 @@ async fn owned_agent_grant_read(
     use crate::capability_grant_current_states::{CapabilityGrantCurrentStateReadRow, decode_row};
     let owner = serde_json::to_value(ActorId::account(account.clone()))
         .map_err(PersistenceError::database)?;
-    let current = sql_query("SELECT realm_id,grant_id,status,current_event_id,current_commit_id,current_stream_ref,current_stream_position,value FROM capability_grant_current_states WHERE realm_id=$1 AND grant_id=$2 AND value->'issuer_id'=$3 AND value->'issuer_authority_refs'->0->>'kind'='owned_agent'")
+    let current = sql_query("SELECT realm_id,grant_id,status,current_event_id,current_commit_id,current_stream_ref,current_stream_position,value FROM capability_grant_current_states WHERE realm_id=$1 AND grant_id=$2 AND value->'issuer_actor_id'=$3 AND value->'issuer_authority_refs'->0->>'kind'='owned_agent'")
         .bind::<Text,_>(request_realm_id.as_str()).bind::<Text,_>(selector.grant_id.as_str())
         .bind::<Jsonb,_>(owner)
         .get_result::<CapabilityGrantCurrentStateReadRow>(&mut *conn).await.optional()?.map(decode_row).transpose()?;

@@ -4,15 +4,116 @@
 //! account-private store in one private transaction. No StreamCommit covers
 //! them and nothing here reads or writes a Realm stream.
 
+use std::sync::{Arc, Mutex};
+
 use arkret_canonical::Timestamp;
 use arkret_models_collaboration::events_payloads::agent::{
     AgentActionRejectPayload, AgentActionRequestPayload, AgentParticipationSetPayload,
 };
 use arkret_models_identity::device_push_route::DevicePushRoutePayload;
-use arkret_wire::{AccountId, ActorPrivateEventSubmitResponseBody, Event};
+use arkret_wire::{
+    AccountId, ActorId, ActorPrivateEventSubmitResponseBody, AgentActionRequestDecision, DidCoreId,
+    Event, EventId, EventKind, HomeRequestDescriptorAttestation, ScopeRef,
+};
 use async_trait::async_trait;
 
-use crate::{PersistenceResult, SelfProducerCommitGuard};
+use crate::{PersistenceError, PersistenceResult, SelfProducerCommitGuard};
+
+/// Controller-private `agent_action_requests` row read on the controller's
+/// home Station (`H`), paired with its cached `H` attestation and optional
+/// `G`-verified terminal decision (`0804` §2.2).
+#[derive(Clone, Debug)]
+pub struct HomeAgentActionRequestRecord {
+    pub controller_account_id: AccountId,
+    pub agent_id: DidCoreId,
+    pub request_id: String,
+    pub accepted_event_id: EventId,
+    pub accepted_at: Timestamp,
+    pub request: AgentActionRequestPayload,
+    pub workflow_state: String,
+    pub attestation: Option<HomeRequestDescriptorAttestation>,
+    pub terminal_decision: Option<AgentActionRequestDecision>,
+}
+
+/// Internal storage operation carrier routed through `ActorPrivateEventStore`
+/// for `0804` action-request listing, attestation staging/caching, and `G`
+/// settlement without expanding public cross-crate service traits.
+#[derive(Clone, Debug)]
+pub enum AgentActionRequestControlCommand {
+    StageVerifiedRequestAttestation {
+        approve_event_id: EventId,
+        attestation: Box<HomeRequestDescriptorAttestation>,
+    },
+    ListHomeAgentActionRequests {
+        through_accepted_at: Timestamp,
+        after: Option<(Timestamp, EventId)>,
+        limit: usize,
+    },
+    GetHomeAgentActionRequest {
+        request_event_id: EventId,
+    },
+    CacheHomeRequestAttestation {
+        request_event_id: EventId,
+        attestation: Box<HomeRequestDescriptorAttestation>,
+    },
+    RecordHomeRequestTerminalDecision {
+        request_event_id: EventId,
+        decision: AgentActionRequestDecision,
+    },
+    SettleGovernedAgentActionRequest {
+        governor_service_id: DidCoreId,
+        attestation: Box<HomeRequestDescriptorAttestation>,
+        now: Timestamp,
+        require_member_relation: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum AgentActionRequestControlResponse {
+    Unit,
+    Listed(Vec<HomeAgentActionRequestRecord>),
+    Found(Option<Box<HomeAgentActionRequestRecord>>),
+    Attestation(Box<HomeRequestDescriptorAttestation>),
+    Settled(AgentActionRequestDecision),
+}
+
+#[derive(Clone, Debug)]
+pub struct AgentActionRequestControlOperation {
+    pub command: AgentActionRequestControlCommand,
+    pub response_slot: Arc<Mutex<Option<AgentActionRequestControlResponse>>>,
+}
+
+impl AgentActionRequestControlOperation {
+    #[must_use]
+    pub fn new(command: AgentActionRequestControlCommand) -> Self {
+        Self {
+            command,
+            response_slot: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn put_response(
+        &self,
+        response: AgentActionRequestControlResponse,
+    ) -> PersistenceResult<()> {
+        let mut guard = self
+            .response_slot
+            .lock()
+            .map_err(|_| PersistenceError::Internal("control response lock poisoned".into()))?;
+        *guard = Some(response);
+        Ok(())
+    }
+
+    pub fn take_response(&self) -> PersistenceResult<AgentActionRequestControlResponse> {
+        let mut guard = self
+            .response_slot
+            .lock()
+            .map_err(|_| PersistenceError::Internal("control response lock poisoned".into()))?;
+        guard.take().ok_or_else(|| {
+            PersistenceError::Internal("control operation produced no typed response".into())
+        })
+    }
+}
 
 /// The registered private effect of one submitted Event, already decoded
 /// from its signed payload and bound to the owner selected by the kind's
@@ -32,6 +133,8 @@ pub enum ActorPrivateEventEffect {
     /// `ak.agent.participation.set`: `expected_server_revision` CAS replacement
     /// of one `(agent_id, target_scope)` selection.
     AgentParticipationSet(AgentParticipationSetPayload),
+    /// Internal `0804` action-request list, attestation staging, and settlement.
+    AgentActionRequestControl(AgentActionRequestControlOperation),
 }
 
 /// One producer-verified actor-private Event ready for its private
@@ -73,11 +176,50 @@ pub enum ActorPrivateEventRefusal {
     DuplicateConflict(&'static str),
     /// `expected_server_revision` differs from the stored route revision.
     CasConflict,
+    /// Current revision under the same route lock that rejected this write.
+    PushRevisionConflict(u64),
     PushRouteLimitExceeded,
     PushRouteRegistrationRateLimited,
     /// A rejection target is missing, terminal or not rejectable, or a
     /// proposal or request is already expired.
     FailedPrecondition(&'static str),
+}
+
+impl ActorPrivateEventSubmission {
+    /// Build an internal `0804` control submission routed directly to
+    /// [`ActorPrivateEventStore`] without writing an actor-private Event row.
+    #[must_use]
+    pub fn for_agent_action_request_control(
+        owner: AccountId,
+        command: AgentActionRequestControlCommand,
+    ) -> (Self, AgentActionRequestControlOperation) {
+        let operation = AgentActionRequestControlOperation::new(command);
+        let placeholder_event_id =
+            EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0u8; 32]);
+        let placeholder_event = Event {
+            event_id: placeholder_event_id,
+            kind: EventKind::AgentActionRequest,
+            scope_ref: ScopeRef::RealmGenesis,
+            actor_id: ActorId::account(owner.clone()),
+            executed_by: None,
+            authorization_ref: None,
+            applet_id: None,
+            external_ref: None,
+            created_at: Timestamp::UNIX_EPOCH,
+            semantic_refs: Vec::new(),
+            payload: std::collections::BTreeMap::new(),
+            producer_proof: None,
+        };
+        let submission = Self {
+            event: placeholder_event,
+            canonical_event_digest: vec![0u8; 32],
+            owner,
+            effect: ActorPrivateEventEffect::AgentActionRequestControl(operation.clone()),
+            producer_guard: None,
+            accepted_at: Timestamp::UNIX_EPOCH,
+        };
+        (submission, operation)
+    }
 }
 
 /// Account-private effects of the generic actor-private submit operation and

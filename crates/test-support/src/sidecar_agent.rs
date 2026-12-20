@@ -276,6 +276,7 @@ fn certify_runtime(
             )
             .unwrap(),
         },
+        candidate_issued_at: payload.issued_at,
         not_before: payload.issued_at,
         expires_at,
         candidate_pop_signature: empty.clone(),
@@ -287,7 +288,7 @@ fn certify_runtime(
     )
     .unwrap();
     countersign_endpoint_capability(&mut cert, &controller.founding_device_signing_seed).unwrap();
-    authorization["endpoint_capability_cert"] = serde_json::to_value(cert).unwrap();
+    authorization["endpoint_capability_certificate"] = serde_json::to_value(cert).unwrap();
     authorization["expires_at"] =
         serde_json::Value::String(arkret_canonical::format_timestamp_canonical(expires_at));
 }

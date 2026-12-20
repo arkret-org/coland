@@ -345,27 +345,21 @@ pub async fn wait_for_sync_token(
         return;
     }
     let Ok(header_value) = values[0].to_str() else {
-        crate::error::render_error_with_reason_code(
+        crate::error::render_error_code(
+            crate::error::ErrorCode::CursorInvalid,
             res,
-            StatusCode::BAD_REQUEST,
-            "param_invalid",
             "X-Arkret-Wait-For must be ASCII",
-            arkret_wire::ReasonCode::INVALID_CURSOR,
-            None,
         );
         return;
     };
     let token = header_value.trim();
     // The authenticated consumer performs typed purpose/expiry/binding
-    // validation. Do not collapse an expired token to param_invalid here.
+    // validation. Do not collapse an expired token to cursor_invalid here.
     if arkret_wire::Cursor::new(token.to_owned()).is_err() {
-        crate::error::render_error_with_reason_code(
+        crate::error::render_error_code(
+            crate::error::ErrorCode::CursorInvalid,
             res,
-            StatusCode::BAD_REQUEST,
-            "param_invalid",
             "exactly one cursor is required",
-            arkret_wire::ReasonCode::INVALID_CURSOR,
-            None,
         );
         return;
     }

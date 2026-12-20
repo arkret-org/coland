@@ -357,7 +357,7 @@ async fn verify_uninventoried_producer(
     let bytes = arkret_signatures::EventProofBuilder::new()
         .envelope_bytes(event)
         .map_err(refused)?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         producer,
         &bytes,
         &event.actor_id,
@@ -559,6 +559,14 @@ mod tests {
             "method_history_head":format!("sha256:{}", "12".repeat(32)),
             "version_id":"fixture"
         });
+        genesis.payload.insert(
+            "birth_anchor_assertion".to_owned(),
+            serde_json::json!({
+                "signature_algorithm": "Ed25519",
+                "requested_scope_digest": format!("sha256:{}", "34".repeat(32)),
+                "signature": arkret_canonical::base64url_encode([0u8; 64]),
+            }),
+        );
         genesis.executed_by = Some(arkret_wire::ActorId::account(arkret_wire::AccountId::new(
             "ak:did_core:web:handoff-controller.example"
                 .parse()

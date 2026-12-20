@@ -143,7 +143,7 @@ async fn rsvp_current_accepts_encrypted_entry_and_rejects_without_partial_commit
         json!({"grant": {
             "schema": "ak.schema.capability.v1",
             "realm_id": realm_id,
-            "issuer_id": responder,
+            "issuer_actor_id": responder,
             "subject": responder,
             "actions": ["ak.rsvp.set"],
             "resources": [{"kind":"strand", "realm_id":realm_id, "strand_id":discussion.strand_id}],

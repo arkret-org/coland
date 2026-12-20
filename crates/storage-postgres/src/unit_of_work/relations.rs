@@ -69,6 +69,7 @@ pub(super) fn relation_current_value_for_create(
         to_ref: payload.relation.to_ref,
         rank: payload.relation.rank,
         fields: payload.relation.fields.into(),
+        encrypted_fields: payload.relation.encrypted_fields,
         state: Some(arkret_wire::RelationState::Active),
         state_changed_at: None,
         created_by: event.actor_id.clone(),

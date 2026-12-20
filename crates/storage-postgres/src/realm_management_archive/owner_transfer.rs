@@ -13,6 +13,7 @@ use super::*;
 struct AcceptedSuccessor {
     event_id: EventId,
     commit_id: StreamCommitId,
+    endpoint_auth_bundle: arkret_wire::EndpointAuthBundleEntry,
     successor_device_evidence: AccountDeviceSignerEvidence,
 }
 
@@ -20,7 +21,7 @@ fn verify_original(
     realm: &RealmId,
     entry: &AcceptedSuccessor,
     row: &Value,
-) -> PersistenceResult<()> {
+) -> PersistenceResult<arkret_models_crypto::RecoveredEndpointDeviceProjection> {
     let full = CommittedEventFullView {
         event: serde_json::from_value(row["event"].clone()).map_err(invalid)?,
         commit: serde_json::from_value(row["commit"].clone()).map_err(invalid)?,
@@ -64,12 +65,17 @@ fn verify_original(
         .map_err(invalid)?;
     arkret_identity::account_device_signer_evidence::verify_owner_transfer_successor_evidence(
         &entry.successor_device_evidence,
+        &entry.endpoint_auth_bundle,
         &intent,
         &payload.successor_acceptance,
         full.commit.committed_at,
     )
     .map_err(invalid)?;
-    Ok(())
+    entry
+        .successor_device_evidence
+        .endpoint_liveness_attestation
+        .recover_device_projection(&entry.endpoint_auth_bundle)
+        .map_err(invalid)
 }
 
 pub(super) async fn export(
@@ -90,15 +96,24 @@ pub(super) async fn export(
     let mut entries = Vec::with_capacity(rows.len());
     let mut seen = std::collections::BTreeSet::new();
     for row in rows {
+        let successor_device_evidence: AccountDeviceSignerEvidence =
+            serde_json::from_value(row.value["witness"].clone()).map_err(|_| {
+                invalid("accepted owner transfer lacks its original successor witness")
+            })?;
+        let endpoint_auth_bundle = crate::endpoint_authority::by_id_in_connection(
+            conn,
+            &successor_device_evidence
+                .endpoint_liveness_attestation
+                .endpoint_bundle_id,
+        )
+        .await?;
         let entry = AcceptedSuccessor {
             event_id: serde_json::from_value(row.value["event"]["event_id"].clone())
                 .map_err(invalid)?,
             commit_id: serde_json::from_value(row.value["commit"]["commit_id"].clone())
                 .map_err(invalid)?,
-            successor_device_evidence: serde_json::from_value(row.value["witness"].clone())
-                .map_err(|_| {
-                    invalid("accepted owner transfer lacks its original successor witness")
-                })?,
+            endpoint_auth_bundle,
+            successor_device_evidence,
         };
         if !seen.insert(entry.event_id.clone()) {
             return Err(invalid(
@@ -162,7 +177,31 @@ pub(super) async fn import(
         .ok_or_else(|| {
             invalid("successor inventory requires its exact already installed Full original")
         })?;
-        verify_original(realm, &entry, &row.value)?;
+        let recovered = verify_original(realm, &entry, &row.value)?;
+        if crate::endpoint_authority::by_id_in_connection(
+            conn,
+            &entry.endpoint_auth_bundle.endpoint_bundle_id,
+        )
+        .await
+        .is_err()
+        {
+            let committed_at: arkret_canonical::Timestamp =
+                serde_json::from_value(row.value["commit"]["committed_at"].clone())
+                    .map_err(invalid)?;
+            crate::endpoint_authority::retain_remote(
+                conn,
+                &entry.endpoint_auth_bundle,
+                &recovered.account_id,
+                &recovered.device_id,
+                &entry
+                    .successor_device_evidence
+                    .endpoint_liveness_attestation
+                    .device_authorize_event_id,
+                committed_at,
+            )
+            .await
+            .map_err(crate::PgTransactionError::into_persistence)?;
+        }
         let witness = serde_json::to_value(&entry.successor_device_evidence).map_err(invalid)?;
         if row.value["witness"].is_null() {
             let written = sql_query(

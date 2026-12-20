@@ -260,7 +260,11 @@ async fn real_signed_bootstrap_approval_mismatches_are_zero_write_rejections() {
             expires_at: vote.input.approved_at + jiff::SignedDuration::from_secs(60),
         }
     });
-    cases.push(("wrong management policy revision", wrong, "approval_required"));
+    cases.push((
+        "wrong management policy revision",
+        wrong,
+        "approval_required",
+    ));
     let mut wrong = valid.clone();
     resign_approval(&mut wrong, 1, |vote| {
         vote.input.action = CapabilityActionId::StrandMove;

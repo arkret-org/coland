@@ -155,7 +155,7 @@ async fn admit_fixture_inner(pool: &PgPool, fixture: pcr_genesis::PcrGenesisFixt
     let at = previous.committed_at + jiff::SignedDuration::from_secs(1);
     let event = device_authorization_history::sign_event(
         arkret_wire::test_support::raw_event_at(
-            EventKind::ProfileCreate.as_str(),
+            EventKind::ActorProfileCreate.as_str(),
             arkret_wire::ScopeRef::Realm { realm_id: previous.require_realm_id().expect("Realm fixture").clone() },
             account.principal_id.clone(), account.station_id.clone(),
             serde_json::json!({"object":{

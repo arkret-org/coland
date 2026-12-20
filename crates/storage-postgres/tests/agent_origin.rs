@@ -256,7 +256,7 @@ async fn terminal_agent_cannot_reuse_its_previously_accepted_bootstrap_join() {
     f.origin
         .lifecycle(
             &f.origin.genesis.commit,
-            EventKind::SelfAgentDeactivate,
+            EventKind::AgentDeactivate,
             "deactivate",
             "active",
         )
@@ -289,22 +289,17 @@ async fn agent_slug_is_reserved_until_accepted_terminal_lifecycle() {
     assert!(store.admit_agent_provision(write.clone()).await.is_err());
     let key = f.authorize().await;
     let pause = f
-        .lifecycle(&key.commit, EventKind::SelfAgentPause, "pause", "active")
+        .lifecycle(&key.commit, EventKind::AgentPause, "pause", "active")
         .await;
     assert!(store.admit_agent_provision(write.clone()).await.is_err());
     let resume = f
-        .lifecycle(
-            &pause.commit,
-            EventKind::SelfAgentResume,
-            "resume",
-            "paused",
-        )
+        .lifecycle(&pause.commit, EventKind::AgentResume, "resume", "paused")
         .await;
     assert!(store.admit_agent_provision(write.clone()).await.is_err());
     let terminal = f
         .lifecycle(
             &resume.commit,
-            EventKind::SelfAgentDeactivate,
+            EventKind::AgentDeactivate,
             "deactivate",
             "active",
         )
@@ -577,7 +572,7 @@ async fn agent_origin_current_pause_rejects_prepared_gate_intent_without_retaini
         &f.agent,
         &f.genesis.event.require_realm_id().expect("Realm fixture"),
         &format!("{}#managed-controller", f.agent_did),
-        EventKind::SelfAgentPause,
+        EventKind::AgentPause,
         serde_json::json!({"transition":"pause","expected_status":"active","status_changed_at":arkret_canonical::format_timestamp_canonical(key.commit.committed_at)}),
         key.commit.committed_at,
     );
@@ -657,7 +652,7 @@ async fn agent_origin_local_runtime_signature_uses_exact_retained_authorization_
         state.authorization.public_key.key.as_str(),
         arkret_canonical::base64url_encode(runtime.verifying_key().as_bytes())
     );
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         event.producer_proof.as_ref().unwrap(),
         &arkret_signatures::EventProofBuilder::new()
             .envelope_bytes(&event)
@@ -704,7 +699,7 @@ async fn agent_origin_bad_staged_signature_rolls_back_original_acceptance_and_ne
     f.admit_provision().await;
     f.stage(&f.genesis).await;
     let mut conn = f.pool.get().await.unwrap();
-    diesel::sql_query("UPDATE agent_origin_control_source_candidates SET source_json=jsonb_set(source_json,'{dependency,account_device_signer_evidence,device_projection_attestation,proof,jws}',to_jsonb('invalid.public.fixture.signature'::text)) WHERE event_id=$1")
+    diesel::sql_query("UPDATE agent_origin_control_source_candidates SET source_json=jsonb_set(source_json,'{dependency,account_device_signer_evidence,endpoint_liveness_attestation,signature}',to_jsonb(repeat('A',86))) WHERE event_id=$1")
         .bind::<Text,_>(f.genesis.event.event_id.as_str()).execute(&mut *conn).await.unwrap();
     drop(conn);
     assert!(
@@ -801,7 +796,7 @@ fn complete_carrier(
     // authenticated on the issuing connection.
     let receipt_digest =
         arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&receipt).unwrap()).unwrap();
-    let basis = serde_json::json!({"kind":"account_binding_default","binding_version":1,
+    let basis = serde_json::json!({"kind":"account_binding_default","binding_revision":1,
         "binding_receipt_digest":receipt_digest});
     let basis_digest = arkret_wire::Hash::new(
         arkret_canonical::canonical_sha256(
@@ -851,7 +846,7 @@ fn complete_carrier(
         state.authorization.accepted_commit_id.clone(),state.authorization.accepted_at).unwrap();
     AgentProducerEvidence {
         // Resolving this non-cached fixture ID must fail at endpoint admission.
-        endpoint_auth_bundle_id: arkret_wire::EndpointAuthBundleId::new(format!(
+        endpoint_bundle_id: arkret_wire::EndpointAuthBundleId::new(format!(
             "ak:endpoint_bundle:sha256:{}",
             "0".repeat(64)
         ))

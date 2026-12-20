@@ -290,7 +290,7 @@ pub fn classify_account_status_replica_append(
     // binding_version_rollback is evaluated before every sequence row so a
     // rolled-back binding can never be written by the advance branch.
     if record.status_sequence >= head_record.status_sequence
-        && record.binding_version < head_record.binding_version
+        && record.binding_revision < head_record.binding_revision
     {
         return Some(conflict(
             head_record,
@@ -352,7 +352,7 @@ fn admission_conflict(
     record: &AccountStatusRecord,
     head: &AccountStatusRecord,
 ) -> Option<AccountStatusReplicaConflictKind> {
-    if record.binding_version == head.binding_version
+    if record.binding_revision == head.binding_revision
         && (record.account_id != head.account_id
             || record.principal_control_realm_id != head.principal_control_realm_id)
     {

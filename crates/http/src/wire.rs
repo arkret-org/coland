@@ -603,6 +603,8 @@ pub fn describe(
         profile_bindings: Default::default(),
         supported_operation_bundles: {
             let mut bundles = vec![
+            arkret_wire::OperationBundleDescriptor::STATION_AGENT_ACTION_GOVERNANCE_V1.to_owned(),
+            arkret_wire::OperationBundleDescriptor::STATION_AGENT_ACTION_HOME_V1.to_owned(),
             // Caller-signed actor-private Events without a dedicated operation
             // (actor-private-effects.md §2.1).
             arkret_wire::OperationBundleDescriptor::STATION_AGENT_RUNTIME_V1.to_owned(),
@@ -613,7 +615,14 @@ pub fn describe(
             // Account Authority. The Authority is a Station-internal role, so
             // its unavailability is runtime availability, not a missing member.
             arkret_wire::OperationBundleDescriptor::STATION_DEVICE_PAIRING_HANDOFF_READ_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_HTTP_CORE_ACTIVE_V1.to_owned(),
+            arkret_wire::OperationBundleDescriptor::STATION_ACCOUNT_GATE_PAIRING_APPROVAL_V1.to_owned(),
+            arkret_wire::OperationBundleDescriptor::STATION_ACCOUNT_GATE_SESSION_REVOCATION_V1.to_owned(),
+            arkret_wire::OperationBundleDescriptor::STATION_BLOB_PRESIGN_V1.to_owned(),
+            arkret_wire::OperationBundleDescriptor::STATION_BLOB_STORAGE_V1.to_owned(),
+            arkret_wire::OperationBundleDescriptor::STATION_CALL_ICE_V1.to_owned(),
+            arkret_wire::OperationBundleDescriptor::STATION_CORE_BASE_V1.to_owned(),
+            arkret_wire::OperationBundleDescriptor::STATION_MEDIA_ISSUER_V1.to_owned(),
+            arkret_wire::OperationBundleDescriptor::STATION_MEDIA_RELAY_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_RECOVERY_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_REALM_AUTHORITY_HANDOFF_V1.to_owned(),
             // Private invite dispatch is a mounted optional operation. It has
@@ -1066,18 +1075,24 @@ mod tests {
         assert!(!bundles.contains(&json!(
             "ak.operation_bundle.station.actor_private_events.v1"
         )));
+        assert!(bundles.contains(&json!(
+            arkret_wire::OperationBundleDescriptor::STATION_AGENT_ACTION_HOME_V1
+        )));
+        assert!(bundles.contains(&json!(
+            arkret_wire::OperationBundleDescriptor::STATION_AGENT_ACTION_GOVERNANCE_V1
+        )));
         assert!(
             !bundles
                 .iter()
                 .any(|id| id.as_str().is_some_and(|id| id.ends_with(".describe.v1")))
         );
         assert!(bundles.contains(&json!(
-            "ak.operation_bundle.station.device_pairing_handoff.v1"
+            "ak.operation_bundle.station.device_pairing_handoff_read.v1"
         )));
         assert!(!bundles.contains(&json!(
             "ak.operation_bundle.station.history_key_recovery.v1"
         )));
-        assert!(bundles.contains(&json!("ak.operation_bundle.station.http_core_current.v1")));
+        assert!(bundles.contains(&json!("ak.operation_bundle.station.core_base.v1")));
         assert!(bundles.contains(&json!("ak.operation_bundle.station.invite_delivery.v1")));
         assert!(bundles.contains(&json!("ak.operation_bundle.station.tus_upload.v1")));
         assert!(value["transport_bindings"][0]["extension_profile_required"].is_null());

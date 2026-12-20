@@ -4,10 +4,32 @@ use async_trait::async_trait;
 
 use crate::{PersistenceError, PersistenceResult};
 
+/// Prepared origin-Station 6+1 endpoint liveness inputs at a locked cut.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedEndpointLivenessAttestation {
+    pub endpoint_bundle: arkret_wire::EndpointAuthBundleEntry,
+    pub endpoint_bundle_id: arkret_wire::EndpointAuthBundleId,
+    pub account_id: AccountId,
+    pub device_id: DeviceId,
+    pub device_authorize_event_id: arkret_wire::EventId,
+    pub attested_at: arkret_canonical::Timestamp,
+    pub expires_at: arkret_canonical::Timestamp,
+    pub min_chain_cert_expires_at: Option<arkret_canonical::Timestamp>,
+    pub owner_transfer_acceptance_intent_digest: Option<arkret_wire::Hash>,
+}
+
 /// Prepared ordinary Account Device source at the locked origin cut.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedAccountDeviceForwardSource {
-    pub device: arkret_models_crypto::ForwardDeviceProjectionAttestationCore,
+    pub endpoint_bundle: arkret_wire::EndpointAuthBundleEntry,
+    pub endpoint_bundle_id: arkret_wire::EndpointAuthBundleId,
+    pub account_id: AccountId,
+    pub device_id: DeviceId,
+    pub device_authorize_event_id: arkret_wire::EventId,
+    pub attested_at: arkret_canonical::Timestamp,
+    pub expires_at: arkret_canonical::Timestamp,
+    pub min_chain_cert_expires_at: Option<arkret_canonical::Timestamp>,
+    pub event_authorization: arkret_models_identity::AccountDeviceEventAuthorization,
 }
 
 /// The complete `producer_device_evidence` a governance Station verified for
@@ -72,12 +94,7 @@ pub trait AccountDeviceSignerEvidenceStore: Send + Sync {
     async fn prepare_owner_transfer_current(
         &self,
         _component: &arkret_models_crypto::realm_owner_transfer::RealmOwnerTransferAcceptance,
-    ) -> PersistenceResult<
-        Option<(
-            arkret_models_crypto::DeviceProjectionAttestationCore,
-            CommittedEventRef,
-        )>,
-    >;
+    ) -> PersistenceResult<Option<(PreparedEndpointLivenessAttestation, CommittedEventRef)>>;
 
     /// Re-prove the finite purpose and exact current source at the final locked
     /// writer before retaining the complete signed historical root.
@@ -93,7 +110,7 @@ pub trait AccountDeviceSignerEvidenceStore: Send + Sync {
         event: &arkret_wire::Event,
         destination: &arkret_wire::DidCoreId,
         body_digest: &arkret_wire::Hash,
-    ) -> PersistenceResult<Option<arkret_models_crypto::ForwardDeviceProjectionAttestationCore>>;
+    ) -> PersistenceResult<Option<PreparedAccountDeviceForwardSource>>;
 
     async fn freeze_human_recovery_forward(
         &self,

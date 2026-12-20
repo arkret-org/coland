@@ -4,9 +4,9 @@
 //!
 //! Exactly one mode is required:
 //!
-//! 1. `--export-only` — used by `scripts/backup-drill.sh`. Loads the KeyStore-persisted Station signing seed
-//!    referenced by an SDK `DidCoreIdentityBundle` and writes a single-key JSON snapshot to
-//!    `--output`.
+//! 1. `--export-only` — used by `scripts/backup-drill.sh`. Loads the KeyStore-persisted Station
+//!    signing seed referenced by an SDK `DidCoreIdentityBundle` and writes a single-key JSON
+//!    snapshot to `--output`.
 //!
 //! 2. `--import-only` — used by `scripts/restore-drill.sh`. Reads the JSON snapshot from `--input`
 //!    and stores the seed back into the configured durable KeyStore under the same id.

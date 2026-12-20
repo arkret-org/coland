@@ -59,7 +59,7 @@ pub enum ProjectionEffect {
         realm_id: String,
         action: String,
     },
-    /// COT-06-004 — `ak.realm.set_default_strand` projected. The Realm's
+    /// COT-06-004 — `ak.realm.default_strand.set` projected. The Realm's
     /// `default_strand_id` now points at `strand_id` (`None` when actively cleared).
     RealmDefaultStrandSet {
         realm_id: String,

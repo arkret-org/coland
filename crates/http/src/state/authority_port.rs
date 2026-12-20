@@ -96,7 +96,7 @@ fn self_event_route(kind: &arkret_wire::EventKind) -> ServiceResult<SelfEventRou
         | EventKind::RealmAlias
         | EventKind::RealmSchema
         | EventKind::RealmSearchPolicy
-        | EventKind::ProfileRealmOverride
+        | EventKind::ActorProfileRealmOverride
         | EventKind::Redaction
         | EventKind::StrandCreate
         | EventKind::RealmProfile
@@ -127,7 +127,7 @@ fn self_event_route(kind: &arkret_wire::EventKind) -> ServiceResult<SelfEventRou
         | EventKind::PolicySet
         | EventKind::PolicyAction
         | EventKind::DirectConversationBound
-        | EventKind::RealmSetDefaultStrand
+        | EventKind::RealmDefaultStrandSet
         | EventKind::ScopeReadReceiptPolicy
         | EventKind::RealmPlaintextVisibleServices
         | EventKind::RealmPreviewPolicy
@@ -740,13 +740,13 @@ impl AuthorityProtocolPort for AppState {
             event.kind,
             arkret_wire::EventKind::AgentKeyAuthorize
                 | arkret_wire::EventKind::AgentKeyRevoke
-                | arkret_wire::EventKind::SelfAgentPause
-                | arkret_wire::EventKind::SelfAgentResume
-                | arkret_wire::EventKind::SelfAgentDeactivate
+                | arkret_wire::EventKind::AgentPause
+                | arkret_wire::EventKind::AgentResume
+                | arkret_wire::EventKind::AgentDeactivate
         ) || (matches!(
             event.kind,
-            arkret_wire::EventKind::ProfileCreate
-                | arkret_wire::EventKind::ProfileUpdate
+            arkret_wire::EventKind::ActorProfileCreate
+                | arkret_wire::EventKind::ActorProfileUpdate
                 | arkret_wire::EventKind::KeyBackupActiveSeries
                 | arkret_wire::EventKind::MlsHistoryRecovery
         ) && event
@@ -1211,7 +1211,7 @@ mod tests {
             EventKind::SpaceCreate,
             EventKind::SpaceParent,
             EventKind::SpaceTombstone,
-            EventKind::RealmSetDefaultStrand,
+            EventKind::RealmDefaultStrandSet,
             EventKind::CallCreate,
             EventKind::CallState,
             EventKind::CallRecordingStart,
@@ -1299,7 +1299,7 @@ mod tests {
             EventKind::SpaceParent,
             EventKind::SpaceTombstone,
             EventKind::DirectConversationBound,
-            EventKind::RealmSetDefaultStrand,
+            EventKind::RealmDefaultStrandSet,
             EventKind::CallCreate,
             EventKind::CallState,
             EventKind::CallRecordingStart,
@@ -1346,6 +1346,13 @@ mod tests {
             EventKind::SidecarPermissionSet,
             EventKind::SidecarEndpointConfirm,
             EventKind::SpaceUpdate,
+            EventKind::ActorProfileRealmOverride,
+            EventKind::PollClose,
+            EventKind::RealmAlias,
+            EventKind::RealmDiscovery,
+            EventKind::RealmSchema,
+            EventKind::RealmSearchPolicy,
+            EventKind::Redaction,
         ];
         let unique_routed: std::collections::BTreeSet<_> =
             routed.iter().map(EventKind::as_str).collect();
@@ -1438,6 +1445,9 @@ mod tests {
                 .is_ok()
             );
         }
+        event.scope_ref = arkret_wire::ScopeRef::RealmControl {
+            realm_id: realm_id.clone(),
+        };
         for kind in [
             EventKind::StrandCreate,
             EventKind::RealmProfile,

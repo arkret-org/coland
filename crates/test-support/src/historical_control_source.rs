@@ -254,48 +254,45 @@ impl HistoricalControlStation {
             serde_json::from_value(serde_json::to_value(&original.event.payload).unwrap()).unwrap();
         assert_eq!(payload.device_id, *device);
         let at: Timestamp = transaction.commit.committed_at;
+        let bundle = coland_storage::EndpointAuthorityStore::endpoint_auth_bundle(
+            &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
+            controller,
+            authorization,
+            at,
+        )
+        .await
+        .unwrap();
+        let min_chain_cert_expires_at = bundle
+            .bundle
+            .capability_certificates
+            .iter()
+            .map(|c| c.expires_at)
+            .min();
+        let expires_at = (at + SignedDuration::from_secs(30))
+            .min(payload.expires_at.unwrap_or(Timestamp::MAX))
+            .min(min_chain_cert_expires_at.unwrap_or(Timestamp::MAX));
         let root = arkret_models_identity::AccountDeviceSignerEvidence {
-            device_projection_attestation:
-                arkret_signatures::device_projection::sign_device_projection_attestation(
-                    arkret_models_crypto::DeviceProjectionAttestationCore {
-                        endpoint_auth_bundle_id:
-                            coland_storage::EndpointAuthorityStore::endpoint_auth_bundle(
-                                &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
-                                controller,
-                                authorization,
-                                at,
-                            )
-                            .await
-                            .unwrap()
-                            .endpoint_auth_bundle_id,
-                        account_id: controller.clone(),
-                        device_id: device.clone(),
-                        device_signing_key_did: arkret_wire::DidKey::new(
-                            payload.device_public_key_did.as_str(),
-                        )
-                        .unwrap(),
-                        hpke_key: arkret_wire::NonEmptyString::new(payload.hpke_key.as_str())
-                            .unwrap(),
-                        device_authorize_event_id: authorization.clone(),
-                        authorized_device_generation: payload.authorized_device_generation,
-                        device_status: arkret_models_crypto::DeviceStatus::Active,
-                        authorization_window: arkret_models_crypto::DeviceAuthorizationWindow {
-                            not_before: payload.not_before,
-                            expires_at: payload.expires_at,
-                        },
-                        attested_at: at,
-                        expires_at: at + SignedDuration::from_mins(5),
-
-                        owner_transfer_acceptance_intent_digest: None,
-                    },
+            endpoint_liveness_attestation:
+                arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
+                    bundle.endpoint_bundle_id.clone(),
+                    authorization.clone(),
+                    at,
+                    expires_at,
+                    min_chain_cert_expires_at,
+                    None,
                     DidUrl::new(format!("{}#authority", self.did)).unwrap(),
                     &SigningKey::from_bytes(&self.seed),
                 )
                 .unwrap(),
             service_resolution: self.history.clone(),
         };
-        arkret_identity::account_device_signer_evidence::verify_historical_account_device_signer_evidence(
-            &root, controller, device).unwrap();
+        arkret_identity::account_device_signer_evidence::verify_historical_account_device_signer_evidence_with_bundle(
+            &root,
+            &bundle,
+            controller,
+            device,
+        )
+        .unwrap();
         let dependency = arkret_models_identity::AgentSignerDependency::AccountDevice {
             signer_resolution_evidence_ref: root.signer_evidence_ref().unwrap(),
             account_device_signer_evidence: root.into(),
@@ -449,7 +446,7 @@ pub async fn stage_registered_signed_candidate(
             .to_owned(),
     };
     let proof = tx.event.producer_proof.as_ref().unwrap();
-    if arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    if arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         proof,
         &arkret_signatures::EventProofBuilder::new()
             .envelope_bytes(&tx.event)

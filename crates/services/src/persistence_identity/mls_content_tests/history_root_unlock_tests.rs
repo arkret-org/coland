@@ -128,7 +128,7 @@ pub(super) async fn exercise(
         challenge_id: random(),
         challenge: random(),
 
-        operation: arkret_wire::ServiceOperationId::SELF_KEYS_BACKUPS_COMMAND_UNLOCK_V1.into(),
+        operation: arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_COMMAND_UNLOCK_V1.into(),
         account_id: fixture.pcr.history.account.clone(),
         requesting_device_id: reader.device_id.clone(),
         backup_id: package.backup_id.clone(),
@@ -455,7 +455,7 @@ pub(super) async fn exercise(
         .history
         .events
         .iter()
-        .position(|e| e.kind == arkret_wire::EventKind::ProfileCreate)
+        .position(|e| e.kind == arkret_wire::EventKind::ActorProfileCreate)
         .unwrap();
     history_material::exercise(
         pool,

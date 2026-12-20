@@ -166,8 +166,8 @@ pub(crate) fn event_content_resources(
                 event.kind,
                 arkret_wire::EventKind::StrandUpdate
                     | arkret_wire::EventKind::StrandTracksUpdate
-                    | arkret_wire::EventKind::ProfileUpdate
-                    | arkret_wire::EventKind::ProfileRealmOverride
+                    | arkret_wire::EventKind::ActorProfileUpdate
+                    | arkret_wire::EventKind::ActorProfileRealmOverride
             )
         {
             continue;
@@ -1351,7 +1351,7 @@ mod signed_attachment_resource_tests {
             },
             "ak:did_core:web:controller.example".parse().unwrap(),
             "ak:did_core:web:station.example".parse().unwrap(),
-            json!({"strand_id":strand,"track_name":"main","blob_refs":[blob,other,blob]}),
+            json!({"strand_id":strand,"track_name":"discussion","blob_refs":[blob,other,blob]}),
             arkret_canonical::Timestamp::now(),
         )
         .unwrap();
@@ -1373,7 +1373,7 @@ mod signed_attachment_resource_tests {
             );
         }
         event.payload = serde_json::from_value(
-            json!({"strand_id":strand,"track_name":"main","blob_refs":["not-a-blob"]}),
+            json!({"strand_id":strand,"track_name":"discussion","blob_refs":["not-a-blob"]}),
         )
         .unwrap();
         assert!(event_content_resources(&event).is_err());
@@ -1507,11 +1507,13 @@ mod key_scope_content_tests {
         assert!(check(&scoped, &other, &facts).is_err());
         let conflicting = scope(json!([{"kind":"realm","realm_id":REALM,"resource_ref":OTHER}]));
         assert!(check(&conflicting, &target, &facts).is_err());
-        let wildcard = scope(json!([{"kind":"strand","resource_ref":STRAND}]));
+        let wildcard = scope(json!([{"kind":"realm"}]));
         assert!(
             check(&wildcard, &other, &facts).is_ok(),
             "omitted Realm is the registered ceiling wildcard"
         );
+        let missing_realm_on_strand = scope(json!([{"kind":"strand","resource_ref":STRAND}]));
+        assert!(check(&missing_realm_on_strand, &other, &facts).is_err());
     }
 
     #[test]
@@ -1598,7 +1600,7 @@ mod key_scope_content_tests {
                 .as_deref(),
             Some("ak.schema.message.v1")
         );
-        for kind in ["notification", "read_cursor"] {
+        for kind in ["read_cursor"] {
             let resource: AgentKeyScopeResource =
                 serde_json::from_value(json!({"kind":kind,"realm_id":REALM})).unwrap();
             assert!(key_scope_content_selector(&resource).unwrap().is_some());

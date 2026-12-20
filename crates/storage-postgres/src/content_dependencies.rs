@@ -225,7 +225,7 @@ pub(crate) async fn local_original_dependencies_in_connection(
         .map_err(|error| invalid(error.to_string()))?;
     if matches!(
         event.kind,
-        EventKind::ProfileCreate | EventKind::ProfileUpdate
+        EventKind::ActorProfileCreate | EventKind::ActorProfileUpdate
     ) && !matches!(
         realm.object.purpose,
         RealmPurpose::PrincipalControl | RealmPurpose::AgentControl
@@ -1006,7 +1006,7 @@ async fn check_control_profile_blobs(
     // current profile, not each historic original, retains its avatar.
     if !matches!(
         event.kind,
-        EventKind::ProfileCreate | EventKind::ProfileUpdate
+        EventKind::ActorProfileCreate | EventKind::ActorProfileUpdate
     ) {
         return Ok(());
     }

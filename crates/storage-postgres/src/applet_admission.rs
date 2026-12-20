@@ -742,7 +742,7 @@ async fn verify_admin_producer(
             let bytes = arkret_canonical::base64url_decode(payload.public_key.key.as_str())
                 .map_err(rejected)?;
             let material = arkret_signatures::PublicKeyMaterial::Ed25519Raw { bytes };
-            arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+            arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
                 event
                     .producer_proof
                     .as_ref()

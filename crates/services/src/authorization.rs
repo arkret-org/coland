@@ -139,7 +139,7 @@ mod tests {
             "id": GRANT_ID,
             "schema": "ak.schema.capability.v1",
             "realm_id": REALM_ID,
-            "issuer_id": actor(),
+            "issuer_actor_id": actor(),
             "subject": actor(),
             "actions": actions,
             "resources": [{"kind":"realm", "realm_id":REALM_ID}],
@@ -264,7 +264,7 @@ mod tests {
         assert!(matches!(
             evaluate(
                 &root,
-                &[CapabilityActionId::SELF_AGENT_PAUSE],
+                &[CapabilityActionId::AGENT_PAUSE],
                 &realm(),
                 &OperationFacts::default()
             ),

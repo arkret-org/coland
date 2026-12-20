@@ -2323,8 +2323,8 @@ async fn commit_transaction_with_device_guard_inner(
     // results after deciding the original signer and accountability cut.
     if matches!(
         transaction.event.kind,
-        arkret_wire::EventKind::ProfileCreate
-            | arkret_wire::EventKind::ProfileUpdate
+        arkret_wire::EventKind::ActorProfileCreate
+            | arkret_wire::EventKind::ActorProfileUpdate
             | arkret_wire::EventKind::IdentityAccountabilityGrant
     ) && !matches!(
         verified_unit,
@@ -2762,7 +2762,7 @@ pub(crate) async fn check_self_producer_guard_in_connection(
         let envelope = arkret_signatures::EventProofBuilder::new()
             .envelope_bytes(event)
             .map_err(|error| invalid(&error.to_string()))?;
-        return arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+        return arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
             proof,
             &envelope,
             &event.actor_id,

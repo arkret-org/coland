@@ -151,12 +151,8 @@ impl ProjectionState {
             }
         };
         // Both authority-root transitions compare-and-swap against the exact
-        // current state digest carried in their signature.
-        if operation.payload.get("realm_id").and_then(Value::as_str) != Some(realm_id.as_str()) {
-            return ProjectionEffect::Rejected {
-                reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
-            };
-        }
+        // current state digest carried in their signature; the target Realm is
+        // carried on the enclosing Event `scope_ref` (`operation_realm`).
         let expected_digest = match arkret_canonical::canonical_sha256(&root_value) {
             Ok(digest) => digest,
             Err(_) => {
@@ -590,13 +586,13 @@ impl ProjectionState {
         }
     }
 
-    /// COT-06-004 — apply `ak.realm.set_default_strand`. Points the Realm's
+    /// COT-06-004 — apply `ak.realm.default_strand.set`. Points the Realm's
     /// `default_strand_id` at `payload.strand_id`. The named Strand MUST already be
     /// projected in this Realm (else `failed_precondition` — no dangling
     /// pointer). The signed expectation distinguishes a confirmed first
     /// write from a caller that observed a null default pointer.
     ///
-    /// Authorization (actor holds `ak.realm.set_default_strand` / `ak.realm.admin`
+    /// Authorization (actor holds `ak.realm.default_strand.set` / `ak.realm.admin`
     /// on the Realm, or owns it) is enforced at ingest in
     /// `routing::events::operations::policy::validate_set_default_strand_policy`,
     /// mirroring the ban / moderation capability gates. The reducer does the

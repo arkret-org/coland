@@ -113,7 +113,7 @@ fn create_event(state: &AppState, fixture: &PcrGenesisFixture, name: &str) -> ar
     profile_event(
         state,
         fixture,
-        EventKind::ProfileCreate,
+        EventKind::ActorProfileCreate,
         json!({"object": {
             "principal_id": fixture.history.account.principal_id,
             "actor_kind": "user",
@@ -174,7 +174,7 @@ async fn create_and_update_share_one_profile_and_a_patch_is_a_delta() {
     let update = profile_event(
         &state,
         &fixture,
-        EventKind::ProfileUpdate,
+        EventKind::ActorProfileUpdate,
         json!({"actor_profile_id": profile_id, "patch": {"display_name": "Alice C."}}),
     );
     let (status, updated) = post_profile_event(&state, &token, &update).await;
@@ -195,7 +195,7 @@ async fn create_and_update_share_one_profile_and_a_patch_is_a_delta() {
         json!({"actor_profile_id": profile_id, "target_ref": profile_id,
             "patch": {"display_name": "Ambiguous target"}}),
     ] {
-        let invalid = profile_event(&state, &fixture, EventKind::ProfileUpdate, payload);
+        let invalid = profile_event(&state, &fixture, EventKind::ActorProfileUpdate, payload);
         let (status, body) = post_profile_event(&state, &token, &invalid).await;
         assert!(status.is_client_error(), "{body}");
         assert_eq!(problem_code(&body), "schema_violation", "{body}");
@@ -224,7 +224,7 @@ async fn create_and_update_share_one_profile_and_a_patch_is_a_delta() {
         let forbidden = profile_event(
             &state,
             &fixture,
-            EventKind::ProfileUpdate,
+            EventKind::ActorProfileUpdate,
             json!({"actor_profile_id": profile_id, "patch": patch}),
         );
         let (status, body) = post_profile_event(&state, &token, &forbidden).await;
@@ -256,7 +256,7 @@ async fn a_stale_expected_state_digest_refuses_the_profile_update() {
     let stale = profile_event(
         &state,
         &fixture,
-        EventKind::ProfileUpdate,
+        EventKind::ActorProfileUpdate,
         json!({
             "actor_profile_id": profile_id,
             "patch": {"display_name": "Bob B."},
@@ -275,7 +275,7 @@ async fn a_stale_expected_state_digest_refuses_the_profile_update() {
     let guarded = profile_event(
         &state,
         &fixture,
-        EventKind::ProfileUpdate,
+        EventKind::ActorProfileUpdate,
         json!({
             "actor_profile_id": profile_id,
             "patch": {"display_name": "Bob B."},

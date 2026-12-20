@@ -38,8 +38,7 @@ fn invalid_cursor() -> AppError {
 
 fn cursor_error(error: CursorAuthorityError) -> AppError {
     match error {
-        CursorAuthorityError::ParamInvalid(message) => AppError::param_invalid(message)
-            .with_reason_code(arkret_wire::ReasonCode::INVALID_CURSOR),
+        CursorAuthorityError::ParamInvalid(message) => crate::app_error!(CursorInvalid, message),
         CursorAuthorityError::Expired => crate::app_error!(CursorExpired, "cursor has expired"),
         CursorAuthorityError::IntegrityInvalid => invalid_cursor(),
     }

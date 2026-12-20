@@ -156,8 +156,15 @@ impl ObjectCurrentSnapshotStore for PgObjectCurrentSnapshotStore {
                         "Space current sibling has no covering StreamCommit",
                     ));
                 }
+                let mut value = row.value;
+                if value
+                    .get("parent_space_id")
+                    .is_some_and(serde_json::Value::is_null)
+                {
+                    value.as_object_mut().unwrap().remove("parent_space_id");
+                }
                 let space: Space =
-                    serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+                    serde_json::from_value(value).map_err(PersistenceError::database)?;
                 if space.id.as_ref().is_none_or(|id| id.as_str() != row.id)
                     || space.realm_id.as_str() != row.realm_id
                 {
@@ -277,7 +284,14 @@ pub(crate) async fn lists_for_actor_in_connection(
     let mut spaces = Vec::new();
     let mut space_objects = BTreeMap::new();
     for row in space_rows {
-        let space: Space = serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+        let mut value = row.value;
+        if value
+            .get("parent_space_id")
+            .is_some_and(serde_json::Value::is_null)
+        {
+            value.as_object_mut().unwrap().remove("parent_space_id");
+        }
+        let space: Space = serde_json::from_value(value).map_err(PersistenceError::database)?;
         if space.realm_id != *realm_id {
             return Err(corrupt("Space Realm mismatch").into());
         }
@@ -456,7 +470,7 @@ pub(crate) async fn lists_for_actor_in_connection(
         actors.sort_by_key(ToString::to_string);
         actors.dedup();
         strands.push(StrandView {
-            is_default: default.as_ref() == Some(&id),
+            is_default_strand: default.as_ref() == Some(&id),
             strand_id: id,
             realm_id: strand.realm_id,
             state,

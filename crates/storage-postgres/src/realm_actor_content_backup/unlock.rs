@@ -353,7 +353,7 @@ async fn consume_in_connection(
         reader,
         id,
         scope,
-        arkret_wire::ServiceOperationId::SELF_KEYS_BACKUPS_COMMAND_UNLOCK_V1,
+        arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_COMMAND_UNLOCK_V1,
     )
     .await?;
     if manager_ref != challenge.manager_ref
@@ -428,7 +428,7 @@ pub(crate) async fn consume_native_unlock(
         reader,
         id,
         scope,
-        arkret_wire::ServiceOperationId::SELF_KEYS_BACKUPS_COMMAND_UNLOCK_V1,
+        arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_COMMAND_UNLOCK_V1,
     )
     .await?;
     // target retained the shared Realm cut while checking current authority.
@@ -465,7 +465,7 @@ pub(crate) async fn consume_native_unlock(
         super::reading::NativeDelivery::boxed_guard(
             held,
             reader.clone(),
-            arkret_wire::ServiceOperationId::SELF_KEYS_BACKUPS_COMMAND_UNLOCK_V1,
+            arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_COMMAND_UNLOCK_V1,
             Some(id.clone()),
         ),
     ))

@@ -205,7 +205,6 @@ fn reset_replaces_the_anchor_and_generation_preserving_controller() {
     let reset_event = operation(
         arkret_wire::EventKind::RealmAuthorityReset,
         serde_json::json!({
-            "realm_id": REALM,
             "expected_state_digest": root_digest(&state),
             "sender": OWNER
         }),
@@ -285,7 +284,6 @@ fn successor_counter_overflow_fails_closed_without_mutation() {
         &operation(
             arkret_wire::EventKind::RealmAuthorityReset,
             serde_json::json!({
-                "realm_id": REALM,
                 "expected_state_digest": root_digest(&state),
                 "sender": OWNER
             }),
@@ -316,7 +314,6 @@ fn numeric_authority_generation_is_refused_without_mutation() {
         &operation(
             arkret_wire::EventKind::RealmAuthorityReset,
             serde_json::json!({
-                "realm_id": REALM,
                 "expected_state_digest": arkret_canonical::canonical_sha256(&root).unwrap(),
                 "sender": OWNER,
             }),

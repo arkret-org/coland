@@ -752,9 +752,9 @@ async fn hydrate_managed_pcr_identity(
                     arkret_wire::EventKind::from_wire(&record.kind),
                     arkret_wire::EventKind::RealmCreate
                         | arkret_wire::EventKind::IdentityResolutionUpdate
-                        | arkret_wire::EventKind::SelfAgentPause
-                        | arkret_wire::EventKind::SelfAgentResume
-                        | arkret_wire::EventKind::SelfAgentDeactivate
+                        | arkret_wire::EventKind::AgentPause
+                        | arkret_wire::EventKind::AgentResume
+                        | arkret_wire::EventKind::AgentDeactivate
                 )
         })
         .collect::<Vec<_>>();
@@ -1278,7 +1278,7 @@ pub async fn hydrate_projections_from_persistence(
         .collect::<coland_storage::PersistenceResult<BTreeSet<_>>>()?;
     let default_strand_realms = events
         .iter()
-        .filter(|event| event.kind == arkret_wire::EventKind::RealmSetDefaultStrand.as_str())
+        .filter(|event| event.kind == arkret_wire::EventKind::RealmDefaultStrandSet.as_str())
         .map(|event| {
             let realm_id = event.realm_id.as_ref().ok_or_else(|| {
                 coland_storage::PersistenceError::Internal(

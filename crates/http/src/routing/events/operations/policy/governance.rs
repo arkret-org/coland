@@ -281,8 +281,8 @@ async fn agent_controlled_by(
         && (!require_active || record.state == AgentLifecycleState::Active)
 }
 
-/// COT-06-004 — capability gate for `ak.realm.set_default_strand`. Mirrors the
-/// ban / moderation gates: the actor MUST hold `ak.realm.set_default_strand`
+/// COT-06-004 — capability gate for `ak.realm.default_strand.set`. Mirrors the
+/// ban / moderation gates: the actor MUST hold `ak.realm.default_strand.set`
 /// (or the broader `ak.realm.admin`) on it.
 /// fail-closed `missing_capability` otherwise.
 pub(super) async fn validate_set_default_strand_policy(
@@ -290,7 +290,7 @@ pub(super) async fn validate_set_default_strand_policy(
     operation: &Operation,
 ) -> Result<(), &'static str> {
     if kinds::canonical_kind_for_operation(operation)
-        != Some(arkret_wire::EventKind::RealmSetDefaultStrand)
+        != Some(arkret_wire::EventKind::RealmDefaultStrandSet)
     {
         return Ok(());
     }
@@ -305,7 +305,7 @@ pub(super) async fn validate_set_default_strand_policy(
         realm_id,
         actor,
         &[
-            arkret_wire::CapabilityActionId::REALM_SET_DEFAULT_STRAND,
+            arkret_wire::CapabilityActionId::REALM_DEFAULT_STRAND_SET,
             arkret_wire::CapabilityActionId::REALM_ADMIN,
         ],
         realm_id,

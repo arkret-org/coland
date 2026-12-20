@@ -74,9 +74,8 @@ impl ProjectionState {
             }
         };
 
-        // The statement's `realm_id` MUST equal the enclosing event's
-        // `realm_id`. The SDK verifier also checks this, but we resolve the
-        // expected RealmId up front so a malformed envelope realm fails closed.
+        // The enclosing Event's `scope_ref` names the target Realm; the
+        // `ak.realm.organization` payload itself carries no `realm_id` member.
         let expected_realm_id = operation_realm.clone();
 
         // SOL-ORG-03 organization side: run the SDK fail-closed verifier with
@@ -349,11 +348,10 @@ mod tests {
     }
 
     /// Active `organization` statement (no delegation_ref required).
-    fn active_payload(realm_id: &str, org: &str, relationship: &str, scopes: &[&str]) -> Value {
+    fn active_payload(org: &str, relationship: &str, scopes: &[&str]) -> Value {
         let did = if org == ORG { ORG_DID } else { ORG2_DID };
         json!({
             "statement_id": format!("org-stmt-{relationship}"),
-            "realm_id": realm_id,
             "organization_id": org,
             "relationship": relationship,
             "status": "active",
@@ -378,7 +376,7 @@ mod tests {
         let mut state = ProjectionState::new();
         let effect = apply(
             &mut state,
-            active_payload(REALM, ORG, "owner", &["official_badge", "realm_admin"]),
+            active_payload(ORG, "owner", &["official_badge", "realm_admin"]),
         );
         assert!(matches!(
             effect,
@@ -404,15 +402,15 @@ mod tests {
         let mut state = ProjectionState::new();
         apply(
             &mut state,
-            active_payload(REALM, ORG, "owner", &["realm_admin"]),
+            active_payload(ORG, "owner", &["realm_admin"]),
         );
         apply(
             &mut state,
-            active_payload(REALM, ORG2, "governance", &["moderation_policy"]),
+            active_payload(ORG2, "governance", &["moderation_policy"]),
         );
         apply(
             &mut state,
-            active_payload(REALM, ORG, "sponsor", &["official_badge"]),
+            active_payload(ORG, "sponsor", &["official_badge"]),
         );
         let verified = state.verified_organization_relationships(REALM, now());
         assert_eq!(verified.len(), 3);
@@ -426,7 +424,7 @@ mod tests {
         let mut state = ProjectionState::new();
         apply(
             &mut state,
-            active_payload(REALM, ORG, "owner", &["realm_admin"]),
+            active_payload(ORG, "owner", &["realm_admin"]),
         );
         assert_eq!(
             state
@@ -435,7 +433,7 @@ mod tests {
             1
         );
 
-        let mut revoke = active_payload(REALM, ORG, "owner", &["realm_admin"]);
+        let mut revoke = active_payload(ORG, "owner", &["realm_admin"]);
         revoke["status"] = json!("revoked");
         revoke["statement_id"] = json!("org-stmt-owner-2");
         revoke["revokes_statement_id"] = json!("org-stmt-owner");
@@ -472,9 +470,9 @@ mod tests {
         let mut state = ProjectionState::new();
         apply(
             &mut state,
-            active_payload(REALM, ORG, "owner", &["realm_admin"]),
+            active_payload(ORG, "owner", &["realm_admin"]),
         );
-        let mut revoke = active_payload(REALM, ORG2, "governance", &["moderation_policy"]);
+        let mut revoke = active_payload(ORG2, "governance", &["moderation_policy"]);
         revoke["status"] = json!("revoked");
         revoke["statement_id"] = json!("org-stmt-governance-2");
         revoke["revokes_statement_id"] = json!("org-stmt-governance");
@@ -499,7 +497,7 @@ mod tests {
     #[test]
     fn expired_statement_is_not_verified() {
         let mut state = ProjectionState::new();
-        let mut payload = active_payload(REALM, ORG, "owner", &["realm_admin"]);
+        let mut payload = active_payload(ORG, "owner", &["realm_admin"]);
         payload["expires_at"] = json!("2026-06-25T06:00:00.000Z");
         apply(&mut state, payload);
         // Row stored, but not verified at `now()` (12:00 > 06:00 expiry).
@@ -517,7 +515,7 @@ mod tests {
     #[test]
     fn not_yet_valid_statement_is_not_verified() {
         let mut state = ProjectionState::new();
-        let mut payload = active_payload(REALM, ORG, "owner", &["realm_admin"]);
+        let mut payload = active_payload(ORG, "owner", &["realm_admin"]);
         payload["not_before"] = json!("2026-06-26T00:00:00.000Z");
         apply(&mut state, payload);
         assert!(
@@ -530,7 +528,7 @@ mod tests {
     #[test]
     fn missing_delegation_for_delegated_role_is_rejected() {
         let mut state = ProjectionState::new();
-        let mut payload = active_payload(REALM, ORG, "owner", &["realm_admin"]);
+        let mut payload = active_payload(ORG, "owner", &["realm_admin"]);
         payload["authorization"]["issuer_role"] = json!("governance_service");
         let effect = apply(&mut state, payload);
         assert!(matches!(effect, ProjectionEffect::Rejected { .. }));
@@ -547,7 +545,7 @@ mod tests {
         // even a well-formed delegated statement is rejected here (it must be
         // accepted at the admission layer where a runtime resolver is wired).
         let mut state = ProjectionState::new();
-        let mut payload = active_payload(REALM, ORG, "governance", &["moderation_policy"]);
+        let mut payload = active_payload(ORG, "governance", &["moderation_policy"]);
         payload["authorization"]["issuer_role"] = json!("account_authority");
         payload["authorization"]["delegation_ref"] =
             json!("ak:grant:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19");
@@ -558,7 +556,7 @@ mod tests {
     #[test]
     fn bad_proof_is_rejected() {
         let mut state = ProjectionState::new();
-        let mut payload = active_payload(REALM, ORG, "owner", &["realm_admin"]);
+        let mut payload = active_payload(ORG, "owner", &["realm_admin"]);
         payload["authorization"]["proof"] = json!("   ");
         let effect = apply(&mut state, payload);
         assert!(matches!(effect, ProjectionEffect::Rejected { .. }));
@@ -567,10 +565,15 @@ mod tests {
     #[test]
     fn realm_id_mismatch_is_rejected() {
         let mut state = ProjectionState::new();
-        // Envelope realm REALM, but payload claims REALM_OTHER.
-        let payload = active_payload(REALM_OTHER, ORG, "owner", &["realm_admin"]);
+        // Payload must not carry an injected `realm_id` member (`deny_unknown_fields`).
+        let mut payload = active_payload(ORG, "owner", &["realm_admin"]);
+        payload["realm_id"] = json!(REALM_OTHER);
         let effect = state.apply_realm_organization(&op(REALM, payload), now());
-        assert!(matches!(effect, ProjectionEffect::Rejected { .. }));
+        assert!(matches!(
+            effect,
+            ProjectionEffect::Rejected { ref reason }
+                if reason == arkret_wire::ErrorCode::SCHEMA_VIOLATION
+        ));
     }
 
     #[test]
@@ -592,7 +595,7 @@ mod tests {
         let mut state = ProjectionState::new();
         apply(
             &mut state,
-            active_payload(REALM, ORG, "owner", &["realm_admin"]),
+            active_payload(ORG, "owner", &["realm_admin"]),
         );
         let row = state.realm_organization_statements_for_realm(REALM)[0];
         let digest = row.proof_digest.as_deref().expect("proof digest");

@@ -8,12 +8,12 @@
 //! an accepted PCR genesis.
 
 use arkret_canonical::Timestamp;
-use arkret_models_crypto::{
-    DeviceAuthorizationWindow, DeviceStatus, ForwardDeviceProjectionAttestation,
-    ForwardDeviceProjectionAttestationCore,
-};
+use arkret_models_crypto::EndpointLivenessAttestation;
 use arkret_models_identity::service_identity::{CanonicalServiceUrl, ServiceRegistrationKey};
-use arkret_models_identity::{AuthenticatedServiceResolution, ForwardAccountDeviceSignerEvidence};
+use arkret_models_identity::{
+    AccountDeviceEventAuthorization, AuthenticatedServiceResolution,
+    ForwardAccountDeviceSignerEvidence,
+};
 use arkret_models_kernel::authority_commit::{
     AuthorityForwardBranch, MlsGroupStateMaterial, PeerAuthorityForwardEventRequestBody,
 };
@@ -21,9 +21,10 @@ use arkret_signatures::webvh::{
     ServiceRegistrationInceptionInput, prepare_service_registration_inception,
 };
 use arkret_wire::{
-    AccountId, AuthorityCommitStatus, AuthoritySubmitResponseBody, DeviceId, Did, DidCoreId,
-    DidKey, DidUrl, Event, EventAdmissionSubmission, EventId, EventKind, NonEmptyString,
-    ProtocolSignature, RealmId, ScopeRef, ServiceKind,
+    AccountId, AuthorityCommitStatus, AuthoritySubmitResponseBody, Base64UrlString, DeviceId, Did,
+    DidCoreId, DidUrl, EndpointAuthBundleEntry, EndpointCapabilityCert, EndpointSubject, Event,
+    EventAdmissionSubmission, EventId, EventKind, Hash, NonEmptyString, RealmId, ScopeRef,
+    ServiceKind,
 };
 use coland_http::state::AppState;
 use coland_services::ServiceError;
@@ -31,16 +32,19 @@ use coland_services::authority_commit::AuthenticatedPeerContext;
 use coland_storage::CurrentRealmAuthority;
 use coland_storage_postgres::test_fixtures::historical_human;
 use coland_test_support::AppStateTestExt as _;
-use coland_test_support::device_authorization_history::sign_event;
+use coland_test_support::device_authorization_history::{
+    DeviceHistoryFixture, DeviceHistoryFixtureOptions, sign_event,
+};
 use coland_test_support::pcr_genesis::PcrGenesisFixture;
-use ed25519_dalek::SigningKey;
+use ed25519_dalek::{Signer as _, SigningKey};
 use jiff::SignedDuration;
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::SeedableRng;
 
-const PRINCIPAL_DID: &str = "did:web:forwarded-alice.example";
+const ANCHOR_DEVICE: &str = "ak:device:0196419b-0000-7000-8000-00000000f0a0";
 const DEVICE: &str = "ak:device:0196419b-0000-7000-8000-00000000f0a1";
 const OTHER_DEVICE: &str = "ak:device:0196419b-0000-7000-8000-00000000f0a2";
+const ANCHOR_SEED: [u8; 32] = [0x50; 32];
 const DEVICE_SEED: [u8; 32] = [0x51; 32];
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -66,6 +70,7 @@ struct Station {
     signing_key: SigningKey,
     log_entry: serde_json::Value,
     registered_at: Timestamp,
+    holder: DeviceHistoryFixture,
 }
 
 impl Station {
@@ -88,12 +93,25 @@ impl Station {
         )
         .unwrap();
         let did = Did::new(inception.did.clone()).unwrap();
+        let anchor_issued_at = registered_at - SignedDuration::from_hours(30 * 24);
+        let holder = DeviceHistoryFixture::new_with(
+            did.clone(),
+            DeviceHistoryFixtureOptions {
+                local_id: format!("forwarded-alice-{seed:02x}"),
+                founding_device_id: DeviceId::new(ANCHOR_DEVICE).unwrap(),
+                founding_device_signing_seed: ANCHOR_SEED,
+                created_at: anchor_issued_at,
+                founding_not_before: anchor_issued_at,
+                ..Default::default()
+            },
+        );
         Self {
             service_id: arkret_wire::project_did_to_core_id(&did).unwrap(),
             method: DidUrl::new(inception.did_key_id.clone()).unwrap(),
             signing_key: SigningKey::from_bytes(&inception.did_key_seed),
             log_entry: inception.log_entry.clone(),
             registered_at,
+            holder,
         }
     }
 
@@ -110,47 +128,108 @@ impl Station {
     }
 
     fn account(&self) -> AccountId {
-        AccountId::new(
-            arkret_wire::project_did_to_core_id(&Did::new(PRINCIPAL_DID).unwrap()).unwrap(),
-            self.service_id.clone(),
+        self.holder.account.clone()
+    }
+
+    fn principal_did(&self) -> &str {
+        self.holder.did.as_str()
+    }
+
+    fn anchor_issued_at(&self) -> Timestamp {
+        self.registered_at - SignedDuration::from_hours(30 * 24)
+    }
+
+    fn bundle_for(
+        &self,
+        device: &str,
+        device_seed: [u8; 32],
+        not_before: Timestamp,
+        expires_at: Timestamp,
+    ) -> EndpointAuthBundleEntry {
+        let mut entry = self.holder.founding_endpoint();
+        let anchor_hpke_key = entry.bundle.generation_entries[0]
+            .certificate
+            .anchor_hpke_key
+            .clone();
+        let signing_key = Base64UrlString::new(arkret_canonical::base64url_encode(
+            SigningKey::from_bytes(&device_seed)
+                .verifying_key()
+                .as_bytes(),
+        ))
+        .unwrap();
+        let placeholder_sig =
+            Base64UrlString::new(arkret_canonical::base64url_encode([0u8; 64])).unwrap();
+        let mut leaf = EndpointCapabilityCert {
+            account_id: self.holder.account.clone(),
+            device_generation: 1,
+            delegation_depth: 1,
+            issuer_device_id: DeviceId::new(ANCHOR_DEVICE).unwrap(),
+            endpoint_subject: EndpointSubject::HumanDevice {
+                device_id: DeviceId::new(device).unwrap(),
+                signing_key,
+                hpke_key: anchor_hpke_key,
+                algorithms: vec![
+                    "Ed25519".to_owned(),
+                    "HPKE-X25519-HKDF-SHA256-AES128GCM".to_owned(),
+                ],
+            },
+            candidate_issued_at: not_before,
+            not_before,
+            expires_at,
+            candidate_pop_signature: placeholder_sig.clone(),
+            issuer_signature: placeholder_sig,
+        };
+        leaf.candidate_pop_signature = arkret_signatures::endpoint_auth::sign_endpoint_input(
+            &arkret_signatures::endpoint_auth::capability_candidate_pop_input(&leaf).unwrap(),
+            &device_seed,
         )
+        .unwrap();
+        arkret_signatures::endpoint_auth::countersign_endpoint_capability(&mut leaf, &ANCHOR_SEED)
+            .unwrap();
+        entry.bundle.capability_certificates = vec![leaf];
+        entry.endpoint_bundle_id = entry.bundle.content_id().unwrap();
+        entry
     }
 }
 
-fn device_key_did(seed: [u8; 32]) -> DidKey {
-    let public = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
-    DidKey::new(format!(
-        "did:key:{}",
-        arkret_canonical::ed25519_pubkey_to_did_key_multibase(&public)
-    ))
-    .unwrap()
+#[derive(Clone)]
+struct FixtureForwardCore {
+    bundle: EndpointAuthBundleEntry,
+    device_authorize_event_id: EventId,
+    attested_at: Timestamp,
+    expires_at: Timestamp,
+    owner_transfer_acceptance_intent_digest: Option<Hash>,
+    event_authorization: AccountDeviceEventAuthorization,
 }
 
-/// The attestation core a healthy forwarding Station signs at `now`.
-fn core(station: &Station, now: Timestamp) -> ForwardDeviceProjectionAttestationCore {
-    let attested_at = now - SignedDuration::from_secs(30);
-    ForwardDeviceProjectionAttestationCore {
-        endpoint_auth_bundle_id: None,
-        account_id: station.account(),
-        device_id: DeviceId::new(DEVICE).unwrap(),
-        device_signing_key_did: device_key_did(DEVICE_SEED),
-        hpke_key: NonEmptyString::new("hpke-forwarded").unwrap(),
-        device_authorize_event_id: EventId::new(
-            "ak:event:AfAnsJqSlM9bHVI7P1QBMOEW3p5P1PNQu7BBMpiSnD_e",
-        )
-        .unwrap(),
+/// The liveness inputs and bundle a healthy forwarding Station signs at `now`.
+fn core(station: &Station, now: Timestamp) -> FixtureForwardCore {
+    let attested_at = now - SignedDuration::from_secs(15);
+    let cert_expires_at = now + SignedDuration::from_hours(30 * 24);
+    let bundle = station.bundle_for(
+        DEVICE,
+        DEVICE_SEED,
+        station.anchor_issued_at(),
+        cert_expires_at,
+    );
+    let auth_event_id =
+        EventId::new("ak:event:AfAnsJqSlM9bHVI7P1QBMOEW3p5P1PNQu7BBMpiSnD_e").unwrap();
+    FixtureForwardCore {
+        bundle,
+        device_authorize_event_id: auth_event_id.clone(),
+        attested_at,
+        expires_at: attested_at + SignedDuration::from_secs(30),
+        owner_transfer_acceptance_intent_digest: None,
         // Signed source coordinates are negative-test claims, not an accepted
         // PCR fixture. The production Origin regression below uses real PCR rows.
-        event_authorization: arkret_models_crypto::AccountDeviceEventAuthorization {
-            event_id: EventId::new("ak:event:AfAnsJqSlM9bHVI7P1QBMOEW3p5P1PNQu7BBMpiSnD_e")
+        event_authorization: AccountDeviceEventAuthorization {
+            event_id: auth_event_id.clone(),
+            verification_method: DidUrl::new(format!("{}#{DEVICE}", station.principal_did()))
                 .unwrap(),
-            verification_method: DidUrl::new(format!("{PRINCIPAL_DID}#{DEVICE}")).unwrap(),
             destination_service_id: station.service_id.clone(),
-            forward_body_digest: arkret_wire::Hash::new(format!("sha256:{}", "0".repeat(64)))
-                .unwrap(),
+            forward_body_digest: Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap(),
             authorization_ref: arkret_wire::CommittedEventRef {
-                event_id: EventId::new("ak:event:AfAnsJqSlM9bHVI7P1QBMOEW3p5P1PNQu7BBMpiSnD_e")
-                    .unwrap(),
+                event_id: auth_event_id,
                 commit_id: arkret_wire::StreamCommitId::from_digest([0x31; 32]),
                 stream_ref: arkret_wire::StreamRef::Realm {
                     realm_id: RealmId::from_event_id(&EventId::from_digest(
@@ -165,55 +244,53 @@ fn core(station: &Station, now: Timestamp) -> ForwardDeviceProjectionAttestation
                 stream_position: 1,
             },
             governance_generation: 0,
-            accepted_at: now - jiff::SignedDuration::from_hours((1) * 24),
+            accepted_at: now - SignedDuration::from_hours(24),
         },
-        authorized_device_generation: 1,
-        device_status: DeviceStatus::Active,
-        authorization_window: DeviceAuthorizationWindow {
-            not_before: now - jiff::SignedDuration::from_hours((30) * 24),
-            expires_at: None,
-        },
-        attested_at,
-        expires_at: attested_at + SignedDuration::from_mins(5),
     }
 }
 
-/// Sign any core with any Station key, the way a buggy or compromised origin
-/// could, so the governance Station's checks are exercised independently.
+/// Sign any attestation directly with any Station key, bypassing local issuance
+/// clamps the way a buggy or compromised origin could, so the governance
+/// Station's checks are exercised independently.
 fn sign_raw(
-    core: ForwardDeviceProjectionAttestationCore,
+    core: &FixtureForwardCore,
     method: &DidUrl,
     key: &SigningKey,
-) -> ForwardDeviceProjectionAttestation {
-    let mut attestation = ForwardDeviceProjectionAttestation {
-        proof: ProtocolSignature {
-            verification_method: method.clone(),
-            created_at: core.attested_at,
-            jws: "eyJhbGciOiJFZDI1NTE5In0..AA".to_owned(),
-        },
-        attestation: core,
+) -> EndpointLivenessAttestation {
+    let mut attestation = EndpointLivenessAttestation {
+        endpoint_bundle_id: core.bundle.endpoint_bundle_id.clone(),
+        device_authorize_event_id: core.device_authorize_event_id.clone(),
+        attested_at: core.attested_at,
+        expires_at: core.expires_at,
+        owner_transfer_acceptance_intent_digest: core
+            .owner_transfer_acceptance_intent_digest
+            .clone(),
+        verification_method: method.clone(),
+        signature: Base64UrlString::new(arkret_canonical::base64url_encode([0u8; 64])).unwrap(),
     };
-    attestation.proof.jws = arkret_signatures::sign_ed25519_detached_jws(
-        key,
-        &attestation.proof_signing_bytes().unwrap(),
-    )
-    .unwrap();
+    let sig = key.sign(&attestation.signing_bytes().unwrap());
+    attestation.signature =
+        Base64UrlString::new(arkret_canonical::base64url_encode(sig.to_bytes())).unwrap();
     attestation
 }
 
 type FixtureEvidence = (
+    EndpointAuthBundleEntry,
     ForwardAccountDeviceSignerEvidence,
     AuthenticatedServiceResolution,
 );
 fn evidence(
     station: &Station,
-    core: ForwardDeviceProjectionAttestationCore,
+    core: FixtureForwardCore,
     resolved_at: Timestamp,
 ) -> FixtureEvidence {
+    let attestation = sign_raw(&core, &station.method, &station.signing_key);
     (
+        core.bundle,
         ForwardAccountDeviceSignerEvidence {
-            device_projection_attestation: sign_raw(core, &station.method, &station.signing_key),
+            endpoint_liveness_attestation: attestation,
             service_resolution_index: 0,
+            event_authorization: core.event_authorization,
         },
         station.resolution(resolved_at),
     )
@@ -245,7 +322,7 @@ fn producer_event(
     .unwrap();
     sign_event(
         event,
-        DidUrl::new(format!("{PRINCIPAL_DID}#{fragment}")).unwrap(),
+        DidUrl::new(format!("{}#{fragment}", station.principal_did())).unwrap(),
         DEVICE_SEED,
     )
 }
@@ -275,34 +352,45 @@ fn forward_with_material(
         service_resolutions: Vec::new(),
         producer_device_evidence: None,
         producer_agent_evidence: None,
-
         successor_device_evidence: None,
     };
-    if let Some((mut evidence, resolution)) = evidence {
+    if let Some((bundle, mut evidence, resolution)) = evidence {
+        request.endpoint_auth_bundles = vec![bundle.clone()];
         request.service_resolutions.push(resolution);
         let method = evidence
-            .device_projection_attestation
-            .proof
+            .endpoint_liveness_attestation
             .verification_method
             .clone();
         let signer = signers
             .iter()
             .find(|station| station.method == method)
             .expect("actual fixture signing key");
-        let core = &mut evidence.device_projection_attestation.attestation;
-        core.event_authorization.event_id = event.event_id.clone();
-        core.event_authorization.verification_method = event
+        evidence.event_authorization.event_id = event.event_id.clone();
+        evidence.event_authorization.verification_method = event
             .producer_proof
             .as_ref()
             .unwrap()
             .verification_method
             .clone();
-        core.event_authorization.destination_service_id = destination.clone();
-        core.event_authorization.forward_body_digest =
+        evidence.event_authorization.destination_service_id = destination.clone();
+        evidence.event_authorization.forward_body_digest =
             arkret_models_kernel::authority_commit::authority_forward_body_digest(&request)
                 .unwrap();
-        evidence.device_projection_attestation =
-            sign_raw(core.clone(), &method, &signer.signing_key);
+        let rebuilt = FixtureForwardCore {
+            bundle,
+            device_authorize_event_id: evidence
+                .endpoint_liveness_attestation
+                .device_authorize_event_id
+                .clone(),
+            attested_at: evidence.endpoint_liveness_attestation.attested_at,
+            expires_at: evidence.endpoint_liveness_attestation.expires_at,
+            owner_transfer_acceptance_intent_digest: evidence
+                .endpoint_liveness_attestation
+                .owner_transfer_acceptance_intent_digest
+                .clone(),
+            event_authorization: evidence.event_authorization.clone(),
+        };
+        evidence.endpoint_liveness_attestation = sign_raw(&rebuilt, &method, &signer.signing_key);
         request.producer_device_evidence = Some(evidence);
     }
     request
@@ -418,14 +506,19 @@ fn governance_station_refuses_every_evidence_negative_with_zero_writes() {
             (
                 "attestation_signed_by_non_account_station_key",
                 human("foreign key"),
-                Some((ForwardAccountDeviceSignerEvidence {
-                    device_projection_attestation: sign_raw(
-                        core(&a, at),
-                        &c.method,
-                        &c.signing_key,
-                    ),
-                    service_resolution_index:0,
-                },a.resolution(at))),
+                Some({
+                    let foreign_core = core(&a, at);
+                    let attestation = sign_raw(&foreign_core, &c.method, &c.signing_key);
+                    (
+                        foreign_core.bundle,
+                        ForwardAccountDeviceSignerEvidence {
+                            endpoint_liveness_attestation: attestation,
+                            service_resolution_index: 0,
+                            event_authorization: foreign_core.event_authorization,
+                        },
+                        a.resolution(at),
+                    )
+                }),
                 source.clone(),
                 at,
                 "signature_invalid",
@@ -433,15 +526,18 @@ fn governance_station_refuses_every_evidence_negative_with_zero_writes() {
             (
                 "service_history_lacks_method_at_attested_at",
                 human("before registration"),
-                Some(evidence(
-                    &a,
-                    ForwardDeviceProjectionAttestationCore {
-                        attested_at: a.registered_at - SignedDuration::from_mins(10),
-                        expires_at: at + SignedDuration::from_mins(1),
-                        ..core(&a, at)
-                    },
-                    at,
-                )),
+                Some({
+                    let before_reg = a.registered_at - SignedDuration::from_mins(10);
+                    evidence(
+                        &a,
+                        FixtureForwardCore {
+                            attested_at: before_reg,
+                            expires_at: before_reg + SignedDuration::from_secs(30),
+                            ..core(&a, at)
+                        },
+                        at,
+                    )
+                }),
                 source.clone(),
                 at,
                 "signature_invalid",
@@ -451,8 +547,13 @@ fn governance_station_refuses_every_evidence_negative_with_zero_writes() {
                 human("other device"),
                 Some(evidence(
                     &a,
-                    ForwardDeviceProjectionAttestationCore {
-                        device_id: DeviceId::new(OTHER_DEVICE).unwrap(),
+                    FixtureForwardCore {
+                        bundle: a.bundle_for(
+                            OTHER_DEVICE,
+                            DEVICE_SEED,
+                            a.anchor_issued_at(),
+                            at + SignedDuration::from_hours(30 * 24),
+                        ),
                         ..core(&a, at)
                     },
                     at,
@@ -466,8 +567,13 @@ fn governance_station_refuses_every_evidence_negative_with_zero_writes() {
                 human("other key"),
                 Some(evidence(
                     &a,
-                    ForwardDeviceProjectionAttestationCore {
-                        device_signing_key_did: device_key_did([0x52; 32]),
+                    FixtureForwardCore {
+                        bundle: a.bundle_for(
+                            DEVICE,
+                            [0x52; 32],
+                            a.anchor_issued_at(),
+                            at + SignedDuration::from_hours(30 * 24),
+                        ),
                         ..core(&a, at)
                     },
                     at,
@@ -489,11 +595,13 @@ fn governance_station_refuses_every_evidence_negative_with_zero_writes() {
                 human("not yet"),
                 Some(evidence(
                     &a,
-                    ForwardDeviceProjectionAttestationCore {
-                        authorization_window: DeviceAuthorizationWindow {
-                            not_before: created_at + SignedDuration::from_secs(1),
-                            expires_at: None,
-                        },
+                    FixtureForwardCore {
+                        bundle: a.bundle_for(
+                            DEVICE,
+                            DEVICE_SEED,
+                            created_at + SignedDuration::from_secs(1),
+                            at + SignedDuration::from_hours(30 * 24),
+                        ),
                         ..core(&a, at)
                     },
                     at,
@@ -505,35 +613,88 @@ fn governance_station_refuses_every_evidence_negative_with_zero_writes() {
             (
                 "authorization_window_expired_before_now",
                 human("window over"),
-                Some(evidence(
-                    &a,
-                    ForwardDeviceProjectionAttestationCore {
-                        authorization_window: DeviceAuthorizationWindow {
-                            not_before: at - jiff::SignedDuration::from_hours((30) * 24),
-                            expires_at: Some(at - SignedDuration::from_secs(1)),
+                Some({
+                    let window_end = at - SignedDuration::from_secs(1);
+                    let attested_at = at - SignedDuration::from_secs(25);
+                    evidence(
+                        &a,
+                        FixtureForwardCore {
+                            bundle: a.bundle_for(
+                                DEVICE,
+                                DEVICE_SEED,
+                                a.anchor_issued_at(),
+                                window_end,
+                            ),
+                            attested_at,
+                            expires_at: window_end,
+                            ..core(&a, at)
                         },
-                        ..core(&a, at)
-                    },
-                    at,
-                )),
+                        at,
+                    )
+                }),
                 source.clone(),
                 at,
                 "device_unauthorized",
             ),
             (
-                "attested_device_revoked",
-                human("revoked"),
+                "liveness_ttl_exceeds_30s",
+                human("over 30s ttl"),
+                Some({
+                    let base = core(&a, at);
+                    evidence(
+                        &a,
+                        FixtureForwardCore {
+                            expires_at: base.attested_at + SignedDuration::from_secs(31),
+                            ..base
+                        },
+                        at,
+                    )
+                }),
+                source.clone(),
+                at,
+                "signature_invalid",
+            ),
+            (
+                "liveness_expires_at_exceeds_min_chain_cert_expires_at",
+                human("exceeds cert ceiling"),
+                Some({
+                    let base = core(&a, at);
+                    let earlier_cap = base.attested_at + SignedDuration::from_secs(20);
+                    evidence(
+                        &a,
+                        FixtureForwardCore {
+                            bundle: a.bundle_for(
+                                DEVICE,
+                                DEVICE_SEED,
+                                a.anchor_issued_at(),
+                                earlier_cap,
+                            ),
+                            expires_at: base.attested_at + SignedDuration::from_secs(30),
+                            ..base
+                        },
+                        at,
+                    )
+                }),
+                source.clone(),
+                at,
+                "signature_invalid",
+            ),
+            (
+                "forward_forbids_owner_transfer_acceptance_intent_digest",
+                human("owner transfer digest forbidden on forward"),
                 Some(evidence(
                     &a,
-                    ForwardDeviceProjectionAttestationCore {
-                        device_status: DeviceStatus::Revoked,
+                    FixtureForwardCore {
+                        owner_transfer_acceptance_intent_digest: Some(
+                            Hash::new(format!("sha256:{}", "a".repeat(64))).unwrap(),
+                        ),
                         ..core(&a, at)
                     },
                     at,
                 )),
                 source.clone(),
                 at,
-                "device_revoked",
+                "schema_violation",
             ),
         ];
         for (name, event, carried, peer, instant, expected) in cases {
@@ -675,8 +836,8 @@ let first=first_request.producer_device_evidence.as_ref().expect("a human-device
             .await.unwrap();
 let second=second_request.producer_device_evidence.as_ref().expect("a human-device producer carries evidence");
         assert!(
-            second.device_projection_attestation.attestation.attested_at
-                > first.device_projection_attestation.attestation.attested_at
+            second.endpoint_liveness_attestation.attested_at
+                > first.endpoint_liveness_attestation.attested_at
         );
         for (issued,table) in [(first,&first_request.service_resolutions),(second,&second_request.service_resolutions)] {
             let reference = coland_storage::forwarded_producer_device_evidence_ref(issued,table).unwrap();
@@ -838,7 +999,7 @@ fn genesis_event(
     .unwrap();
     sign_event(
         event,
-        DidUrl::new(format!("{PRINCIPAL_DID}#{DEVICE}")).unwrap(),
+        DidUrl::new(format!("{}#{DEVICE}", station.principal_did())).unwrap(),
         DEVICE_SEED,
     )
 }
@@ -1037,7 +1198,7 @@ async fn serve_controller_gate_stub(
             eligibility: ControllerAccountEligibility::Active,
             status: ControllerAccountStatus::Active,
             basis: ControllerAccountGateBasis::AccountBindingDefault {
-                binding_version: 1,
+                binding_revision: 1,
                 binding_receipt_digest: arkret_wire::Hash::new(arkret_canonical::sha256_digest(
                     b"fixture-binding-receipt",
                 ))
@@ -1301,16 +1462,23 @@ fn governance_admit_authority_forward_verifies_producer_agent_evidence_before_re
             .unwrap();
         server.await.unwrap();
 
+        let agent_bundle = coland_storage::EndpointAuthorityStore::endpoint_auth_bundle_by_id(
+            &*origin.test_persistence(),
+            &evidence.endpoint_bundle_id,
+        )
+        .await
+        .unwrap();
         let (governance, governance_pool) =
             coland_test_support::app_state_with_pool(coland_test_support::app_config());
         let governance_before = agent_origin_cut(&governance_pool).await;
         let peer = peer(&fixture.station);
         let request = PeerAuthorityForwardEventRequestBody {
-            endpoint_auth_bundles:Vec::new(),
+            endpoint_auth_bundles: vec![agent_bundle],
             branch: AuthorityForwardBranch::AuthorityForward,
             event_submission: EventAdmissionSubmission::new(event.clone()),
             mls_group_state_material: None,
-            content_backup_sources: None,service_resolutions:Vec::new(),
+            content_backup_sources: None,
+            service_resolutions: Vec::new(),
             producer_device_evidence: None,
             producer_agent_evidence: Some(evidence),
             successor_device_evidence: None,

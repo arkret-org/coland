@@ -63,7 +63,7 @@ pub(super) async fn status(
                 .require_realm_id()
                 .expect("fixture Realm")
                 .clone(),
-            binding_version: 1,
+            binding_revision: 1,
             status_sequence: previous.map_or(1, |old| old.status_sequence + 1),
             previous_account_status_record_id: previous
                 .map(|old| old.account_status_record_id.clone()),
@@ -146,7 +146,7 @@ async fn add_public_profile_history(pool: &PgPool, fixture: &RootFixture) -> ark
     for index in 0..260 {
         let (kind, payload) = if index == 0 {
             (
-                EventKind::ProfileCreate,
+                EventKind::ActorProfileCreate,
                 json!({"object":{
                     "principal_id":fixture.pcr.history.account.principal_id,
                     "actor_kind":"user","display_name":"Archive control profile"
@@ -154,7 +154,7 @@ async fn add_public_profile_history(pool: &PgPool, fixture: &RootFixture) -> ark
             )
         } else {
             (
-                EventKind::ProfileUpdate,
+                EventKind::ActorProfileUpdate,
                 json!({"actor_profile_id":create,
                 "patch":{"display_name":format!("Archive control profile {index}")},
                 "expected_commit_id":previous.as_ref().unwrap().commit_id}),

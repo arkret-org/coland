@@ -891,7 +891,8 @@ pub trait EndpointAuthorityStore: Send + Sync {
     ) -> PersistenceResult<arkret_wire::EndpointAuthBundleEntry>;
     async fn register_endpoint_reconfirmation(
         &self,
-        candidate: &arkret_wire::EndpointCapabilityProposal,
+        issuer_device_id: &arkret_wire::DeviceId,
+        candidate: &arkret_wire::EndpointCapabilityCandidatePopInput,
         at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<EndpointReconfirmation>;
     async fn endpoint_reconfirmation(
@@ -993,14 +994,13 @@ mod conflict_code_tests {
 mod realm_owner_transfer;
 pub use realm_owner_transfer::OwnerTransferSuccessorSource;
 
-
 mod watch_cell;
 pub use watch_cell::{WatchCellKey, WatchCellRead};
 
 /// Frozen cross-generation candidate. This is not an active authorization.
 #[derive(Clone, Debug)]
 pub struct EndpointReconfirmation {
-    pub candidate: arkret_wire::EndpointCapabilityProposal,
+    pub candidate: arkret_wire::EndpointCapabilityCandidatePopInput,
     pub candidate_digest: arkret_wire::Hash,
     pub current_endpoint_auth_bundle: arkret_wire::EndpointAuthBundle,
     pub candidate_pop_signature: Option<arkret_wire::Base64UrlString>,

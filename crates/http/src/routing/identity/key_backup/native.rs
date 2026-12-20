@@ -525,7 +525,7 @@ pub(super) async fn inventory(
         ));
     }
     let filter=arkret_server::cursor_filter_digest(&serde_json::json!({
-        "operation":arkret_wire::ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1,
+        "operation":arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_READ_LIST_V1,
         "purpose":"archive_inventory","actor":query.realm_actor_id,"manager_ref":manifest.manager_ref,
         "archive_revision":manifest.archive_revision,"inventory_digest":digest,"limit":limit,
     })).map_err(unavailable)?;

@@ -1157,7 +1157,7 @@ pub(crate) async fn prepare_admission_in_connection(
             event.kind,
             EventKind::RealmActorCreate | EventKind::RealmGhostCreate
         ) {
-            let (_, decision) = applet::select_current_creation(conn, event, at).await?;
+            let (_, decision, _) = applet::select_current_creation(conn, event, at).await?;
             if !decision.review_requirements.is_empty() {
                 return Err(refused(
                     "approval_required",
@@ -1178,7 +1178,7 @@ pub(crate) async fn prepare_admission_in_connection(
             {
                 return Ok(None);
             }
-            let (_, decision) =
+            let (_, decision, _) =
                 crate::applet_device_admission::select_management(conn, event, &registration, at)
                     .await?;
             if !decision.review_requirements.is_empty() {

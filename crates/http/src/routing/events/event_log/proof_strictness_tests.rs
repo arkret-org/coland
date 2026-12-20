@@ -308,12 +308,7 @@ fn closed_event_contract_requires_canonical_time_and_rejects_retired_aliases() {
 fn top_level_effective_scope_is_reducer_managed() {
     let event = crate::test_event::raw_event(
         arkret_wire::EventKind::RealmCreate.as_str(),
-        arkret_wire::ScopeRef::Realm {
-            realm_id: arkret_identifiers::RealmId::new(
-                "ak:realm:Ac-UY3Pau13QQGFsa1i0Ncx61I9bOu86K1F-dM8J34tC",
-            )
-            .unwrap(),
-        },
+        arkret_wire::ScopeRef::RealmGenesis,
         crate::test_actor_id_str("did:web:alice.example"),
         1,
         arkret_identifiers::Hlc::new("019041000000-0000-aabbccdd").unwrap(),
@@ -553,7 +548,7 @@ fn event_payload_validator_enforces_patch_family_schema() {
         "ak.strand.update",
         "ak.strand.update",
         "ak.space.update",
-        "ak.profile.update",
+        "ak.actor_profile.update",
     ];
     let missing = catalog.missing_payload_validators_for(patch_kinds);
     assert!(
@@ -596,7 +591,7 @@ fn event_payload_validator_enforces_patch_family_schema() {
             }),
         ),
         (
-            "ak.profile.update",
+            "ak.actor_profile.update",
             json!({
                 "actor_profile_id": "ak:actor_profile:AR3ud0srmtpodQ47XfsVC4uD75mQDAGaKLEww6VGMZZC",
                 "patch": { "title": { "$op": "set", "value": "Roadmap" } }
@@ -621,19 +616,21 @@ fn event_payload_validator_enforces_patch_family_schema() {
         );
     }
 
-    // ak.profile.realm_override carries a Realm-scoped override and uses the
+    // ak.actor_profile.realm_override carries a Realm-scoped override and uses the
     // dedicated profile_realm_override_payload (actor_profile_id + patch).
     // The envelope scope_ref supplies the Realm.
     catalog
         .validate_payload(
-            "ak.profile.realm_override",
+            "ak.actor_profile.realm_override",
             &json!({
                 "actor_profile_id": "ak:actor_profile:AR3ud0srmtpodQ47XfsVC4uD75mQDAGaKLEww6VGMZZC",
                 "patch": { "title": { "$op": "set", "value": "Roadmap" } }
             }),
         )
         .unwrap_or_else(|err| {
-            panic!("ak.profile.realm_override must accept profile_realm_override_payload: {err}");
+            panic!(
+                "ak.actor_profile.realm_override must accept profile_realm_override_payload: {err}"
+            );
         });
 
     catalog

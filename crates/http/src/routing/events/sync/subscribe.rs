@@ -183,17 +183,10 @@ pub(super) async fn account_response(
                 return;
             }
             Err(SyncCursorError::Invalid(message)) => {
-                // encoding.md §8.3 closed set: syntax/schema failures pin the
-                // top-level `param_invalid` code with reason `invalid_cursor`.
-                coland_http::error::render_error_with_reason_code(
+                coland_http::error::render_error_code(
+                    coland_http::error::ErrorCode::CursorInvalid,
                     res,
-                    coland_http::error::error_http_status(
-                        coland_http::error::ErrorCode::ParamInvalid,
-                    ),
-                    coland_http::error::ErrorCode::ParamInvalid.as_str(),
                     message,
-                    arkret_wire::ReasonCode::INVALID_CURSOR,
-                    None,
                 );
                 return;
             }
@@ -997,15 +990,10 @@ pub(crate) fn render_account_cursor_error(
             res,
             &format!("{context} cursor has expired"),
         ),
-        // encoding.md §8.3 closed set: syntax/schema failures pin the top-level
-        // `param_invalid` code with reason `invalid_cursor`.
-        SyncCursorError::Invalid(message) => coland_http::error::render_error_with_reason_code(
+        SyncCursorError::Invalid(message) => coland_http::error::render_error_code(
+            coland_http::error::ErrorCode::CursorInvalid,
             res,
-            coland_http::error::error_http_status(coland_http::error::ErrorCode::ParamInvalid),
-            coland_http::error::ErrorCode::ParamInvalid.as_str(),
             message,
-            arkret_wire::ReasonCode::INVALID_CURSOR,
-            None,
         ),
         SyncCursorError::Mismatch(message) | SyncCursorError::Integrity(message) => {
             coland_http::error::render_error_code(
@@ -1176,8 +1164,8 @@ mod account_query_tests {
             r#"{"filter":"{}"}"#,
             r#"{"realm_list_parameters":{"limit":101}}"#,
             r#"{"filter_replaced":true}"#,
-            r#"{"catchup_requested":false}"#,
-            r#"{"filter_replaced":true}"#,
+            r#"{"catchup":false}"#,
+            r#"{"replace_filter":true}"#,
         ] {
             assert!(parse(body.as_bytes()).is_err(), "{body}");
         }

@@ -29,12 +29,7 @@ pub(crate) async fn commit_mimi_event(
     let producer = if let Some(evidence) = &request.producer_device_evidence {
         let digest = mimi_forward_body_digest(original_request)
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-        let id = evidence
-            .device_projection_attestation
-            .attestation
-            .endpoint_auth_bundle_id
-            .as_ref()
-            .ok_or_else(|| denied("missing user endpoint ID"))?;
+        let id = &evidence.endpoint_liveness_attestation.endpoint_bundle_id;
         let entry = required_bundle(state, request, id).await?;
         let verified = super::authority_forward::verify_forwarded_producer(
             state,
@@ -72,7 +67,7 @@ pub(crate) async fn commit_mimi_event(
                 error,
             )
         })?;
-        let entry = required_bundle(state, request, &authority.endpoint_auth_bundle_id).await?;
+        let entry = required_bundle(state, request, &authority.endpoint_bundle_id).await?;
         let verified = verified
             .bind_endpoint_authority(entry, arkret_canonical::Timestamp::now())
             .map_err(|e| {
@@ -169,7 +164,7 @@ pub(crate) async fn commit_mimi_event(
         let bytes = arkret_signatures::EventProofBuilder::new()
             .envelope_bytes(event)
             .map_err(denied)?;
-        arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+        arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
             proof,
             &bytes,
             &event.actor_id,
@@ -213,7 +208,7 @@ async fn required_bundle(
                     "MIMI user endpoint bundle is not cached",
                 )
             }),
-        [entry] if &entry.endpoint_auth_bundle_id == id => Ok(entry.clone()),
+        [entry] if &entry.endpoint_bundle_id == id => Ok(entry.clone()),
         _ => Err(ServiceError::SchemaViolation(
             "MIMI endpoint dictionary differs from signed reference".into(),
         )),

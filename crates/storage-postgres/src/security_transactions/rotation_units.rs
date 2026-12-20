@@ -806,7 +806,7 @@ pub(super) async fn apply_erase_progress(
                 .map_err(PersistenceError::database)?,
         )
         .map_err(PersistenceError::database)?;
-        if !matches!(&confirmed.secret_storage,arkret_models_crypto::BackupActiveSeriesPointer::Active{active_series_id,series_pointer_version} if active_series_id==&binding.new_series_id&&*series_pointer_version==pointer.series_pointer_version)
+        if !matches!(&confirmed.secret_storage,arkret_models_crypto::BackupActiveSeriesPointer::Active{active_series_id,series_pointer_revision,..} if active_series_id==&binding.new_series_id&&*series_pointer_revision==pointer.series_pointer_revision)
         {
             return Err(fail());
         }

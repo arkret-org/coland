@@ -240,7 +240,7 @@ pub(super) async fn owned_consumer_device_flow(mut input: Box<OwnedConsumerDevic
         assert!(later.effective_scope == input.delivery.effective_scope);
         assert!(later.commit_event_ref != input.delivery.commit_event_ref);
         assert!(later.keypackage_claim_ref != input.delivery.keypackage_claim_ref);
-        let path = format!("/_arkret/self/device-messages?limit=1&after={cursor}");
+        let path = format!("/_arkret/self/device-messages?limit=1&cursor={cursor}");
         let _later_cursor =
             Box::pin(owned_consumer_exact_welcome_cursor(&http, &path, &later)).await;
         Box::pin(owned_consumer_device_messages_refusal(

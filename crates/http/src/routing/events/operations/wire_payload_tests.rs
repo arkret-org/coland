@@ -107,7 +107,7 @@ fn capability_grant_payload() -> Value {
     let grant = json!({
         "schema": "ak.schema.capability.v1",
         "realm_id": TEST_REALM,
-        "issuer_id": account_actor(TEST_ISSUER),
+        "issuer_actor_id": account_actor(TEST_ISSUER),
         "subject": account_actor(TEST_SUBJECT),
         "actions": ["ak.strand.read"],
         "resources": [{"kind": "strand", "realm_id": TEST_REALM, "strand_id": TEST_STRAND}],

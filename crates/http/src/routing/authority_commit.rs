@@ -1053,13 +1053,13 @@ async fn submit_applet_control(
                     | arkret_wire::EventKind::RealmActorDevicesReset
                     | arkret_wire::EventKind::RealmActorControlUpdate
                     | arkret_wire::EventKind::RealmActorManagerChange
-                    | arkret_wire::EventKind::ProfileCreate
-                    | arkret_wire::EventKind::ProfileUpdate
+                    | arkret_wire::EventKind::ActorProfileCreate
+                    | arkret_wire::EventKind::ActorProfileUpdate
             )
             || (!matches!(
                 submission.event.kind,
-                arkret_wire::EventKind::ProfileCreate
-                    | arkret_wire::EventKind::ProfileUpdate
+                arkret_wire::EventKind::ActorProfileCreate
+                    | arkret_wire::EventKind::ActorProfileUpdate
                     | arkret_wire::EventKind::RealmActorManagerChange
             ) && submission.approval_signatures.is_some())
         {
@@ -1089,7 +1089,7 @@ async fn submit_applet_control(
             }
         } else if matches!(
             submission.event.kind,
-            arkret_wire::EventKind::ProfileCreate | arkret_wire::EventKind::ProfileUpdate
+            arkret_wire::EventKind::ActorProfileCreate | arkret_wire::EventKind::ActorProfileUpdate
         ) {
             let at =
                 arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());

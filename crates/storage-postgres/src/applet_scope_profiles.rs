@@ -57,7 +57,7 @@ pub(crate) fn is_profile(event: &Event) -> bool {
     event.actor_id.as_realm_actor_id().is_some()
         && matches!(
             event.kind,
-            EventKind::ProfileCreate | EventKind::ProfileUpdate
+            EventKind::ActorProfileCreate | EventKind::ActorProfileUpdate
         )
 }
 fn intent(profile: &ActorProfile) -> PersistenceResult<Option<AppletInteractionIntent>> {
@@ -98,6 +98,10 @@ pub(crate) async fn publish_basis(
 ) -> PersistenceResult<(
     Value,
     arkret_policy::applet_management::AppletManagementDecision,
+    Vec<(
+        arkret_wire::PolicyId,
+        arkret_models_kernel::governance::operation_wire::ManagementReviewRequirement,
+    )>,
 )> {
     let resolved_event_realm_id = event
         .require_realm_id()
@@ -156,29 +160,31 @@ pub(crate) async fn publish_basis(
         resource_ref: Some(resolved_event_realm_id.to_string()),
     }];
     let service = arkret_wire::ActorId::service(registration.service_id.clone());
-    let decision = arkret_policy::applet_management::select_applet_management(
-        Some(&policies),
-        &arkret_policy::applet_management::AppletManagementContext {
-            device_control: None,
-            realm_id: &event_realm_id,
-            requester_actor_id: &service,
-            applet_id: applet,
-            service_id: &registration.service_id,
-            effective_scope: scope,
-            managed_actor_id: Some(&event.actor_id),
-            operation: AppletPolicyOperation::Publish,
-            content_action: None,
-            resources: Some(&resources),
-            at,
-        },
-    )
-    .map_err(denied)?;
+    let context = arkret_policy::applet_management::AppletManagementContext {
+        device_control: None,
+        realm_id: &event_realm_id,
+        requester_actor_id: &service,
+        applet_id: applet,
+        service_id: &registration.service_id,
+        effective_scope: scope,
+        managed_actor_id: Some(&event.actor_id),
+        operation: AppletPolicyOperation::Publish,
+        content_action: None,
+        resources: Some(&resources),
+        at,
+    };
+    let decision =
+        arkret_policy::applet_management::select_applet_management(Some(&policies), &context)
+            .map_err(denied)?;
     if matches!(
         decision.effect,
         arkret_wire::PolicyEffect::Deny | arkret_wire::PolicyEffect::Quarantine
     ) {
         return Err(denied("current management Policy refuses public intent"));
     }
+    let requirements =
+        crate::agent_management_review::applet::pair_policy_requirements(&policies, &context)
+            .map_err(denied)?;
     let revisions = evidence::policy_revisions(conn, &policies).await?;
     let actor_currents = sql_query("SELECT realm_id, actor_id, selector, source_stream_ref, current_commit_id, current_stream_position, value FROM realm_actor_current_states WHERE realm_id=$1 AND selector->'actor_id'=$2 AND selector->>'kind' IN ('realm_actor_control','realm_actor_manager','realm_actor_status','realm_actor_profile','realm_actor_recovery') ORDER BY selector::text FOR SHARE")
         .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(json!(event.actor_id)).load::<evidence::ActorCurrentPin>(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -196,6 +202,7 @@ pub(crate) async fn publish_basis(
         "authority_root":root,"policy_bundle":bundle,
         "policy_revisions":revisions }),
         decision,
+        requirements,
     ))
 }
 pub(crate) async fn prepare_control(
@@ -249,7 +256,7 @@ pub(crate) async fn prepare_control(
         .map(|(value, _)| serde_json::from_value(value["profile"].clone()).map_err(denied))
         .transpose()?;
     let profile = match event.kind {
-        EventKind::ProfileCreate => {
+        EventKind::ActorProfileCreate => {
             if previous.is_some() {
                 return Err(denied("Realm actor Profile is create-once"));
             }
@@ -257,7 +264,7 @@ pub(crate) async fn prepare_control(
                 serde_json::from_value(json!(event.payload)).map_err(denied)?;
             payload.materialize(event).map_err(denied)?
         }
-        EventKind::ProfileUpdate => {
+        EventKind::ActorProfileUpdate => {
             let payload: ActorProfileUpdatePayload =
                 serde_json::from_value(json!(event.payload)).map_err(denied)?;
             let (value, source) = previous
@@ -387,7 +394,7 @@ pub(crate) async fn admit_control(
         })
     });
     if let Some(scope) = &admission.publish_scope {
-        let (_, decision) = publish_basis(conn, event, &admission, commit.committed_at).await?;
+        let (_, decision, _) = publish_basis(conn, event, &admission, commit.committed_at).await?;
         if !decision.review_requirements.is_empty() || has_management {
             management = crate::agent_management_review::require_approved_in_connection(
                 conn,

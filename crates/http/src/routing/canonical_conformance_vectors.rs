@@ -94,7 +94,7 @@ fn event_schema_rejects_unknown_arkret_camel_case_property() {
     });
     assert!(
         catalog
-            .validate_payload("ak.realm.set_default_strand", &payload)
+            .validate_payload("ak.realm.default_strand.set", &payload)
             .is_err()
     );
 }

@@ -662,7 +662,7 @@ async fn activate_join(
     source: &arkret_wire::EventAdmissionSubmission,
     commit: &arkret_wire::StreamCommit,
 ) -> Result<Option<(arkret_wire::DidCoreId, arkret_wire::Hash)>, PgTransactionError> {
-    let Some(delegation) = &source.membership_compensation_delegation else {
+    let Some(compensation) = &source.mls_join_timeout_compensation else {
         return Ok(None);
     };
     source
@@ -679,7 +679,8 @@ async fn activate_join(
         || receipt.receipt.issued_at > commit.committed_at
         || commit.committed_at >= r.expires_at
         || r.governance_generation != commit.governance_generation
-        || delegation.proof.created_at > commit.committed_at
+        || compensation.realm_id != r.realm_id
+        || compensation.expires_at != r.expires_at
     {
         return Err(PersistenceError::Conflict(
             "failed_precondition: reservation is outside the accepted membership cut".into(),
@@ -692,15 +693,17 @@ async fn activate_join(
         arkret_canonical::canonical_sha256(receipt).map_err(PersistenceError::database)?,
     )
     .map_err(PersistenceError::database)?;
+    let compensation_id =
+        arkret_canonical::canonical_sha256(compensation).map_err(PersistenceError::database)?;
     retain_winning_receipt(conn, commit, &target.station_id, &digest).await?;
     let inserted = sql_query("INSERT INTO mls_join_activations (realm_id,join_commit_id,issuer_station_id,admission_id,delegation_id,receipt,delegation)
         SELECT $1,$2,$3,$4,$5,$6,$7 FROM mls_group_current_states g WHERE g.realm_id=$1 AND g.mls_group_id=$8
         AND g.value->>'current_mls_commit_event_id'=$9 AND g.value->>'epoch'=$10 AND g.value->>'current_key_access_revision'=$11 AND g.value->>'cipher_suite'=$12
         ON CONFLICT DO NOTHING")
         .bind::<Text,_>(r.realm_id.as_str()).bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(r.issuer_station_id.as_str())
-        .bind::<Text,_>(&r.admission_id).bind::<Text,_>(delegation.delegation_id.as_str())
+        .bind::<Text,_>(&r.admission_id).bind::<Text,_>(&compensation_id)
         .bind::<Jsonb,_>(serde_json::to_value(receipt).map_err(PersistenceError::database)?)
-        .bind::<Jsonb,_>(serde_json::to_value(delegation).map_err(PersistenceError::database)?)
+        .bind::<Jsonb,_>(serde_json::to_value(compensation).map_err(PersistenceError::database)?)
         .bind::<Text,_>(r.effective_scope.canonical_mls_group_id().map_err(PersistenceError::database)?.as_str()).bind::<Text,_>(r.base_group_state_ref.as_str())
         .bind::<Text,_>(r.previous_epoch.to_string()).bind::<Text,_>(r.key_access_revision.to_string())
         .bind::<Text,_>(r.cipher_suite.as_str()).execute(&mut *conn).await?;
@@ -802,11 +805,10 @@ pub(crate) async fn plan_realm_fanout_in_connection(
             .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
         if required.payload == true
             && source.is_none_or(|s| {
-                s.membership_compensation_delegation.is_none()
-                    || s.mls_join_admission_receipt.is_none()
+                s.mls_join_timeout_compensation.is_none() || s.mls_join_admission_receipt.is_none()
             })
         {
-            return Err(PersistenceError::Conflict("failed_precondition: ordinary encrypted join requires its one-use receipt and delegation".into()).into());
+            return Err(PersistenceError::Conflict("failed_precondition: ordinary encrypted join requires its one-use receipt and timeout compensation".into()).into());
         }
     }
     let winning = match source {

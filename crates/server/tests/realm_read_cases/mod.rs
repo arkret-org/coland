@@ -141,7 +141,7 @@ async fn publish_fixture_status(session: &GrantSession, fixture: &PcrGenesisFixt
                 .event
                 .require_realm_id()
                 .expect("Realm fixture"),
-            binding_version: 1,
+            binding_revision: 1,
             status_sequence: 1,
             previous_account_status_record_id: None,
             status: arkret_models_kernel::objects::account_status::AccountStatus::Active,

@@ -13,7 +13,7 @@ async fn wait_carriers_are_closed_and_duplicates_are_rejected() {
             .hoop(wait_for_sync_token)
             .goal(wait_carrier_goal)
     };
-    let response = TestClient::get("http://localhost/_arkret/self/account/subscribe")
+    let response = TestClient::post("http://localhost/_arkret/self/account/subscribe")
         .add_header("X-Arkret-Wait-For", "ak:cursor:MDE", true)
         .send(router())
         .await;
@@ -27,7 +27,7 @@ async fn wait_carriers_are_closed_and_duplicates_are_rejected() {
             Some(StatusCode::BAD_REQUEST)
         );
     }
-    let duplicate = TestClient::get("http://localhost/_arkret/self/account/subscribe")
+    let duplicate = TestClient::post("http://localhost/_arkret/self/account/subscribe")
         .add_header("X-Arkret-Wait-For", "ak:cursor:MDE", true)
         .add_header("X-Arkret-Wait-For", "ak:cursor:MDE", false)
         .send(router())
@@ -57,18 +57,21 @@ async fn wait_carriers_are_closed_and_duplicates_are_rejected() {
             .await;
         assert_eq!(response.status_code, Some(StatusCode::BAD_REQUEST));
     }
-    let wrong_method = TestClient::post("http://localhost/_arkret/self/account/subscribe")
+    let wrong_method = TestClient::get("http://localhost/_arkret/self/account/subscribe")
         .add_header("X-Arkret-Wait-For", "ak:cursor:MDE", true)
         .send(router())
         .await;
     assert_eq!(wrong_method.status_code, Some(StatusCode::BAD_REQUEST));
-    let mut malformed = TestClient::get("http://localhost/_arkret/self/account/subscribe")
+    let mut malformed = TestClient::post("http://localhost/_arkret/self/account/subscribe")
         .add_header("X-Arkret-Wait-For", "ak:cursor:MDE,ak:cursor:MDI", true)
         .send(router())
         .await;
     assert_eq!(malformed.status_code, Some(StatusCode::BAD_REQUEST));
-    let problem: serde_json::Value = malformed.take_json().await.unwrap();
-    assert_eq!(problem["reason_code"], "invalid_cursor");
+    let problem: arkret_wire::problem_details::Problem = malformed.take_json().await.unwrap();
+    assert_eq!(
+        problem.error_code(),
+        Some(arkret_wire::ErrorCode::CursorInvalid)
+    );
 }
 
 #[test]

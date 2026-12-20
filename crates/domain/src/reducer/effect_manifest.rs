@@ -538,7 +538,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         slot: CacheSlot::Shared(apply_policy_set_dispatch),
     },
     EffectRegistration {
-        kind: arkret_wire::event_kind_str::PROFILE_CREATE,
+        kind: arkret_wire::event_kind_str::ACTOR_PROFILE_CREATE,
         admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
@@ -546,7 +546,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         slot: CacheSlot::FailClosed,
     },
     EffectRegistration {
-        kind: arkret_wire::event_kind_str::PROFILE_REALM_OVERRIDE,
+        kind: arkret_wire::event_kind_str::ACTOR_PROFILE_REALM_OVERRIDE,
         admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
@@ -554,7 +554,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         slot: CacheSlot::FailClosed,
     },
     EffectRegistration {
-        kind: arkret_wire::event_kind_str::PROFILE_UPDATE,
+        kind: arkret_wire::event_kind_str::ACTOR_PROFILE_UPDATE,
         admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
@@ -762,7 +762,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         slot: CacheSlot::Shared(apply_realm_search_policy_dispatch),
     },
     EffectRegistration {
-        kind: arkret_wire::CapabilityActionId::REALM_SET_DEFAULT_STRAND,
+        kind: arkret_wire::CapabilityActionId::REALM_DEFAULT_STRAND_SET,
         admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
@@ -834,7 +834,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         slot: CacheSlot::FailClosed,
     },
     EffectRegistration {
-        kind: arkret_wire::event_kind_str::SELF_AGENT_DEACTIVATE,
+        kind: arkret_wire::event_kind_str::AGENT_DEACTIVATE,
         admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
@@ -842,7 +842,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         slot: CacheSlot::Shared(apply_agent_deactivate_dispatch),
     },
     EffectRegistration {
-        kind: arkret_wire::event_kind_str::SELF_AGENT_PAUSE,
+        kind: arkret_wire::event_kind_str::AGENT_PAUSE,
         admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
@@ -850,7 +850,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         slot: CacheSlot::Shared(apply_agent_pause_dispatch),
     },
     EffectRegistration {
-        kind: arkret_wire::event_kind_str::SELF_AGENT_RESUME,
+        kind: arkret_wire::event_kind_str::AGENT_RESUME,
         admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,

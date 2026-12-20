@@ -442,7 +442,7 @@ async fn remote_joined_target_set_and_fanout_basis_commit_with_the_event_case() 
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     let default = sourced(next_request(
         &strand.authority_commit,
-        arkret_wire::EventKind::RealmSetDefaultStrand,
+        arkret_wire::EventKind::RealmDefaultStrandSet,
         &founder(),
         serde_json::json!({
             "strand_id": strand_id,
@@ -2353,7 +2353,7 @@ async fn account_stream_scan_serves_joined_member_from_its_join_commit_case() {
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     let default = sourced(next_request(
         &strand.authority_commit,
-        arkret_wire::EventKind::RealmSetDefaultStrand,
+        arkret_wire::EventKind::RealmDefaultStrandSet,
         &founder(),
         serde_json::json!({
             "strand_id": strand_id,
@@ -3213,8 +3213,7 @@ async fn member_bootstrap_retains_exact_genesis_without_replaying_history() {
         missing.genesis_original.1 = None;
         let mut wrong_signature = install.clone();
         let proof = wrong_signature.genesis_original.0.event.producer_proof.as_mut().unwrap();
-        let (prefix, _) = proof.jws.as_deref().unwrap().rsplit_once('.').unwrap();
-        proof.jws = Some(format!("{prefix}.{}", arkret_canonical::base64url_encode([0_u8;64])));
+        proof.signature = Some(arkret_canonical::base64url_encode([0_u8; 64]));
         let mut wrong_realm = install.clone();
         wrong_realm.genesis_original.0.event.scope_ref = arkret_wire::ScopeRef::realm(arkret_wire::RealmId::from_event_id(&join.authority_commit.event.event_id));
         for invalid in [missing, wrong_signature, wrong_realm] {
@@ -4387,7 +4386,7 @@ async fn peer_scan_serves_joined_and_departed_member_intervals_case() {
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     let default = sourced(next_request(
         &strand.authority_commit,
-        arkret_wire::EventKind::RealmSetDefaultStrand,
+        arkret_wire::EventKind::RealmDefaultStrandSet,
         &founder(),
         serde_json::json!({
             "strand_id": strand_id,
@@ -4671,7 +4670,7 @@ async fn member_station_anchor_case() {
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     let default = sourced(next_request(
         &strand.authority_commit,
-        arkret_wire::EventKind::RealmSetDefaultStrand,
+        arkret_wire::EventKind::RealmDefaultStrandSet,
         &founder(),
         serde_json::json!({
             "strand_id": strand_id,

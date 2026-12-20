@@ -64,7 +64,7 @@ fn grant(
 ) -> CapabilityGrant {
     serde_json::from_value(serde_json::json!({
         "id":GrantId::from_event_id(&event(seed)),"schema":"ak.schema.capability.v1","realm_id":realm(),
-        "issuer_id":actor("governor"),"subject":subject,"actions":actions,
+        "issuer_actor_id":actor("governor"),"subject":subject,"actions":actions,
         "resources":[WireResourceSelector::realm(realm())],"constraints":constraints,
         "issuer_authority_refs":[root_source()],"authority_depth":1,
         "authority_root_ref":AuthorityRootRef::RealmRoot{realm_id:realm(),authority_event_ref:event(181),authority_generation:0},

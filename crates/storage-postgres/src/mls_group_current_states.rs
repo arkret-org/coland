@@ -2424,6 +2424,52 @@ mod tests {
             "realm_id": realm_id(), "member_actor_id": membership.actor_id, "membership": "join"
         }))
         .unwrap();
+        let join_commit = commit(&membership, 0);
+        let join_token =
+            crate::ids::event_token_part_expect_internal(membership.event_id.as_str(), "event");
+        sql_query(
+            "INSERT INTO canonical_events \
+             (id,digest_suite,digest,actor_id,realm_id,scope_ref,kind,canonical_bytes,envelope,state,received_at,committed_at) \
+             VALUES ($1,1,$2,$3,$4,$5,$6,'\\x00'::bytea,$7,'committed',$8,$8)",
+        )
+        .bind::<Binary, _>(join_token.to_vec())
+        .bind::<Binary, _>(join_token[1..].to_vec())
+        .bind::<Text, _>(membership.actor_id.to_string())
+        .bind::<Text, _>(realm_id().as_str())
+        .bind::<Jsonb, _>(serde_json::to_value(&membership.scope_ref).unwrap())
+        .bind::<Text, _>(membership.kind.as_str())
+        .bind::<Jsonb, _>(serde_json::to_value(&membership).unwrap())
+        .bind::<Timestamptz, _>(join_commit.committed_at)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sql_query(
+            "INSERT INTO stream_commits \
+             (commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) \
+             SELECT $1,$2,$3,$4,0,NULL,pk,0,$5,$6 FROM canonical_events WHERE id=$7",
+        )
+        .bind::<Text, _>(join_commit.commit_id.as_str())
+        .bind::<Text, _>(realm_id().as_str())
+        .bind::<Text, _>(arkret_canonical::canonical_json_string(&join_commit.stream_ref).unwrap())
+        .bind::<Jsonb, _>(serde_json::to_value(&join_commit.stream_ref).unwrap())
+        .bind::<Jsonb, _>(serde_json::to_value(&join_commit).unwrap())
+        .bind::<Timestamptz, _>(join_commit.committed_at)
+        .bind::<Binary, _>(join_token.to_vec())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sql_query(
+            "INSERT INTO member_state_current_states \
+             (realm_id,member_id,membership,current_commit_id,current_stream_position,value,updated_at) \
+             VALUES ($1,$2,'join',$3,0,'{\"membership\":\"join\"}'::jsonb,$4)",
+        )
+        .bind::<Text, _>(realm_id().as_str())
+        .bind::<Text, _>(membership.actor_id.to_string())
+        .bind::<Text, _>(join_commit.commit_id.as_str())
+        .bind::<Timestamptz, _>(join_commit.committed_at)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
         for kind in [EventKind::InviteAccept, EventKind::RealmInviteLinkAccept] {
             let accepted = event(kind);
             advance_key_access_revision_in_connection(&mut conn, &accepted, &commit(&accepted, 6))
@@ -2565,17 +2611,29 @@ mod typed_application_envelope_tests {
             ),
             (EventKind::StrandCreate, "metadata", serde_json::Value::Null),
         ] {
+            let is_null = plaintext.is_null();
             let event = metadata_event(kind.clone(), key, plaintext);
-            let projection = event.event_metadata_send_gate().unwrap().unwrap();
-            assert!(projection.user_metadata_present, "{kind} {key}");
-            assert_eq!(projection.encrypted_metadata.len(), 1);
+            if is_null {
+                assert!(event.event_metadata_send_gate().is_err(), "{kind} {key}");
+            } else {
+                let projection = event.event_metadata_send_gate().unwrap().unwrap();
+                assert!(projection.user_metadata_present, "{kind} {key}");
+                assert_eq!(projection.encrypted_metadata.len(), 1);
+            }
             let error = require_mls_send_gate_in_connection(&mut conn, &event)
                 .await
                 .unwrap_err();
-            assert!(
-                matches!(error, PersistenceError::SchemaViolation(ref detail) if detail == "metadata must not carry both plaintext fields and encrypted_metadata"),
-                "{error}"
-            );
+            if is_null {
+                assert!(
+                    matches!(error, PersistenceError::SchemaViolation(ref detail) if detail.contains("present optional member must not be null")),
+                    "{error}"
+                );
+            } else {
+                assert!(
+                    matches!(error, PersistenceError::SchemaViolation(ref detail) if detail == "metadata must not carry both plaintext fields and encrypted_metadata"),
+                    "{error}"
+                );
+            }
             assert_eq!(
                 write_counts(&mut conn).await,
                 before,

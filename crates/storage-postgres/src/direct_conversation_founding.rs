@@ -1229,7 +1229,7 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
         for tx in &unit.transactions {
             let fact = tx.producer_signer_fact.as_ref();
             let entry = fact.and_then(|f| f.user_bundle_id())
-                .and_then(|id| bundles.iter().find(|entry| &entry.endpoint_auth_bundle_id == id));
+                .and_then(|id| bundles.iter().find(|entry| &entry.endpoint_bundle_id == id));
             crate::endpoint_authority::verify_replica_endpoint(conn, fact, entry, tx.commit.committed_at).await?;
         }
         let basis = match &facts.authority_ref {

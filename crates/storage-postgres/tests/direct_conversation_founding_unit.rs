@@ -274,10 +274,10 @@ fn normal_round(
             domain: None,
             audience: None,
             proof_purpose: None,
-            signature: None,
-            jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+            signature: Some(arkret_wire::test_support::structural_only_event_signature(
                 &id.event_digest(),
             )),
+            jws: None,
         });
         event
     };
@@ -2707,11 +2707,10 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         founder.clone(),
         serde_json::json!({
             "pair_key":facts.pair_key, "unordered_participant_ids":[founder,peer],
-            "realm_id":realm_id,"main_strand_id":facts.main_strand_id,
+            "main_strand_id":facts.main_strand_id,
             "founding_unit_digest":facts.founding_unit_digest,
             "authorization_basis":basis.authorization_basis,
             "initial_exact_pair_group_state_event_id":add_ref,
-            "created_at":arkret_canonical::format_timestamp_canonical(bound_at),
         }),
         Cites::Bootstrap(&create_ref),
         bound_at,
@@ -3137,14 +3136,12 @@ async fn profile_admission_table_refuses_in_registered_precedence_with_zero_writ
             serde_json::json!({
                 "pair_key":facts.pair_key,
                 "unordered_participant_ids":[pair.founder_actor(), pair.peer_actor()],
-                "realm_id":realm_id,
                 "main_strand_id":facts.main_strand_id,
                 "founding_unit_digest":facts.founding_unit_digest,
                 "authorization_basis":{"kind":"accepted_contact","event_refs":[
                     unique_event_id("request"), unique_event_id("response")
                 ]},
                 "initial_exact_pair_group_state_event_id":unique_event_id("group-state"),
-                "created_at":arkret_canonical::format_timestamp_canonical(at)
             }),
         ))
         .await,
@@ -4502,18 +4499,14 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
     // The canonical basis is the round's accepted request and accept heads.
     assert_eq!(basis["kind"], "accepted_contact");
     assert_eq!(basis["event_refs"].as_array().unwrap().len(), 2);
-    let binding_payload = |group_state_ref: &arkret_wire::EventId, seconds: i64| {
+    let binding_payload = |group_state_ref: &arkret_wire::EventId, _seconds: i64| {
         serde_json::json!({
             "pair_key": facts.pair_key,
             "unordered_participant_ids": [founder.clone(), peer.clone()],
-            "realm_id": realm_id,
             "main_strand_id": facts.main_strand_id,
             "founding_unit_digest": facts.founding_unit_digest,
             "authorization_basis": basis,
             "initial_exact_pair_group_state_event_id": group_state_ref,
-            "created_at": arkret_canonical::format_timestamp_canonical(
-                at + jiff::SignedDuration::from_secs(seconds),
-            ),
         })
     };
     if prove_direct_call {
@@ -5847,11 +5840,10 @@ async fn terminal_founding_claim_repairs_the_same_group_and_keeps_the_first_bind
     let payload = |reference: &arkret_wire::EventId| {
         serde_json::json!({
             "pair_key": facts.pair_key, "unordered_participant_ids":[founder,peer],
-            "realm_id":realm, "main_strand_id":facts.main_strand_id,
+            "main_strand_id":facts.main_strand_id,
             "founding_unit_digest":facts.founding_unit_digest,
             "authorization_basis": first.founding_slot.authorization_basis,
             "initial_exact_pair_group_state_event_id": reference,
-            "created_at": arkret_canonical::format_timestamp_canonical(at),
         })
     };
     let bound = cited(
@@ -6798,7 +6790,7 @@ async fn claim_peer_package(
     .unwrap();
     let record = KeyPackageClaimRecord {
         claim_attestation: signed_claim::issue(
-            arkret_mls::endpoint_auth_bundle_id_from_key_package_bytes(
+            arkret_mls::endpoint_bundle_id_from_key_package_bytes(
                 &arkret_canonical::base64url_decode(&package.keypackage).unwrap(),
             )
             .unwrap(),

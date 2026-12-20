@@ -308,7 +308,7 @@ mod tests {
             .unwrap(),
             subject: ErasureSubject {
                 kind: ErasureSubjectKind::Space,
-                subject_ref: "ak:space:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb".to_owned(),
+                subject_ref: "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb".to_owned(),
             },
             scope: ErasureScope {
                 storage_boundary: ErasureStorageBoundary::ProjectionStore,
@@ -333,7 +333,7 @@ mod tests {
                     "did:webvh:z6mkfixtureissuerstation:issuer.example#key-1".to_owned(),
                 )
                 .unwrap(),
-                signature: "receipt-signature-base64url-placeholder".to_owned(),
+                signature: arkret_canonical::base64url_encode([0u8; 64]),
             }],
         };
         let payload = serde_json::to_value(receipt).unwrap();

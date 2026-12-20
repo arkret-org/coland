@@ -162,7 +162,7 @@ fn sign(
     let bytes = arkret_signatures::EventProofBuilder::new()
         .envelope_bytes(&event)
         .map_err(schema)?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         proof,
         &bytes,
         &event.actor_id,

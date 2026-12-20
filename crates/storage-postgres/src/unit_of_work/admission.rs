@@ -71,13 +71,7 @@ pub(super) async fn commit_prepared_event_authority(
                 request
                     .forwarded_producer_evidence
                     .as_ref()
-                    .map(|verified| {
-                        &verified
-                            .evidence
-                            .device_projection_attestation
-                            .attestation
-                            .account_id
-                    }),
+                    .and_then(|verified| verified.producer_signer_fact.actor.as_account_id()),
                 management_review.as_ref(),
             )
         })
@@ -190,7 +184,7 @@ pub(super) async fn commit_prepared_event_authority(
     let ordinary_approvals = if matches!(
         event.kind,
         arkret_wire::EventKind::RealmLink
-            | arkret_wire::EventKind::RealmSetDefaultStrand
+            | arkret_wire::EventKind::RealmDefaultStrandSet
             | arkret_wire::EventKind::RealmOwnerTransfer
             | arkret_wire::EventKind::RealmGovernanceStationChange
             | arkret_wire::EventKind::RealmAuthorityReset
@@ -329,13 +323,7 @@ pub(super) async fn commit_prepared_event_authority(
                     request
                         .forwarded_producer_evidence
                         .as_ref()
-                        .map(|verified| {
-                            &verified
-                                .evidence
-                                .device_projection_attestation
-                                .attestation
-                                .account_id
-                        }),
+                        .and_then(|verified| verified.producer_signer_fact.actor.as_account_id()),
                     management_review.as_ref(),
                     event_approvals,
                 )

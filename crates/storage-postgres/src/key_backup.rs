@@ -943,7 +943,13 @@ impl KeyBackupStore for PgKeyBackupStore {
         record: KeyBackupDeleteChallengeRecord,
         now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<KeyBackupDeleteChallengeRecord> {
-        let challenge: arkret_models_crypto::KeysBackupsDeleteChallenge =
+        #[derive(QueryableByName)]
+        struct TailRevisionRow {
+            #[diesel(sql_type = super::BigInt)]
+            series_tail_mutation_revision: i64,
+        }
+
+        let mut challenge: arkret_models_crypto::KeysBackupsDeleteChallenge =
             serde_json::from_value(record.challenge.clone())
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
         challenge
@@ -952,6 +958,7 @@ impl KeyBackupStore for PgKeyBackupStore {
         if challenge.challenge_id.as_str() != record.challenge_id
             || challenge.account_id != record.account_id
             || challenge.backup_id.as_str() != record.backup_id
+            || challenge.tail_backup_id != challenge.backup_id
             || challenge.request_id.as_str() != record.request_id
             || challenge.issued_at != record.issued_at
             || challenge.expires_at != record.expires_at
@@ -962,47 +969,119 @@ impl KeyBackupStore for PgKeyBackupStore {
             ));
         }
         let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_,crate::PgTransactionError,_>(async |conn| {
-        crate::pcr_private_authority::require_active_account_owner(conn,&record.account_id).await?;
-        let result:PersistenceResult<KeyBackupDeleteChallengeRecord> = async {
-        // The exact request identity survives expiry and consumption. Contending
-        // issuers either insert the sole row or lock and inspect that winner.
-        let issued = sql_query(format!(
-            "INSERT INTO key_backup_delete_challenges ({DELETE_CHALLENGE_COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL) ON CONFLICT (principal_id, station_id, backup_id, request_id) DO NOTHING RETURNING {DELETE_CHALLENGE_COLUMNS}"
-        ))
-        .bind::<Text, _>(&record.challenge_id)
-        .bind::<Text, _>(&record.account_id.principal_id)
-        .bind::<Text, _>(&record.account_id.station_id)
-        .bind::<Text, _>(&record.backup_id)
-        .bind::<Text, _>(&record.request_id)
-        .bind::<Jsonb, _>(&record.challenge)
-        .bind::<Timestamptz, _>(record.issued_at)
-        .bind::<Timestamptz, _>(record.expires_at)
-        .get_result::<KeyBackupDeleteChallengeRow>(&mut *conn)
+        conn.transaction::<_, crate::PgTransactionError, _>(async |conn| {
+            crate::pcr_private_authority::require_active_account_owner(conn, &record.account_id)
+                .await?;
+            let actor = arkret_wire::ActorId::account(record.account_id.clone());
+            lock_backup_series_in_connection(conn, &actor).await?;
+
+            // Re-issue the exact held challenge while unconsumed and unexpired;
+            // a consumed or expired row permanently closes this request_id.
+            let existing = sql_query(format!(
+                "SELECT {DELETE_CHALLENGE_COLUMNS} FROM key_backup_delete_challenges \
+                 WHERE principal_id = $1 AND station_id = $2 AND backup_id = $3 AND request_id = $4 \
+                 FOR UPDATE"
+            ))
+            .bind::<Text, _>(&record.account_id.principal_id)
+            .bind::<Text, _>(&record.account_id.station_id)
+            .bind::<Text, _>(&record.backup_id)
+            .bind::<Text, _>(&record.request_id)
+            .get_result::<KeyBackupDeleteChallengeRow>(&mut *conn)
+            .await
+            .optional()
+            .map_err(PersistenceError::database)?;
+            if let Some(held) = existing {
+                let cutoff = arkret_canonical::Timestamp::now().max(now);
+                if held.consumed_at.is_some() || held.expires_at <= cutoff {
+                    return Err(PersistenceError::Conflict(
+                        "duplicate_conflict: delete issuance is terminal".into(),
+                    )
+                    .into());
+                }
+                return Ok(KeyBackupDeleteChallengeRecord::from(held));
+            }
+
+            let stale = || {
+                PersistenceError::Conflict(format!(
+                    "{}: active backup tail changed",
+                    coland_storage::ConflictCode::BackupRevisionStale
+                ))
+            };
+            let basis =
+                crate::key_backup_current_states::confirmed_key_backup_pointer_basis_in_connection(
+                    conn,
+                    &record.account_id,
+                )
+                .await?
+                .ok_or_else(stale)?;
+            let arkret_models_crypto::BackupActiveSeriesPointer::Active {
+                active_series_id,
+                series_pointer_revision,
+                ..
+            } = basis.state.secret_storage
+            else {
+                return Err(stale().into());
+            };
+            let version = i64::try_from(series_pointer_revision).map_err(|_| stale())?;
+            let policy =
+                crate::pcr_recovery_policy_unit::current_policy(conn, &record.account_id).await?;
+            let tail_row = sql_query(
+                "SELECT r.series_tail_mutation_revision \
+                 FROM key_backup_tail_revisions r \
+                 WHERE r.actor_id = $1 AND r.series_id = $2 AND $3 = ( \
+                     SELECT payload->>'backup_id' FROM key_backups \
+                     WHERE actor_id = r.actor_id AND series_id = r.series_id \
+                     ORDER BY series_sequence DESC LIMIT 1) \
+                 FOR SHARE",
+            )
+            .bind::<Text, _>(actor.to_string())
+            .bind::<Text, _>(active_series_id.as_str())
+            .bind::<Text, _>(&record.backup_id)
+            .get_result::<TailRevisionRow>(&mut *conn)
+            .await
+            .optional()
+            .map_err(PersistenceError::database)?
+            .ok_or_else(stale)?;
+            let tail_mutation_revision =
+                u64::try_from(tail_row.series_tail_mutation_revision).map_err(|_| stale())?;
+
+            challenge.tail_backup_id = challenge.backup_id.clone();
+            challenge.policy_authority_commit_ref = policy.map(|entry| entry.acceptance_basis);
+            challenge.root_authority_commit_ref = basis.committed_ref.commit_id;
+            challenge.active_series_id = active_series_id.clone();
+            challenge.series_pointer_revision = series_pointer_revision;
+            challenge.series_tail_mutation_revision = tail_mutation_revision;
+            challenge
+                .validate_at(now)
+                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+            let challenge_json =
+                serde_json::to_value(&challenge).map_err(PersistenceError::database)?;
+
+            let issued = sql_query(format!(
+                "INSERT INTO key_backup_delete_challenges \
+                 ({DELETE_CHALLENGE_COLUMNS}, active_series_id, series_pointer_revision, series_tail_mutation_revision) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9, $10, $11) \
+                 RETURNING {DELETE_CHALLENGE_COLUMNS}"
+            ))
+            .bind::<Text, _>(&record.challenge_id)
+            .bind::<Text, _>(&record.account_id.principal_id)
+            .bind::<Text, _>(&record.account_id.station_id)
+            .bind::<Text, _>(&record.backup_id)
+            .bind::<Text, _>(&record.request_id)
+            .bind::<Jsonb, _>(&challenge_json)
+            .bind::<Timestamptz, _>(record.issued_at)
+            .bind::<Timestamptz, _>(record.expires_at)
+            .bind::<Text, _>(active_series_id.as_str())
+            .bind::<sql_types::BigInt, _>(version)
+            .bind::<sql_types::BigInt, _>(tail_row.series_tail_mutation_revision)
+            .get_result::<KeyBackupDeleteChallengeRow>(&mut *conn)
+            .await
+            .map_err(PersistenceError::database)?;
+
+            Ok(KeyBackupDeleteChallengeRecord::from(issued))
+        })
         .await
-        .optional()
-        .map_err(PersistenceError::database)?;
-        let held = if let Some(issued) = issued {
-            issued
-        } else {
-        sql_query(format!(
-            "SELECT {DELETE_CHALLENGE_COLUMNS} FROM key_backup_delete_challenges WHERE principal_id = $1 AND station_id = $2 AND backup_id = $3 AND request_id = $4 FOR UPDATE"
-        ))
-        .bind::<Text, _>(&record.account_id.principal_id)
-        .bind::<Text, _>(&record.account_id.station_id)
-        .bind::<Text, _>(&record.backup_id)
-        .bind::<Text, _>(&record.request_id)
-        .get_result::<KeyBackupDeleteChallengeRow>(&mut *conn)
-        .await
-        .map_err(PersistenceError::database)?
-        };
-        if held.consumed_at.is_some() || held.expires_at <= arkret_canonical::Timestamp::now().max(now) {
-            return Err(PersistenceError::Conflict("duplicate_conflict: delete issuance is terminal".into()));
-        }
-        Ok(KeyBackupDeleteChallengeRecord::from(held))
-        }.await;
-        Ok(result?)
-        }).await.map_err(crate::PgTransactionError::into_persistence)
+        .map_err(crate::PgTransactionError::into_persistence)
     }
 
     async fn delete_challenge(
@@ -1026,68 +1105,287 @@ impl KeyBackupStore for PgKeyBackupStore {
         gate: &coland_storage::KeyBackupDeleteGate,
         challenge_id: &str,
         backup: Value,
-        recovery_session_id: Option<&str>,
         now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
+        #[derive(QueryableByName)]
+        struct LockedDeleteChallengeRow {
+            #[diesel(sql_type = Text)]
+            principal_id: arkret_identifiers::DidCoreId,
+            #[diesel(sql_type = Text)]
+            station_id: arkret_identifiers::DidCoreId,
+            #[diesel(sql_type = Text)]
+            backup_id: String,
+            #[diesel(sql_type = Jsonb)]
+            challenge: Value,
+            #[diesel(sql_type = Timestamptz)]
+            expires_at: arkret_canonical::Timestamp,
+            #[diesel(sql_type = Nullable<Timestamptz>)]
+            consumed_at: Option<arkret_canonical::Timestamp>,
+            #[diesel(sql_type = Text)]
+            active_series_id: String,
+            #[diesel(sql_type = super::BigInt)]
+            series_pointer_revision: i64,
+            #[diesel(sql_type = super::BigInt)]
+            series_tail_mutation_revision: i64,
+        }
+
+        #[derive(QueryableByName)]
+        struct TailRevisionRow {
+            #[diesel(sql_type = super::BigInt)]
+            series_tail_mutation_revision: i64,
+        }
+
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
         use diesel_async::AsyncConnection;
-        conn.transaction::<_,super::PgTransactionError,_>(async move |conn| {
-            super::key_backup_unlock::recheck_pointer_basis(conn,&gate.basis,&gate.quorum_devices,None).await?;
-            if recovery_session_id.is_none() {
-                let expected=gate.expected_policy.as_ref().ok_or_else(||PersistenceError::Conflict("device quorum policy gate required".into()))?;
-                if gate.quorum_devices.is_empty() {return Err(PersistenceError::Conflict("device quorum current gates required".into()).into());}
-                let account=&backup["actor_id"]["account_id"];
-                let canonical=arkret_canonical::canonical_json_string(account).map_err(PersistenceError::database)?;
-                sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind::<Text,_>(format!("recovery-policy:{canonical}")).execute(&mut *conn).await.map_err(PersistenceError::database)?;
-                let current=sql_query("SELECT p.raw_payload AS payload FROM recovery_policies p JOIN policy_current_states c ON c.policy_id=('ak:policy:' || p.id::text) AND c.current_commit_id=(p.acceptance_basis #>> '{}') AND c.value=p.raw_payload WHERE p.principal_id=$1 AND p.station_id=$2 ORDER BY p.version DESC LIMIT 1 FOR SHARE OF p")
-                    .bind::<Text,_>(account["principal_id"].as_str().unwrap_or_default()).bind::<Text,_>(account["station_id"].as_str().unwrap_or_default())
-                    .get_result::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?.payload;
-                let now=arkret_canonical::Timestamp::now();
-                if &current!=expected {return Err(PersistenceError::Conflict("device quorum policy changed".into()).into());}
-                super::key_backup_unlock::ensure_policy_payload_active(&current, now)?;
+        conn.transaction::<_, super::PgTransactionError, _>(async move |conn| {
+            let stale = |detail: &str| {
+                PersistenceError::Conflict(format!(
+                    "{}: {detail}",
+                    coland_storage::ConflictCode::BackupRevisionStale
+                ))
+            };
+            let actor: arkret_wire::ActorId = serde_json::from_value(backup["actor_id"].clone())
+                .map_err(PersistenceError::database)?;
+            let typed: arkret_models_crypto::KeyBackup =
+                serde_json::from_value(backup.clone()).map_err(PersistenceError::database)?;
+            let expected_actor = arkret_wire::ActorId::account(gate.basis.account_id.clone());
+            if typed.actor_id != actor || typed.actor_id != expected_actor {
+                return Err(PersistenceError::SchemaViolation(
+                    "backup deletion actor mismatch".into(),
+                )
+                .into());
             }
-            if let Some(id)=recovery_session_id {
-                super::key_backup_unlock::lock_recovery_policy_for_session(conn,id,now).await?;
-                let now=arkret_canonical::Timestamp::now();
-                let session=sql_query("SELECT to_jsonb(s) AS payload FROM recovery_sessions s WHERE id=$1 AND state='verified' AND expires_at>$2 AND transaction_id IS NULL FOR SHARE")
-                    .bind::<sql_types::Uuid,_>(ids::typed_uuid_part_expect_internal(id)).bind::<Timestamptz,_>(now)
-                    .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
-                    .ok_or_else(||PersistenceError::Conflict("recovery session is no longer available".into()))?.payload;
-                let account=&backup["actor_id"]["account_id"];
-                if session["principal_id"]!=account["principal_id"] || session["station_id"]!=account["station_id"] {
-                    return Err(PersistenceError::Conflict("recovery delete account mismatch".into()).into());
+            if typed.backup_id != gate.tail_backup_id {
+                return Err(stale("backup does not match challenge tail_backup_id").into());
+            }
+
+            crate::pcr_private_authority::require_active_account_owner(
+                conn,
+                &gate.basis.account_id,
+            )
+            .await?;
+            lock_backup_series_in_connection(conn, &actor).await?;
+
+            let mut verified_devices = gate.quorum_devices.clone();
+            if let Some(initiating_device) = &gate.initiating_device {
+                verified_devices.push(initiating_device.clone());
+            }
+            verified_devices.sort_unstable();
+            verified_devices.dedup();
+            super::key_backup_unlock::recheck_pointer_basis(
+                conn,
+                &gate.basis,
+                &verified_devices,
+                None,
+            )
+            .await?;
+
+            let current_basis =
+                crate::key_backup_current_states::confirmed_key_backup_pointer_basis_in_connection(
+                    conn,
+                    &gate.basis.account_id,
+                )
+                .await?
+                .ok_or_else(|| {
+                    PersistenceError::Conflict(format!(
+                        "{}: confirmed KeyBackup pointer basis is absent",
+                        coland_storage::ConflictCode::TemporarilyUnavailable
+                    ))
+                })?;
+            if current_basis.committed_ref.commit_id != gate.root_authority_commit_ref {
+                return Err(
+                    stale("PCR root authority commit changed after challenge issuance").into(),
+                );
+            }
+
+            let tx_now = arkret_canonical::Timestamp::now().max(now);
+            let current_policy =
+                crate::pcr_recovery_policy_unit::current_policy(conn, &gate.basis.account_id)
+                    .await?;
+            if current_policy.as_ref().map(|entry| &entry.acceptance_basis)
+                != gate.policy_authority_commit_ref.as_ref()
+            {
+                return Err(
+                    stale("recovery policy commit changed after challenge issuance").into(),
+                );
+            }
+            if gate.require_active_policy {
+                let (Some(current), Some(expected)) = (&current_policy, &gate.expected_policy)
+                else {
+                    return Err(stale("active recovery policy is unavailable").into());
+                };
+                if &current.raw_payload != expected {
+                    return Err(
+                        stale("recovery policy payload changed after challenge issuance").into(),
+                    );
+                }
+                super::key_backup_unlock::ensure_policy_payload_active(
+                    &current.raw_payload,
+                    tx_now,
+                )?;
+            } else if let Some(current) = &current_policy {
+                if let Some(expected) = &gate.expected_policy
+                    && &current.raw_payload != expected
+                {
+                    return Err(
+                        stale("recovery policy payload changed after challenge issuance").into(),
+                    );
+                }
+                if current
+                    .raw_payload
+                    .get("methods")
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
+                {
+                    return Err(PersistenceError::Conflict(
+                        "failed_precondition: recovery policy is revoked".into(),
+                    )
+                    .into());
                 }
             }
-            let actor: arkret_wire::ActorId = serde_json::from_value(backup["actor_id"].clone()).map_err(PersistenceError::database)?;
-            let typed: arkret_models_crypto::KeyBackup = serde_json::from_value(backup.clone()).map_err(PersistenceError::database)?;
-            if typed.actor_id != actor { return Err(PersistenceError::SchemaViolation("backup deletion actor mismatch".into()).into()); }
+
             core_keys::guard_delete(conn, &typed).await?;
             crate::content_dependencies::guard_delete_in_connection(conn, &typed).await?;
-            let now=arkret_canonical::Timestamp::now();
-            let row=sql_query(format!("SELECT {DELETE_CHALLENGE_COLUMNS} FROM key_backup_delete_challenges WHERE challenge_id=$1 AND consumed_at IS NULL AND expires_at>$2 FOR UPDATE"))
-                .bind::<Text,_>(challenge_id).bind::<Timestamptz,_>(now)
-                .get_result::<KeyBackupDeleteChallengeRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-            let Some(row)=row else{return Ok(false)};
-            if backup["backup_id"].as_str()!=Some(row.backup_id.as_str()) || backup["actor_id"]["account_id"]!=serde_json::json!({"principal_id":row.principal_id,"station_id":row.station_id}) {
-                return Err(PersistenceError::Conflict("delete challenge backup binding mismatch".into()).into());
+
+            // Under the shared series lock, verify the target envelope is still
+            // the live series tail before consuming the single-use challenge.
+            let tail = sql_query(
+                "SELECT payload FROM key_backups WHERE actor_id = $1 AND series_id = $2 \
+                 ORDER BY series_sequence DESC LIMIT 1 FOR UPDATE",
+            )
+            .bind::<Text, _>(typed.actor_id.to_string())
+            .bind::<Text, _>(typed.series_id.as_str())
+            .get_result::<JsonPayloadRow>(&mut *conn)
+            .await
+            .optional()
+            .map_err(PersistenceError::database)?;
+            if tail.as_ref().map(|row| &row.payload) != Some(&backup) {
+                return Err(stale("backup is no longer the current series tail").into());
             }
-            let deleted=sql_query("DELETE FROM key_backups WHERE id=$1 AND payload=$2")
-                .bind::<sql_types::Uuid,_>(ids::typed_uuid_part_expect_internal(&row.backup_id)).bind::<Jsonb,_>(&backup)
-                .execute(&mut *conn).await.map_err(PersistenceError::database)?;
-            if deleted!=1 {return Err(PersistenceError::Conflict("backup changed before deletion".into()).into());}
-            sql_query("UPDATE key_backup_delete_challenges SET consumed_at=$2 WHERE challenge_id=$1")
-                .bind::<Text,_>(challenge_id).bind::<Timestamptz,_>(now)
-                .execute(&mut *conn).await.map_err(PersistenceError::database)?;
-            if gate.replay.authenticated_actor != arkret_wire::ActorId::account(gate.basis.account_id.clone())
-                || gate.replay.response_status != 200
-                || !gate.replay.response_body.is_null() {
-                return Err(PersistenceError::Conflict("delete replay record differs from its accepting transaction".into()).into());
+
+            let arkret_models_crypto::BackupActiveSeriesPointer::Active {
+                active_series_id,
+                series_pointer_revision,
+                series_tail_mutation_revision,
+            } = &gate.basis.secret_storage
+            else {
+                return Err(stale("no active key backup series is selected").into());
+            };
+            if active_series_id != &typed.series_id {
+                return Err(stale("backup is outside the active series").into());
             }
-            super::idempotency::record_exact_idempotency_in_connection(conn,&gate.replay).await?;
+            let version =
+                i64::try_from(*series_pointer_revision).map_err(PersistenceError::database)?;
+
+            let row = sql_query(
+                "SELECT principal_id, station_id, backup_id, challenge, expires_at, consumed_at, \
+                        active_series_id, series_pointer_revision, series_tail_mutation_revision \
+                 FROM key_backup_delete_challenges \
+                 WHERE challenge_id = $1 FOR UPDATE",
+            )
+            .bind::<Text, _>(challenge_id)
+            .get_result::<LockedDeleteChallengeRow>(&mut *conn)
+            .await
+            .optional()
+            .map_err(PersistenceError::database)?;
+            let Some(row) = row else {
+                return Ok(false);
+            };
+            if row.consumed_at.is_some() || row.expires_at <= tx_now {
+                return Ok(false);
+            }
+            let stored_challenge: arkret_models_crypto::KeysBackupsDeleteChallenge =
+                serde_json::from_value(row.challenge)
+                    .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+            let current_tail = sql_query(
+                "SELECT series_tail_mutation_revision FROM key_backup_tail_revisions \
+                 WHERE actor_id = $1 AND series_id = $2 FOR UPDATE",
+            )
+            .bind::<Text, _>(actor.to_string())
+            .bind::<Text, _>(active_series_id.as_str())
+            .get_result::<TailRevisionRow>(&mut *conn)
+            .await
+            .optional()
+            .map_err(PersistenceError::database)?
+            .ok_or_else(|| stale("series tail revision is missing"))?;
+            let current_tail_u64 = u64::try_from(current_tail.series_tail_mutation_revision)
+                .map_err(PersistenceError::database)?;
+
+            if row.active_series_id != active_series_id.as_str()
+                || row.series_pointer_revision != version
+                || row.series_tail_mutation_revision != current_tail.series_tail_mutation_revision
+                || current_tail_u64 != *series_tail_mutation_revision
+                || stored_challenge.tail_backup_id != typed.backup_id
+                || stored_challenge.active_series_id != *active_series_id
+                || stored_challenge.series_pointer_revision != *series_pointer_revision
+                || stored_challenge.series_tail_mutation_revision != *series_tail_mutation_revision
+                || stored_challenge.root_authority_commit_ref != gate.root_authority_commit_ref
+                || stored_challenge.policy_authority_commit_ref != gate.policy_authority_commit_ref
+            {
+                return Err(
+                    stale("backup pointer or series tail mutation revision changed").into(),
+                );
+            }
+            if row.backup_id != typed.backup_id.as_str()
+                || row.principal_id != gate.basis.account_id.principal_id
+                || row.station_id != gate.basis.account_id.station_id
+            {
+                return Err(PersistenceError::Conflict(
+                    "delete challenge backup binding mismatch".into(),
+                )
+                .into());
+            }
+
+            let uuid = ids::typed_uuid_part_expect_internal(&row.backup_id);
+            let deleted = sql_query("DELETE FROM key_backups WHERE id = $1 AND payload = $2")
+                .bind::<sql_types::Uuid, _>(uuid)
+                .bind::<Jsonb, _>(&backup)
+                .execute(&mut *conn)
+                .await
+                .map_err(PersistenceError::database)?;
+            if deleted != 1 {
+                return Err(
+                    PersistenceError::Conflict("backup changed before deletion".into()).into(),
+                );
+            }
+            // Retain the deleted backup UUID tombstone while freeing the tail
+            // sequence slot for subsequent same-series appends after tail erase.
+            sql_query(
+                "UPDATE key_backup_identities \
+                 SET series_id = series_id || '#erased:' || id::text, \
+                     deleted_at = COALESCE(deleted_at, $2) \
+                 WHERE id = $1",
+            )
+            .bind::<sql_types::Uuid, _>(uuid)
+            .bind::<Timestamptz, _>(tx_now)
+            .execute(&mut *conn)
+            .await
+            .map_err(PersistenceError::database)?;
+
+            sql_query(
+                "UPDATE key_backup_delete_challenges SET consumed_at = $2 WHERE challenge_id = $1",
+            )
+            .bind::<Text, _>(challenge_id)
+            .bind::<Timestamptz, _>(tx_now)
+            .execute(&mut *conn)
+            .await
+            .map_err(PersistenceError::database)?;
+            if gate.replay.authenticated_actor != expected_actor
+                || gate.replay.response_status != 204
+                || !gate.replay.response_body.is_null()
+            {
+                return Err(PersistenceError::Conflict(
+                    "delete replay record differs from its accepting transaction".into(),
+                )
+                .into());
+            }
+            super::idempotency::record_exact_idempotency_in_connection(conn, &gate.replay).await?;
             Ok(true)
-        }).await.map_err(super::PgTransactionError::into_persistence)
+        })
+        .await
+        .map_err(super::PgTransactionError::into_persistence)
     }
 
     async fn prune_expired_delete_challenges(

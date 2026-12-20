@@ -10,7 +10,7 @@ pub(super) async fn writer(
     crate::routing::events::own_agent_operation(
         state,
         session,
-        ServiceOperationId::SELF_KEYS_BACKUPS_RESOURCE_REPLACE_V1,
+        ServiceOperationId::SELF_KEYS_BACKUP_RESOURCE_REPLACE_V1,
     )
     .await
 }

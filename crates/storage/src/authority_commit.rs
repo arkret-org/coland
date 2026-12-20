@@ -336,7 +336,7 @@ pub type MembershipCompensationSigner<'a> = &'a (
 pub struct MembershipCompensationActivation {
     pub join: CommittedEventRecord,
     pub receipt: arkret_wire::MlsJoinAdmissionReceipt,
-    pub delegation: arkret_wire::MembershipCompensationDelegation,
+    pub delegation: arkret_wire::MlsJoinTimeoutCompensation,
 }
 
 pub type RealmStateSnapshotSigner<'a> = &'a (

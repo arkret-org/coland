@@ -1246,7 +1246,12 @@ fn sign_outcome(
     let signing_bytes = receipt
         .proof_signing_bytes()
         .map_err(|error| internal(error.to_string()))?;
-    receipt.proof.jws = Some(signer.sign_detached_jws(&signing_bytes).map_err(internal)?);
+    let jws = signer.sign_detached_jws(&signing_bytes).map_err(internal)?;
+    receipt.proof = receipt
+        .proof
+        .unsigned()
+        .finalize(jws)
+        .map_err(|error| internal(error.to_string()))?;
     receipt
         .validate()
         .map_err(|error| internal(error.to_string()))?;
@@ -1590,7 +1595,8 @@ mod tests {
             .unwrap();
             proof.payload_digest =
                 Some(Hash::new(arkret_canonical::sha256_digest(&bytes)).unwrap());
-            proof.jws = Some(signer.sign_detached_jws(&bytes));
+            let jws = signer.sign_detached_jws(&bytes);
+            let proof = proof.unsigned().finalize(jws).unwrap();
             proofs.push(proof);
         }
         OrganizationControlProof {
@@ -1620,15 +1626,10 @@ mod tests {
         }
     }
 
-    fn tamper_detached_jws(jws: &str) -> String {
-        let mut bytes = jws.as_bytes().to_vec();
-        let signature_start = jws.find("..").expect("detached JWS separator") + 2;
-        bytes[signature_start] = if bytes[signature_start] == b'A' {
-            b'B'
-        } else {
-            b'A'
-        };
-        String::from_utf8(bytes).expect("JWS is ASCII")
+    fn tamper_ed25519_signature(signature: &str) -> String {
+        let mut bytes = signature.as_bytes().to_vec();
+        bytes[0] = if bytes[0] == b'A' { b'B' } else { b'A' };
+        String::from_utf8(bytes).expect("Ed25519 base64url signature is ASCII")
     }
 
     fn fixture_schema_case_is_valid(case: &Value) -> bool {
@@ -1871,8 +1872,11 @@ mod tests {
             &[&fixture.control_signer],
             fixture.now + SignedDuration::from_mins(2),
         );
-        invalid_resolved_proof.proofs[0].jws = Some(tamper_detached_jws(
-            invalid_resolved_proof.proofs[0].jws.as_deref().unwrap(),
+        invalid_resolved_proof.proofs[0].signature = Some(tamper_ed25519_signature(
+            invalid_resolved_proof.proofs[0]
+                .signature
+                .as_deref()
+                .unwrap(),
         ));
         let invalid_resolved_result = fixture
             .service
@@ -1917,8 +1921,8 @@ mod tests {
             ],
             fixture.now + SignedDuration::from_mins(2),
         );
-        invalid_quorum_proof.proofs[0].jws = Some(tamper_detached_jws(
-            invalid_quorum_proof.proofs[0].jws.as_deref().unwrap(),
+        invalid_quorum_proof.proofs[0].signature = Some(tamper_ed25519_signature(
+            invalid_quorum_proof.proofs[0].signature.as_deref().unwrap(),
         ));
         let invalid_quorum_result = fixture
             .service

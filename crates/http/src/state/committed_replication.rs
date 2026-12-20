@@ -480,11 +480,7 @@ async fn prepare_or_replicate_one(
             .producer_signer_fact
             .as_ref()
             .and_then(|fact| fact.user_bundle_id())
-            .and_then(|id| {
-                bundles
-                    .iter()
-                    .find(|entry| &entry.endpoint_auth_bundle_id == id)
-            })
+            .and_then(|id| bundles.iter().find(|entry| &entry.endpoint_bundle_id == id))
             .cloned(),
         join_admission_receipt_digest: item.join_admission_receipt_digest.clone(),
         local_service_id: state.service_core_id(),
@@ -583,7 +579,13 @@ pub(super) async fn receive_compensation(
         .validate()
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
     let item = &request.committed_event;
-    arkret_wire::validate_endpoint_auth_dictionary(bundles, item.producer_signer_fact.as_ref().and_then(|fact| fact.user_bundle_id())).map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+    arkret_wire::validate_endpoint_auth_dictionary(
+        bundles,
+        item.producer_signer_fact
+            .as_ref()
+            .and_then(|fact| fact.user_bundle_id()),
+    )
+    .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
     let (outcome, _) = replicate_one(
         state,
         peer,

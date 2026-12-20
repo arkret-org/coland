@@ -93,7 +93,7 @@ pub(crate) async fn retain_recovery_unit_in_connection(
         let bytes = arkret_signatures::EventProofBuilder::new()
             .envelope_bytes(event)
             .map_err(rejected)?;
-        arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+        arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
             proof,
             &bytes,
             &event.actor_id,
@@ -105,14 +105,14 @@ pub(crate) async fn retain_recovery_unit_in_connection(
         // the Reanchor precedes its authorization in the same atomic unit; an
         // ordinary business-event authorization-at-target-time gate is wrong.
         let outcome = SignerKeyResolution::HistoricalResolved {
-            endpoint_auth_bundle_id: crate::endpoint_authority::resolve_in_connection(
+            endpoint_bundle_id: crate::endpoint_authority::resolve_in_connection(
                 conn,
                 account,
                 &authorize.event.event_id,
                 authorize.commit.committed_at,
             )
             .await?
-            .endpoint_auth_bundle_id,
+            .endpoint_bundle_id,
             selector: SignerKeyQuerySelector::HistoricalEvent {
                 sender: HistoricalSignerKeyQuerySender::AccountDevice {
                     actor: event.actual_signer().clone(),

@@ -1,7 +1,8 @@
 //! Narrow controller access to accepted Agent control originals (content-history §8.2).
 
 use arkret_wire::{
-    AccountId, ActorId, CommittedEventFullView, CommittedEventRef, EventKind, GenesisGovernance, RealmId, StreamRef,
+    AccountId, ActorId, CommittedEventFullView, CommittedEventRef, EventKind, GenesisGovernance,
+    RealmId, StreamRef,
 };
 use coland_storage::PersistenceResult;
 
@@ -60,18 +61,34 @@ pub(crate) async fn qualify(
         ));
     }
     let provenance = crate::agent_interaction_current_states::owned_control_archive_provenance(
-        conn, agent, owner, arkret_canonical::Timestamp::now(),
-    ).await?.ok_or_else(|| unavailable("Agent control delegation unavailable"))?;
-    let provision: arkret_wire::Event = serde_json::from_value(provenance["provision"]["event"].clone()).map_err(unavailable)?;
-    let commit: arkret_wire::StreamCommit = serde_json::from_value(provenance["provision"]["commit"].clone()).map_err(unavailable)?;
-    let birth: arkret_wire::Event = serde_json::from_value(provenance["bootstrap"]["genesis_event"].clone()).map_err(unavailable)?;
+        conn,
+        agent,
+        owner,
+        arkret_canonical::Timestamp::now(),
+    )
+    .await?
+    .ok_or_else(|| unavailable("Agent control delegation unavailable"))?;
+    let provision: arkret_wire::Event =
+        serde_json::from_value(provenance["provision"]["event"].clone()).map_err(unavailable)?;
+    let commit: arkret_wire::StreamCommit =
+        serde_json::from_value(provenance["provision"]["commit"].clone()).map_err(unavailable)?;
+    let birth: arkret_wire::Event =
+        serde_json::from_value(provenance["bootstrap"]["genesis_event"].clone())
+            .map_err(unavailable)?;
     if provision.require_realm_id().map_err(unavailable)? != *owner_pcr
         || birth.require_realm_id().map_err(unavailable)? != *realm
-        || commit.governance_generation != 0 {
-        return Err(unavailable("Agent control provenance differs from its original PCRs"));
+        || commit.governance_generation != 0
+    {
+        return Err(unavailable(
+            "Agent control provenance differs from its original PCRs",
+        ));
     }
-    Ok(CommittedEventRef { event_id: provision.event_id, commit_id: commit.commit_id, stream_ref: commit.stream_ref, stream_position: commit.stream_position })
-
+    Ok(CommittedEventRef {
+        event_id: provision.event_id,
+        commit_id: commit.commit_id,
+        stream_ref: commit.stream_ref,
+        stream_position: commit.stream_position,
+    })
 }
 
 /// The registered current_agent_controller exposure applies to these exact
@@ -91,13 +108,13 @@ pub(super) async fn validate_original(
         EventKind::RealmCreate
             | EventKind::IdentityResolutionUpdate
             | EventKind::PolicySet
-            | EventKind::ProfileCreate
-            | EventKind::ProfileUpdate
+            | EventKind::ActorProfileCreate
+            | EventKind::ActorProfileUpdate
             | EventKind::AgentKeyAuthorize
             | EventKind::AgentKeyRevoke
-            | EventKind::SelfAgentPause
-            | EventKind::SelfAgentResume
-            | EventKind::SelfAgentDeactivate
+            | EventKind::AgentPause
+            | EventKind::AgentResume
+            | EventKind::AgentDeactivate
             | EventKind::MlsHistoryRecovery
     ) || event.actor_id.as_account_id() != Some(agent)
         || event.executed_by.as_ref().and_then(ActorId::as_account_id) != Some(owner)
@@ -121,11 +138,25 @@ pub(super) async fn validate_original(
         return Err(unavailable("Agent control original delegation differs"));
     }
     original.validate_shape().map_err(unavailable)?;
-    event.verify_event_id_matches_content_with_digest_suite(realm.digest_suite_code().digest_suite()).map_err(unavailable)?;
-    original.commit.validate_content_address().map_err(unavailable)?;
+    event
+        .verify_event_id_matches_content_with_digest_suite(realm.digest_suite_code().digest_suite())
+        .map_err(unavailable)?;
+    original
+        .commit
+        .validate_content_address()
+        .map_err(unavailable)?;
     crate::agent_interaction_current_states::require_owned_controller_source(
-        conn, event, &original.commit, owner, owner_pcr,
-        if event.kind == EventKind::RealmCreate { "agent_pcr_genesis" } else { "agent_pcr_controller" },
+        conn,
+        event,
+        &original.commit,
+        owner,
+        owner_pcr,
+        if event.kind == EventKind::RealmCreate {
+            "agent_pcr_genesis"
+        } else {
+            "agent_pcr_controller"
+        },
         Some(provision),
-    ).await
+    )
+    .await
 }

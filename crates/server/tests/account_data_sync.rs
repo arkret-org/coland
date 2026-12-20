@@ -102,7 +102,7 @@ fn signed_account_data_event(
         state.service_core_id(),
         json!({
             "key": key,
-            "expected_server_revision": 0,
+            "expected_server_revision": "0",
             "body": encrypted,
             "updated_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),
         }),
@@ -135,7 +135,7 @@ fn signed_account_data_tombstone(
         state.service_core_id(),
         json!({
             "key": key,
-            "expected_server_revision": expected_revision,
+            "expected_server_revision": (expected_revision).to_string(),
             "tombstone": true,
         }),
         arkret_canonical::Timestamp::now(),
@@ -548,7 +548,7 @@ async fn signed_account_data_round_trip_enforces_cas_and_tombstone() {
         .request("POST", PRIVATE_EVENT_OPERATION, Some(body.clone()))
         .await;
     assert_eq!(status, StatusCode::OK, "{created}");
-    assert_eq!(created["revision"], 1, "{created}");
+    assert_eq!(created["revision"], "1", "{created}");
     assert_eq!(created["event_kind"], "ak.account_data.set", "{created}");
     assert_eq!(
         created["accepted_event_id"],
@@ -589,10 +589,10 @@ async fn signed_account_data_round_trip_enforces_cas_and_tombstone() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{read}");
-    assert_eq!(read["revision"], 1, "{read}");
+    assert_eq!(read["revision"], "1", "{read}");
     assert_eq!(read["content"], set.payload["body"], "{read}");
     assert_eq!(conflict["account_data_key"], key, "{conflict}");
-    assert_eq!(conflict["current_revision"], 1, "{conflict}");
+    assert_eq!(conflict["current_revision"], "1", "{conflict}");
     assert_eq!(conflict["current_entry"], read, "{conflict}");
 
     let tombstone = signed_account_data_tombstone(&session.state, &fixture, key, 1);
@@ -609,7 +609,7 @@ async fn signed_account_data_round_trip_enforces_cas_and_tombstone() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{deleted}");
-    assert_eq!(deleted["revision"], 2, "{deleted}");
+    assert_eq!(deleted["revision"], "2", "{deleted}");
 
     let (status, missing) = session
         .request(
@@ -619,7 +619,7 @@ async fn signed_account_data_round_trip_enforces_cas_and_tombstone() {
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
-    assert_eq!(missing["current_revision"], 2, "{missing}");
+    assert_eq!(missing["current_revision"], "2", "{missing}");
     let (status, replay_after_delete) = session
         .request("POST", PRIVATE_EVENT_OPERATION, Some(body))
         .await;

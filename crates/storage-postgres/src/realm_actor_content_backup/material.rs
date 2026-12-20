@@ -102,9 +102,9 @@ pub(crate) async fn prepare_input_in_connection(
             "native series must use the current manager and recipient",
         ));
     }
-    let row = sql_query("SELECT record,source FROM realm_actor_backup_series WHERE realm_id=$1 AND actor_id=$2 AND effective_scope=$3 AND series_pointer_version=$4 AND active_series_id=$5 FOR SHARE")
+    let row = sql_query("SELECT record,source FROM realm_actor_backup_series WHERE realm_id=$1 AND actor_id=$2 AND effective_scope=$3 AND series_pointer_revision=$4 AND active_series_id=$5 FOR SHARE")
         .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(actor))
-        .bind::<Jsonb,_>(json!(scope)).bind::<BigInt,_>(i64::try_from(public.series_pointer_version).map_err(unavailable)?)
+        .bind::<Jsonb,_>(json!(scope)).bind::<BigInt,_>(i64::try_from(public.series_pointer_revision).map_err(unavailable)?)
         .bind::<Text,_>(public.active_series_id.as_str()).get_result::<SeriesRow>(&mut *conn).await.optional()
         .map_err(PersistenceError::database)?.ok_or_else(||unavailable("native series original is absent"))?;
     let record: KeyBackupActiveSeries = serde_json::from_value(row.record).map_err(unavailable)?;
@@ -118,7 +118,7 @@ pub(crate) async fn prepare_input_in_connection(
         || record.recovery_ref.as_ref() != Some(&public.recovery_ref)
         || record.recipient_ref.as_ref() != Some(&public.recipient_ref)
         || record.active_series_id != public.active_series_id
-        || record.series_pointer_version != public.series_pointer_version
+        || record.series_pointer_revision != public.series_pointer_revision
     {
         return Err(unavailable(
             "native series projection and immutable selection original differ",

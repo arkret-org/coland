@@ -397,17 +397,19 @@ async fn prepare_delivery_scope_custody(
             arkret_models_collaboration::agent_scope::AgentRequestedScopeDisclosureProof {
                 verification_method: principal.device_verification_method.clone(),
                 created_at: now,
-                jws: String::new(),
+                signature: String::new(),
             },
         ],
     };
-    disclosure.proofs[0].jws = arkret_signatures::proof::sign_ed25519_detached_jws(
-        &ed25519_dalek::SigningKey::from_bytes(&principal.founding_device_signing_seed),
-        &disclosure
-            .canonical_proof_binding_bytes(&disclosure.proofs[0])
-            .unwrap(),
-    )
-    .unwrap();
+    disclosure.proofs[0].signature = arkret_canonical::base64url_encode(
+        ed25519_dalek::Signer::sign(
+            &ed25519_dalek::SigningKey::from_bytes(&principal.founding_device_signing_seed),
+            &disclosure
+                .canonical_proof_binding_bytes(&disclosure.proofs[0])
+                .unwrap(),
+        )
+        .to_bytes(),
+    );
     let body = AgentKeyPairRequestBody {
         pairing_request_id: pairing_request_id.clone(),
         approval_request_id: approval_request_id.clone(),
@@ -728,7 +730,7 @@ async fn probe_disclosure_admission(
     other: &ed25519_dalek::SigningKey,
 ) {
     use arkret_signatures::agent::verify_requested_scope_disclosure_proof;
-    use arkret_signatures::proof::{PublicKeyMaterial, sign_ed25519_detached_jws};
+    use arkret_signatures::proof::PublicKeyMaterial;
     use coland_storage::AgentStore as _;
 
     assert_ne!(owner.verifying_key(), other.verifying_key());
@@ -768,7 +770,9 @@ async fn probe_disclosure_admission(
         if signer.verifying_key() == other.verifying_key() {
             assert_eq!(bytes, original_bytes);
         }
-        disclosure.proofs[0].jws = sign_ed25519_detached_jws(signer, &bytes).unwrap();
+        disclosure.proofs[0].signature = arkret_canonical::base64url_encode(
+            ed25519_dalek::Signer::sign(signer, &bytes).to_bytes(),
+        );
         verify_requested_scope_disclosure_proof(
             disclosure,
             &PublicKeyMaterial::Ed25519Raw {

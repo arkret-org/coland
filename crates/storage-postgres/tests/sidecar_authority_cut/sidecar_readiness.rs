@@ -40,7 +40,7 @@ pub(super) fn claim_outcome(
     .unwrap();
     let record = KeyPackageClaimRecord {
         claim_attestation: coland_test_support::signed_claim::issue(
-            arkret_mls::endpoint_auth_bundle_id_from_key_package_bytes(
+            arkret_mls::endpoint_bundle_id_from_key_package_bytes(
                 &arkret_canonical::base64url_decode(&package.keypackage).unwrap(),
             )
             .unwrap(),

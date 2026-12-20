@@ -372,10 +372,10 @@ async fn verify_join_admission(
         .map_err(|e| {
             ServiceError::protocol(arkret_wire::ErrorCode::SignatureInvalid, e.to_string())
         })?;
-    let Some(delegation) = &submission.membership_compensation_delegation else {
+    let Some(compensation) = &submission.mls_join_timeout_compensation else {
         return Ok(());
     };
-    let method = &delegation.proof.verification_method;
+    let method = &compensation.verification_method;
     let key = match producer {
         AdmittedProducer::Forwarded(source) => arkret_signatures::PublicKeyMaterial::Ed25519Raw {
             bytes: arkret_canonical::base64url_decode(
@@ -390,7 +390,7 @@ async fn verify_join_admission(
         AdmittedProducer::Local(_) => {
             let account = submission.event.actor_id.as_account_id().ok_or_else(|| {
                 ServiceError::SchemaViolation(
-                    "conditional delegation needs its original Account author".into(),
+                    "timeout compensation needs its original Account author".into(),
                 )
             })?;
             super::authority_producer_validation::account_device_producer_key(
@@ -401,18 +401,18 @@ async fn verify_join_admission(
         }
         _ => {
             return Err(ServiceError::SchemaViolation(
-                "conditional delegation requires the original Human Device".into(),
+                "timeout compensation requires the original Human Device".into(),
             ));
         }
     };
-    let bytes = delegation
-        .signing_bytes()
+    let raw_key = key
+        .ed25519_bytes()
         .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
-    arkret_signatures::Ed25519DetachedJwsVerifier::new()
-        .verify_detached_jws(&delegation.proof.jws, &bytes, &key)
-        .map_err(|e| {
-            ServiceError::protocol(arkret_wire::ErrorCode::SignatureInvalid, e.to_string())
-        })
+    arkret_identity::mls_join_delegation::verify_mls_join_timeout_compensation_signature(
+        compensation,
+        &raw_key,
+    )
+    .map_err(|e| ServiceError::protocol(arkret_wire::ErrorCode::SignatureInvalid, e.to_string()))
 }
 
 async fn prepare_self_event_unit(
@@ -453,6 +453,13 @@ async fn prepare_self_event_unit(
     if let Some(outcome) = crate::boxed_future(|| exact_replay(state, event)).await? {
         return Ok(SelfEventPreparation::Outcome(Box::new(outcome)));
     }
+    crate::boxed_future(|| {
+        crate::routing::identity::agents::action_requests::verify_and_stage_approval_request_attestation(
+            state,
+            submission,
+        )
+    })
+    .await?;
     if matches!(&producer, AdmittedProducer::Local(_)) {
         crate::routing::call_admission::check_answer_at_origin(state, event).await?;
     }
@@ -567,13 +574,15 @@ async fn prepare_self_event_unit(
         owner_transfer_successor,
     } = effects;
     let owner_transfer_successor = match (&event.kind, owner_transfer_successor) {
-        (arkret_wire::EventKind::RealmOwnerTransfer, Some(source)) => {
-            Some(super::authority_forward::owner_transfer::received(
+        (arkret_wire::EventKind::RealmOwnerTransfer, Some(source)) => Some(
+            super::authority_forward::owner_transfer::received(
+                state,
                 event,
                 source.evidence().clone(),
                 arkret_canonical::Timestamp::now(),
-            )?)
-        }
+            )
+            .await?,
+        ),
         (arkret_wire::EventKind::RealmOwnerTransfer, None) => {
             Some(super::authority_forward::owner_transfer::acquire(state, event).await?)
         }
@@ -630,7 +639,7 @@ async fn prepare_self_event_unit(
                     public_key_base64url: arkret_canonical::base64url_encode(key),
                     authorization_event_ref: original.key_authorization_event.event_id.clone(),
                     accepted_at: arkret_canonical::normalize_timestamp_canonical(committed_at),
-                    endpoint_auth_bundle_id: entry.endpoint_auth_bundle_id.clone(),
+                    endpoint_bundle_id: entry.endpoint_bundle_id.clone(),
                 },
             ))
         }
@@ -1055,10 +1064,11 @@ pub(crate) async fn submit_applet_event(
         });
     }
     let submission = EventAdmissionSubmission {
+        request_attestation: None,
         recovery_policy_approval: None,
         mls_group_state_material: None,
         mls_join_admission_receipt: None,
-        membership_compensation_delegation: None,
+        mls_join_timeout_compensation: None,
         event,
         approval_signatures: None,
         agent_runtime_key_claim: None,
@@ -1219,7 +1229,7 @@ mod claim_privacy_tests {
         let request = event(
             "ak.message.create",
             &owner,
-            json!({"content":content,"metadata":{"sidecar_exchange_binding":{
+            json!({"strand_id":strand,"track_name":"discussion","content":content,"metadata":{"sidecar_exchange_binding":{
             "schema":"ak.schema.sidecar_event_exchange_binding.v1","exchange_id":exchange,"role":"request",
             "request_context":{"source_track_ref":{"realm_id":arkret_wire::RealmId::from_event_id(&id(4)),"strand_id":strand,"track_name":"discussion"},
             "source_hlc":"0198ff000000-0001-0a0b0c0d","client_order_key":"order-1","addressed_agent_ids":[agent]}}}}),
@@ -1227,7 +1237,7 @@ mod claim_privacy_tests {
         let reply = event(
             "ak.message.create",
             &agent,
-            json!({"content":content,"metadata":{"sidecar_exchange_binding":{
+            json!({"strand_id":strand,"track_name":"discussion","content":content,"metadata":{"sidecar_exchange_binding":{
             "schema":"ak.schema.sidecar_event_exchange_binding.v1","exchange_id":exchange,"role":"user_facing_response","request_event_id":request}}}),
         );
         let mut basis = [request.clone(), reply.clone()];

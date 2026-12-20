@@ -69,17 +69,23 @@ async fn register(
     let candidate = body.into_inner().candidate;
     check_key(req, &candidate)?;
     let account = super::auth_grant_dpop::authenticated_session_account_id(state, &session).await?;
-    if account.station_id.as_str() != state.service_id()
-        || candidate.account_id != account
-        || session.human_device_id().map(String::as_str)
-            != Some(candidate.issuer_device_id.as_str())
-    {
+    let Some(issuer_device_id) = session
+        .human_device_id()
+        .and_then(|raw| arkret_wire::DeviceId::new(raw.to_owned()).ok())
+    else {
+        return Err(unknown());
+    };
+    if account.station_id.as_str() != state.service_id() || candidate.account_id != account {
         return Err(unknown());
     }
     reply(
         state
             .endpoint_authority()
-            .register_endpoint_reconfirmation(&candidate, arkret_canonical::Timestamp::now())
+            .register_endpoint_reconfirmation(
+                &issuer_device_id,
+                &candidate,
+                arkret_canonical::Timestamp::now(),
+            )
             .await,
     )
 }

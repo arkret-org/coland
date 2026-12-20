@@ -16,7 +16,7 @@ use async_trait::async_trait;
 
 use crate::{AuthorityCommitTransaction, PersistenceResult};
 
-/// One holder-signed `ak.profile.create` / `ak.profile.update` and the
+/// One holder-signed `ak.actor_profile.create` / `ak.actor_profile.update` and the
 /// Station-signed PCR Commit prepared at the head it was read against.
 #[derive(Clone, Debug)]
 pub struct ActorProfileAdmissionWrite {
@@ -108,7 +108,7 @@ pub enum AgentPcrGenesisAdmissionOutcome {
 }
 
 /// One controller-executed Agent PCR control Event (`ak.agent.key.authorize`,
-/// `ak.agent.key.revoke`, `ak.self.agent.{pause,resume,deactivate}`) and the
+/// `ak.agent.key.revoke`, `ak.agent.{pause,resume,deactivate}`) and the
 /// Agent PCR Commit prepared at the head it was read against.
 #[derive(Clone, Debug)]
 pub struct AgentControlAdmissionWrite {

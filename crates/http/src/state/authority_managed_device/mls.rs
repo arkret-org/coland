@@ -292,7 +292,7 @@ mod tests {
         let scope = ScopeRef::Realm {
             realm_id: realm.clone(),
         };
-        let identity = arkret_mls::ArkretMlsIdentity::new_agent(
+        let identity = arkret_mls::ArkretMlsIdentity::new_test_agent(
             executor.clone(),
             method.clone(),
             base.clone(),

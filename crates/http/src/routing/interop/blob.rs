@@ -515,7 +515,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         render_error(
             res,
             StatusCode::BAD_REQUEST,
-            "invalid_argument",
+            "param_invalid",
             "blob_ref must be in the path",
         );
         return;

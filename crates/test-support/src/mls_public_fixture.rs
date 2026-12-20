@@ -78,7 +78,7 @@ impl MlsFixture {
         )]);
         let creator_bundle = coland_storage::EndpointAuthorityStore::endpoint_auth_bundle_by_id(
             &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
-            &fact.endpoint_auth_bundle_id,
+            &fact.endpoint_bundle_id,
         )
         .await
         .unwrap();

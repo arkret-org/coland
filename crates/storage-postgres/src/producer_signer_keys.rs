@@ -222,7 +222,7 @@ pub(crate) async fn retain_in_connection(
         },
     };
     let owner = &payload
-        .endpoint_capability_cert
+        .endpoint_capability_certificate
         .as_ref()
         .ok_or_else(|| {
             PersistenceError::Conflict(
@@ -247,7 +247,7 @@ pub(crate) async fn retain_in_connection(
     )
     .await?;
     let outcome = SignerKeyResolution::HistoricalResolved {
-        endpoint_auth_bundle_id: entry.endpoint_auth_bundle_id,
+        endpoint_bundle_id: entry.endpoint_bundle_id,
         selector,
         key: ResolvedSignerKey {
             public_key_base64url: arkret_wire::Base64UrlString::new(
@@ -457,7 +457,7 @@ fn human_fact_outcome(
     commit: &arkret_wire::StreamCommit,
 ) -> SignerKeyResolution {
     SignerKeyResolution::HistoricalResolved {
-        endpoint_auth_bundle_id: fact.endpoint_auth_bundle_id.clone(),
+        endpoint_bundle_id: fact.endpoint_bundle_id.clone(),
         selector: SignerKeyQuerySelector::HistoricalEvent {
             sender: HistoricalSignerKeyQuerySender::AccountDevice {
                 actor: fact.actor.clone(),
@@ -857,7 +857,7 @@ pub(crate) async fn prepare_account_device_source_in_connection(
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let raw = arkret_canonical::base64url_decode(source.key.public_key_base64url.as_str())
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         proof,
         &bytes,
         &event.actor_id,
@@ -869,14 +869,14 @@ pub(crate) async fn prepare_account_device_source_in_connection(
     })?;
     Ok(
         arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
-            endpoint_auth_bundle_id: crate::endpoint_authority::resolve_in_connection(
+            endpoint_bundle_id: crate::endpoint_authority::resolve_in_connection(
                 conn,
                 &producer.account_id,
                 &source.key.authorization_ref.event_id,
                 admitted_at,
             )
             .await?
-            .endpoint_auth_bundle_id,
+            .endpoint_bundle_id,
             event_id: event.event_id.clone(),
             actor: event.actual_signer().clone(),
             device_id: producer.device_id,
@@ -1068,7 +1068,7 @@ fn producer_fact_outcome(
             Ok(match &f.executor_signer_fact {
                 CompensationExecutorSignerFact::AccountDevice(device) => {
                     SignerKeyResolution::CompensationDeviceResolved {
-                        endpoint_auth_bundle_id: device.endpoint_auth_bundle_id.clone(),
+                        endpoint_bundle_id: device.endpoint_bundle_id.clone(),
                         selector: SignerKeyQuerySelector::HistoricalEvent {
                             sender: HistoricalSignerKeyQuerySender::AccountDevice {
                                 actor: device.actor.clone(),

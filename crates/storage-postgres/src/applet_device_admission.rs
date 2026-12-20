@@ -64,7 +64,7 @@ pub(crate) fn action(event: &Event) -> PersistenceResult<CapabilityActionId> {
     if event.executed_by.is_none()
         && matches!(
             event.kind,
-            EventKind::ProfileCreate | EventKind::ProfileUpdate
+            EventKind::ActorProfileCreate | EventKind::ActorProfileUpdate
         )
     {
         return Ok(CapabilityActionId::AppletPublish);
@@ -455,6 +455,10 @@ pub(crate) async fn select_management(
 ) -> PersistenceResult<(
     Vec<arkret_models_kernel::governance::operation_wire::Policy>,
     arkret_policy::applet_management::AppletManagementDecision,
+    Vec<(
+        arkret_wire::PolicyId,
+        arkret_models_kernel::governance::operation_wire::ManagementReviewRequirement,
+    )>,
 )> {
     let event_realm_id = event
         .require_realm_id()
@@ -478,27 +482,27 @@ pub(crate) async fn select_management(
         )
         .await?;
     let resources = crate::agent_management_admission::event_content_resources(event)?;
-    let decision = arkret_policy::applet_management::select_applet_management(
-        Some(&policies),
-        &arkret_policy::applet_management::AppletManagementContext {
-            device_control: None,
-            realm_id: &event_realm_id,
-            requester_actor_id: &service,
-            applet_id: &registration.applet_id,
-            service_id: &registration.service_id,
-            effective_scope: &event.scope_ref,
-            managed_actor_id: Some(event.ghost_gateway().unwrap_or(&event.actor_id)),
-            operation,
-            content_action: if operation == AppletPolicyOperation::Execute {
-                Some(business_action(event)?)
-            } else {
-                None
-            },
-            resources: Some(&resources),
-            at,
-        },
-    )
-    .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+    let content_action = if operation == AppletPolicyOperation::Execute {
+        Some(business_action(event)?)
+    } else {
+        None
+    };
+    let context = arkret_policy::applet_management::AppletManagementContext {
+        device_control: None,
+        realm_id: &event_realm_id,
+        requester_actor_id: &service,
+        applet_id: &registration.applet_id,
+        service_id: &registration.service_id,
+        effective_scope: &event.scope_ref,
+        managed_actor_id: Some(event.ghost_gateway().unwrap_or(&event.actor_id)),
+        operation,
+        content_action,
+        resources: Some(&resources),
+        at,
+    };
+    let decision =
+        arkret_policy::applet_management::select_applet_management(Some(&policies), &context)
+            .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
     if matches!(
         decision.effect,
         PolicyEffect::Deny | PolicyEffect::Quarantine
@@ -507,7 +511,10 @@ pub(crate) async fn select_management(
             "current Applet management Policy rejects the native action",
         ));
     }
-    Ok((policies, decision))
+    let requirements =
+        crate::agent_management_review::applet::pair_policy_requirements(&policies, &context)
+            .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+    Ok((policies, decision, requirements))
 }
 
 pub(crate) fn business_action(event: &Event) -> PersistenceResult<CapabilityActionId> {
@@ -902,7 +909,7 @@ pub(crate) async fn require_mls_permission_source(
         .await?;
     }
     let (registration, _) = installation_source(conn, event, source, at).await?;
-    let (_, decision) = select_management(conn, event, &registration, at).await?;
+    let (_, decision, _) = select_management(conn, event, &registration, at).await?;
     if !decision.review_requirements.is_empty() {
         return Err(PersistenceError::Conflict(
             "approval_required: native MLS management review is unavailable".into(),

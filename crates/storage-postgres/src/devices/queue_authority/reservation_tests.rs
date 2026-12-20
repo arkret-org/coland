@@ -38,7 +38,8 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
     }))
     .unwrap();
     let digest = Hash::new(arkret_canonical::canonical_sha256(&request).unwrap()).unwrap();
-    let keypackage_ref = format!("reservation-package-{index}");
+    let keypackage_ref =
+        arkret_canonical::sha256_digest(format!("reservation-package-{index}").as_bytes());
     let proof = coland_test_support::signed_claim::issue(
         None,
         &scope,

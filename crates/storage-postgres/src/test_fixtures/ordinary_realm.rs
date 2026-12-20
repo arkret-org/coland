@@ -5,7 +5,7 @@
 //! confirmed joined member, and a Message names an active discussion Strand.
 //! A storage fixture that needs such an Event therefore builds that cut the
 //! way production does -- the bootstrap unit, then `ak.strand.create` and
-//! `ak.realm.set_default_strand` through the Event unit of work -- instead of
+//! `ak.realm.default_strand.set` through the Event unit of work -- instead of
 //! seeding current rows by hand.
 //!
 //! Signatures are structural-only; these fixtures exercise the storage
@@ -102,10 +102,10 @@ pub fn event_for_actor(
         domain: None,
         audience: None,
         proof_purpose: None,
-        signature: None,
-        jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+        signature: Some(arkret_wire::test_support::structural_only_event_signature(
             &digest,
         )),
+        jws: None,
     });
     event
 }
@@ -463,10 +463,10 @@ pub fn reseal(event: &mut arkret_wire::Event) {
     )
     .unwrap();
     let proof = event.producer_proof.as_mut().unwrap();
-    proof.signature = None;
-    proof.jws = Some(arkret_wire::test_support::structural_only_detached_jws(
+    proof.signature = Some(arkret_wire::test_support::structural_only_event_signature(
         &digest,
     ));
+    proof.jws = None;
 }
 
 /// The unit of work request committing the exact `event` on the Realm stream
@@ -858,7 +858,7 @@ async fn open_discussion_unit_inner(
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     let default = next_request(
         &strand.authority_commit,
-        arkret_wire::EventKind::RealmSetDefaultStrand,
+        arkret_wire::EventKind::RealmDefaultStrandSet,
         creator.signing_principal_id().unwrap(),
         serde_json::to_value(
             arkret_models_collaboration::events_payloads::strand::RealmSetDefaultStrandPayload {

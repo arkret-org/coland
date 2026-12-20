@@ -72,7 +72,7 @@ async fn wrong_realm_agent_profile_update_refuses_before_native_locks_while_ordi
         let at = origin.genesis.commit.committed_at + jiff::SignedDuration::from_secs(1);
         let profile_create = agent_control_event(
             &origin.controller.history, &origin.agent, &origin.genesis.event.require_realm_id().expect("Realm fixture"),
-            &format!("{}#managed-controller", origin.agent_did), EventKind::ProfileCreate,
+            &format!("{}#managed-controller", origin.agent_did), EventKind::ActorProfileCreate,
             json!({"object": {
                 "principal_id":origin.agent.principal_id, "actor_kind":"agent",
                 "display_name":"Actual accepted Agent profile",
@@ -105,7 +105,7 @@ async fn wrong_realm_agent_profile_update_refuses_before_native_locks_while_ordi
         let wrong_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let wrong = agent_control_event(
             &origin.controller.history, &origin.agent, realm,
-            &format!("{}#managed-controller", origin.agent_did), EventKind::ProfileUpdate,
+            &format!("{}#managed-controller", origin.agent_did), EventKind::ActorProfileUpdate,
             json!({"actor_profile_id":ActorProfileId::from_event_id(&profile.event.event_id),
                 "patch":{"display_name":"Must never reach this ordinary Realm"}}),
             wrong_at,

@@ -646,11 +646,8 @@ fn fixture_stored_service_identity(
             domain: None,
             audience: None,
             proof_purpose: None,
-            signature: None,
-            jws: Some(format!(
-                "eyJhbGciOiJFZDI1NTE5In0..{}",
-                arkret_canonical::base64url::base64url_encode([0_u8; 64])
-            )),
+            signature: Some(arkret_canonical::base64url::base64url_encode([0_u8; 64])),
+            jws: None,
         },
     };
     receipt.registration_receipt_id = receipt

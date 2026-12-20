@@ -840,13 +840,18 @@ mod projection_service_tests {
             arkret_canonical::Timestamp::now(),
         )
         .unwrap();
+        let realm_id = genesis.require_realm_id().expect("fixture Realm");
         let join = arkret_wire::test_support::raw_event_for_actor_at(
             arkret_wire::EventKind::MemberState.as_str(),
             ScopeRef::Realm {
-                realm_id: genesis.require_realm_id().expect("fixture Realm").clone(),
+                realm_id: realm_id.clone(),
             },
             member.clone(),
-            serde_json::json!({"member_actor_id": member, "membership": "join"}),
+            serde_json::json!({
+                "realm_id": realm_id,
+                "member_actor_id": member,
+                "membership": "join"
+            }),
             arkret_canonical::Timestamp::now(),
         )
         .unwrap();

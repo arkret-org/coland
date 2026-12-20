@@ -1576,7 +1576,7 @@ pub(crate) async fn advance_in_connection(
             )
             .await?;
         }
-        arkret_wire::EventKind::ProfileCreate | arkret_wire::EventKind::ProfileUpdate => {
+        arkret_wire::EventKind::ActorProfileCreate | arkret_wire::EventKind::ActorProfileUpdate => {
             crate::applet_scope_profiles::project_replica(conn, event, commit).await?;
         }
         arkret_wire::EventKind::RealmTombstone
@@ -1876,7 +1876,7 @@ pub(crate) async fn advance_in_connection(
             )
             .await?;
         }
-        arkret_wire::EventKind::ProfileRealmOverride => {
+        arkret_wire::EventKind::ActorProfileRealmOverride => {
             crate::realm_metadata_current_states::commit_profile_realm_override_replica_in_connection(
                 conn, event, commit,
             )
@@ -2038,7 +2038,7 @@ pub(crate) async fn advance_in_connection(
                 .await?;
             }
         }
-        arkret_wire::EventKind::RealmSetDefaultStrand => {
+        arkret_wire::EventKind::RealmDefaultStrandSet => {
             let payload: arkret_models_collaboration::events_payloads::strand::RealmSetDefaultStrandPayload =
                 serde_json::from_value(payload()?)
                     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
@@ -2591,10 +2591,10 @@ mod tests {
         let payload: DirectConversationBoundPayload = serde_json::from_value(json!({
             "pair_key":format!("sha256:{}", "1".repeat(64)),
             "unordered_participant_ids":[actor("alice"),actor("bob")],
-            "realm_id":realm,"main_strand_id":arkret_wire::StrandId::from_event_id(&id(2)),
+            "main_strand_id":arkret_wire::StrandId::from_event_id(&id(2)),
             "founding_unit_digest":format!("sha256:{}", "2".repeat(64)),
             "authorization_basis":{"kind":"accepted_contact","event_refs":[id(3),id(6)]},
-            "initial_exact_pair_group_state_event_id":id(4),"created_at":arkret_canonical::format_timestamp_canonical(at),
+            "initial_exact_pair_group_state_event_id":id(4),
         }))
         .unwrap();
         let initial = DirectConversationBindingCurrentValue {
@@ -3125,10 +3125,10 @@ mod tests {
             call.as_str().replacen("ak:call:", "ak:event:", 1)
         );
         let other = arkret_wire::StreamRef::Realm {
-            realm_id: arkret_wire::RealmId::new(
-                "ak:realm:AY6DJbBwavsGTQuBZZiqqw9MVcqPZ8QX8invQ3i2kpi7",
-            )
-            .unwrap(),
+            realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+                arkret_canonical::DigestSuite::Sha256,
+                [0x71; 32],
+            )),
         };
         let commit_id = head.commit_id.to_string();
         let revision = Revision {
@@ -3280,10 +3280,10 @@ mod tests {
             domain: None,
             audience: None,
             proof_purpose: None,
-            signature: None,
-            jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+            signature: Some(arkret_wire::test_support::structural_only_event_signature(
                 &digest,
             )),
+            jws: None,
         });
         let next_id = arkret_wire::SpaceId::from_event_id(&event.event_id);
         let next_commit = arkret_wire::StreamCommit {
@@ -3393,10 +3393,10 @@ mod tests {
                 domain: None,
                 audience: None,
                 proof_purpose: None,
-                signature: None,
-                jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+                signature: Some(arkret_wire::test_support::structural_only_event_signature(
                     &digest,
                 )),
+                jws: None,
             });
             let commit = arkret_wire::StreamCommit {
                 producer_signer_fact_digest: None,
@@ -3558,10 +3558,10 @@ mod tests {
                 domain: None,
                 audience: None,
                 proof_purpose: None,
-                signature: None,
-                jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+                signature: Some(arkret_wire::test_support::structural_only_event_signature(
                     &digest,
                 )),
+                jws: None,
             });
             let commit = arkret_wire::StreamCommit {
                 producer_signer_fact_digest: None,
@@ -3735,10 +3735,10 @@ mod tests {
                 domain: None,
                 audience: None,
                 proof_purpose: None,
-                signature: None,
-                jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+                signature: Some(arkret_wire::test_support::structural_only_event_signature(
                     &digest,
                 )),
+                jws: None,
             });
             let commit_at = event_at + jiff::SignedDuration::from_millis(500);
             let commit = arkret_wire::StreamCommit {
@@ -4331,17 +4331,17 @@ mod tests {
             audience: None,
             proof_purpose: None,
             signature: None,
-            jws: Some(String::new()),
+            jws: None,
         };
-        proof.jws = Some(
-            arkret_signatures::jws::sign_jws_ed25519(
+        proof.signature = Some(arkret_canonical::base64url_encode(
+            ed25519_dalek::Signer::sign(
+                &ed25519_dalek::SigningKey::from_bytes(&[0x79; 32]),
                 &proof
                     .canonical_binding_bytes(&event.event_id.event_digest(), &event.actor_id)
                     .unwrap(),
-                &ed25519_dalek::SigningKey::from_bytes(&[0x79; 32]),
             )
-            .unwrap(),
-        );
+            .to_bytes(),
+        ));
         event.producer_proof = Some(proof);
         let commit = arkret_wire::StreamCommit {
             producer_signer_fact_digest: None,

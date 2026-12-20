@@ -10,7 +10,7 @@ use arkret_models_crypto::realm_owner_transfer::{
 };
 use arkret_models_identity::AccountDeviceSignerEvidence;
 use arkret_models_identity::service_identity::{CanonicalServiceUrl, ServiceRegistrationKey};
-use arkret_signatures::device_projection::sign_device_projection_attestation;
+use arkret_signatures::device_projection::sign_endpoint_liveness_attestation;
 use arkret_signatures::realm_owner_transfer::sign_realm_owner_transfer_acceptance;
 use arkret_signatures::webvh::{
     ServiceRegistrationInceptionInput, prepare_service_registration_inception,
@@ -90,13 +90,7 @@ impl NativeOwnerTransfer {
     pub async fn fresh_witness(&self) -> AccountDeviceSignerEvidence {
         // A second observation uses the real source again. Only the test
         // scheduling waits; no future timestamp or synthesized current is used.
-        while now()
-            <= self
-                .w1
-                .device_projection_attestation
-                .attestation
-                .attested_at
-        {
+        while now() <= self.w1.endpoint_liveness_attestation.attested_at {
             tokio::task::yield_now().await;
         }
         witness(
@@ -225,23 +219,28 @@ async fn witness(
     seed: &[u8; 32],
 ) -> AccountDeviceSignerEvidence {
     let archive = PgAccountDeviceSignerEvidenceArchive::new(pool.clone());
-    let (core, authorization) = archive
+    let (prepared, authorization) = archive
         .prepare_owner_transfer_current(component)
         .await
         .unwrap()
         .expect("C obtains the real Human Account/Device/membership/current source");
     let service_resolution = arkret_identity::build_authenticated_webvh_service_resolution(
-        core.account_id.station_id.clone(),
+        prepared.account_id.station_id.clone(),
         "station".into(),
         serde_json::from_value(log_entry["state"].clone()).unwrap(),
         vec![log_entry.clone()],
         vec![],
-        core.attested_at,
+        prepared.attested_at,
     )
     .unwrap();
     let evidence = AccountDeviceSignerEvidence {
-        device_projection_attestation: sign_device_projection_attestation(
-            core,
+        endpoint_liveness_attestation: sign_endpoint_liveness_attestation(
+            prepared.endpoint_bundle_id,
+            prepared.device_authorize_event_id,
+            prepared.attested_at,
+            prepared.expires_at,
+            prepared.min_chain_cert_expires_at,
+            prepared.owner_transfer_acceptance_intent_digest,
             method.clone(),
             &SigningKey::from_bytes(seed),
         )

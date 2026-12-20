@@ -1313,7 +1313,14 @@ mod tests {
             crate::test_actor_id_str(AGENT_DID),
             0,
             arkret_identifiers::Hlc::new("01980b44cc00-0000-aabbcce1".to_owned()).unwrap(),
-            json!({"object": pcr_genesis()}),
+            json!({
+                "object": pcr_genesis(),
+                "birth_anchor_assertion": {
+                    "signature_algorithm": "Ed25519",
+                    "requested_scope_digest": format!("sha256:{}", "9".repeat(64)),
+                    "signature": arkret_canonical::base64url_encode([0u8; 64]),
+                }
+            }),
         )
         .unwrap();
         // The Agent Account, its controller and the generation-0 governance

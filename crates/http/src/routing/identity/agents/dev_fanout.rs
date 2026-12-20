@@ -169,7 +169,7 @@ pub(super) async fn prepare_provision_event(
 }
 
 /// Admit an already validated, controller-signed Agent PCR control Event
-/// (`ak.agent.key.*`, `ak.self.agent.*`) through the Agent control unit: the
+/// (`ak.agent.key.*`, `ak.agent.{pause,resume,deactivate}`) through the Agent control unit: the
 /// unit decides the provision binding, the controller device, accountability
 /// and the kind's lifecycle or key-set gate at the Agent PCR cut.
 pub(super) async fn submit_signed_agent_event(

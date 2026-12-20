@@ -78,6 +78,14 @@ fn actor_private_effects_share_one_exact_retry_ledger_outside_realm_history() {
     assert!(INITIAL_UP.contains("CREATE TABLE public.device_push_routes"));
     assert!(INITIAL_UP.contains("CREATE TABLE public.agent_action_requests"));
     assert!(INITIAL_UP.contains("CREATE TABLE public.agent_action_rejections"));
+    assert!(INITIAL_UP.contains("CREATE TABLE public.agent_action_request_terminals"));
+    assert!(INITIAL_UP.contains("PRIMARY KEY (realm_id, controller_actor_key, request_event_id)"));
+    assert!(INITIAL_UP.contains("CREATE TABLE public.verified_agent_request_attestations"));
+    assert!(INITIAL_UP.contains("'closed_expired'"));
+    assert!(INITIAL_DOWN.contains("DROP TABLE IF EXISTS public.agent_action_request_terminals"));
+    assert!(
+        INITIAL_DOWN.contains("DROP TABLE IF EXISTS public.verified_agent_request_attestations")
+    );
     assert!(INITIAL_DOWN.contains("DROP TABLE IF EXISTS device_push_routes CASCADE"));
     assert!(INITIAL_DOWN.contains("DROP TABLE IF EXISTS actor_private_events CASCADE"));
     assert!(INITIAL_DOWN.contains("DROP TABLE IF EXISTS read_cursor_winners CASCADE"));

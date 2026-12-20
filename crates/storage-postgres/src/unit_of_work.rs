@@ -860,8 +860,8 @@ async fn commit_one_inner(
         .await?;
         None
     } else if let Some(retained) = &request.forwarded_producer_evidence {
-        let core = &retained.evidence.device_projection_attestation.attestation;
-        let source = &core.event_authorization;
+        let attestation = &retained.evidence.endpoint_liveness_attestation;
+        let source = &retained.evidence.event_authorization;
         if crate::authority_commit::is_exact_accepted_event_replay(
             conn,
             event,
@@ -884,11 +884,40 @@ async fn commit_one_inner(
                 )
                 .into());
             }
+            let entry = match retained.endpoint_auth_bundle.as_ref() {
+                Some(entry) => entry.clone(),
+                None => {
+                    crate::endpoint_authority::by_id_in_connection(
+                        conn,
+                        &attestation.endpoint_bundle_id,
+                    )
+                    .await?
+                }
+            };
+            let producer = event
+                .account_device_producer()
+                .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?
+                .ok_or_else(|| {
+                    PersistenceError::SchemaViolation(
+                        "forwarded producer evidence requires an Account Device producer".into(),
+                    )
+                })?;
             let verified = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-                (&retained.evidence, &retained.service_resolutions), event, &core.account_id.station_id,
-                &request.authority_commit.expected_authority.service_id, &source.forward_body_digest,
-                event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.digest_suite_code().digest_suite(), request.authority_commit.commit.committed_at,
-            ).map_err(|e| PersistenceError::Conflict(format!("forward original source failed acceptance: {e}")))?;
+                (&retained.evidence, &retained.service_resolutions, std::slice::from_ref(&entry)),
+                event,
+                &producer.account_id.station_id,
+                &request.authority_commit.expected_authority.service_id,
+                &source.forward_body_digest,
+                event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    .digest_suite_code()
+                    .digest_suite(),
+                request.authority_commit.commit.committed_at,
+            )
+            .map_err(|e| {
+                PersistenceError::Conflict(format!("forward original source failed acceptance: {e}"))
+            })?;
             let fact = verified.into_fact();
             if request
                 .authority_commit
@@ -1223,9 +1252,7 @@ async fn commit_prepared_event_inner(
 
 mod membership;
 pub(crate) use membership::commit_parent_membership_current_states;
-use membership::{
-    prepare_parent_membership_transaction,
-};
+use membership::prepare_parent_membership_transaction;
 mod relations;
 
 pub(crate) use relations::commit_relation_current_state_in_connection;

@@ -403,13 +403,14 @@ impl ReceiptGateway {
                         .clone();
                     let mut response = outcome;
                     if mode == 2 {
-                        response.receipt.proof.jws = Some(
-                            arkret_signatures::sign_ed25519_detached_jws(
-                                &SigningKey::from_bytes(&[91; 32]),
-                                &response.receipt.proof_binding_bytes().unwrap(),
-                            )
-                            .unwrap(),
-                        );
+                        let wrong_jws = arkret_signatures::sign_ed25519_detached_jws(
+                            &SigningKey::from_bytes(&[91; 32]),
+                            &response.receipt.proof_binding_bytes().unwrap(),
+                        )
+                        .unwrap();
+                        let (_, bare) = wrong_jws.split_once("..").unwrap();
+                        response.receipt.proof.signature = Some(bare.to_owned());
+                        response.receipt.proof.jws = None;
                     }
                     (
                         "200 OK",
@@ -450,7 +451,6 @@ fn gateway_receipt(
     let mut receipt = PushRegistrationInstallationReceipt {
         registration_id: request.registration_id().clone(),
         push_target_id: request.push_target_id().clone(),
-        device_id: request.device_id().clone(),
         state: request.state(),
         request_digest: request.request_digest().unwrap(),
         source_station_id: source.clone(),
@@ -467,15 +467,17 @@ fn gateway_receipt(
             domain: None,
             audience: Some(arkret_wire::Audience::Single(source.to_string())),
             proof_purpose: None,
-            signature: None,
-            jws: Some("eyJhbGciOiJFZDI1NTE5In0..placeholder".to_owned()),
+            signature: Some(arkret_canonical::base64url_encode([0_u8; 64])),
+            jws: None,
         },
     };
     receipt.proof.payload_digest = Some(receipt.expected_payload_digest().unwrap());
-    receipt.proof.jws = Some(
+    let detached =
         arkret_signatures::sign_ed25519_detached_jws(key, &receipt.proof_binding_bytes().unwrap())
-            .unwrap(),
-    );
+            .unwrap();
+    let (_, bare) = detached.split_once("..").unwrap();
+    receipt.proof.signature = Some(bare.to_owned());
+    receipt.proof.jws = None;
     arkret_signatures::push_registration_receipt::verify_push_registration_installation_receipt(
         &receipt,
         request,
@@ -546,7 +548,7 @@ async fn opaque_deactivation_recovery_body() {
         .event
         .require_realm_id()
         .unwrap();
-    let event=arkret_wire::test_support::raw_event_at("ak.device.push_route",arkret_wire::ScopeRef::Realm{realm_id},account.principal_id.clone(),state.service_core_id(),serde_json::json!({"account_id":account,"device_id":device,"expected_server_revision":0,"push_gateway_id":gateway_id,"push_route":intent.push_route_id(&gateway_id).unwrap(),"registration_intent_digest":intent.registration_intent_digest().unwrap(),"encryption_key":"public-key","capabilities":["blind_wakeup"]}),arkret_canonical::Timestamp::now()).unwrap();
+    let event=arkret_wire::test_support::raw_event_at("ak.device.push_route",arkret_wire::ScopeRef::Realm{realm_id},account.principal_id.clone(),state.service_core_id(),serde_json::json!({"account_id":account,"device_id":device,"expected_server_revision":"0","push_gateway_id":gateway_id,"push_route":intent.push_route_id(&gateway_id).unwrap(),"registration_intent_digest":intent.registration_intent_digest().unwrap(),"encryption_key":"public-key","capabilities":["blind_wakeup"]}),arkret_canonical::Timestamp::now()).unwrap();
     let event = coland_test_support::signed_event::sign_fixture_event(
         event,
         fixture.history.did.as_str(),

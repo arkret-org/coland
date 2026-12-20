@@ -166,7 +166,7 @@ async fn current(
     )
     .await?;
     let ceilings = [&key.agent_key_scope, &authorizing_scope];
-    let put = ServiceOperationId::SELF_KEYS_BACKUPS_RESOURCE_REPLACE_V1;
+    let put = ServiceOperationId::SELF_KEYS_BACKUP_RESOURCE_REPLACE_V1;
     let permits = |op: &str| {
         actions.iter().any(|a| a == op)
             && ceilings
@@ -177,7 +177,7 @@ async fn current(
         return Err(denied());
     }
     if let (Some(sidecar), Some(project)) = (sidecar, project.as_ref()) {
-        if !permits(ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1)
+        if !permits(ServiceOperationId::SELF_KEYS_BACKUP_READ_LIST_V1)
             || details.realm_ids.as_slice() != std::slice::from_ref(project)
             || !details.strand_ids.is_empty()
             || !details.resources.strand_ids.is_empty()
@@ -742,7 +742,7 @@ async fn store_verified(
     };
     let replay = IdempotencyRecord {
         authenticated_actor: caller,
-        operation_id: "ak.self.keys.backups.resource.replace".into(),
+        operation_id: "ak.self.keys.backup.resource.replace".into(),
         idempotency_key: token.to_owned(),
         request_hash: arkret_canonical::canonical_sha256(backup)
             .map_err(PersistenceError::database)?,

@@ -385,7 +385,7 @@ pub(crate) async fn require_owned_controller_source(
     let envelope = arkret_signatures::EventProofBuilder::new()
         .envelope_bytes(event)
         .map_err(invalid)?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         event.producer_proof.as_ref().unwrap(),
         &envelope,
         &event.actor_id,
@@ -627,7 +627,7 @@ async fn owned_provenance(
         )
         .await?;
     }
-    let status = sql_query(format!("SELECT s.realm_id,s.current_commit_id,s.current_stream_position,s.value,e.envelope,c.commit_json,NULL::text AS scope_set_digest,NULL::jsonb AS accountability_scope FROM agent_status_current_states s LEFT JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE s.realm_id=$1 AND s.agent_id=$2 AND s.actor_id=$3 AND s.current_key=$4 AND NOT EXISTS(SELECT 1 FROM stream_commits newer JOIN canonical_events ne ON ne.pk=newer.event_pk AND ne.state='committed' WHERE newer.realm_id=s.realm_id AND newer.stream_ref=c.stream_ref AND newer.stream_position>s.current_stream_position AND ne.envelope->'actor_id'=s.actor_id AND ne.kind IN ('ak.self.agent.pause','ak.self.agent.resume','ak.self.agent.deactivate')){}",if lock { " FOR SHARE OF s" } else { "" }))
+    let status = sql_query(format!("SELECT s.realm_id,s.current_commit_id,s.current_stream_position,s.value,e.envelope,c.commit_json,NULL::text AS scope_set_digest,NULL::jsonb AS accountability_scope FROM agent_status_current_states s LEFT JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE s.realm_id=$1 AND s.agent_id=$2 AND s.actor_id=$3 AND s.current_key=$4 AND NOT EXISTS(SELECT 1 FROM stream_commits newer JOIN canonical_events ne ON ne.pk=newer.event_pk AND ne.state='committed' WHERE newer.realm_id=s.realm_id AND newer.stream_ref=c.stream_ref AND newer.stream_position>s.current_stream_position AND ne.envelope->'actor_id'=s.actor_id AND ne.kind IN ('ak.agent.pause','ak.agent.resume','ak.agent.deactivate')){}",if lock { " FOR SHARE OF s" } else { "" }))
         .bind::<Text,_>(provision.principal_control_realm_id.as_str()).bind::<Text,_>(agent.principal_id.as_str())
         .bind::<Jsonb,_>(json!(ActorId::account(agent.clone())))
         .bind::<Text,_>(arkret_wire::derive_agent_status_current_key(&ActorId::account(agent.clone())).map_err(invalid)?)
@@ -672,7 +672,7 @@ async fn owned_provenance(
             }
             "active"
         }
-        EventKind::SelfAgentResume => {
+        EventKind::AgentResume => {
             let body: arkret_models_collaboration::events_payloads::agent::AgentResumePayload =
                 serde_json::from_value(json!(status_event.payload)).map_err(invalid)?;
             if body.transition != "resume" || body.expected_status != "paused" {
@@ -680,8 +680,8 @@ async fn owned_provenance(
             }
             "active"
         }
-        EventKind::SelfAgentPause => "paused",
-        EventKind::SelfAgentDeactivate => "deactivated",
+        EventKind::AgentPause => "paused",
+        EventKind::AgentDeactivate => "deactivated",
         _ => return Err(denied("owned status has an unregistered source writer")),
     };
     if status.value != json!(expected_status) {

@@ -561,7 +561,7 @@ fn redaction_with_strand_target_ref_flips_to_redacted() {
     assert_eq!(state.strands[strand_id].state, ObjectLifecycleState::Active);
 
     let select = make_operation(
-        arkret_wire::EventKind::RealmSetDefaultStrand,
+        arkret_wire::EventKind::RealmDefaultStrandSet,
         realm_id,
         serde_json::json!({"realm_id":realm_id,"strand_id":strand_id}),
     );

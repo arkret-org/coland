@@ -63,6 +63,28 @@ impl Handler for OperationBindingMiddleware {
             return;
         }
         ctrl.call_next(req, depot, res).await;
+        if res.status_code == Some(StatusCode::CONFLICT)
+            && let salvo::http::ResBody::Once(bytes) = &res.body
+            && let Ok(mut problem) =
+                serde_json::from_slice::<arkret_wire::problem_details::Problem>(bytes)
+            && !problem.extensions.contains_key("reason_code")
+        {
+            let reason_code = if problem
+                .detail
+                .starts_with("agent_request_already_approved:")
+            {
+                Some(arkret_wire::ReasonCode::AGENT_REQUEST_ALREADY_APPROVED)
+            } else if problem.detail.starts_with("agent_request_terminal_closed:") {
+                Some(arkret_wire::ReasonCode::AGENT_REQUEST_TERMINAL_CLOSED)
+            } else {
+                None
+            };
+            if let Some(code) = reason_code {
+                problem = problem
+                    .with_extension("reason_code", serde_json::Value::String(code.to_owned()));
+                crate::error::render_problem_envelope(res, StatusCode::CONFLICT, problem);
+            }
+        }
     }
 }
 

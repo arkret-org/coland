@@ -375,7 +375,7 @@ pub(crate) async fn creation_signer(
     if let Some(arkret_models_identity::SignerKeyResolution::HistoricalResolved {
         key,
         accepted_at,
-        endpoint_auth_bundle_id,
+        endpoint_bundle_id,
         ..
     }) = &resolved
     {
@@ -411,7 +411,7 @@ pub(crate) async fn creation_signer(
             ));
         }
         let fact = arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
-            endpoint_auth_bundle_id: endpoint_auth_bundle_id.clone(),
+            endpoint_bundle_id: endpoint_bundle_id.clone(),
             event_id: create.event.event_id.clone(),
             actor: create.event.actor_id.clone(),
             device_id: device.device_id,

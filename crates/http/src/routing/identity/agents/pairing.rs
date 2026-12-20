@@ -1,6 +1,7 @@
 use arkret_models_collaboration::agent_operations::AgentKeyPairActivationState;
-use coland_storage::legacy_agent_pairing::AgentKeyPairRequestBody;
-use coland_storage::legacy_agent_pairing::AgentRuntimeApprovalRequestBody;
+use coland_storage::legacy_agent_pairing::{
+    AgentKeyPairRequestBody, AgentRuntimeApprovalRequestBody,
+};
 
 use super::*;
 
@@ -1112,17 +1113,14 @@ fn verify_runtime_key_proof_of_possession(
             "proof_of_possession.audience_id must match this Station",
         ));
     }
-    let expected_binding =
-        coland_storage::legacy_agent_pairing::agent_runtime_key_binding_digest(
-            &agent_id,
-            pairing_request_id,
-            verification_method,
-            public_key,
-            runtime_attestation,
-        )
-        .map_err(|error| {
-            AppError::param_invalid(format!("runtime key binding invalid: {error}"))
-        })?;
+    let expected_binding = coland_storage::legacy_agent_pairing::agent_runtime_key_binding_digest(
+        &agent_id,
+        pairing_request_id,
+        verification_method,
+        public_key,
+        runtime_attestation,
+    )
+    .map_err(|error| AppError::param_invalid(format!("runtime key binding invalid: {error}")))?;
     let signing_bytes = proof_of_possession
         .validate_shape(
             &agent_id,
@@ -1795,28 +1793,52 @@ pub(crate) async fn qualified_agent_scope_evidence(
             &record,
             &crate::routing::identity::agent_pcr::requested_scope_digest_for_record(&record)?,
             now,
-        ).await?;
+        )
+        .await?;
         let actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-            guard.agent_id.clone(), state.service_core_id().clone(),
+            guard.agent_id.clone(),
+            state.service_core_id().clone(),
         ));
-        let (_, current) = crate::routing::identity::current_signer_evidence::current_agent_endpoint_key(
-            state, &actor, &guard.verification_method,
-        ).await.map_err(|_| AppError::capability_denied("Agent current scope source is unavailable"))?;
-        let source = state.authority_commits().committed_event(&guard.authorization_ref.event_id)
-            .await.map_err(|_| AppError::internal("Agent direct scope source lookup failed"))?
-            .ok_or_else(|| AppError::capability_denied("Agent direct scope source is unavailable"))?;
+        let (_, current) =
+            crate::routing::identity::current_signer_evidence::current_agent_endpoint_key(
+                state,
+                &actor,
+                &guard.verification_method,
+            )
+            .await
+            .map_err(|_| {
+                AppError::capability_denied("Agent current scope source is unavailable")
+            })?;
+        let source = state
+            .authority_commits()
+            .committed_event(&guard.authorization_ref.event_id)
+            .await
+            .map_err(|_| AppError::internal("Agent direct scope source lookup failed"))?
+            .ok_or_else(|| {
+                AppError::capability_denied("Agent direct scope source is unavailable")
+            })?;
         let key = arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(&source.event)
             .map_err(|_| AppError::capability_denied("Agent direct scope source is invalid"))?;
-        if current != guard.authorization_ref || source.commit.commit_id != current.commit_id
+        if current != guard.authorization_ref
+            || source.commit.commit_id != current.commit_id
             || source.commit.stream_position != current.stream_position
             || source.commit.stream_ref != current.stream_ref
             || source.event.actual_signer().as_account_id() != Some(&binding.controller_account)
-            || key.agent_id != guard.agent_id || key.verification_method != guard.verification_method {
-            return Err(AppError::capability_denied("Agent direct scope source differs from the current key"));
+            || key.agent_id != guard.agent_id
+            || key.verification_method != guard.verification_method
+        {
+            return Err(AppError::capability_denied(
+                "Agent direct scope source differs from the current key",
+            ));
         }
-        return Ok(coland_storage::VerifiedAgentScopeEvidence::from_direct_authorization(
-            guard.agent_id.clone(), source.event, binding, current,
-        ));
+        return Ok(
+            coland_storage::VerifiedAgentScopeEvidence::from_direct_authorization(
+                guard.agent_id.clone(),
+                source.event,
+                binding,
+                current,
+            ),
+        );
     }
     // A same-key current authorization can retain the original immutable
     // qualified presentation. It cannot create a receipt or replace its bytes.

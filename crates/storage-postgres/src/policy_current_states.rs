@@ -844,7 +844,7 @@ pub(crate) async fn read_management_policy_exact_in_connection(
         .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(serde_json::to_value(&source).map_err(schema)?)
         .get_result::<Head>(&mut *conn).await.map_err(PersistenceError::database)?;
     let payload = PolicySetStatePayload {
-        recovery_policy_cert: None,
+        recovery_policy_certificate: None,
         policy_id: id.clone(),
         expected_commit_id: Some(
             serde_json::from_value(

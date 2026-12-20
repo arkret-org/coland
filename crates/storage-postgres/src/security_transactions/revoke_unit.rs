@@ -369,7 +369,7 @@ pub(super) async fn commit_revoke_proposal_in_connection(
                 &format!("revoke proof envelope is invalid: {error}"),
             )
         })?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         proof,
         &envelope_bytes,
         &event.actor_id,

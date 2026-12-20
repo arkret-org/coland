@@ -43,7 +43,7 @@ async fn register_with_not_onboarded_gateway_fails_closed_without_writes_body() 
     let gateway = arkret_wire::DidCoreId::new("ak:did_core:web:push.example").unwrap();
     let route = intent.push_route_id(&gateway).unwrap();
     let event=fixture.history.event(arkret_wire::EventKind::DevicePushRoute,serde_json::json!({
-        "account_id":fixture.history.account,"device_id":device_id,"expected_server_revision":0,
+        "account_id":fixture.history.account,"device_id":device_id,"expected_server_revision":"0",
         "push_gateway_id":gateway,"push_route":route,
         "registration_intent_digest":intent.registration_intent_digest().unwrap(),
         "encryption_key":arkret_canonical::base64url_encode([7_u8;32]),"capabilities":["blind_wakeup"]
@@ -89,7 +89,7 @@ async fn register_with_not_onboarded_gateway_fails_closed_without_writes_body() 
     let event = fixture.history.event(
         arkret_wire::EventKind::DevicePushRoute,
         serde_json::json!({
-            "account_id":fixture.history.account,"device_id":device_id,"expected_server_revision":0,
+            "account_id":fixture.history.account,"device_id":device_id,"expected_server_revision":"0",
             "push_route":route,"revoked":true,
             "registration_intent_digest":intent.registration_intent_digest().unwrap()
         }),

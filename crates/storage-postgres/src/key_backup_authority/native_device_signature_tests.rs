@@ -77,7 +77,7 @@ fn packet_and_qualified_cut() -> (KeyBackup, AppletManagedDeviceAuthority) {
             effective_scope: source.admission.effective_scope,
             actions: vec![
                 CapabilityActionId::from_wire(
-                    ServiceOperationId::SELF_KEYS_BACKUPS_RESOURCE_REPLACE_V1,
+                    ServiceOperationId::SELF_KEYS_BACKUP_RESOURCE_REPLACE_V1,
                 )
                 .unwrap(),
             ],

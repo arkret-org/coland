@@ -187,7 +187,7 @@ async fn message_create_approval_transaction(pool: PgPool, setup: Box<GrantSetup
         let grant = Box::pin(ordinary_realm::source_request(&pool, next_request(
             &head, arkret_wire::EventKind::CapabilityGrant, &founder(),
             json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":realm,
-                "issuer_id":actor,"subject":approver,"actions":["ak.message.create"],"resources":[target],"constraints":[],
+                "issuer_actor_id":actor,"subject":approver,"actions":["ak.message.create"],"resources":[target],"constraints":[],
                 "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_id":setup.opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],
                 "issued_at":arkret_canonical::format_timestamp_canonical(at)}}), at,
         ))).await;
@@ -197,7 +197,7 @@ async fn message_create_approval_transaction(pool: PgPool, setup: Box<GrantSetup
     let requirement = Box::pin(ordinary_realm::source_request(&pool, next_request(
         &head, arkret_wire::EventKind::CapabilityGrant, &founder(),
         json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":realm,
-            "issuer_id":actor,"subject":actor,"actions":["ak.message.create","ak.strand.move"],"resources":[target],
+            "issuer_actor_id":actor,"subject":actor,"actions":["ak.message.create","ak.strand.move"],"resources":[target],
             "constraints":[{"constraint_kind":"claim_based","constraint_subkind":"approval","effect":"require_review","approval_required":true,
                 "approval_mode":"before_commit","approval_principal_ids":roster,"approval_threshold":"majority","timeout_ms":60000},
                 {"constraint_kind":"temporal","effect":"allow","applies_to_actions":["ak.message.create"],"not_before":arkret_canonical::format_timestamp_canonical(at)},
@@ -384,7 +384,7 @@ async fn prepare_grant_setup(pool: &PgPool) -> GrantSetup {
             arkret_wire::EventKind::CapabilityGrant,
             &founder(),
             json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":realm,
-            "issuer_id":actor,"subject":approver,"actions":["ak.strand.move"],"resources":[target],"constraints":[],
+            "issuer_actor_id":actor,"subject":approver,"actions":["ak.strand.move"],"resources":[target],"constraints":[],
             "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_id":opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],
             "issued_at":arkret_canonical::format_timestamp_canonical(at)}}),
             at,
@@ -397,7 +397,7 @@ async fn prepare_grant_setup(pool: &PgPool) -> GrantSetup {
         arkret_wire::EventKind::CapabilityGrant,
         &founder(),
         json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":realm,
-        "issuer_id":actor,"subject":actor,"actions":["ak.strand.move"],"resources":[target],
+        "issuer_actor_id":actor,"subject":actor,"actions":["ak.strand.move"],"resources":[target],
         "constraints":[{"constraint_kind":"claim_based","constraint_subkind":"approval","effect":"require_review","approval_required":true,"approval_mode":"before_commit","approval_principal_ids":roster,"approval_threshold":"majority","timeout_ms":60000},
             {"constraint_kind":"temporal","effect":"allow","not_before":arkret_canonical::format_timestamp_canonical(at+jiff::SignedDuration::from_secs(10))}],
         "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_id":opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],
@@ -665,7 +665,7 @@ fn ordinary_command_payload(
             json!({"message_id":message,"content":{"kind":"ak.content.text","body":"approved edit","format":"plain"}})
         }
         arkret_wire::EventKind::MessageRedact => json!({"message_id":message}),
-        arkret_wire::EventKind::RealmSetDefaultStrand => {
+        arkret_wire::EventKind::RealmDefaultStrandSet => {
             json!({"realm_id":realm,"strand_id":strand,"expected_default_strand_id":strand})
         }
         arkret_wire::EventKind::RealmArchive | arkret_wire::EventKind::RealmRestore => json!({}),
@@ -733,7 +733,7 @@ async fn ordinary_writer_approval_transaction(
         let grant = Box::pin(ordinary_realm::source_request(&pool, next_request(
             &head, arkret_wire::EventKind::CapabilityGrant, &founder(),
             json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":realm,
-                "issuer_id":actor,"subject":approver,"actions":[action.as_str()],"resources":[target],"constraints":[],
+                "issuer_actor_id":actor,"subject":approver,"actions":[action.as_str()],"resources":[target],"constraints":[],
                 "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_id":setup.opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],
                 "issued_at":arkret_canonical::format_timestamp_canonical(at)}}), at,
         ))).await;
@@ -743,7 +743,7 @@ async fn ordinary_writer_approval_transaction(
     let requirement = Box::pin(ordinary_realm::source_request(&pool, next_request(
         &head, arkret_wire::EventKind::CapabilityGrant, &founder(),
         json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":realm,
-            "issuer_id":actor,"subject":actor,"actions":[action.as_str()],"resources":[target],
+            "issuer_actor_id":actor,"subject":actor,"actions":[action.as_str()],"resources":[target],
             "constraints":[{"constraint_kind":"claim_based","constraint_subkind":"approval","effect":if alternative { "allow" } else { "require_review" },"approval_required":true,
                 "approval_mode":"before_commit","approval_principal_ids":roster,"approval_threshold":if scoped { json!(1) } else { json!("majority") },"timeout_ms":60000}],
             "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_id":setup.opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],
@@ -810,7 +810,7 @@ async fn ordinary_writer_approval_transaction(
             &realm,
             &arkret_wire::StrandId::from_event_id(&head.event.event_id),
         );
-        if kind == arkret_wire::EventKind::RealmSetDefaultStrand {
+        if kind == arkret_wire::EventKind::RealmDefaultStrandSet {
             bad_payload["expected_default_strand_id"] = json!(setup.opened.strand_id);
         }
         let bad_target = Box::pin(ordinary_realm::source_request(
@@ -885,8 +885,8 @@ async fn an_unproved_allow_approval_does_not_block_an_independent_owner_path() {
 #[tokio::test]
 async fn default_strand_pointer_consumes_both_layers_and_rolls_back_bad_target() {
     Box::pin(ordinary_writer_approval_transaction(
-        arkret_wire::EventKind::RealmSetDefaultStrand,
-        CapabilityActionId::RealmSetDefaultStrand,
+        arkret_wire::EventKind::RealmDefaultStrandSet,
+        CapabilityActionId::RealmDefaultStrandSet,
         false,
     ))
     .await;

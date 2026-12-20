@@ -2476,16 +2476,12 @@ async fn prepare_peer_claim_outcome(
             )
             .await
             .map_err(|_| peer_claim_failed())?;
-        if attestation.endpoint_auth_bundle_id.as_ref() != Some(&bundle.endpoint_auth_bundle_id) {
+        if attestation.endpoint_bundle_id.as_ref() != Some(&bundle.endpoint_bundle_id) {
             return Err(peer_claim_failed());
         }
         vec![bundle]
     } else {
-        if claims[0]
-            .claim_attestation
-            .endpoint_auth_bundle_id
-            .is_some()
-        {
+        if claims[0].claim_attestation.endpoint_bundle_id.is_some() {
             return Err(peer_claim_failed());
         }
         vec![]
@@ -5168,7 +5164,7 @@ async fn keypackage_claim_record(
     let leaf = arkret_mls::author_leaf_from_key_package_bytes(&record.key_package_bytes, 0)
         .map_err(|_| peer_claim_failed())?;
     let claim_attestation = arkret_models_crypto::KeyPackageClaimAttestation {
-        endpoint_auth_bundle_id: arkret_mls::endpoint_auth_bundle_id_from_key_package_bytes(
+        endpoint_bundle_id: arkret_mls::endpoint_bundle_id_from_key_package_bytes(
             &record.key_package_bytes,
         )
         .map_err(|_| peer_claim_failed())?,
@@ -5306,8 +5302,7 @@ mod trust_binding_tests {
                 "principal_id": requester.principal_id,
                 "station_id": source.clone()
             },
-            "intended_realm_id": scope.realm_id(),
-            "effective_scope": scope,
+            "intended_scope": scope,
             "mls_group_id": scope.canonical_mls_group_id().unwrap(),
             "claim_kind": "realm_membership",
             "required_capabilities": ["ak.content.v1"],
@@ -5418,18 +5413,27 @@ mod trust_binding_tests {
 
     fn device_keypackage(
         owner: &arkret_wire::ActorId,
-        signing_key: &ed25519_dalek::SigningKey,
-    ) -> (KeyPackageUploadEntry, Vec<u8>) {
-        let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
+    ) -> (KeyPackageUploadEntry, Vec<u8>, [u8; 32]) {
+        let identity = arkret_mls::ArkretMlsIdentity::new_test_human_device(
             owner.clone(),
             arkret_wire::DeviceId::new("ak:device:01964137-0000-7000-8000-000000000011").unwrap(),
-            arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(signing_key.clone()),
         )
         .unwrap();
+        let signing_key_b64 = &identity
+            .endpoint_auth_bundle()
+            .unwrap()
+            .bundle
+            .generation_entries[0]
+            .certificate
+            .anchor_signing_key;
+        let verifying_key: [u8; 32] = arkret_canonical::base64url_decode(signing_key_b64.as_str())
+            .unwrap()
+            .try_into()
+            .unwrap();
         let record = identity.key_package_record().unwrap();
         let entry = identity.key_package_upload_entry(&record).unwrap();
         let bytes = decode_key_package(entry.keypackage.as_str()).unwrap();
-        (entry, bytes)
+        (entry, bytes, verifying_key)
     }
 
     /// A published LeafNode carries `UTF8(RFC8785_JCS(actor_id))` of the
@@ -5437,13 +5441,12 @@ mod trust_binding_tests {
     /// principal, device id or another Station's AccountId is refused.
     #[test]
     fn keypackage_leaf_must_carry_the_complete_owner_actor() {
-        let key = ed25519_dalek::SigningKey::from_bytes(&[0x21; 32]);
         let principal = arkret_wire::DidCoreId::new("ak:did_core:web:kp-owner.example").unwrap();
         let station = arkret_wire::DidCoreId::new("ak:did_core:web:kp-station.example").unwrap();
         let owner =
             arkret_wire::ActorId::account(arkret_wire::AccountId::new(principal.clone(), station));
-        let (_, bytes) = device_keypackage(&owner, &key);
-        validate_actor_keypackage_leaf(&owner, &key.verifying_key().to_bytes(), &bytes).unwrap();
+        let (_, bytes, verifying_key) = device_keypackage(&owner);
+        validate_actor_keypackage_leaf(&owner, &verifying_key, &bytes).unwrap();
 
         let other_station = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
             principal.clone(),
@@ -5452,17 +5455,14 @@ mod trust_binding_tests {
         let collapsed = arkret_wire::ActorId::service(principal);
         for wrong_owner in [other_station, collapsed] {
             assert_eq!(
-                validate_actor_keypackage_leaf(
-                    &wrong_owner,
-                    &key.verifying_key().to_bytes(),
-                    &bytes
-                ),
+                validate_actor_keypackage_leaf(&wrong_owner, &verifying_key, &bytes),
                 Err("claim_generation_mismatch".to_owned())
             );
         }
-        let other_key = ed25519_dalek::SigningKey::from_bytes(&[0x22; 32]);
+        let mut other_key = verifying_key;
+        other_key[0] ^= 0x01;
         assert_eq!(
-            validate_actor_keypackage_leaf(&owner, &other_key.verifying_key().to_bytes(), &bytes),
+            validate_actor_keypackage_leaf(&owner, &other_key, &bytes),
             Err("claim_generation_mismatch".to_owned())
         );
     }
@@ -5470,12 +5470,11 @@ mod trust_binding_tests {
     /// Publication names exactly the active registry suite the bytes declare.
     #[test]
     fn keypackage_upload_names_only_the_declared_active_suite() {
-        let key = ed25519_dalek::SigningKey::from_bytes(&[0x23; 32]);
         let owner = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
             arkret_wire::DidCoreId::new("ak:did_core:web:kp-suite.example").unwrap(),
             arkret_wire::DidCoreId::new("ak:did_core:web:kp-station.example").unwrap(),
         ));
-        let (entry, bytes) = device_keypackage(&owner, &key);
+        let (entry, bytes, _) = device_keypackage(&owner);
         validate_keypackage_ciphersuite(&entry, &bytes).unwrap();
         for cipher_suites in [
             vec!["MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519".to_owned()],

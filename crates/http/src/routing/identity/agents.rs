@@ -60,6 +60,7 @@ use dev_fanout::{
 
 mod common;
 pub(crate) use common::agent_grant_within_key_scope;
+pub(crate) mod action_requests;
 pub(crate) mod evidence;
 mod lifecycle;
 mod pairing;
@@ -205,6 +206,14 @@ pub(super) fn protocol_router() -> Router {
                 .get(list_agents)
                 .push(Router::with_path("{agent_id}").get(get_agent))
                 .push(Router::with_path("{agent_id}/participation").get(get_agent_participation)),
+        )
+        .push(
+            Router::with_path("agent-action-requests")
+                .get(action_requests::list_self_agent_action_requests)
+                .push(
+                    Router::with_path("settle")
+                        .post(action_requests::settle_self_agent_action_request),
+                ),
         )
         .push(
             Router::with_path("sidecars")

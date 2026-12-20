@@ -54,7 +54,7 @@ async fn pcr_profile_blob_dependency_is_atomic_and_cannot_be_purged_or_rebound()
         "principal_id":fixture.pcr.history.account.principal_id,"actor_kind":"user","display_name":"Recovery fixture","avatar_blob_ref":reference
     }})).unwrap();
     let event = fixture.pcr.history.event(
-        arkret_wire::EventKind::ProfileCreate,
+        arkret_wire::EventKind::ActorProfileCreate,
         serde_json::to_value(payload).unwrap(),
     );
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
@@ -426,7 +426,7 @@ fn unlock_issuance(
         challenge_id: random(),
         challenge: random(),
 
-        operation: arkret_wire::ServiceOperationId::SELF_KEYS_BACKUPS_COMMAND_UNLOCK_V1.into(),
+        operation: arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_COMMAND_UNLOCK_V1.into(),
         account_id: fixture.pcr.history.account.clone(),
         requesting_device_id: fixture.pcr.history.founding_device_id.clone(),
         backup_id: package.backup_id.clone(),

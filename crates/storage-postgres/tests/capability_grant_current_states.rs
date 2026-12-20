@@ -53,7 +53,7 @@ async fn postgres_reads_capability_value_and_revision_from_one_current_row() {
         "id": GRANT_ID,
         "schema": "ak.schema.capability.v1",
         "realm_id": REALM_ID,
-        "issuer_id": actor,
+        "issuer_actor_id": actor,
         "subject": actor,
         "actions": ["ak.message.create"],
         "resources": [{"kind":"realm", "realm_id":REALM_ID}],
@@ -172,10 +172,10 @@ fn producer_event(
         domain: None,
         audience: None,
         proof_purpose: None,
-        signature: None,
-        jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+        signature: Some(arkret_wire::test_support::structural_only_event_signature(
             &digest,
         )),
+        jws: None,
     });
     event
 }
@@ -310,7 +310,7 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
             "grant": {
                 "schema": "ak.schema.capability.v1",
                 "realm_id": realm_id.clone(),
-                "issuer_id": actor.clone(),
+                "issuer_actor_id": actor.clone(),
                 "subject": actor,
                 "actions": ["ak.message.create"],
                 "resources": [{"kind":"realm", "realm_id":realm_id.clone()}],
@@ -486,7 +486,7 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
         serde_json::json!({
             "schema": "ak.schema.capability.v1",
             "realm_id": realm_id,
-            "issuer_id": actor,
+            "issuer_actor_id": actor,
             "subject": subject,
             "actions": [action],
             "resources": [{"kind":"realm", "realm_id":realm_id}],

@@ -22,11 +22,11 @@ pub(super) async fn submit_self_agent_controller_event(
         event.kind,
         arkret_wire::EventKind::AgentKeyAuthorize
             | arkret_wire::EventKind::AgentKeyRevoke
-            | arkret_wire::EventKind::SelfAgentPause
-            | arkret_wire::EventKind::SelfAgentResume
-            | arkret_wire::EventKind::SelfAgentDeactivate
-            | arkret_wire::EventKind::ProfileCreate
-            | arkret_wire::EventKind::ProfileUpdate
+            | arkret_wire::EventKind::AgentPause
+            | arkret_wire::EventKind::AgentResume
+            | arkret_wire::EventKind::AgentDeactivate
+            | arkret_wire::EventKind::ActorProfileCreate
+            | arkret_wire::EventKind::ActorProfileUpdate
             | arkret_wire::EventKind::KeyBackupActiveSeries
             | arkret_wire::EventKind::MlsHistoryRecovery
     ) {
@@ -37,8 +37,9 @@ pub(super) async fn submit_self_agent_controller_event(
     arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
     if request.approval_signatures.is_some()
+        || request.request_attestation.is_some()
         || request.mls_join_admission_receipt.is_some()
-        || request.membership_compensation_delegation.is_some()
+        || request.mls_join_timeout_compensation.is_some()
         || request.mls_group_state_material.is_some()
         || (event.kind != arkret_wire::EventKind::AgentKeyAuthorize
             && request.agent_runtime_key_claim.is_some())

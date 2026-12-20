@@ -82,7 +82,7 @@ pub(super) fn validate_recovery_policy(
         return Err(AppError::param_invalid(format!(
             "signature_proof.signature_algorithm `{signature_algorithm}` is not active; expected `Ed25519`",
         ))
-        .with_reason_code(arkret_wire::ReasonCode::UNSUPPORTED_SIGNATURE_ALG));
+        .with_reason_code(arkret_wire::ReasonCode::UNSUPPORTED_SIGNATURE_ALGORITHM));
     }
     signature_proof
         .get("signature")

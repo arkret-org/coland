@@ -242,8 +242,15 @@ pub(crate) async fn admit_mapping(
         domain: None,
         audience: None,
         proof_purpose: None,
-        signature: None,
-        jws: Some(signature.jws),
+        signature: Some(
+            signature
+                .jws
+                .split_once("..")
+                .ok_or_else(|| refused("invalid signature carrier"))?
+                .1
+                .to_owned(),
+        ),
+        jws: None,
     };
     arkret_signatures::verify_ed25519_detached_jws_payload_proof(
         &proof,

@@ -142,9 +142,9 @@ async fn enforce_session_pop(state: &AppState, req: &mut Request) -> Result<(), 
             arkret_wire::ServiceOperationId::SelfRealmActorMaterialReadResolveV1,
             arkret_wire::ServiceOperationId::SelfAuthzEffectiveGrantReadResolveV1,
             arkret_wire::ServiceOperationId::SelfAgentResourceGetV1,
-            arkret_wire::ServiceOperationId::SelfKeysBackupsReadListV1,
+            arkret_wire::ServiceOperationId::SelfKeysBackupReadListV1,
             arkret_wire::ServiceOperationId::SelfKeysBackupUnlockChallengeCommandIssueV1,
-            arkret_wire::ServiceOperationId::SelfKeysBackupsCommandUnlockV1,
+            arkret_wire::ServiceOperationId::SelfKeysBackupCommandUnlockV1,
         ]
         .into_iter()
         .any(|operation| request_matches_operation(req, operation))

@@ -176,7 +176,7 @@ fn history_scenario<'a>(
             &state,
             &pool,
             &strand.authority_commit,
-            EventKind::RealmSetDefaultStrand,
+            EventKind::RealmDefaultStrandSet,
             json!({
                 "realm_id":realm_id, "strand_id":strand_id, "expected_default_strand_id":null,
             }),

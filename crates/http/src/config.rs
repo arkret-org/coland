@@ -746,7 +746,7 @@ impl ObjectStorageConfig {
 }
 
 /// ICE/STUN/TURN configuration advertised by
-/// `POST /_arkret/self/rtc/ice-configurations/resolve`. Externalized from hardcoded
+/// `POST /_arkret/self/calls/ice-configurations/resolve`. Externalized from hardcoded
 /// defaults so operators can point clients at their own STUN/TURN
 /// infrastructure and tune credential lifetimes per deployment.
 #[derive(Clone, Debug, PartialEq, Eq)]

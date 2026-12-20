@@ -1787,7 +1787,7 @@ async fn grant_message_create(
             "grant": {
                 "schema": "ak.schema.capability.v1",
                 "realm_id": realm_id,
-                "issuer_id": founder,
+                "issuer_actor_id": founder,
                 "subject": subject,
                 "actions": ["ak.message.create"],
                 "resources": [{"kind": "realm", "realm_id": realm_id}],
@@ -2274,7 +2274,7 @@ fn signed_claim_batch(
                 claim_request.leaf_allocation = Some(Box::new(grant.clone()));
             }
             let mut proof = signed_claim::issue(
-                arkret_mls::endpoint_auth_bundle_id_from_key_package_bytes(
+                arkret_mls::endpoint_bundle_id_from_key_package_bytes(
                     &arkret_canonical::base64url_decode(&keypackage.keypackage).unwrap(),
                 )
                 .unwrap(),

@@ -316,6 +316,11 @@ pub(super) async fn subscribe(depot: &mut Depot, req: &mut Request, res: &mut Re
         .get_typed::<AppState>()
         .expect("state injected")
         .clone();
+    let Some(session) =
+        super::subscribe::account_subscribe_session_or_render(&state, req, res).await
+    else {
+        return;
+    };
     let selected = match super::subscribe::subscription_body::<Parameters>(req)
         .await
         .map_err(invalid)
@@ -326,11 +331,6 @@ pub(super) async fn subscribe(depot: &mut Depot, req: &mut Request, res: &mut Re
             render(res, error);
             return;
         }
-    };
-    let Some(session) =
-        super::subscribe::account_subscribe_session_or_render(&state, req, res).await
-    else {
-        return;
     };
     let grant = super::subscribe::stream_grant(req);
     response(state, session, grant, selected, res).await;
@@ -966,7 +966,7 @@ mod tests {
             serde_json::json!({"stream_refs":[stream],"catchup_requested":true}),
             serde_json::json!({"stream_refs":[stream],"catchup_requested":"yes"}),
             serde_json::json!({"stream_refs":[stream],"from":"old"}),
-            serde_json::json!({"stream_refs":[stream],"catchup_requested":false}),
+            serde_json::json!({"stream_refs":[stream],"catchup":false}),
         ] {
             assert!(parse(body.clone()).is_err(), "{body}");
         }

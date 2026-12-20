@@ -59,15 +59,38 @@ pub(in crate::routing) async fn submit_applet_authoring_unit(
                         .to_owned(),
                 ));
             }
-            let evidence = device_core.map(|core| {
-                if core.account_id.station_id != station.service_core_id() {
-                    return Err(coland_storage::PersistenceError::Conflict("failed_precondition: only the native Account Station may attest its Device".to_owned()));
-                }
-                Ok(arkret_models_identity::AccountDeviceSignerEvidence {
-                    device_projection_attestation: arkret_signatures::device_projection::sign_device_projection_attestation(core.clone(), verification_method.clone(), signing_key.as_ref()).map_err(|error| coland_storage::PersistenceError::Conflict(error.to_string()))?,
-                    service_resolution: service_resolution.clone().ok_or_else(|| coland_storage::PersistenceError::Conflict("failed_precondition: original Device Service history unavailable".to_owned()))?,
+            let evidence = device_core
+                .map(|prepared| {
+                    if prepared.account_id.station_id != station.service_core_id() {
+                        return Err(coland_storage::PersistenceError::Conflict(
+                            "failed_precondition: only the native Account Station may attest its Device"
+                                .to_owned(),
+                        ));
+                    }
+                    Ok(arkret_models_identity::AccountDeviceSignerEvidence {
+                        endpoint_liveness_attestation:
+                            arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
+                                prepared.endpoint_bundle_id.clone(),
+                                prepared.device_authorize_event_id.clone(),
+                                prepared.attested_at,
+                                prepared.expires_at,
+                                prepared.min_chain_cert_expires_at,
+                                prepared.owner_transfer_acceptance_intent_digest.clone(),
+                                verification_method.clone(),
+                                signing_key.as_ref(),
+                            )
+                            .map_err(|error| {
+                                coland_storage::PersistenceError::Conflict(error.to_string())
+                            })?,
+                        service_resolution: service_resolution.clone().ok_or_else(|| {
+                            coland_storage::PersistenceError::Conflict(
+                                "failed_precondition: original Device Service history unavailable"
+                                    .to_owned(),
+                            )
+                        })?,
+                    })
                 })
-            }).transpose()?;
+                .transpose()?;
             let commit = station
                 .authority_commits()
                 .sign_event_commit_at_authority_cut(

@@ -1000,7 +1000,6 @@ mod tests {
                 realm_id.clone(),
                 EventKind::MemberIdentityUpdate.as_str(),
                 serde_json::json!({
-                    "realm_id": realm_id,
                     "member_actor_id": actor,
                     "segment": "member_identity",
                     "identity_payload": { "encrypted_payload": fixture["kat"]["envelope"] },
@@ -1021,7 +1020,7 @@ mod tests {
             };
             assert_eq!(actor_id, actor.to_string());
             actors.push(actor_id);
-            operation.payload["actor_id"] = serde_json::json!(actor.signing_principal_id());
+            operation.payload["member_actor_id"] = serde_json::json!(actor.signing_principal_id());
             assert!(matches!(
                 super::apply_member_identity_update_dispatch(&mut state, &operation, &hlc),
                 super::ProjectionEffect::Rejected { .. },

@@ -460,19 +460,26 @@ impl PgAuthorityCommitStore {
                 }
             // This is the existing unsigned business-body builder used before
             // issuing evidence, never a transmitted missing-evidence probe.
-            let draft = PeerAuthorityForwardEventRequestBody {
-            endpoint_auth_bundles:Vec::new(),
-            branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
-                event_submission: original.clone(), mls_group_state_material: None,service_resolutions:Vec::new(),
-                content_backup_sources: None, producer_device_evidence: None,
-                producer_agent_evidence: None, successor_device_evidence: None,
+            let mut draft = PeerAuthorityForwardEventRequestBody {
+                endpoint_auth_bundles: Vec::new(),
+                branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
+                event_submission: original.clone(),
+                mls_group_state_material: None,
+                service_resolutions: Vec::new(),
+                content_backup_sources: None,
+                producer_device_evidence: None,
+                producer_agent_evidence: None,
+                successor_device_evidence: None,
             };
-            let digest = arkret_models_kernel::authority_commit::authority_forward_body_digest(&draft).map_err(invalid)?;
+            let initial_digest = arkret_models_kernel::authority_commit::authority_forward_body_digest(&draft).map_err(invalid)?;
             let destination = event.as_realm_create().map_err(invalid)?.object.governance_station_id;
             let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-            let device = crate::account_device_signer_evidence::forward_source::prepare_in_connection(conn, event, &destination, &digest, at).await?
+            let mut prepared = crate::account_device_signer_evidence::forward_source::prepare_in_connection(conn, event, &destination, &initial_digest, at).await?
                 .ok_or_else(|| invalid("real locked H Device source unavailable"))?;
-            Ok(Some(coland_storage::PreparedAccountDeviceForwardSource { device }))
+            draft.endpoint_auth_bundles = vec![prepared.endpoint_bundle.clone()];
+            prepared.event_authorization.forward_body_digest =
+                arkret_models_kernel::authority_commit::authority_forward_body_digest(&draft).map_err(invalid)?;
+            Ok(Some(prepared))
         }).await.map_err(PgTransactionError::into_persistence)
     }
 
@@ -501,11 +508,20 @@ impl PgAuthorityCommitStore {
             if let Some(device) = device.as_ref() {
                 crate::managed_forward_source::lock_source(conn, event).await?;
                 let evidence = request.producer_device_evidence.as_ref().ok_or_else(|| invalid("fresh Device source absent"))?;
-                let core = &evidence.device_projection_attestation.attestation;
+                let attestation = &evidence.endpoint_liveness_attestation;
                 let digest = arkret_models_kernel::authority_commit::authority_forward_body_digest(request).map_err(invalid)?;
                 let destination = event.as_realm_create().map_err(invalid)?.object.governance_station_id;
-                let current = crate::account_device_signer_evidence::forward_source::prepare_in_connection(conn, event, &destination, &digest, core.attested_at).await?;
-                if core.account_id != device.account_id || current.as_ref() != Some(core) {
+                let current = crate::account_device_signer_evidence::forward_source::prepare_in_connection(conn, event, &destination, &digest, attestation.attested_at).await?;
+                let matches_current = current.as_ref().is_some_and(|prepared| {
+                    prepared.account_id == device.account_id
+                        && prepared.device_id == device.device_id
+                        && prepared.endpoint_bundle_id == attestation.endpoint_bundle_id
+                        && prepared.device_authorize_event_id == attestation.device_authorize_event_id
+                        && prepared.attested_at == attestation.attested_at
+                        && prepared.expires_at == attestation.expires_at
+                        && prepared.event_authorization == evidence.event_authorization
+                });
+                if !matches_current {
                     return Err(invalid("fresh Device source changed before the first durable transport").into());
                 }
             }

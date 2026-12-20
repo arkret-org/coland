@@ -126,7 +126,7 @@ pub(crate) async fn verify(
     // Accepted native PUT outcomes remain recoverable after business status,
     // epoch or recipient changes. Authenticate the real original credential
     // here; only the storage first-PUT branch may grant a new publication.
-    let put_outcome = operation == ServiceOperationId::SelfKeysBackupsResourceReplaceV1;
+    let put_outcome = operation == ServiceOperationId::SelfKeysBackupResourceReplaceV1;
     let authority = if put_outcome {
         coland_storage::DeviceRevocationStore::native_backup_put_device_credential(
             state.persistence(),
@@ -164,10 +164,10 @@ pub(crate) async fn verify(
         && (control != arkret_wire::ManagedDeviceControl::NativeRootBackup
             || !matches!(
                 operation,
-                ServiceOperationId::SelfKeysBackupsResourceReplaceV1
-                    | ServiceOperationId::SelfKeysBackupsReadListV1
+                ServiceOperationId::SelfKeysBackupResourceReplaceV1
+                    | ServiceOperationId::SelfKeysBackupReadListV1
                     | ServiceOperationId::SelfKeysBackupUnlockChallengeCommandIssueV1
-                    | ServiceOperationId::SelfKeysBackupsCommandUnlockV1
+                    | ServiceOperationId::SelfKeysBackupCommandUnlockV1
             ))
     {
         return Err(refused(

@@ -257,7 +257,7 @@ mod direct_mention_tests {
 
         assert_eq!(
             validate_message_content(&content),
-            Err("mention node is invalid")
+            Err("content block is invalid")
         );
     }
 }

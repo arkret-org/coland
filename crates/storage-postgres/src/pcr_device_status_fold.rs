@@ -54,24 +54,38 @@ pub(crate) fn fold_confirmed_device_status(
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use arkret_models_kernel::events_payloads::{
+        DeviceAuthorizationBindingKind, DeviceOrPrincipalRef,
+    };
+    use arkret_wire::AccountId;
 
     use super::*;
+    use crate::test_fixtures::device_authorization_history::{
+        DeviceAuthorizationSpec, possession_with,
+    };
 
     fn authorization() -> DeviceAuthorizePayload {
-        serde_json::from_value(json!({
-            "device_id":"ak:device:01964137-0000-7000-8000-000000000001",
-            "device_public_key_did":"did:key:z6Mki3devicepublickey",
-            "hpke_key":"z6LSdevicehpke",
-            "algorithms":["Ed25519","HPKE-X25519-HKDF-SHA256-AES128GCM"],
-            "device_key_algorithm":"Ed25519",
-            "authorized_by":"ak:did_core:web:alice.example",
-            "not_before":"2026-09-16T00:00:00.000Z",
-            "authorization_binding_kind":"registration_anchor",
-            "authorized_device_generation":1,
-            "device_signature":"c2lnbmF0dXJl"
-        }))
-        .unwrap()
+        let account = AccountId::new(
+            "ak:did_core:web:alice.example".parse().unwrap(),
+            "ak:did_core:web:station.example".parse().unwrap(),
+        );
+        let payload = possession_with(
+            &account,
+            DeviceAuthorizationSpec {
+                device_id: "ak:device:01964137-0000-7000-8000-000000000001"
+                    .parse()
+                    .unwrap(),
+                signing_seed: [81; 32],
+                hpke_seed: [1; 32],
+                authorized_by: DeviceOrPrincipalRef::Principal(account.principal_id.clone()),
+                not_before: "2026-09-16T00:00:00.000Z".parse().unwrap(),
+                expires_at: None,
+                binding: DeviceAuthorizationBindingKind::RegistrationAnchor,
+                authorized_device_generation: 1,
+                applet_id: None,
+            },
+        );
+        serde_json::from_value(serde_json::to_value(payload).unwrap()).unwrap()
     }
 
     #[test]

@@ -257,7 +257,7 @@ async fn route(
     let response = crate::routing::federation::outbox::signed_peer_command(
         state,
         authority.service_id.as_str(),
-        &format!("/_arkret/peer/applets/{applet}/configuration"),
+        &format!("/_arkret/peer/applets/{applet}/configurations"),
         &bytes,
         &key,
         MAX_BYTES,
@@ -465,10 +465,11 @@ async fn govern(
     // The earlier transport issuance time cannot predate the creation Commit.
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let submission = arkret_wire::EventAdmissionSubmission {
+        request_attestation: None,
         recovery_policy_approval: None,
         mls_group_state_material: None,
         mls_join_admission_receipt: None,
-        membership_compensation_delegation: None,
+        mls_join_timeout_compensation: None,
         event: event.clone(),
         approval_signatures: request.approval_signatures.clone(),
         agent_runtime_key_claim: None,

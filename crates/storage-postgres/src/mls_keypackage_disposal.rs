@@ -50,6 +50,9 @@ pub(crate) async fn read(
             .bind::<Nullable<Jsonb>,_>(native.map(|n|serde_json::json!(n.effective_scope)))
             .get_result::<JsonPayloadRow>(&mut *conn).await.optional()?;
         let Some(package) = package else {return Ok(pending)};
+        let Some(expected_ref) = arkret_wire::Hash::new(reference.as_str().to_owned()).ok() else {
+            return Ok(pending);
+        };
         let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         if at >= expires_at {return Ok(pending);}
         if !package.payload["proof"].is_null() {
@@ -59,7 +62,7 @@ pub(crate) async fn read(
                 closed_at,
             }) = serde_json::from_value::<Response>(package.payload["proof"].clone())
             {
-                if keypackage_ref != *reference {
+                if keypackage_ref != expected_ref {
                     return Ok(pending);
                 }
                 return Ok(Response::Disposable {
@@ -99,7 +102,7 @@ pub(crate) async fn read(
         let _ = (issuer, method, sign);
         let response = Response::Disposable {
             disposable: true,
-            keypackage_ref: reference.clone(),
+            keypackage_ref: expected_ref,
             closed_at: at,
         };
         sql_query("UPDATE mls_key_packages SET disposal_proof=$2 WHERE id=$1")

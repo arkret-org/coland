@@ -826,11 +826,11 @@ canonical shape — capture the row and escalate; do not delete.
 Media connectivity is configured in two independent layers:
 
 - **Home Station ICE/STUN/TURN** — set via the
-  `COLAND_ICE_*` / `COLAND_TURN_*` env vars above. The authenticated POST /_arkret/self/rtc/ice-configurations/resolve endpoint only advertises explicitly configured servers. Configure each Station with its own TURN pool and a matching HMAC-SHA256 REST credential secret. Each device requests and refreshes ICE credentials at its own Station.
+  `COLAND_ICE_*` / `COLAND_TURN_*` env vars above. The authenticated POST /_arkret/self/calls/ice-configurations/resolve endpoint only advertises explicitly configured servers. Configure each Station with its own TURN pool and a matching HMAC-SHA256 REST credential secret. Each device requests and refreshes ICE credentials at its own Station.
 - **Per-realm SFU foci (LiveKit / Mediasoup conferencing)** — declared in the
   realm `ak.component.realm.media_service.v1` cell as the `foci[]` array shown
   above, consumed by the AKP-0010 token exchange at
-  `POST /_arkret/self/rtc/token` on the device’s home Station. For a remote assignment, the home Station calls the issuer’s signed `POST /_arkret/peer/rtc/token`. This is where a LiveKit pool's
+  `POST /_arkret/self/calls/media-tokens/issue` on the device’s home Station. For a remote assignment, the home Station calls the issuer’s signed `POST /_arkret/peer/calls/media-tokens/issue`. This is where a LiveKit pool's
   `connect_url` / `issuer_kid` / `audience` are bound; it is realm-scoped
   config, not a deployment env var.
   - **LiveKit API Key/Secret** are the one piece of the LiveKit binding that

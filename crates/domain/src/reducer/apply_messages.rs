@@ -755,9 +755,18 @@ impl ProjectionState {
             reason: reason.to_owned(),
         };
         let invalid = arkret_wire::ErrorCode::SCHEMA_VIOLATION;
-        let Ok(payload) =
-            PinOperation::from_payload(&operation.event_kind, operation.payload.clone())
-        else {
+        let Ok(payload) = (match &operation.event_kind {
+            arkret_wire::EventKind::PinAdd => {
+                serde_json::from_value(operation.payload.clone()).map(PinOperation::Add)
+            }
+            arkret_wire::EventKind::PinRemove => {
+                serde_json::from_value(operation.payload.clone()).map(PinOperation::Remove)
+            }
+            arkret_wire::EventKind::PinReorder => {
+                serde_json::from_value(operation.payload.clone()).map(PinOperation::Reorder)
+            }
+            _ => return reject(invalid),
+        }) else {
             return reject(invalid);
         };
         let Some(source) = operation.context.committed_ref.as_ref() else {

@@ -206,44 +206,35 @@ pub(crate) async fn validate_event_proofs(
                 "event producer_proof must be a JSON object",
             ));
         };
-        let required_fields: &[&str] = &[
-            "kind",
-            "verification_method",
-            "event_digest",
-            "created_at",
-            "jws",
-        ];
-        for field in required_fields {
-            if !proof_object.contains_key(*field) {
-                return Err(event_validation_error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "schema_violation",
-                    "event proof is missing required fields",
-                ));
-            }
-        }
-        if event_string_field(proof_object, &["kind"]).as_deref() != Some("detached_jws") {
-            return Err(event_validation_error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "schema_violation",
-                "event proof kind must be detached_jws",
-            ));
-        }
-        let proof_event_digest =
-            event_string_field(proof_object, &["event_digest"]).ok_or_else(|| {
+        let prevalidated_proof: arkret_wire::ProducerEventProof =
+            serde_json::from_value(Value::Object(proof_object.clone())).map_err(|error| {
                 event_validation_error(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "schema_violation",
-                    "proof event_digest is required",
+                    format!("event proof is not an SDK ProducerEventProof: {error}"),
                 )
             })?;
-        if proof_event_digest != expected_payload_digest {
-            return Err(event_validation_error(
-                StatusCode::UNAUTHORIZED,
-                "signature_invalid",
-                "proof event_digest does not match the event payload",
-            ));
+        match (
+            prevalidated_proof.signature.as_deref(),
+            prevalidated_proof.jws.as_deref(),
+        ) {
+            (Some(_), None) => {}
+            (None, Some(detached_jws)) => ensure_supported_jws_alg(detached_jws)?,
+            _ => {
+                return Err(event_validation_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "schema_violation",
+                    "event proof must carry exactly one of signature or jws",
+                ));
+            }
         }
+        prevalidated_proof.validate().map_err(|error| {
+            event_validation_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "schema_violation",
+                format!("event proof is structurally invalid: {error}"),
+            )
+        })?;
         validate_event_audience_fields(proof_object, state, session)?;
         let verification_method = event_string_field(proof_object, &["verification_method"])
             .ok_or_else(|| {
@@ -380,7 +371,7 @@ pub(crate) async fn validate_event_proofs(
             // resolved signer DID (`proof_root`) switches to `executed_by` for
             // delegated execution.
             let (typed_proof, actor_did, _) = event_proof_binding_bytes(
-                &proof_event_digest,
+                expected_payload_digest,
                 &event_actor,
                 &verification_method,
                 &created_at,
@@ -445,7 +436,7 @@ pub(crate) async fn validate_event_proofs(
                 let material = arkret_signatures::PublicKeyMaterial::Ed25519Multibase {
                     value: multibase.to_owned(),
                 };
-                arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+                arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
                     &typed_proof,
                     envelope_bytes,
                     &actor_did,
@@ -479,7 +470,7 @@ pub(crate) async fn validate_event_proofs(
             // authorize this pre-grant root proof.
             if root_anchor_method.is_some() {
                 let material = root_anchor_event_public_key(&signer_controller)?;
-                arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+                arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
                     &typed_proof,
                     envelope_bytes,
                     &actor_did,
@@ -504,7 +495,7 @@ pub(crate) async fn validate_event_proofs(
             }
             if let Some(signing_key) = staged_applet_key {
                 let material = root_anchor_event_public_key(signing_key.as_str())?;
-                arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+                arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
                     &typed_proof,
                     envelope_bytes,
                     &actor_did,
@@ -547,7 +538,7 @@ fn ensure_supported_jws_alg(jws: &str) -> Result<(), EventValidationError> {
             status: StatusCode::UNPROCESSABLE_ENTITY,
             code: "schema_violation",
             message: format!("unsupported proof signature algorithm `{alg}`"),
-            reason_code: Some(arkret_wire::ReasonCode::UNSUPPORTED_SIGNATURE_ALG),
+            reason_code: Some(arkret_wire::ReasonCode::UNSUPPORTED_SIGNATURE_ALGORITHM),
         });
     }
     Ok(())
@@ -575,14 +566,17 @@ pub(super) fn event_proof_binding_bytes(
                 format!("event proof is not an SDK ProducerEventProof: {error}"),
             )
         })?;
-    let detached_jws = proof.effective_detached_jws().map_err(|error| {
-        event_validation_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "schema_violation",
-            format!("event proof missing signature/jws: {error}"),
-        )
-    })?;
-    ensure_supported_jws_alg(&detached_jws)?;
+    match (proof.signature.as_deref(), proof.jws.as_deref()) {
+        (Some(_), None) => {}
+        (None, Some(detached_jws)) => ensure_supported_jws_alg(detached_jws)?,
+        _ => {
+            return Err(event_validation_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "schema_violation",
+                "event proof must carry exactly one of signature or jws",
+            ));
+        }
+    }
     if proof.verification_method != verification_method
         || arkret_canonical::format_timestamp_canonical(proof.created_at) != created_at
     {
@@ -657,11 +651,9 @@ mod tests {
                 arkret_wire::DidCoreId::new(actor).unwrap(), crate::test_event::station_id(),
             )),
             "producer_proof": {
-                "kind": "detached_jws",
                 "verification_method": verification_method,
-                "event_digest": format!("sha256:{}", "1".repeat(64)),
                 "created_at": "2026-07-21T08:00:00.000Z",
-                "jws": "eyJhbGciOiJFZDI1NTE5In0..signature"
+                "signature": arkret_canonical::base64url_encode([0u8; 64])
             }
         })
     }

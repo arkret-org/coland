@@ -548,17 +548,19 @@ fn key_pair_request_body(
             )
             .unwrap(),
             created_at: issued_at,
-            jws: String::new(),
+            signature: arkret_canonical::base64url_encode([0u8; 64]),
         }],
     };
     let transcript = requested_scope_disclosure
         .canonical_proof_binding_bytes(&requested_scope_disclosure.proofs[0])
         .unwrap();
-    requested_scope_disclosure.proofs[0].jws = arkret_signatures::proof::sign_ed25519_detached_jws(
-        &ed25519_dalek::SigningKey::from_bytes(&[37; 32]),
-        &transcript,
-    )
-    .unwrap();
+    requested_scope_disclosure.proofs[0].signature = arkret_canonical::base64url_encode(
+        ed25519_dalek::Signer::sign(
+            &ed25519_dalek::SigningKey::from_bytes(&[37; 32]),
+            &transcript,
+        )
+        .to_bytes(),
+    );
     let authorize_event = crate::test_event::raw_event(
         "ak.agent.key.authorize",
         arkret_wire::ScopeRef::Realm {
@@ -601,7 +603,7 @@ fn compact_scope_receipt_is_bound_to_one_valid_proof_and_its_original_cut() {
     for proofs in [
         json!([]),
         json!([proof, proof]),
-        json!([{ "kind":"controller", "verification_method":proof["verification_method"],"created_at":proof["created_at"],"jws":proof["jws"] }]),
+        json!([{ "kind":"controller", "verification_method":proof["verification_method"],"created_at":proof["created_at"],"signature":proof["signature"] }]),
     ] {
         let mut altered = original.clone();
         altered["proofs"] = proofs;
@@ -665,8 +667,8 @@ fn bind_pairing_request_to_controller_device(
         domain: None,
         audience: None,
         proof_purpose: None,
-        signature: None,
-        jws: Some(proof.jws),
+        signature: Some(proof.signature),
+        jws: None,
     });
 }
 
@@ -1634,8 +1636,9 @@ pub(super) fn imported_scope_custody_fixture(
     let transcript = disclosure
         .canonical_proof_binding_bytes(&disclosure.proofs[0])
         .unwrap();
-    disclosure.proofs[0].jws =
-        arkret_signatures::proof::sign_ed25519_detached_jws(&key, &transcript).unwrap();
+    disclosure.proofs[0].signature = arkret_canonical::base64url_encode(
+        ed25519_dalek::Signer::sign(&key, &transcript).to_bytes(),
+    );
     arkret_signatures::agent::verify_requested_scope_disclosure_proof(
         disclosure,
         &arkret_signatures::proof::PublicKeyMaterial::Ed25519Raw {

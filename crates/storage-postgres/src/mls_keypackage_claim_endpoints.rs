@@ -666,7 +666,11 @@ pub(crate) async fn prepare(
                     "remote target requires its original Realm source command",
                 ));
             }
-            let window = remote_device_window(claim, remote_devices)?;
+            let window = remote_device_window_with_bundles(
+                claim,
+                remote_devices,
+                &outcome.endpoint_auth_bundles,
+            )?;
             result.push(ClaimEndpoint {
                 realm: request
                     .intended_scope
@@ -705,6 +709,14 @@ pub(crate) fn remote_device_window(
     claim: &arkret_models_crypto::KeyPackageClaimRecord,
     evidence: &[coland_storage::MlsClaimRemoteDeviceEvidence],
 ) -> PersistenceResult<EndpointWindow> {
+    remote_device_window_with_bundles(claim, evidence, &[])
+}
+
+pub(crate) fn remote_device_window_with_bundles(
+    claim: &arkret_models_crypto::KeyPackageClaimRecord,
+    evidence: &[coland_storage::MlsClaimRemoteDeviceEvidence],
+    bundles: &[arkret_wire::EndpointAuthBundleEntry],
+) -> PersistenceResult<EndpointWindow> {
     let account = claim
         .actor_id
         .as_account_id()
@@ -726,57 +738,101 @@ pub(crate) fn remote_device_window(
         .record
         .validate_attestation_binding(account, device)
         .map_err(denied)?;
-    let attestation = &evidence.record.device_projection_attestation;
-    let core = &attestation.attestation;
+    let attestation = &evidence.record.endpoint_liveness_attestation;
+    if attestation
+        .owner_transfer_acceptance_intent_digest
+        .is_some()
+    {
+        return Err(denied(
+            "remote claim forbids owner-transfer consent evidence",
+        ));
+    }
     if &evidence.generation.account_id != account
         || evidence
             .generation
             .generation_state
             .current_device_generation
-            != core.authorized_device_generation
-        || claim.device_authorize_event_id.as_ref() != Some(&core.device_authorize_event_id)
+            == 0
+        || claim.device_authorize_event_id.as_ref() != Some(&attestation.device_authorize_event_id)
         || evidence.issuer_resolution.service_kind != "station"
     {
         return Err(denied(
             "remote claim generation or exact authorization differs",
         ));
     }
+    let recovered = if !bundles.is_empty() {
+        let entry = bundles
+            .iter()
+            .find(|entry| entry.endpoint_bundle_id == attestation.endpoint_bundle_id)
+            .ok_or_else(|| denied("remote claim endpoint bundle is absent"))?;
+        let recovered = evidence
+            .record
+            .validate_bundle_binding(entry, account, device)
+            .map_err(denied)?;
+        if evidence
+            .generation
+            .generation_state
+            .current_device_generation
+            != recovered.projection.authorized_device_generation
+        {
+            return Err(denied(
+                "remote claim generation differs from endpoint bundle",
+            ));
+        }
+        Some(recovered)
+    } else {
+        None
+    };
     let document = arkret_identity::authenticated_service_document_at(
         &evidence.issuer_resolution,
         &account.station_id,
-        core.attested_at,
+        attestation.attested_at,
     )
     .map_err(denied)?;
     arkret_identity::validate_verification_method_relationship(
         &document,
-        &attestation.proof.verification_method,
+        &attestation.verification_method,
         &document.id,
         arkret_identity::DidVerificationRelationship::AssertionMethod,
     )
     .map_err(denied)?;
     let key = arkret_identity::jws::resolve_ed25519_pubkey_from_document(
         &document,
-        attestation.proof.verification_method.as_str(),
+        attestation.verification_method.as_str(),
     )
     .map_err(denied)?;
-    arkret_signatures::device_projection::verify_device_projection_attestation(
+    arkret_signatures::device_projection::verify_endpoint_liveness_attestation(
         attestation,
+        &account.station_id,
+        recovered
+            .as_ref()
+            .and_then(|value| value.min_chain_cert_expires_at),
         &key,
         arkret_canonical::Timestamp::now(),
     )
     .map_err(denied)?;
-    let device_key = arkret_canonical::decode_ed25519_multibase(
-        core.device_signing_key_did
-            .as_str()
-            .strip_prefix("did:key:")
-            .ok_or_else(|| denied("remote Device key is not did:key"))?,
+    let claimed_device_key = arkret_canonical::base64url_decode(
+        claim
+            .claim_attestation
+            .leaf_signature_key_base64url
+            .as_str(),
     )
     .map_err(denied)?;
+    if let Some(recovered) = recovered.as_ref() {
+        let bundle_key =
+            arkret_canonical::base64url_decode(recovered.signing_key_base64url.as_str())
+                .map_err(denied)?;
+        if bundle_key != claimed_device_key {
+            return Err(denied(
+                "remote claim leaf key differs from endpoint bundle key",
+            ));
+        }
+    }
     let bytes = arkret_canonical::base64url_decode(&claim.keypackage).map_err(denied)?;
     let reference =
-        arkret_mls::endpoint_auth_bundle_id_from_key_package_bytes(&bytes).map_err(denied)?;
-    if reference.as_ref() != Some(&core.endpoint_auth_bundle_id)
-        || claim.claim_attestation.endpoint_auth_bundle_id != reference
+        arkret_mls::endpoint_bundle_id_from_key_package_bytes(&bytes).map_err(denied)?;
+    if reference.as_ref() != Some(&attestation.endpoint_bundle_id)
+        || claim.claim_attestation.endpoint_bundle_id != reference
     {
         return Err(denied(
             "remote claim, MLS leaf and Device attestation disagree on endpoint authorization",
@@ -786,7 +842,7 @@ pub(crate) fn remote_device_window(
     let credential =
         arkret_models_crypto::mls_basic_credential_identity(&claim.actor_id).map_err(denied)?;
     if !matches!(leaf.credential, arkret_mls::AuthorLeafCredential::Basic { identity } if identity == credential)
-        || leaf.signature_key.as_slice() != device_key.as_slice()
+        || leaf.signature_key.as_slice() != claimed_device_key.as_slice()
         || arkret_canonical::sha256_digest(&bytes) != claim.keypackage_ref
     {
         return Err(denied(
@@ -795,15 +851,20 @@ pub(crate) fn remote_device_window(
     }
     arkret_mls::validate_keypackage_capability_binding(&bytes, &claim.capabilities)
         .map_err(denied)?;
+    let (not_before, expires_at) = if let Some(recovered) = recovered.as_ref() {
+        let auth_window = &recovered.projection.authorization_window;
+        (
+            auth_window.not_before.max(attestation.attested_at),
+            attestation
+                .expires_at
+                .min(auth_window.expires_at.unwrap_or(attestation.expires_at)),
+        )
+    } else {
+        (attestation.attested_at, attestation.expires_at)
+    };
     let window = EndpointWindow {
-        not_before: Some(core.authorization_window.not_before.max(core.attested_at)),
-        expires_at: Some(
-            core.expires_at.min(
-                core.authorization_window
-                    .expires_at
-                    .unwrap_or(core.expires_at),
-            ),
-        ),
+        not_before: Some(not_before),
+        expires_at: Some(expires_at),
     };
     if !window.permits_at(arkret_canonical::Timestamp::now()) {
         return Err(denied("remote claim device window ended"));

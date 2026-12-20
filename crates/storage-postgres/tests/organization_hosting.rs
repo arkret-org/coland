@@ -384,7 +384,7 @@ async fn accepted_terminal_record_before_h_account_exists_blocks_late_g_install_
             account_authority_id: fixture.hosting.clone(),
             account_id: holder.clone(),
             principal_control_realm_id: event.require_realm_id().expect("Realm fixture"),
-            binding_version: 1,
+            binding_revision: 1,
             status_sequence: 1,
             previous_account_status_record_id: None,
             status: AccountStatus::ErasurePending,
@@ -634,23 +634,41 @@ impl DeviceFixture {
             // different original H business choice. The existing generic C
             // source port proves native current; H's hosting journal must
             // still reject the certificate as a different whole request.
-            PgPersistenceStore::new(self.base.h.pool.clone()).account_device_signer_evidence().prepare_forward_request(
-                &arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(self.base.native.write.request.clone()),
-                &project_did_to_core_id(&self.base.native.governor.did.parse().unwrap()).unwrap(),
-                None,
-            ).await.unwrap().unwrap()
+            let mut draft = self.base.native.write.request.clone();
+            draft.endpoint_auth_bundles.clear();
+            let mut prepared = PgPersistenceStore::new(self.base.h.pool.clone())
+                .account_device_signer_evidence()
+                .prepare_forward_request(
+                    &arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(draft.clone()),
+                    &project_did_to_core_id(&self.base.native.governor.did.parse().unwrap()).unwrap(),
+                    None,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            draft.endpoint_auth_bundles = vec![prepared.endpoint_bundle.clone()];
+            prepared.event_authorization.forward_body_digest =
+                arkret_models_kernel::authority_commit::authority_forward_body_digest(&draft)
+                    .unwrap();
+            prepared
         };
         let evidence = arkret_models_identity::ForwardAccountDeviceSignerEvidence {
-            device_projection_attestation:
-                arkret_signatures::device_projection::sign_forward_device_projection_attestation(
-                    prepared.device,
+            endpoint_liveness_attestation:
+                arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
+                    prepared.endpoint_bundle_id,
+                    prepared.device_authorize_event_id,
+                    prepared.attested_at,
+                    prepared.expires_at,
+                    prepared.min_chain_cert_expires_at,
+                    None,
                     DidUrl::new(&self.base.native.producer.did_key_id).unwrap(),
                     &ed25519_dalek::SigningKey::from_bytes(&self.base.native.producer.did_key_seed),
                 )
                 .unwrap(),
             service_resolution_index: 0,
+            event_authorization: prepared.event_authorization,
         };
-        let request =
+        let mut request =
             arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody::new(
                 original.clone(),
                 None,
@@ -659,6 +677,7 @@ impl DeviceFixture {
                 vec![self.service_resolution.clone()],
             )
             .unwrap();
+        request.endpoint_auth_bundles = vec![prepared.endpoint_bundle];
         let at =
             arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let (_, fact) =
@@ -1021,7 +1040,7 @@ impl DeviceFixture {
                 account_authority_id: self.base.hosting.clone(),
                 account_id: account.clone(),
                 principal_control_realm_id: realm.clone(),
-                binding_version: 1,
+                binding_revision: 1,
                 status_sequence: 1,
                 previous_account_status_record_id: None,
                 status: AccountStatus::ErasurePending,

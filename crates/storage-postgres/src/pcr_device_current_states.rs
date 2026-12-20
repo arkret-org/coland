@@ -428,20 +428,15 @@ mod tests {
     async fn generation_cas_rejects_stale_and_rolls_back() {
         let database = crate::test_database::TestDatabase::lease().await;
         let pool = database.pool();
-        let realm_id = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
-            arkret_canonical::DigestSuite::Sha256,
-            [31; 32],
-        ));
         let event = arkret_wire::test_support::raw_event(
             EventKind::RealmCreate.as_str(),
-            arkret_wire::ScopeRef::Realm {
-                realm_id: realm_id.clone(),
-            },
+            arkret_wire::ScopeRef::Genesis,
             arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
             arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
             json!({"genesis":true}),
         )
         .unwrap();
+        let realm_id = arkret_wire::RealmId::from_event_id(&event.event_id);
         let commit = commit(&event);
         let mut conn = pg_conn(&pool).await.unwrap();
         sql_query("INSERT INTO realm_authorities(realm_id,generation,service_id,authority_ref) VALUES($1,0,$2,$3)")

@@ -677,10 +677,10 @@ mod tests {
             domain: None,
             audience: None,
             proof_purpose: None,
-            signature: None,
-            jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+            signature: Some(arkret_wire::test_support::structural_only_event_signature(
                 &event_digest,
             )),
+            jws: None,
         });
         event
     }

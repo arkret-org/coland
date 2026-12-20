@@ -133,7 +133,7 @@ fn status_pair(
             account_authority_id: source,
             account_id: frozen.holder.clone(),
             principal_control_realm_id: frozen.manifest.realm_id.clone(),
-            binding_version: 1,
+            binding_revision: 1,
             status_sequence: previous.map_or(1, |old| old.status_sequence + 1),
             previous_account_status_record_id: previous
                 .map(|old| old.account_status_record_id.clone()),

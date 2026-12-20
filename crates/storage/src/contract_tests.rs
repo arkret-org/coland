@@ -3669,8 +3669,8 @@ fn account_status_fixture_proof(
         domain: None,
         audience: None,
         proof_purpose: None,
-        signature: None,
-        jws: Some("eyJhbGciOiJFZDI1NTE5In0..account-status-contract-fixture".to_owned()),
+        signature: Some(arkret_canonical::base64url_encode([0_u8; 64])),
+        jws: None,
     }
 }
 
@@ -3678,7 +3678,7 @@ fn account_status_record(
     account_id: &str,
     status_sequence: u64,
     previous: Option<AccountStatusRecordId>,
-    binding_version: u64,
+    binding_revision: u64,
     status: AccountStatus,
     issued_offset: i64,
 ) -> AccountStatusRecord {
@@ -3698,7 +3698,7 @@ fn account_status_record(
             "ak:realm:ARQRpvtCGBgQfVQzTK4_Hgbg0D0HSnc3gPCvXOQUICir",
         )
         .expect("principal control realm id"),
-        binding_version,
+        binding_revision,
         status_sequence,
         previous_account_status_record_id: previous,
         status,

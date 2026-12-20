@@ -1348,11 +1348,15 @@ async fn management_authorize_uses_the_exact_strand_selector_and_fails_closed_on
     let strand: arkret_wire::StrandId = "ak:strand:AT47eNekH0_aKZyIMsXq_s1FAWdYXC71_CUxQ5O478t-"
         .parse()
         .unwrap();
+    let other_strand = arkret_wire::StrandId::from_event_id(&arkret_wire::EventId::from_digest(
+        arkret_canonical::DigestSuite::Sha256,
+        [0x77; 32],
+    ));
     let mut payload = json!(policy(None, true));
     payload["value"]["default_effect"] = json!("deny");
     payload["value"]["rules"] = json!([
-      {"rule_id":"narrow_deny","kind":"agent","agent_target":{"kind":"all"},"agent_operations":["authorize"],"actions":["ak.message.create"],"priority":1,"effect":"deny","resources":[{"kind":"strand","realm_id":realm(),"resource_ref":strand}]},
-      {"rule_id":"whole_allow","kind":"agent","agent_target":{"kind":"all"},"agent_operations":["authorize"],"priority":2,"effect":"allow"}]);
+      {"rule_id":"narrow_deny","kind":"agent","agent_target":{"kind":"all"},"agent_operations":["authorize"],"actions":["ak.message.create"],"priority":2,"effect":"deny","resources":[{"kind":"strand","realm_id":realm(),"resource_ref":strand}]},
+      {"rule_id":"whole_allow","kind":"agent","agent_target":{"kind":"all"},"agent_operations":["authorize"],"priority":1,"effect":"allow"}]);
     let accepted = event(EventKind::PolicySet, payload, 2);
     let basis = commit(&accepted, 1);
     admit_in_connection(&mut conn, &accepted, &basis)
@@ -1368,12 +1372,36 @@ async fn management_authorize_uses_the_exact_strand_selector_and_fails_closed_on
         &realm(),
         &controller,
         &agent,
-        &["ak.message.create".into(), "ak.reaction.add".into()],
+        &["ak.reaction.add".into()],
         &resources,
         basis.committed_at,
     )
     .await
     .unwrap();
+    crate::agent_management_admission::require_authorization_in_connection(
+        &mut conn,
+        &realm(),
+        &controller,
+        &agent,
+        &["ak.message.create".into(), "ak.reaction.add".into()],
+        &[WireResourceSelector::strand(realm(), other_strand)],
+        basis.committed_at,
+    )
+    .await
+    .unwrap();
+    assert!(
+        crate::agent_management_admission::require_authorization_in_connection(
+            &mut conn,
+            &realm(),
+            &controller,
+            &agent,
+            &["ak.message.create".into()],
+            &resources,
+            basis.committed_at,
+        )
+        .await
+        .is_err()
+    );
     let narrowed = [WireResourceSelector::strand(realm(), strand)];
     assert!(
         crate::agent_management_admission::require_authorization_in_connection(

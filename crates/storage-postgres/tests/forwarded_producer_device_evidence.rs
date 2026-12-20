@@ -71,24 +71,27 @@ async fn forwarded_evidence_is_retained_with_the_first_commit_or_not_at_all() {
     .await
     .unwrap();
     let evidence = forward.producer_device_evidence.unwrap();
-    let core = &evidence.device_projection_attestation.attestation;
+    let attestation = &evidence.endpoint_liveness_attestation;
     let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-        (&evidence, &forward.service_resolutions),
+        (&evidence, &forward.service_resolutions, &forward.endpoint_auth_bundles),
         &request.authority_commit.event,
         &origin.pcr.history.account.station_id,
         &governing.pcr.history.account.station_id,
-        &core.event_authorization.forward_body_digest,
+        &evidence.event_authorization.forward_body_digest,
         arkret_canonical::DigestSuite::Sha256,
-        core.attested_at,
+        attestation.attested_at,
     )
     .unwrap()
     .into_fact();
+    let attested_at = attestation.attested_at;
+    let bundle_entry = forward.endpoint_auth_bundles.as_slice().first().cloned();
     request.authority_commit.producer_signer_fact = Some(fact.clone().into());
     request.authority_commit.commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
-    request.authority_commit.commit.committed_at = core.attested_at;
+    request.authority_commit.commit.committed_at = attested_at;
     request.self_producer_guard = None;
-    let retained =
+    let mut retained =
         ForwardedProducerDeviceEvidence::new(evidence, forward.service_resolutions, fact).unwrap();
+    retained.endpoint_auth_bundle = bundle_entry;
     request.forwarded_producer_evidence = Some(retained.clone());
     request.realm_fanout_source = Some(arkret_wire::EventAdmissionSubmission::new(
         request.authority_commit.event.clone(),
@@ -163,9 +166,7 @@ async fn forwarded_evidence_is_retained_with_the_first_commit_or_not_at_all() {
         .forwarded_producer_evidence
         .as_mut()
         .unwrap()
-        .evidence
-        .device_projection_attestation
-        .attestation
+        .producer_signer_fact
         .device_id =
         arkret_wire::DeviceId::new("ak:device:0196419b-0000-7000-8000-00000000e0a2").unwrap();
     assert!(uow.commit_event(mismatched).await.is_err());

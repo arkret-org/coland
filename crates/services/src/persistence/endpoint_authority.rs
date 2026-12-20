@@ -7,11 +7,12 @@ pub struct EndpointAuthority<'store> {
 impl EndpointAuthority<'_> {
     pub async fn register_endpoint_reconfirmation(
         &self,
-        candidate: &arkret_wire::EndpointCapabilityProposal,
+        issuer_device_id: &arkret_wire::DeviceId,
+        candidate: &arkret_wire::EndpointCapabilityCandidatePopInput,
         at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::EndpointReconfirmation> {
         self.persistence
-            .register_endpoint_reconfirmation(candidate, at)
+            .register_endpoint_reconfirmation(issuer_device_id, candidate, at)
             .await
     }
 

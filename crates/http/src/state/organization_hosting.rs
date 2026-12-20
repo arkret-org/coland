@@ -135,6 +135,7 @@ pub async fn fresh_request(
     original: &EventAdmissionSubmission,
 ) -> ServiceResult<PeerAuthorityForwardEventRequestBody> {
     let mut service_resolutions = Vec::new();
+    let mut endpoint_auth_bundles = Vec::new();
     let evidence = if original
         .event
         .account_device_producer()
@@ -154,29 +155,38 @@ pub async fn fresh_request(
             .prepare_organization_hosting_device(original, &state.service_core_id())
             .await?
             .ok_or_else(|| invalid("actual H-local Device source unavailable"))?;
-        let attestation =
-            arkret_signatures::device_projection::sign_forward_device_projection_attestation(
-                prepared.device,
-                method,
-                signing.as_ref(),
-            )
-            .map_err(invalid)?;
+        let attestation = arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
+            prepared.endpoint_bundle_id,
+            prepared.device_authorize_event_id,
+            prepared.attested_at,
+            prepared.expires_at,
+            prepared.min_chain_cert_expires_at,
+            None,
+            method,
+            signing.as_ref(),
+        )
+        .map_err(invalid)?;
+        endpoint_auth_bundles.push(prepared.endpoint_bundle);
         service_resolutions.push(resolution);
         Some(arkret_models_identity::ForwardAccountDeviceSignerEvidence {
-            device_projection_attestation: attestation,
+            endpoint_liveness_attestation: attestation,
             service_resolution_index: 0,
+            event_authorization: prepared.event_authorization,
         })
     } else {
         None
     };
-    PeerAuthorityForwardEventRequestBody::new(
+    let mut request = PeerAuthorityForwardEventRequestBody::new(
         original.clone(),
         None,
         None,
         evidence,
         service_resolutions,
     )
-    .map_err(invalid)
+    .map_err(invalid)?;
+    request.endpoint_auth_bundles = endpoint_auth_bundles;
+    request.validate().map_err(invalid)?;
+    Ok(request)
 }
 
 /// Send only H's already frozen original. The result and its public source

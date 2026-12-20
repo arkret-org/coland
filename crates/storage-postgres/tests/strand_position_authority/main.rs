@@ -994,7 +994,7 @@ async fn exercise_wip_override_resource_grants(
     let grant_payload = json!({"grant":{
         "schema":"ak.schema.capability.v1",
         "realm_id":realm,
-        "issuer_id":actor,
+        "issuer_actor_id":actor,
         "subject":actor,
         "actions":["ak.strand.move"],
         "resources":[arkret_wire::WireResourceSelector::strand(realm.clone(), second_id.clone())],
@@ -1157,7 +1157,7 @@ async fn exercise_wip_override_global_deny(
     let grant_payload = json!({"grant":{
         "schema":"ak.schema.capability.v1",
         "realm_id":realm,
-        "issuer_id":actor,
+        "issuer_actor_id":actor,
         "subject":actor,
         "actions":["ak.strand.move"],
         "resources":[arkret_wire::WireResourceSelector::strand(realm.clone(), second_id.clone())],

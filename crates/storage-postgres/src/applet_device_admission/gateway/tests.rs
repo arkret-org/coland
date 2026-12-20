@@ -177,7 +177,7 @@ fn current_leaf_must_be_unique_and_match_the_authorized_key() {
         signature_key_base64url: key.clone(),
     };
     let leaf = |index, actor, key| arkret_mls::MlsPublicEndpointLeaf {
-        endpoint_auth_bundle_id: None,
+        endpoint_bundle_id: None,
         leaf_index: index,
         actor_id: actor,
         signature_key: arkret_wire::Base64UrlString::new(key).unwrap(),

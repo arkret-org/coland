@@ -28,8 +28,8 @@ use super::{
 /// other accepted kind refuses the cut rather than risk an omitted result.
 pub(crate) const DISCLOSED_EVENT_KINDS: &[EventKind] = &[
     EventKind::RealmCreate,
-    EventKind::ProfileCreate,
-    EventKind::ProfileUpdate,
+    EventKind::ActorProfileCreate,
+    EventKind::ActorProfileUpdate,
     EventKind::RealmProfile,
     EventKind::RealmPolicyBundle,
     EventKind::PolicySet,
@@ -42,7 +42,7 @@ pub(crate) const DISCLOSED_EVENT_KINDS: &[EventKind] = &[
     EventKind::RealmAlias,
     EventKind::RealmSchema,
     EventKind::RealmSearchPolicy,
-    EventKind::ProfileRealmOverride,
+    EventKind::ActorProfileRealmOverride,
     EventKind::RealmPlaintextVisibleServices,
     EventKind::MemberState,
     EventKind::MemberIdentityUpdate,
@@ -73,7 +73,7 @@ pub(crate) const DISCLOSED_EVENT_KINDS: &[EventKind] = &[
     EventKind::SchemaDefine,
     EventKind::SpaceArchive,
     EventKind::SpaceRestore,
-    EventKind::RealmSetDefaultStrand,
+    EventKind::RealmDefaultStrandSet,
     EventKind::MessageCreate,
     EventKind::MessageRevise,
     EventKind::MessageRedact,
@@ -103,13 +103,15 @@ pub(crate) fn member_shared_event_kind(kind: &EventKind) -> bool {
         kind.as_str(),
         arkret_wire::event_kind_str::IDENTITY_ACCOUNTABILITY_GRANT
             | arkret_wire::event_kind_str::AGENT_PROVISION
+            | arkret_wire::event_kind_str::AGENT_PAUSE
+            | arkret_wire::event_kind_str::AGENT_RESUME
+            | arkret_wire::event_kind_str::AGENT_DEACTIVATE
             | arkret_wire::CapabilityActionId::AGENT_KEY_AUTHORIZE
             | arkret_wire::CapabilityActionId::AGENT_KEY_REVOKE
             | arkret_wire::event_kind_str::SIDECAR_SOLO_BEGIN
     ) && !kind.as_str().starts_with("ak.realm.actor.")
         && !kind.as_str().starts_with("ak.realm.ghost.")
         && !kind.as_str().starts_with("ak.device.")
-        && !kind.as_str().starts_with("ak.self.agent.")
         && !kind.as_str().starts_with("ak.consent.")
 }
 
@@ -3205,7 +3207,7 @@ mod tests {
                     strand_id: strand.clone(),
                 },
                 7,
-                json!({ "id": strand }),
+                json!({ "id": strand, "realm_id": realm_id() }),
             ),
             row(
                 CurrentSelector::RealmSetDefaultStrand,
@@ -3312,7 +3314,7 @@ mod tests {
             row(
                 CurrentSelector::CapabilityGrant { grant_id },
                 12,
-                json!({ "issuer_id": alice }),
+                json!({ "issuer_actor_id": alice }),
             ),
             row(
                 CurrentSelector::MessageRevision {

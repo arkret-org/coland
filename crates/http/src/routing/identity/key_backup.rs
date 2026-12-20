@@ -339,7 +339,7 @@ mod tests {
                 // ak.hpke_x25519_aead_chacha20poly1305.v1, whose AEAD is chacha20_poly1305.
                 "name": "chacha20_poly1305",
                 "aead_profile": "ak.aead.chacha20_poly1305.v1",
-                "enc": "ZW5jYXBzdWxhdGVka2V5"
+                "enc": arkret_canonical::base64url_encode([0x11; 32])
             }
         })
     }
@@ -516,12 +516,29 @@ mod tests {
                 "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio",
             )
             .unwrap(),
-            operation: "ak.self.keys.backups.command.erase.v1".to_owned(),
+            operation: "ak.self.keys.backup.command.erase.v1".to_owned(),
             account_id: arkret_wire::AccountId::new(
                 DidCoreId::new(ACTOR.to_owned()).unwrap(),
                 DidCoreId::new("ak:did_core:web:coland.test".to_owned()).unwrap(),
             ),
             backup_id: BackupId::new(BACKUP_ID.to_owned()).unwrap(),
+            tail_backup_id: BackupId::new(BACKUP_ID.to_owned()).unwrap(),
+            policy_authority_commit_ref: Some(
+                arkret_wire::StreamCommitId::new(
+                    "ak:stream_commit:AaqYRIvfU1dlhNUwPI738fd8hrfVhnXOuhoGWViFf258",
+                )
+                .unwrap(),
+            ),
+            root_authority_commit_ref: arkret_wire::StreamCommitId::new(
+                "ak:stream_commit:AcQajqaKFvyDoMpqpSlBvMh0d4gheZsVPhbHaTlqXtkV",
+            )
+            .unwrap(),
+            active_series_id: arkret_wire::BackupSeriesId::new(
+                "ak:backup_series:01964137-0000-7000-8000-000000000001",
+            )
+            .unwrap(),
+            series_pointer_revision: 1,
+            series_tail_mutation_revision: 2,
             audience: arkret_wire::NonEmptyString::new("https://coland.test").unwrap(),
             service_id: DidCoreId::new("ak:did_core:web:coland.test".to_owned()).unwrap(),
             request_id: arkret_wire::RequestId::new(
@@ -543,6 +560,11 @@ mod tests {
             ("challenge", json!("A".repeat(42) + "B")),
             ("challenge", json!("A".repeat(44))),
             ("challenge", json!("A".repeat(42) + "=")),
+            (
+                "tail_backup_id",
+                json!("ak:backup:01964137-0000-7000-8000-000000000099"),
+            ),
+            ("series_pointer_revision", json!("0")),
             (
                 "expires_at",
                 json!(arkret_canonical::format_timestamp_canonical(
@@ -568,15 +590,13 @@ mod tests {
         );
     }
 
-    /// §7.8.1 step 2: the transcript's key set is fixed, and an absent `reason`
-    /// is encoded as JSON `null` rather than omitted.
-    ///
-    /// Omitting the key would make "no reason given" and "reason tampered away"
-    /// produce different bytes on different implementations — which is exactly
-    /// the kind of divergence the canonical form exists to prevent.
+    /// §7.8.1 step 2: the transcript's key set is fixed, includes all six
+    /// frozen authority/revision anchors, and encodes an absent `reason` as
+    /// JSON `null` rather than omitting it.
     #[test]
     fn delete_intent_transcript_has_the_fixed_key_set_and_null_reason() {
-        let transcript = delete_challenge_fixture().delete_intent_transcript(None);
+        let challenge = delete_challenge_fixture();
+        let transcript = challenge.delete_intent_transcript_for_did_root(None);
         let object = transcript.as_object().expect("transcript is an object");
         let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
         keys.sort_unstable();
@@ -584,7 +604,9 @@ mod tests {
             keys,
             [
                 "account_id",
+                "active_series_id",
                 "audience",
+                "authority_branch",
                 "backup_id",
                 "challenge",
                 "challenge_id",
@@ -592,25 +614,30 @@ mod tests {
                 "expires_at",
                 "issued_at",
                 "operation",
+                "policy_authority_commit_ref",
                 "reason",
                 "request_id",
+                "root_authority_commit_ref",
+                "series_pointer_revision",
+                "series_tail_mutation_revision",
                 "service_id",
+                "tail_backup_id",
             ]
         );
         assert_eq!(
             object["context"],
             arkret_wire::ProofContextId::KEY_BACKUP_DELETE_PROOF_V1
         );
-        assert_eq!(object["operation"], "ak.self.keys.backups.command.erase.v1");
+        assert_eq!(object["authority_branch"], "did_root");
+        assert_eq!(object["operation"], "ak.self.keys.backup.command.erase.v1");
         assert!(
             object["reason"].is_null(),
             "an absent reason MUST be encoded as JSON null, not omitted"
         );
     }
 
-    /// §7.8.1 step 5: tampering with any transcript field MUST make signature
-    /// verification fail. The digest is what the signature covers, so this
-    /// states that property at the digest.
+    /// §7.8.1 step 5: tampering with any transcript field (including any of the
+    /// six frozen anchors) MUST change the delete-intent digest.
     #[test]
     fn tampering_any_transcript_field_changes_the_delete_intent_digest() {
         let base = delete_challenge_fixture();
@@ -624,11 +651,41 @@ mod tests {
         );
 
         let mut tampered_backup = base.clone();
-        tampered_backup.backup_id =
+        let other_backup =
             BackupId::new("ak:backup:01964137-0000-7000-8000-000000000099".to_owned()).unwrap();
+        tampered_backup.backup_id = other_backup.clone();
+        tampered_backup.tail_backup_id = other_backup;
         assert_ne!(
             baseline,
             tampered_backup.delete_intent_digest(None).unwrap()
+        );
+
+        let mut tampered_policy = base.clone();
+        tampered_policy.policy_authority_commit_ref = None;
+        assert_ne!(
+            baseline,
+            tampered_policy.delete_intent_digest(None).unwrap()
+        );
+
+        let mut tampered_root = base.clone();
+        tampered_root.root_authority_commit_ref = arkret_wire::StreamCommitId::new(
+            "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
+        )
+        .unwrap();
+        assert_ne!(baseline, tampered_root.delete_intent_digest(None).unwrap());
+
+        let mut tampered_pointer_rev = base.clone();
+        tampered_pointer_rev.series_pointer_revision = 2;
+        assert_ne!(
+            baseline,
+            tampered_pointer_rev.delete_intent_digest(None).unwrap()
+        );
+
+        let mut tampered_tail_rev = base.clone();
+        tampered_tail_rev.series_tail_mutation_revision = 3;
+        assert_ne!(
+            baseline,
+            tampered_tail_rev.delete_intent_digest(None).unwrap()
         );
 
         let mut tampered_audience = base.clone();
@@ -674,10 +731,14 @@ mod tests {
 
     #[test]
     fn genesis_envelope_rejects_supersedes() {
-        let mut body = key_backup_body("secret_storage", passphrase_encryption());
-        body["supersedes_id"] = json!("ak:backup:01964137-0000-7000-8000-0000000000ff");
+        let body = key_backup_body("secret_storage", passphrase_encryption());
+        let mut with_supersedes = body.clone();
+        with_supersedes["supersedes_id"] = json!("ak:backup:01964137-0000-7000-8000-0000000000ff");
+        assert!(typed_key_backup_body(&with_supersedes).is_err());
 
-        let backup = typed_key_backup_body(&body).expect("typed key backup");
+        let mut backup = typed_key_backup_body(&body).expect("typed key backup");
+        backup.supersedes_id =
+            Some(BackupId::new("ak:backup:01964137-0000-7000-8000-0000000000ff".to_owned()).unwrap());
         let err = validate_series_genesis_shape_typed(&backup)
             .expect_err("genesis envelope carrying `supersedes_id` must be series_chain_broken");
         assert_eq!(err.code, ErrorCode::Conflict);
@@ -693,11 +754,19 @@ mod tests {
     fn genesis_envelope_rejects_supersedes_digest() {
         // Spec key-management.md §7.6 — genesis MUST NOT carry
         // `supersedes_digest` even when `supersedes` itself is absent.
-        let mut body = key_backup_body("secret_storage", passphrase_encryption());
-        body["supersedes_digest"] =
+        let body = key_backup_body("secret_storage", passphrase_encryption());
+        let mut with_digest = body.clone();
+        with_digest["supersedes_digest"] =
             json!("sha256:3333333333333333333333333333333333333333333333333333333333333333");
+        assert!(typed_key_backup_body(&with_digest).is_err());
 
-        let backup = typed_key_backup_body(&body).expect("typed key backup");
+        let mut backup = typed_key_backup_body(&body).expect("typed key backup");
+        backup.supersedes_digest = Some(
+            arkret_wire::Hash::new(
+                "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+            )
+            .unwrap(),
+        );
         let err = validate_series_genesis_shape_typed(&backup).expect_err(
             "genesis envelope carrying `supersedes_digest` must be series_chain_broken",
         );

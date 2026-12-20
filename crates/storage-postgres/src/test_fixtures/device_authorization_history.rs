@@ -128,7 +128,7 @@ fn possession_with_authority(
     let mut hpke = vec![0xec, 0x01];
     hpke.extend(spec.hpke_seed);
     let algorithms = vec!["ak.hpke_x25519_aead_chacha20poly1305.v1".to_owned()];
-    let account_generation_cert = matches!(
+    let account_generation_certificate = matches!(
         spec.binding,
         DeviceAuthorizationBindingKind::RegistrationAnchor
             | DeviceAuthorizationBindingKind::PcrRecovery
@@ -157,8 +157,8 @@ fn possession_with_authority(
         ];
         cert
     });
-    let endpoint_capability_cert = (spec.binding == DeviceAuthorizationBindingKind::AcceptedDevice)
-        .then(|| {
+    let endpoint_capability_certificate =
+        (spec.binding == DeviceAuthorizationBindingKind::AcceptedDevice).then(|| {
             let DeviceOrPrincipalRef::DeviceId(issuer_device_id) = &spec.authorized_by else {
                 panic!("accepted device issuer")
             };
@@ -175,6 +175,7 @@ fn possession_with_authority(
                     hpke_key: b64(&spec.hpke_seed),
                     algorithms,
                 },
+                candidate_issued_at: spec.not_before,
                 not_before: spec.not_before,
                 expires_at: spec
                     .expires_at
@@ -191,21 +192,21 @@ fn possession_with_authority(
             countersign_endpoint_capability(&mut cert, &issuer_seed).unwrap();
             cert
         });
-    let expires_at = endpoint_capability_cert
+    let expires_at = endpoint_capability_certificate
         .as_ref()
         .map(|c| c.expires_at)
         .or(spec.expires_at);
     let mut payload = DeviceAuthorizePayload {
-        pairing_proof_context: endpoint_capability_cert
-            .as_ref()
-            .map(|_| PairingProofContext {
+        pairing_proof_context: endpoint_capability_certificate.as_ref().map(|_| {
+            PairingProofContext {
                 gate_audience_uri: "https://gate.example.net".into(),
                 client_nonce: DevicePairingNonce::new(arkret_canonical::base64url_encode([22; 32]))
                     .unwrap(),
                 issued_at: spec.not_before,
-            }),
-        account_generation_cert,
-        endpoint_capability_cert,
+            }
+        }),
+        account_generation_certificate,
+        endpoint_capability_certificate,
         device_id: spec.device_id,
         device_public_key_did: arkret_wire::DidKey::new(format!("did:key:{public}")).unwrap(),
         hpke_key: NonEmptyString::new(arkret_canonical::encode_multibase_base58btc(hpke)).unwrap(),
@@ -289,15 +290,15 @@ pub fn sign_event(mut event: Event, method: DidUrl, seed: [u8; 32]) -> Event {
         signature: None,
         jws: None,
     };
-    proof.jws = Some(
-        arkret_signatures::jws::sign_jws_ed25519(
-            &proof
-                .canonical_binding_bytes(&event.event_id.event_digest(), &event.actor_id)
-                .unwrap(),
-            &SigningKey::from_bytes(&seed),
-        )
-        .unwrap(),
-    );
+    proof.signature = Some(arkret_canonical::base64url_encode(
+        SigningKey::from_bytes(&seed)
+            .sign(
+                &proof
+                    .canonical_binding_bytes(&event.event_id.event_digest(), &event.actor_id)
+                    .unwrap(),
+            )
+            .to_bytes(),
+    ));
     event.producer_proof = Some(proof);
     event
 }
@@ -401,7 +402,7 @@ impl DeviceHistoryFixture {
             options.founding_device_signing_seed,
             options.founding_not_before,
         );
-        let cert = payload.account_generation_cert.as_mut().unwrap();
+        let cert = payload.account_generation_certificate.as_mut().unwrap();
         initial_policy.validate_shape().unwrap();
         cert.initial_recovery_policy.methods = initial_policy.methods.clone();
         cert.initial_recovery_policy.policy_digest =
@@ -528,13 +529,13 @@ impl DeviceHistoryFixture {
             did_webvh_control_proof: history,
             service_resolutions: vec![],
             generation_entries: vec![EndpointGenerationEntry {
-                certificate: payload.account_generation_cert.unwrap(),
+                certificate: payload.account_generation_certificate.unwrap(),
                 policy_updates: vec![],
             }],
             capability_certificates: vec![],
         };
         EndpointAuthBundleEntry {
-            endpoint_auth_bundle_id: bundle.content_id().unwrap(),
+            endpoint_bundle_id: bundle.content_id().unwrap(),
             bundle,
         }
     }

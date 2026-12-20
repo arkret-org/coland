@@ -205,7 +205,7 @@ async fn source_from_public_replica(
     );
     assert_eq!(
         Some(source.producer_signature.as_str()),
-        proof.effective_detached_jws().unwrap().rsplit('.').next()
+        proof.signature.as_deref()
     );
     assert!(
         groups.current(scope).await.unwrap().is_none(),

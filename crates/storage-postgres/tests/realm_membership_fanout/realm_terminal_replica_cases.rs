@@ -198,7 +198,7 @@ fn signed_audit_source(
         arkret_wire::ActorId::service(previous.expected_authority.service_id.clone())
     );
     arkret_event_draft::validate_event_for_submit(&event).unwrap();
-    arkret_signatures::verify_ed25519_detached_jws_proof(
+    arkret_signatures::verify_ed25519_event_proof(
         event.producer_proof.as_ref().unwrap(),
         &arkret_canonical::canonical_json_bytes(&event.digest_payload().unwrap()).unwrap(),
         &event.actor_id,

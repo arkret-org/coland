@@ -134,7 +134,7 @@ mod applet_formal_admission_tests {
         let admission = InternalEventAdmission::applet_formal(
             realm_id,
             arkret_wire::ActorId::service(arkret_wire::DidCoreId::new(actor_id).unwrap()),
-            arkret_wire::EventKind::ProfileCreate.as_str(),
+            arkret_wire::EventKind::ActorProfileCreate.as_str(),
             "event-exact",
             applet_id.clone(),
             Some((method.clone(), key.clone())),
@@ -142,7 +142,7 @@ mod applet_formal_admission_tests {
         let session = session(actor_id);
         let mut object = serde_json::json!({
             "event_id": "event-exact",
-            "kind": arkret_wire::EventKind::ProfileCreate.as_str(),
+            "kind": arkret_wire::EventKind::ActorProfileCreate.as_str(),
             "actor_id": arkret_wire::ActorId::service(arkret_wire::DidCoreId::new(actor_id).unwrap()),
             "realm_id": realm_id,
             "applet_id": applet_id,

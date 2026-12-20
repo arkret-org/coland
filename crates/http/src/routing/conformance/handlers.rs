@@ -617,10 +617,10 @@ pub async fn query(
         None => 0,
     };
     if offset > rows.len() {
-        return Err(
-            AppError::param_invalid("query cursor offset is beyond the result set")
-                .with_reason_code(arkret_wire::ReasonCode::INVALID_CURSOR),
-        );
+        return Err(crate::app_error!(
+            CursorInvalid,
+            "query cursor offset is beyond the result set"
+        ));
     }
     let limit = query_value
         .get("limit")
@@ -950,10 +950,7 @@ const CONFORMANCE_QUERY_CURSOR_TTL_MS: i64 = 60 * 60 * 1000;
 
 fn conformance_cursor_error(error: CursorAuthorityError) -> AppError {
     match error {
-        // encoding.md §8.3 closed set: syntax/schema failures pin the top-level
-        // `param_invalid` code with reason `invalid_cursor`.
-        CursorAuthorityError::ParamInvalid(message) => AppError::param_invalid(message)
-            .with_reason_code(arkret_wire::ReasonCode::INVALID_CURSOR),
+        CursorAuthorityError::ParamInvalid(message) => crate::app_error!(CursorInvalid, message),
         CursorAuthorityError::Expired => {
             crate::app_error!(CursorExpired, "cursor has expired")
         }
@@ -1252,16 +1249,12 @@ mod tests {
             .expect_err("cursor must be bound to the canonical query shape");
         assert_eq!(err.wire_code(), "cursor_integrity_invalid");
 
-        // Syntax failures pin `param_invalid` + reason `invalid_cursor`
-        // (encoding.md §8.3 closed set).
+        // Syntax failures surface top-level `cursor_invalid`.
         let err = resolve_query_cursor(&state, "ak:cursor:!!!not-base64url", &first_digest)
             .await
             .expect_err("malformed cursor must fail the syntax gate");
-        assert_eq!(err.wire_code(), "param_invalid");
-        assert_eq!(
-            err.reason_code.as_deref(),
-            Some(arkret_wire::ReasonCode::INVALID_CURSOR)
-        );
+        assert_eq!(err.wire_code(), "cursor_invalid");
+        assert_eq!(err.reason_code.as_deref(), None);
 
         // Barrier mint keeps the canonical shape and the barrier purpose.
         let barrier = mint_query_barrier_cursor(&state, 3, &first_digest)

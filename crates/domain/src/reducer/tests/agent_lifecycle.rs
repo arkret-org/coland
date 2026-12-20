@@ -41,7 +41,7 @@ fn action_approve(request_id: &str) -> Operation {
 
 fn pause_agent() -> Operation {
     agent_operation(
-        arkret_wire::EventKind::SelfAgentPause,
+        arkret_wire::EventKind::AgentPause,
         serde_json::json!({
             "status_changed_at": "2026-06-19T00:00:00.000Z"
         }),
@@ -50,7 +50,7 @@ fn pause_agent() -> Operation {
 
 fn resume_agent() -> Operation {
     agent_operation(
-        arkret_wire::EventKind::SelfAgentResume,
+        arkret_wire::EventKind::AgentResume,
         serde_json::json!({
             "status_changed_at": "2026-06-19T00:01:00.000Z"
         }),
@@ -59,7 +59,7 @@ fn resume_agent() -> Operation {
 
 fn deactivate_agent() -> Operation {
     agent_operation(
-        arkret_wire::EventKind::SelfAgentDeactivate,
+        arkret_wire::EventKind::AgentDeactivate,
         serde_json::json!({
             "status_changed_at": "2026-06-19T00:02:00.000Z"
         }),

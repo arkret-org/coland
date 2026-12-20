@@ -1281,15 +1281,16 @@ async fn execute_rotation_erase(
                 )
             })?;
         // The frozen basis is the pointer this rotation switched to: its new
-        // series and `series_pointer_version` must still be the authoritative
+        // series and `series_pointer_revision` must still be the authoritative
         // pointer, verbatim.
         if !matches!(
             &confirmed.secret_storage,
             arkret_models_crypto::BackupActiveSeriesPointer::Active {
                 active_series_id,
-                series_pointer_version,
+                series_pointer_revision,
+                ..
             } if active_series_id == &rotation.new_series_id
-                && *series_pointer_version == active.series_pointer_version
+                && *series_pointer_revision == active.series_pointer_revision
         ) || active.active_series_id != rotation.new_series_id
             || !active
                 .previous_series_ids
@@ -1833,7 +1834,7 @@ fn verify_recovery_event_proof(
     let envelope = arkret_signatures::EventProofBuilder::new()
         .envelope_bytes(event)
         .map_err(|error| AppError::param_invalid(error.to_string()))?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
         proof,
         &envelope,
         &event.actor_id,

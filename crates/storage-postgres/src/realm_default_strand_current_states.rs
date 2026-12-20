@@ -110,7 +110,7 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    if event.kind != arkret_wire::EventKind::RealmSetDefaultStrand {
+    if event.kind != arkret_wire::EventKind::RealmDefaultStrandSet {
         return Ok(());
     }
     arkret_event_draft::validate_event_for_submit(event)
@@ -151,7 +151,7 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
             SELECT c.commit_id,c.stream_position,e.envelope->'payload'->>'strand_id' AS target
             FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
             WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position<$3
-              AND e.kind='ak.realm.set_default_strand' AND e.state='committed'
+              AND e.kind='ak.realm.default_strand.set' AND e.state='committed'
             ORDER BY c.stream_position DESC LIMIT 1
         )
         SELECT COALESCE(r.commit_id,s.commit_id) AS commit_id,

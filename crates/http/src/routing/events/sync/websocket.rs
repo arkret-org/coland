@@ -892,12 +892,8 @@ async fn response_for(
     response
 }
 
-fn channel_problem_code(code: ErrorCode, reason: Option<&str>) -> ErrorCode {
-    if code == ErrorCode::ParamInvalid && reason == Some(arkret_wire::ReasonCode::INVALID_CURSOR) {
-        ErrorCode::CursorInvalid
-    } else {
-        code
-    }
+fn channel_problem_code(code: ErrorCode, _reason: Option<&str>) -> ErrorCode {
+    code
 }
 
 fn cursor_channel_error_code(error: super::cursor::SyncCursorError) -> ErrorCode {

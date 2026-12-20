@@ -327,7 +327,7 @@ pub(super) fn registration_fixture(value: serde_json::Value) -> PushRegisterDevi
     );
     let gateway = DidCoreId::new("ak:did_core:web:push.example").unwrap();
     let digest = intent.registration_intent_digest().unwrap();
-    let payload = json!({"account_id":account,"device_id":device,"push_route":intent.push_route_id(&gateway).unwrap(),"expected_server_revision":0,"registration_intent_digest":digest,"push_gateway_id":gateway,"encryption_key":"public-key","capabilities":["blind_wakeup"]});
+    let payload = json!({"account_id":account,"device_id":device,"push_route":intent.push_route_id(&gateway).unwrap(),"expected_server_revision":"0","registration_intent_digest":digest,"push_gateway_id":gateway,"encryption_key":"public-key","capabilities":["blind_wakeup"]});
     let realm_id = RealmId::from_event_id(&EventId::from_digest(
         arkret_canonical::DigestSuite::Sha256,
         [4; 32],
@@ -347,10 +347,10 @@ pub(super) fn registration_fixture(value: serde_json::Value) -> PushRegisterDevi
         domain: None,
         audience: None,
         proof_purpose: None,
-        signature: None,
-        jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+        signature: Some(arkret_wire::test_support::structural_only_event_signature(
             &digest,
         )),
+        jws: None,
     });
     intent.with_event(event)
 }

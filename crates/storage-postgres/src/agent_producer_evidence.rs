@@ -143,7 +143,13 @@ mod tests {
         )
         .unwrap();
         let case = &doc["cases"][1];
+        let bundle_digest = arkret_canonical::sha256_digest(
+            case["authenticated_signer_evidence"]["verification_method"]
+                .as_str()
+                .unwrap(),
+        );
         let evidence: AgentProducerEvidence = serde_json::from_value(serde_json::json!({
+            "endpoint_bundle_id": format!("ak:endpoint_bundle:{bundle_digest}"),
             "authenticated_signer_evidence": case["authenticated_signer_evidence"],
             "agent_authority_state_evidence": case["evidence"],
             "controller_account_gate_attestation": case["controller_account_gate_attestation"],

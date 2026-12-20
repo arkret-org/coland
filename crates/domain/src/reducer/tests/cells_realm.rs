@@ -254,10 +254,10 @@ fn member_state_is_scoped_to_the_target_realm() {
 fn realm_create_writes_both_structured_cache_and_ordered_log_facet() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
-    let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
-    apply_projected_create(
+    let placeholder_realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
+    let (realm_id_buf, created) = apply_projected_create(
         &mut state,
-        realm_id,
+        placeholder_realm_id,
         serde_json::json!({
             // The genesis author is the initial authority-root controller and
             // therefore the projected Realm owner. `raw_projected_operation`
@@ -283,6 +283,11 @@ fn realm_create_writes_both_structured_cache_and_ordered_log_facet() {
         }),
         &hlc,
     );
+    assert!(matches!(
+        created,
+        ProjectionEffect::RealmLifecycle { ref action, .. } if action == "create"
+    ));
+    let realm_id = realm_id_buf.as_str();
     state.apply(
         &make_operation(
             arkret_wire::EventKind::RealmProfile,
@@ -334,10 +339,10 @@ fn realm_create_writes_both_structured_cache_and_ordered_log_facet() {
 fn audit_regression_realm_non_create_ignores_closed_create_identity_fields() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
-    let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
-    apply_projected_create(
+    let placeholder_realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
+    let (realm_id_buf, created) = apply_projected_create(
         &mut state,
-        realm_id,
+        placeholder_realm_id,
         serde_json::json!({
             "object": {
                 "schema": "ak.schema.realm_genesis.v1",
@@ -355,6 +360,11 @@ fn audit_regression_realm_non_create_ignores_closed_create_identity_fields() {
         }),
         &hlc,
     );
+    assert!(matches!(
+        created,
+        ProjectionEffect::RealmLifecycle { ref action, .. } if action == "create"
+    ));
+    let realm_id = realm_id_buf.as_str();
 
     // These fields are not members of the closed RealmProfile schema. A raw
     // reducer caller must not let them relabel create-locked Realm identity or
@@ -506,10 +516,10 @@ fn realm_tombstone_writes_the_tombstone_facet_and_successor() {
 fn realm_freeze_requires_explicit_unfreeze_and_preserves_archive() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
-    let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
-    apply_projected_create(
+    let placeholder_realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
+    let (realm_id_buf, created) = apply_projected_create(
         &mut state,
-        realm_id,
+        placeholder_realm_id,
         serde_json::json!({
             "object": {
                 "schema": "ak.schema.realm_genesis.v1",
@@ -527,6 +537,11 @@ fn realm_freeze_requires_explicit_unfreeze_and_preserves_archive() {
         }),
         &hlc,
     );
+    assert!(matches!(
+        created,
+        ProjectionEffect::RealmLifecycle { ref action, .. } if action == "create"
+    ));
+    let realm_id = realm_id_buf.as_str();
 
     assert!(state.realm_genesis_value(realm_id).is_some());
     assert!(!state.realm_ordinary_writes_blocked(realm_id));
@@ -633,7 +648,7 @@ fn audit_erasure_receipt_is_retained_as_a_durable_fact_without_current_projectio
 fn realm_create_requires_explicit_creator_member_and_rejects_duplicate_create() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
-    let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
+    let placeholder_realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let payload = serde_json::json!({
         "object": {
             "schema": "ak.schema.realm_genesis.v1",
@@ -651,9 +666,11 @@ fn realm_create_requires_explicit_creator_member_and_rejects_duplicate_create() 
     });
     let create = make_operation(
         arkret_wire::EventKind::RealmCreate,
-        realm_id,
-        payload.clone(),
+        placeholder_realm_id,
+        payload,
     );
+    let realm_id_buf = create.require_realm_id().unwrap().to_string();
+    let realm_id = realm_id_buf.as_str();
     let first = state.apply_projected(&create, &hlc);
     assert!(matches!(
         first,
@@ -663,7 +680,7 @@ fn realm_create_requires_explicit_creator_member_and_rejects_duplicate_create() 
     assert_eq!(log.len(), 1, "realm.create should write one genesis entry");
     assert!(
         state
-            .member(realm_id, "ak:did_core:web:reducer-test.example")
+            .member(realm_id, &create.context.sender.to_string())
             .is_none(),
         "ordinary create must not synthesize membership; the final bootstrap slot owns it"
     );
@@ -681,7 +698,7 @@ fn realm_create_requires_explicit_creator_member_and_rejects_duplicate_create() 
         "genesis derives the closed four-field root from its exact accepted Event"
     );
 
-    let duplicate = apply_projected_create(&mut state, realm_id, payload, &hlc);
+    let duplicate = state.apply_projected(&create, &hlc);
     assert!(matches!(
         duplicate,
         ProjectionEffect::Rejected { reason } if reason == "realm_already_exists"
@@ -693,9 +710,7 @@ fn realm_create_requires_explicit_creator_member_and_rejects_duplicate_create() 
 fn direct_conversation_role_survives_sealed_create_log_reload_via_genesis() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
-    let realm_id =
-        arkret_identifiers::RealmId::new("ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW")
-            .unwrap();
+    let placeholder_realm_id = "ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW";
     let payload = arkret_models_collaboration::objects::direct_conversation::direct_conversation_realm_create_payload(
         arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
         arkret_identifiers::TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
@@ -704,12 +719,13 @@ fn direct_conversation_role_survives_sealed_create_log_reload_via_genesis() {
     )
     .unwrap();
 
-    let created = apply_projected_create(
+    let (realm_id_buf, created) = apply_projected_create(
         &mut state,
-        realm_id.as_str(),
+        placeholder_realm_id,
         serde_json::to_value(payload).unwrap(),
         &hlc,
     );
+    let realm_id = arkret_identifiers::RealmId::new(realm_id_buf).unwrap();
     assert!(
         matches!(created, ProjectionEffect::RealmLifecycle { ref action, .. } if action == "create"),
         "direct-conversation genesis should create the Realm: {created:?}"
@@ -1253,12 +1269,18 @@ fn realm_search_policy_rejects_access_hiding_until_supported_profile_exists() {
 
 fn apply_projected_create(
     state: &mut ProjectionState,
-    realm_id: &str,
+    placeholder_realm_id: &str,
     payload: Value,
     hlc: &ServerHlc,
-) -> ProjectionEffect {
-    let operation = make_operation(arkret_wire::EventKind::RealmCreate, realm_id, payload);
-    state.apply_projected(&operation, hlc)
+) -> (String, ProjectionEffect) {
+    let operation = make_operation(
+        arkret_wire::EventKind::RealmCreate,
+        placeholder_realm_id,
+        payload,
+    );
+    let realm_id = operation.require_realm_id().unwrap().to_string();
+    let effect = state.apply_projected(&operation, hlc);
+    (realm_id, effect)
 }
 
 /// The typed `initial_resolution` a Agent PCR genesis MUST carry.
@@ -1275,7 +1297,7 @@ fn agent_initial_resolution() -> arkret_models_identity::ResolutionCommitment {
 
 #[test]
 fn agent_genesis_activates_the_agent_status_facet_once() {
-    let realm_id = "ak:realm:AcCjaDaAwSr00p03dwj9Gz2Aeq-1E2F2dAXTHFzPSdbQ";
+    let placeholder_realm_id = "ak:realm:AcCjaDaAwSr00p03dwj9Gz2Aeq-1E2F2dAXTHFzPSdbQ";
     let agent_id = arkret_identifiers::DidCoreId::new("ak:did_core:webvh:z6mkreducertest").unwrap();
     let genesis = arkret_models_kernel::events_payloads::realm::RealmGenesis::new(
         arkret_models_kernel::events_payloads::realm::RealmPurpose::AgentControl,
@@ -1291,31 +1313,47 @@ fn agent_genesis_activates_the_agent_status_facet_once() {
         Some(agent_initial_resolution()),
     )
     .unwrap();
-    let payload = arkret_models_kernel::events_payloads::realm::RealmCreatePayload::new(genesis)
-        .to_value()
-        .unwrap();
+    let birth_anchor_assertion =
+        arkret_models_kernel::events_payloads::realm::BirthAnchorAssertion {
+            signature_algorithm: "Ed25519".to_owned(),
+            requested_scope_digest: arkret_wire::Hash::new(format!("sha256:{}", "9".repeat(64)))
+                .unwrap(),
+            signature: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+                [7_u8; 64],
+            ))
+            .unwrap(),
+        };
+    let payload = (arkret_models_kernel::events_payloads::realm::RealmCreatePayload {
+        object: genesis,
+        birth_anchor_assertion: Some(birth_anchor_assertion),
+    })
+    .to_value()
+    .unwrap();
     let mut state = ProjectionState::new();
 
     let event_id = derived_event_id_for_actor(
         arkret_wire::EventKind::RealmCreate,
-        realm_id,
+        placeholder_realm_id,
         0,
         &payload,
         agent_id.clone(),
     );
     let mut operation = make_operation(
         arkret_wire::EventKind::RealmCreate,
-        realm_id,
+        placeholder_realm_id,
         payload.clone(),
     );
     operation.context.sender = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
         agent_id.clone(),
         agent_id.clone(),
     ));
+    operation.context.event_id = event_id.clone();
     operation.context.accepted_event_id = event_id;
     operation.created_at = "2026-01-01T00:00:00Z"
         .parse::<arkret_canonical::Timestamp>()
         .unwrap();
+    let realm_id_buf = operation.require_realm_id().unwrap().to_string();
+    let realm_id = realm_id_buf.as_str();
     let effect = state.apply_projected(
         &operation,
         &ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap(),
@@ -1340,7 +1378,11 @@ fn agent_genesis_activates_the_agent_status_facet_once() {
         Some(&serde_json::json!("active"))
     );
     assert_eq!(state.facet_revision(realm_id, &status), 1);
-    let mut replay = make_operation(arkret_wire::EventKind::RealmCreate, realm_id, payload);
+    let mut replay = make_operation(
+        arkret_wire::EventKind::RealmCreate,
+        placeholder_realm_id,
+        payload,
+    );
     replay.context.sender =
         arkret_wire::ActorId::account(arkret_wire::AccountId::new(agent_id.clone(), agent_id));
     assert!(matches!(

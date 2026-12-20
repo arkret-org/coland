@@ -581,7 +581,7 @@ pub(super) async fn get_agent(
             .capability_certificates
             .last()
             .ok_or_else(|| AppError::capability_denied("missing runtime capability"))?;
-        if payload.endpoint_capability_cert.as_ref() != Some(leaf)
+        if payload.endpoint_capability_certificate.as_ref() != Some(leaf)
             || &payload.verification_method != verification_method
             || !matches!(&leaf.endpoint_subject,arkret_wire::EndpointSubject::OwnedAgentRuntime{agent_id,verification_method:method,signing_key,..} if agent_id==session_agent_id&&method==verification_method&&signing_key==&payload.public_key.key)
         {
@@ -592,7 +592,7 @@ pub(super) async fn get_agent(
         return json_ok(AgentGetResponseBody::RuntimeSelf(Box::new(
             AgentRuntimeSelfView {
                 current_key_authorization,
-                endpoint_auth_bundle_id: entry.endpoint_auth_bundle_id.clone(),
+                endpoint_bundle_id: entry.endpoint_bundle_id.clone(),
                 endpoint_auth_bundles: [entry],
                 projection_kind: AgentRuntimeSelfProjectionKind::RuntimeSelf,
                 agent_account_id,

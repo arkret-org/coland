@@ -143,9 +143,9 @@ async fn continuation(
 ) -> PersistenceResult<(i64, SyncCursorRecord)> {
     use arkret_server::{CursorAuthority, CursorAuthorityError, CursorBindingRecord};
     let now = arkret_canonical::Timestamp::now().as_millisecond();
-    let purpose = arkret_wire::cursor::CursorPurpose::Stream;
-    let cursor = arkret_wire::cursor::Cursor::decode_for_purpose_at(token, now, &purpose).map_err(
-        |error| {
+    let purpose = arkret_server::cursor::CursorPurpose::Stream;
+    let cursor = arkret_server::cursor::Cursor::decode_for_purpose_at(token, now, &purpose)
+        .map_err(|error| {
             cursor_error(
                 if error.error_code() == Some(arkret_wire::ErrorCode::CursorExpired) {
                     "cursor_expired"
@@ -154,8 +154,7 @@ async fn continuation(
                 },
                 "native queue cursor is invalid",
             )
-        },
-    )?;
+        })?;
     let stored = crate::sync_cursor::get_in_connection(conn, &cursor.h)
         .await?
         .ok_or_else(|| {
@@ -580,7 +579,7 @@ pub(super) async fn read(
             .bind::<Jsonb,_>(&scope).bind::<Array<BigInt>,_>(&cumulative).bind::<BigInt,_>(position).bind::<Timestamptz,_>(arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_hours(24))
             .execute(held.connection()).await.map_err(PersistenceError::database)?;
         let cursor =
-            arkret_wire::cursor::Cursor::new_at(arkret_canonical::Timestamp::now(), 3_600_000)
+            arkret_server::cursor::Cursor::new_at(arkret_canonical::Timestamp::now(), 3_600_000)
                 .map_err(PersistenceError::database)?;
         let record = SyncCursorRecord {
             handle: cursor.h.clone(),

@@ -75,7 +75,9 @@ webpki-roots = "1"
 tempfile = "3"
 arkret-http-client.workspace = true
 arkret-bridge-runtime.workspace = true
-arkret = { workspace = true, features = ["mls", "server", "extension-realm-actor"] }
+arkret-keystore.workspace = true
+arkret-models-discovery.workspace = true
+arkret-identity = { workspace = true, features = ["extension-submission"] }
 reqwest = { workspace = true, features = ["json", "rustls"] }
 tracing-subscriber.workspace = true
 bytes.workspace = true
@@ -88,10 +90,10 @@ coland-http = { workspace = true, features = ["test-support"] }
 arkret-schema-conformance.workspace = true
 rand_chacha = "0.10.0"
 rand_core = "0.10.1"
-arkret-crypto = { workspace = true, features = ["hpke", "content-history", "backup", "identity-root"] }
+arkret-crypto = { workspace = true, features = ["hpke", "content-history", "backup", "identity-root", "blob-aead"] }
 arkret-signatures = { workspace = true, features = ["signer"] }
 ed25519-dalek.workspace = true
-arkret-mls = { workspace = true, features = ["test-utils"] }
+arkret-mls = { workspace = true, features = ["test-utils", "roster-authority"] }
 arkret-wire = { workspace = true, features = ["diesel", "test-support"] }
 coland-services = { workspace = true }
 coland-storage = { workspace = true, features = ["test-support"] }

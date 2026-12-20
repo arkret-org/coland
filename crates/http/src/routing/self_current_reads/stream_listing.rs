@@ -201,7 +201,7 @@ async fn page(
                     coland_http::util::cursor_binding_record_from_state(root.clone())
                         .map_err(cursor_error)?;
                 if root_binding.context != context
-                    || root_binding.purpose != arkret_wire::cursor::CursorPurpose::Stream
+                    || root_binding.purpose != arkret_server::cursor::CursorPurpose::Stream
                     || root.expires_at_ms != stored.expires_at_ms
                 {
                     return Err(invalid_cursor());

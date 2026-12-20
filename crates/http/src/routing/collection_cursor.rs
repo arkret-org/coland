@@ -57,7 +57,7 @@ async fn resolve_once<T: DeserializeOwned>(
     context: &CursorBindingContext,
     read: impl AsyncFnOnce(&str) -> Result<Option<coland_services::sync::CursorState>, AppError>,
     check: impl AsyncFnOnce(
-        &arkret_wire::cursor::Cursor,
+        &arkret_server::cursor::Cursor,
         &coland_services::sync::CursorState,
     ) -> Result<(), AppError>,
 ) -> Result<(T, i64), AppError> {
@@ -74,7 +74,7 @@ async fn resolve_once<T: DeserializeOwned>(
         .map_err(cursor_error)?;
     CursorAuthority::validate_binding(
         &cursor,
-        &arkret_wire::cursor::CursorPurpose::Stream,
+        &arkret_server::cursor::CursorPurpose::Stream,
         context,
         Some(&record),
         arkret_canonical::Timestamp::now().as_millisecond(),
@@ -153,7 +153,7 @@ pub(super) async fn check_staged(
 
 async fn check_revocation(
     state: &AppState,
-    cursor: &arkret_wire::cursor::Cursor,
+    cursor: &arkret_server::cursor::Cursor,
     record: &coland_services::sync::CursorState,
 ) -> Result<(), AppError> {
     if super::events::sync::cursor_authority_revoked(

@@ -98,7 +98,10 @@ impl RosterCursor {
 fn internal_read_error(_error: coland_services::ServiceError, _stage: &'static str) -> AppError {
     if matches!(
         _error.conflict_code(),
-        Some(coland_storage::ConflictCode::TemporarilyUnavailable | coland_storage::ConflictCode::RevisionUnavailable)
+        Some(
+            coland_storage::ConflictCode::TemporarilyUnavailable
+                | coland_storage::ConflictCode::RevisionUnavailable
+        )
     ) {
         return unavailable();
     }

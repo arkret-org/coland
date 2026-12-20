@@ -511,7 +511,7 @@ pub(super) async fn content_material(
     fixture: &Fixture,
     group: &arkret_mls::ArkretMlsGroup,
     event: &Event,
-    reference: &arkret::EventId,
+    reference: &arkret_identifiers::EventId,
 ) -> EventContentMaterial {
     coland_test_support::mls_content::retained_material(
         group,
@@ -525,7 +525,7 @@ pub(super) async fn content_material(
 pub(super) async fn retained_root_context(
     fixture: &Fixture,
     scope: &ScopeRef,
-    reference: &arkret::EventId,
+    reference: &arkret_identifiers::EventId,
     epoch: u64,
 ) -> ContentRootContext {
     retained_backups(fixture)
@@ -933,22 +933,34 @@ pub(super) async fn human_message(
     scope: &ScopeRef,
     group: &mut arkret_mls::ArkretMlsGroup,
     strand_id: arkret_wire::StrandId,
-    attachment: arkret::EncryptedAttachment,
+    attachment: arkret_models_crypto::encrypted_attachment::EncryptedAttachment,
     mentioned: &ActorId,
-) -> (Event, arkret::MessageCreatePayload) {
+) -> (
+    Event,
+    arkret_models_collaboration::events_payloads::message::MessageCreatePayload,
+) {
     let scope = scope.clone();
     let reference = attachment.blob_ref().to_string();
-    let mut plaintext = arkret::MessageCreatePayload::with_content(
-        strand_id,
-        "discussion",
-        arkret::ContentBlock::new(arkret::ContentBlockKind::File, "Human to native Ghost")
+    let mut plaintext =
+        arkret_models_collaboration::events_payloads::message::MessageCreatePayload::with_content(
+            strand_id,
+            "discussion",
+            arkret_models_collaboration::events_payloads::message::ContentBlock::new(
+                arkret_models_collaboration::events_payloads::message::ContentBlockKind::File,
+                "Human to native Ghost",
+            )
             .with_field("filename", json!("private.txt"))
             .with_field("attachment", json!(attachment))
-            .with_direct_mention_nodes(vec![arkret::MentionNode::RealmMention(
-                arkret::RealmMention::new(mentioned.clone()).unwrap(),
-            )])
+            .with_direct_mention_nodes(vec![
+                arkret_models_collaboration::events_payloads::mention::MentionNode::RealmMention(
+                    arkret_models_collaboration::events_payloads::mention::RealmMention::new(
+                        mentioned.clone(),
+                    )
+                    .unwrap(),
+                ),
+            ])
             .unwrap(),
-    );
+        );
     plaintext.blob_refs = vec![reference].into();
     let event = submit_human_message_content(fixture, &scope, group, &plaintext, None, None).await;
     (event, plaintext)
@@ -1096,25 +1108,42 @@ pub(super) async fn invalid_human_messages(
     strand_id: arkret_wire::StrandId,
     mentioned: &ActorId,
 ) -> Event {
-    let mut foreign = mentioned.as_realm_actor_id().unwrap().clone();
-    foreign.realm_id = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
-        arkret_canonical::DigestSuite::Sha256,
-        [0x93; 32],
-    ));
+    let foreign = arkret_wire::RealmActorId::new(
+        arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [0x93; 32],
+        )),
+        mentioned.as_realm_actor_id().unwrap().principal_id.clone(),
+    )
+    .unwrap();
     assert_ne!(&foreign.realm_id, scope.require_realm_id().unwrap());
-    let content = arkret::ContentBlock::text("Authenticated but invalid target")
-        .with_direct_mention_nodes(vec![arkret::MentionNode::RealmMention(
-            arkret::RealmMention::new(ActorId::realm(foreign)).unwrap(),
-        )])
-        .unwrap();
+    let content = arkret_models_collaboration::events_payloads::message::ContentBlock::text(
+        "Authenticated but invalid target",
+    )
+    .with_direct_mention_nodes(vec![
+        arkret_models_collaboration::events_payloads::mention::MentionNode::RealmMention(
+            arkret_models_collaboration::events_payloads::mention::RealmMention::new(
+                ActorId::realm(foreign),
+            )
+            .unwrap(),
+        ),
+    ])
+    .unwrap();
     let plaintext =
-        arkret::MessageCreatePayload::with_content(strand_id.clone(), "discussion", content);
+        arkret_models_collaboration::events_payloads::message::MessageCreatePayload::with_content(
+            strand_id.clone(),
+            "discussion",
+            content,
+        );
     submit_human_message_content(fixture, scope, group, &plaintext, None, None).await;
-    let valid = arkret::MessageCreatePayload::with_content(
-        strand_id,
-        "discussion",
-        arkret::ContentBlock::text("This body must not execute with malformed metadata"),
-    );
+    let valid =
+        arkret_models_collaboration::events_payloads::message::MessageCreatePayload::with_content(
+            strand_id,
+            "discussion",
+            arkret_models_collaboration::events_payloads::message::ContentBlock::text(
+                "This body must not execute with malformed metadata",
+            ),
+        );
     submit_human_message_content(fixture, scope, group, &valid, Some(b"{"), None).await;
     submit_human_message_content(fixture, scope, group, &valid, None, Some(b"{")).await
 }
@@ -1123,7 +1152,7 @@ async fn submit_human_message_content(
     fixture: &Fixture,
     scope: &ScopeRef,
     group: &mut arkret_mls::ArkretMlsGroup,
-    plaintext: &arkret::MessageCreatePayload,
+    plaintext: &arkret_models_collaboration::events_payloads::message::MessageCreatePayload,
     raw_content: Option<&[u8]>,
     raw_metadata: Option<&[u8]>,
 ) -> Event {
@@ -1140,16 +1169,16 @@ async fn submit_human_message_content(
     let mut encrypted = plaintext.clone();
     let content = encrypted.content.take().unwrap();
     let content = arkret_canonical::canonical_json_bytes(&content).unwrap();
-    let header = arkret::EventContentPreEncryptionHeader::reconstruct(
+    let header = arkret_models_crypto::encrypted_envelope::EventContentPreEncryptionHeader::reconstruct(
         "1.0",
-        arkret::MESSAGE_CONTENT_BLOCK_MLS_CONTENT_TYPE,
-        arkret::EncryptedPayloadScheme::EpochContentAead,
+        arkret_models_collaboration::events_payloads::message::MESSAGE_CONTENT_BLOCK_MLS_CONTENT_TYPE,
+        arkret_wire::EncryptedPayloadScheme::EpochContentAead,
         scope.clone(),
         EventKind::MessageCreate.as_str(),
         group.epoch(),
         current.current_mls_commit_event_ref.clone(),
         group.local_content_sender_domain().unwrap(),
-        arkret::EventContentRoutingContext::None,
+        arkret_models_crypto::encrypted_envelope::EventContentRoutingContext::None,
         content_material(
             fixture,
             group,
@@ -1168,16 +1197,16 @@ async fn submit_human_message_content(
         .unwrap(),
     );
     if let Some(bytes) = raw_metadata {
-        let header = arkret::EventContentPreEncryptionHeader::reconstruct(
+        let header = arkret_models_crypto::encrypted_envelope::EventContentPreEncryptionHeader::reconstruct(
             "1.0",
-            arkret::MESSAGE_METADATA_MLS_CONTENT_TYPE,
-            arkret::EncryptedPayloadScheme::EpochContentAead,
+            arkret_models_collaboration::events_payloads::message::MESSAGE_METADATA_MLS_CONTENT_TYPE,
+            arkret_wire::EncryptedPayloadScheme::EpochContentAead,
             scope.clone(),
             EventKind::MessageCreate.as_str(),
             group.epoch(),
             current.current_mls_commit_event_ref.clone(),
             group.local_content_sender_domain().unwrap(),
-            arkret::EventContentRoutingContext::None,
+            arkret_models_crypto::encrypted_envelope::EventContentRoutingContext::None,
             content_material(
                 fixture,
                 group,
@@ -1299,9 +1328,9 @@ pub(super) async fn verify_runtime_message(
     group: &mut arkret_mls::ArkretMlsGroup,
     event_id: &str,
     actor: &ActorId,
-    expected: &arkret::ContentBlock,
+    expected: &arkret_models_collaboration::events_payloads::message::ContentBlock,
 ) {
-    use arkret::EventPayloadExt as _;
+    use arkret_event_draft::EventPayloadExt as _;
     let original = fixture
         .state
         .test_persistence()
@@ -1319,7 +1348,7 @@ pub(super) async fn verify_runtime_message(
         .unwrap()
         .verification_method
         .clone();
-    let selector = arkret::SignerKeyQuerySelector::HistoricalRealmDevice {
+    let selector = arkret_models_identity::signer_key_operations::SignerKeyQuerySelector::HistoricalRealmDevice {
         sender_kind: arkret_models_identity::RealmDeviceSignerKind::RealmDevice,
         actor_id: actor.clone(),
         device_id: method.as_str().rsplit_once('#').unwrap().1.parse().unwrap(),
@@ -1331,14 +1360,14 @@ pub(super) async fn verify_runtime_message(
         },
     };
     let mut wrong = selector.clone();
-    if let arkret::SignerKeyQuerySelector::HistoricalRealmDevice {
+    if let arkret_models_identity::signer_key_operations::SignerKeyQuerySelector::HistoricalRealmDevice {
         committed_event_ref,
         ..
     } = &mut wrong
     {
         committed_event_ref.stream_position += 1;
     }
-    let request = arkret::SignerKeysQueryRequestBody {
+    let request = arkret_models_identity::signer_key_operations::SignerKeysQueryRequestBody {
         known_endpoint_bundle_ids: Vec::new(),
         request_id: format!("ak:request:{}", uuid::Uuid::now_v7())
             .parse()
@@ -1374,19 +1403,22 @@ pub(super) async fn verify_runtime_message(
     keys.validate_for_request(&request).unwrap();
     assert!(matches!(
         keys.resolutions[0],
-        arkret::SignerKeyResolution::HistoricalRealmDeviceResolved { .. }
+        arkret_models_identity::signer_key_operations::SignerKeyResolution::HistoricalRealmDeviceResolved { .. }
     ));
     assert!(matches!(
         keys.resolutions[1],
-        arkret::SignerKeyResolution::Unavailable { .. }
+        arkret_models_identity::signer_key_operations::SignerKeyResolution::Unavailable { .. }
     ));
     let payload = original.event.as_message_create().unwrap();
     assert!(payload.content.is_none());
     let envelope = payload.encrypted_content.unwrap();
-    let sender = String::from_utf8(arkret::mls_basic_credential_identity(actor).unwrap()).unwrap();
+    let sender = String::from_utf8(
+        arkret_models_crypto::mls_records::mls_basic_credential_identity(actor).unwrap(),
+    )
+    .unwrap();
     let header = envelope
         .reconstruct_pre_encryption_header(
-            arkret::EncryptedPayloadScheme::EpochContentAead,
+            arkret_wire::EncryptedPayloadScheme::EpochContentAead,
             original.event.scope_ref.clone(),
             EventKind::MessageCreate.as_str(),
             &sender,
@@ -1402,14 +1434,14 @@ pub(super) async fn verify_runtime_message(
         .unwrap();
     let encrypted =
         arkret_mls::encrypted_envelope_to_payload_with_verified_header(&envelope, header).unwrap();
-    let plaintext: arkret::ContentBlock =
+    let plaintext: arkret_models_collaboration::events_payloads::message::ContentBlock =
         serde_json::from_slice(&group.decrypt_payload(&encrypted).unwrap()).unwrap();
     assert_eq!(&plaintext, expected);
 }
 
 pub(super) struct ContentSink {
     pub event: Event,
-    pub plaintext: arkret::MessageCreatePayload,
+    pub plaintext: arkret_models_collaboration::events_payloads::message::MessageCreatePayload,
     pub attempts: std::sync::atomic::AtomicUsize,
 }
 
@@ -2153,9 +2185,13 @@ async fn install_received_roster(
         }
     }
     assert!(next.cursor.is_none(), "roster pagination must terminate");
-    let peer = arkret::verify_mls_member_roster_authority_pages(&pages, &request).unwrap();
-    let material_request =
-        arkret::mls_roster_genesis_material_request(&peer, &pages[0].roster.manifest);
+    let peer =
+        arkret_mls::roster_authority::verify_mls_member_roster_authority_pages(&pages, &request)
+            .unwrap();
+    let material_request = arkret_mls::roster_authority::mls_roster_genesis_material_request(
+        &peer,
+        &pages[0].roster.manifest,
+    );
     let (status, material) = boxed_step(|| {
         account_request(
             recipient,
@@ -2172,7 +2208,10 @@ async fn install_received_roster(
         "recipient Genesis public material: {material}"
     );
     let material = serde_json::from_value(material).unwrap();
-    arkret::install_verified_mls_self_roster_bindings(group, &pages, &request, &material).unwrap();
+    arkret_mls::roster_authority::install_verified_mls_self_roster_bindings(
+        group, &pages, &request, &material,
+    )
+    .unwrap();
     super::native_read_evidence::capture(
         ServiceOperationId::SelfMlsRosterAuthorityReadResolveV1,
         "POST",

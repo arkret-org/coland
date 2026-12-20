@@ -755,14 +755,15 @@ async fn boundary_encrypted_message(
     group: &mut arkret_mls::ArkretMlsGroup,
 ) -> Event {
     let scope = candidate.creation_scope.clone();
-    let mut payload = arkret::MessageCreatePayload::with_content(
-        strand_id.clone(),
-        "discussion",
-        arkret::ContentBlock::new(
-            arkret::ContentBlockKind::Text,
-            "Real native encrypted bytes before independent E2EE consent expiry",
-        ),
-    );
+    let mut payload =
+        arkret_models_collaboration::events_payloads::message::MessageCreatePayload::with_content(
+            strand_id.clone(),
+            "discussion",
+            arkret_models_collaboration::events_payloads::message::ContentBlock::new(
+                arkret_models_collaboration::events_payloads::message::ContentBlockKind::Text,
+                "Real native encrypted bytes before independent E2EE consent expiry",
+            ),
+        );
     let signer = Ed25519PayloadSigner::new(
         SigningKey::from_bytes(&[79; 32]),
         authority.native_did.clone(),
@@ -786,16 +787,16 @@ async fn boundary_encrypted_message(
     .unwrap()
     .unwrap()
     .value;
-    let header = arkret::EventContentPreEncryptionHeader::reconstruct(
+    let header = arkret_models_crypto::encrypted_envelope::EventContentPreEncryptionHeader::reconstruct(
         "1.0",
-        arkret::MESSAGE_CONTENT_BLOCK_MLS_CONTENT_TYPE,
-        arkret::EncryptedPayloadScheme::EpochContentAead,
+        arkret_models_collaboration::events_payloads::message::MESSAGE_CONTENT_BLOCK_MLS_CONTENT_TYPE,
+        arkret_wire::EncryptedPayloadScheme::EpochContentAead,
         scope.clone(),
         EventKind::MessageCreate.as_str(),
         group.epoch(),
         current.current_mls_commit_event_ref.clone(),
         group.local_content_sender_domain().unwrap(),
-        arkret::EventContentRoutingContext::None,
+        arkret_models_crypto::encrypted_envelope::EventContentRoutingContext::None,
         super::realm_actor_mls_fixture::content_material(
             fixture,
             group,
@@ -1043,7 +1044,7 @@ async fn boundary_publish_first_root(
         backup_strategy_ref: founding.event.event_id,
     };
     let secret = group.export_content_root(&context).unwrap();
-    let root_ref = arkret::crypto::content_history::content_root_ref(&secret, &context).unwrap();
+    let root_ref = arkret_crypto::content_history::content_root_ref(&secret, &context).unwrap();
     let root = arkret_models_crypto::ContentRootBackupEntry {
         item_kind: arkret_models_crypto::ContentRootItemKind::ContentEpochRoot,
         secret_id: format!("root_{}", root_ref.as_str().trim_start_matches("sha256:")),
@@ -1051,14 +1052,14 @@ async fn boundary_publish_first_root(
         root_ref,
         root_base64url: secret,
     };
-    let packet = arkret::crypto::content_history::RealmActorContentRootBackupDraft {
+    let packet = arkret_crypto::content_history::RealmActorContentRootBackupDraft {
         backup_id: arkret_wire::BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7()))
             .unwrap(),
         realm_actor_id: candidate.actor_id.as_realm_actor_id().unwrap().clone(),
         created_at: arkret_canonical::normalize_timestamp_canonical(
             arkret_canonical::Timestamp::now(),
         ),
-        author: arkret::crypto::backup::KeyBackupAuthorizationBinding {
+        author: arkret_crypto::backup::KeyBackupAuthorizationBinding {
             device_id: authority.device_id.clone(),
             verification_method: DidUrl::new(format!(
                 "{}#{}",
@@ -1088,8 +1089,9 @@ async fn boundary_publish_first_root(
         &packet.backup_id,
     ))
     .unwrap();
-    let frozen =
-        arkret::KeyBytes::new(arkret_canonical::canonical_json_bytes(&(&root, &packet)).unwrap());
+    let frozen = arkret_keystore::KeyBytes::new(
+        arkret_canonical::canonical_json_bytes(&(&root, &packet)).unwrap(),
+    );
     // Explicit fixture-owned daily KEK, recoverable on reopen and independent
     // of the actual manager-only vault. No manager secret enters this helper.
     let wrapping_key = [0x53; 32];

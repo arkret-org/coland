@@ -37,7 +37,7 @@ async fn native_applet_reads(
     );
     assert_eq!(
         candidate.actor_role,
-        arkret::RealmActorCreatePayloadActorRole::Bot
+        arkret_models_applet::applet::RealmActorCreatePayloadActorRole::Bot
     );
     let record = PgAppletStore {
         pool: fixture.pool.clone(),

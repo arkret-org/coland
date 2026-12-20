@@ -29,8 +29,8 @@ use std::time::Duration;
 use arkret_egress_policy::OutboundPolicy;
 use arkret_http_client::http_did_resolver::HttpDidResolver;
 use arkret_identity::{
-    CompositeDidResolver, DidKeyResolver, DidResolver, DidWebResolver, DidWebvhResolver,
-    IdentityError, ResolverFailMode, ResolverPolicy, W3cDidDocument,
+    AsyncDidResolver, CompositeDidResolver, DidKeyResolver, DidResolver, DidWebResolver,
+    DidWebvhResolver, IdentityError, ResolverFailMode, ResolverPolicy, W3cDidDocument,
     verify_did_webvh_v1_chain_and_witness_bytes,
 };
 use arkret_wire::{Did, Hash};
@@ -593,14 +593,7 @@ impl coland_services::identity::DidResolverPort for ColandDidResolver {
             .external
             .as_ref()
             .ok_or_else(|| "current DID resolver unavailable".to_owned())?;
-        let egress = if self.development_mode {
-            OutboundPolicy::local_development()
-        } else {
-            OutboundPolicy::public_https()
-        };
-        let fresh = HttpDidResolver::with_policy_and_egress(configured.policy().clone(), egress)
-            .map_err(|e| e.to_string())?;
-        tokio::time::timeout(Duration::from_secs(5), fresh.resolve_did_async(did))
+        tokio::time::timeout(Duration::from_secs(5), configured.resolve_fresh(did))
             .await
             .map_err(|_| "current service DID resolution exceeded 5 seconds".to_owned())?
             .map_err(|e| e.to_string())

@@ -93,12 +93,12 @@ mod tests {
                 )
                 .expect("midnight is valid"),
         );
-        let cursor = arkret_wire::cursor::Cursor {
+        let cursor = arkret_server::cursor::Cursor {
             v: "1".to_owned(),
-            purpose: arkret_wire::cursor::CursorPurpose::Stream,
+            purpose: arkret_server::cursor::CursorPurpose::Stream,
             issued_at,
             expires_at: arkret_canonical::Timestamp::from_millisecond(
-                issued_at.as_millisecond() + arkret_wire::cursor::Cursor::STREAM_TTL_MAX_MS,
+                issued_at.as_millisecond() + arkret_server::cursor::Cursor::STREAM_TTL_MAX_MS,
             )
             .ok()
             .unwrap(),
@@ -106,7 +106,7 @@ mod tests {
         };
         let encoded = cursor.encode().unwrap();
         assert!(encoded.starts_with("ak:cursor:"));
-        let decoded = arkret_wire::cursor::Cursor::decode(&encoded).unwrap();
+        let decoded = arkret_server::cursor::Cursor::decode(&encoded).unwrap();
         assert_eq!(decoded.v, cursor.v);
         assert_eq!(decoded.purpose, cursor.purpose);
         assert_eq!(decoded.issued_at, cursor.issued_at);

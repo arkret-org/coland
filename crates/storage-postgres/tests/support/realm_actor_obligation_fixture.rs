@@ -227,10 +227,10 @@ async fn realm_device_multi_parent_shared_ancestor_quota(
             authority.actor_id.clone(),
             scope.clone(),
             EventKind::MessageCreate,
-            json!(arkret::MessageCreatePayload::with_content(
+            json!(arkret_models_collaboration::events_payloads::message::MessageCreatePayload::with_content(
                 strand_id.clone(),
                 "discussion",
-                arkret::ContentBlock::text(text)
+                arkret_models_collaboration::events_payloads::message::ContentBlock::text(text)
             )),
             Some(grant),
             &signer,
@@ -1381,9 +1381,13 @@ async fn obligation_install_native_roster(
         }
     }
     assert!(next.cursor.is_none());
-    let peer = arkret::verify_mls_member_roster_authority_pages(&pages, &request).unwrap();
-    let material_request =
-        arkret::mls_roster_genesis_material_request(&peer, &pages[0].roster.manifest);
+    let peer =
+        arkret_mls::roster_authority::verify_mls_member_roster_authority_pages(&pages, &request)
+            .unwrap();
+    let material_request = arkret_mls::roster_authority::mls_roster_genesis_material_request(
+        &peer,
+        &pages[0].roster.manifest,
+    );
     let (status, material) = boxed_step(|| {
         obligation_recipient_post(
             fixture,
@@ -1401,7 +1405,10 @@ async fn obligation_install_native_roster(
         "actual native recipient genesis material: {material}"
     );
     let material = serde_json::from_value(material).unwrap();
-    arkret::install_verified_mls_self_roster_bindings(group, &pages, &request, &material).unwrap();
+    arkret_mls::roster_authority::install_verified_mls_self_roster_bindings(
+        group, &pages, &request, &material,
+    )
+    .unwrap();
 }
 
 #[derive(Clone, Copy, Debug)]

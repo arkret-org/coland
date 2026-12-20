@@ -27,7 +27,11 @@ async fn authority_admission_candidate(
         &SigningKey::from_bytes(&[33; 32]),
     )
     .unwrap();
-    arkret_identity::verify_realm_actor_initial_resolution(&candidate, arkret_canonical::Timestamp::now()).unwrap();
+    arkret_identity::verify_realm_actor_initial_resolution(
+        &candidate,
+        arkret_canonical::Timestamp::now(),
+    )
+    .unwrap();
     // Ghost identifiers are forbidden even on a correctly signed Bot original.
     let external =
         json!({"protocol":"fixture","instance_id":"bridge-native","external_id":"other"});
@@ -109,7 +113,7 @@ fn authority_admission_create(
     candidate: &RealmActorCreatePayload,
     signer: &Ed25519PayloadSigner,
 ) -> arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody {
-    let event = arkret::author_realm_actor_create(
+    let event = arkret_identity::managed_actor_authoring::author_realm_actor_create(
         candidate.clone(),
         arkret_canonical::DigestSuite::Sha256,
         candidate.control_signature.created_at,
@@ -618,7 +622,8 @@ async fn authority_material_survives_service_rotation(
             state: &document,
             current_update_seed: &inception.next_update_key_seed,
             next_update_public_key_multibase: &next,
-            version_created_at: arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1),
+            version_created_at: arkret_canonical::Timestamp::now()
+                - jiff::SignedDuration::from_secs(1),
         },
     )
     .unwrap();

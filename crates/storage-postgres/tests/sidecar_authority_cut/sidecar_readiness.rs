@@ -120,7 +120,11 @@ pub(super) fn claim_source(
     leaf_key: arkret_wire::Base64UrlString,
     resolution: arkret_models_identity::AuthenticatedServiceResolution,
 ) -> arkret_models_kernel::authority_commit::MlsAddClaimSource {
-    arkret::verify_keypackage_claim_outcome(&outcome, &resolution).unwrap();
+    arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_outcome(
+        &outcome,
+        &resolution,
+    )
+    .unwrap();
     let proof = &outcome
         .claims
         .iter()

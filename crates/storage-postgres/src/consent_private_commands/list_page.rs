@@ -74,7 +74,7 @@ pub(super) async fn page(
                     .clone()
                     .ok_or_else(|| cursor_error(CursorAuthorityError::IntegrityInvalid))?,
             ),
-            purpose: arkret_wire::cursor::CursorPurpose::Stream,
+            purpose: arkret_server::cursor::CursorPurpose::Stream,
             positions: stored
                 .positions
                 .clone()

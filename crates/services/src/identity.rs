@@ -12,88 +12,10 @@ use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_wire::{AccountId, DidUrl, OpaqueLocalId, TrustDomainId};
 use async_trait::async_trait;
 use coland_storage::{AccountPk, AgentRuntimeEnqueueOutcome, EnqueueAgentRuntimeMessage};
-use ed25519_dalek::Signer as _;
 use parking_lot::Mutex;
 use serde_json::Value;
 
 use crate::ServiceError;
-
-/// Sign canonical payload bytes with the SDK-owned detached-JWS `kid` binding
-/// required by [`arkret_wire::PayloadSignature`].
-pub fn sign_ed25519_detached_jws(
-    canonical_bytes: &[u8],
-    verification_method: &DidUrl,
-    signing_key: &ed25519_dalek::SigningKey,
-) -> Result<String, String> {
-    let signing_input = arkret_signatures::proof::ed25519_detached_jws_signing_input(
-        canonical_bytes,
-        Some(verification_method.as_str()),
-    )
-    .map_err(|error| error.to_string())?;
-    let signature = signing_key.sign(signing_input.as_bytes());
-    arkret_signatures::proof::ed25519_detached_jws_from_signature(
-        &signature.to_bytes(),
-        Some(verification_method.as_str()),
-    )
-    .map_err(|error| error.to_string())
-}
-
-/// SDK [`arkret_wire::PayloadSigner`] adapter over a locally held Ed25519 key.
-pub struct Ed25519PayloadSigner {
-    signing_key: ed25519_dalek::SigningKey,
-    signer_did: Did,
-    verification_method: DidUrl,
-}
-
-impl Ed25519PayloadSigner {
-    #[must_use]
-    pub fn from_seed(seed: [u8; 32], signer_did: Did, verification_method: DidUrl) -> Self {
-        Self {
-            signing_key: ed25519_dalek::SigningKey::from_bytes(&seed),
-            signer_did,
-            verification_method,
-        }
-    }
-
-    #[must_use]
-    pub fn verifying_key(&self) -> ed25519_dalek::VerifyingKey {
-        self.signing_key.verifying_key()
-    }
-}
-
-impl arkret_wire::PayloadSigner for Ed25519PayloadSigner {
-    fn sign_raw(&self, bytes: &[u8]) -> arkret_wire::Result<[u8; 64]> {
-        use ed25519_dalek::Signer as _;
-        Ok(self.signing_key.sign(bytes).to_bytes())
-    }
-
-    fn signer_did(&self) -> &Did {
-        &self.signer_did
-    }
-
-    fn verification_method_id(&self) -> &DidUrl {
-        &self.verification_method
-    }
-
-    fn sign_payload(
-        &self,
-        canonical_bytes: &[u8],
-    ) -> arkret_wire::Result<arkret_wire::PayloadSignature> {
-        let payload_digest = Hash::new(arkret_canonical::sha256_digest(canonical_bytes))?;
-        let jws = sign_ed25519_detached_jws(
-            canonical_bytes,
-            &self.verification_method,
-            &self.signing_key,
-        )
-        .map_err(arkret_wire::WireError::Protocol)?;
-        Ok(arkret_wire::PayloadSignature {
-            verification_method: self.verification_method.clone(),
-            payload_digest,
-            created_at: arkret_canonical::Timestamp::now(),
-            jws,
-        })
-    }
-}
 
 pub use coland_domain::identity::{ContactRecord, ContactRequestSlotState};
 pub use coland_storage::MimiConsentCorrelationRecord as MimiConsentCorrelation;

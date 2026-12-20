@@ -2646,7 +2646,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         )
         .unwrap();
         assert_ne!(receipt.request_digest.as_str(), ledger.request_digest);
-        assert!(arkret::verify_peer_keypackage_consume_receipt_signature(
+        assert!(arkret_identity::keypackage_claim_receipt::verify_peer_keypackage_consume_receipt_signature(
             &receipt, &controller.station_id, claim_history,
         ).is_err());
         let mut missing_history = resolution.clone();
@@ -2706,7 +2706,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         assert_eq!(retained.consume_receipt_digest.unwrap().as_str(), arkret_canonical::canonical_sha256(&receipt).unwrap());
         let frozen = retained.consume_issuer_resolution.unwrap();
         assert_eq!(frozen, resolution);
-        arkret::verify_peer_keypackage_consume_receipt_signature(&receipt, &controller.station_id, &frozen).unwrap();
+        arkret_identity::keypackage_claim_receipt::verify_peer_keypackage_consume_receipt_signature(&receipt, &controller.station_id, &frozen).unwrap();
         assert_eq!(
             status().await.unwrap().unwrap().1,
             vec![agent.principal_id.clone()]

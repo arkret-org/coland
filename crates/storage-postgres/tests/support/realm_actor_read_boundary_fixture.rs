@@ -3,11 +3,11 @@
 // No Account/PCR surrogate or newly asserted receiver authority is constructed.
 
 fn native_read_refusal(
-    error: arkret::http_client::Error,
+    error: arkret_http_client::Error,
     status: u16,
     code: arkret_wire::ErrorCode,
 ) {
-    let arkret::http_client::Error::Api {
+    let arkret_http_client::Error::Api {
         status: actual,
         error,
         ..
@@ -49,7 +49,11 @@ async fn realm_native_read_boundaries(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&reader.actor_id, &reader.device_id, arkret_canonical::Timestamp::now())
+        .applet_managed_device_authority(
+            &reader.actor_id,
+            &reader.device_id,
+            arkret_canonical::Timestamp::now(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -57,7 +61,11 @@ async fn realm_native_read_boundaries(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&parent.actor_id, &parent.device_id, arkret_canonical::Timestamp::now())
+        .applet_managed_device_authority(
+            &parent.actor_id,
+            &parent.device_id,
+            arkret_canonical::Timestamp::now(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -221,10 +229,13 @@ async fn realm_native_read_boundaries(
     // authenticated recipient. Its principal is the actual native Service,
     // not an invented personal Account or accepted RealmActor assertion.
     let mut wrong_recipient = query.clone();
-    wrong_recipient.recipient_actor_id = Some(ActorId::realm(arkret_wire::RealmActorId::new(
-        fixture.realm.clone(),
-        "ak:did_core:webvh:zOtherRecipient".parse().unwrap(),
-    ).unwrap()));
+    wrong_recipient.recipient_actor_id = Some(ActorId::realm(
+        arkret_wire::RealmActorId::new(
+            fixture.realm.clone(),
+            "ak:did_core:webvh:zOtherRecipient".parse().unwrap(),
+        )
+        .unwrap(),
+    ));
     assert_ne!(
         wrong_recipient.recipient_actor_id.as_ref(),
         Some(&reader.actor_id)
@@ -233,7 +244,7 @@ async fn realm_native_read_boundaries(
     // Recipient is a local constraint and must never be sent as a wire selector.
     assert!(matches!(
         boxed_step(|| lease.client().signer_keys_query(&wrong_recipient)).await,
-        Err(arkret::http_client::Error::Protocol(message)) if message.contains("another Device actor")
+        Err(arkret_http_client::Error::Protocol(message)) if message.contains("another Device actor")
     ));
 
     let stream = StreamRef::from_scope(reader.effective_scope(), None).unwrap();

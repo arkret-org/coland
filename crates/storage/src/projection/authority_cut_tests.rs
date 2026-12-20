@@ -163,7 +163,11 @@ fn realm_actor_audit_target_binds_the_complete_identity_without_extra_realm_fiel
     let ActorId::Realm { realm_actor_id } = &mut foreign_actor else {
         unreachable!()
     };
-    realm_actor_id.realm_id = RealmId::from_event_id(&event(231));
+    *realm_actor_id = arkret_wire::RealmActorId::new(
+        RealmId::from_event_id(&event(231)),
+        realm_actor_id.principal_id.clone(),
+    )
+    .unwrap();
     let foreign = WireResourceSelector::realm_actor(foreign_actor).unwrap();
     assert!(
         authorization

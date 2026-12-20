@@ -202,7 +202,8 @@ async fn station_excludes_applet_queries(fixture: &Fixture) {
         .await
         .unwrap();
     assert_eq!(response.status().as_u16(), 200);
-    let describe: arkret::ServiceDescribe = response.json().await.unwrap();
+    let describe: arkret_models_discovery::service_description::ServiceDescribe =
+        response.json().await.unwrap();
     // Only the retired reverse lookup is absent unconditionally. The new
     // Ghost resolver belongs to Station and needs a separate grant.
     let retired = client
@@ -478,7 +479,7 @@ async fn install_admission_reproof_and_missing_creation(factory: &AppletAuthorin
         &service.archive,
     )
     .await;
-    let pending = arkret::author_realm_actor_create(
+    let pending = arkret_identity::managed_actor_authoring::author_realm_actor_create(
         candidate.clone(),
         arkret_canonical::DigestSuite::Sha256,
         candidate.control_signature.created_at,
@@ -649,7 +650,7 @@ async fn install_admission_reproof_and_missing_creation(factory: &AppletAuthorin
         &service.archive,
     )
     .await;
-    let original = arkret::author_realm_actor_create(
+    let original = arkret_identity::managed_actor_authoring::author_realm_actor_create(
         candidate.clone(),
         arkret_canonical::DigestSuite::Sha256,
         candidate.control_signature.created_at,
@@ -750,7 +751,7 @@ pub(super) async fn policy_blocks_fresh_native_join(
         manager_archive,
     )
     .await;
-    let event = arkret::author_realm_actor_create(
+    let event = arkret_identity::managed_actor_authoring::author_realm_actor_create(
         candidate.clone(),
         arkret_canonical::DigestSuite::Sha256,
         candidate.control_signature.created_at,
@@ -943,7 +944,7 @@ pub(super) async fn admission_native_endpoint(
         manager_archive,
     )
     .await;
-    let create = arkret::author_realm_actor_create(
+    let create = arkret_identity::managed_actor_authoring::author_realm_actor_create(
         candidate.clone(),
         arkret_canonical::DigestSuite::Sha256,
         candidate.control_signature.created_at,

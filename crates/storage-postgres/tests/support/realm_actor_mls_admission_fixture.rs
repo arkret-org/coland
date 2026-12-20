@@ -1786,9 +1786,13 @@ async fn admission_read_material_and_snapshot_guards(
     let page: MlsSelfRosterAuthorityReadResponseBody = response.take_json().await.unwrap();
     assert!(page.roster.next_cursor.is_none());
     let pages = vec![page];
-    let peer = arkret::verify_mls_member_roster_authority_pages(&pages, &request).unwrap();
-    let material_request =
-        arkret::mls_roster_genesis_material_request(&peer, &pages[0].roster.manifest);
+    let peer =
+        arkret_mls::roster_authority::verify_mls_member_roster_authority_pages(&pages, &request)
+            .unwrap();
+    let material_request = arkret_mls::roster_authority::mls_roster_genesis_material_request(
+        &peer,
+        &pages[0].roster.manifest,
+    );
     let mut response = boxed_step(|| {
         boundary_native_response(
             fixture,
@@ -1802,7 +1806,10 @@ async fn admission_read_material_and_snapshot_guards(
     .await;
     assert_eq!(response.status_code, Some(StatusCode::OK));
     let material = response.take_json().await.unwrap();
-    arkret::install_verified_mls_self_roster_bindings(group, &pages, &request, &material).unwrap();
+    arkret_mls::roster_authority::install_verified_mls_self_roster_bindings(
+        group, &pages, &request, &material,
+    )
+    .unwrap();
     let before = boxed_step(|| admission_read_footprint(fixture)).await;
     let mut prepared = boxed_step(|| {
         boundary_native_response(

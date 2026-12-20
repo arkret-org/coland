@@ -74,7 +74,11 @@ impl RealmBotScenario<'_> {
             .await;
     }
 
-    pub async fn verify_reply(&mut self, event_id: &str, expected: &arkret::ContentBlock) {
+    pub async fn verify_reply(
+        &mut self,
+        event_id: &str,
+        expected: &arkret_models_collaboration::events_payloads::message::ContentBlock,
+    ) {
         realm_actor_mls_fixture::verify_runtime_message(
             self.fixture,
             self.human_group,
@@ -2034,7 +2038,7 @@ mod realm_native_fixture {
         manager_vault:
             Mutex<Option<Arc<arkret_bridge_runtime::manager_archive::ManagerArchiveVault>>>,
         manager_archive_path: std::path::PathBuf,
-        manager_archive_wrapping_key: arkret::KeyBytes,
+        manager_archive_wrapping_key: arkret_keystore::KeyBytes,
         managed_router: Arc<Mutex<Option<Arc<salvo::Service>>>>,
         principal_router: Arc<Mutex<Option<Arc<salvo::Service>>>>,
         unavailable_principals: Arc<Mutex<std::collections::BTreeSet<String>>>,
@@ -2254,7 +2258,7 @@ mod realm_native_fixture {
                 uuid::Uuid::now_v7()
             ));
             let manager_archive_wrapping_key =
-                arkret::KeyBytes::new(rand::random::<[u8; 32]>().to_vec());
+                arkret_keystore::KeyBytes::new(rand::random::<[u8; 32]>().to_vec());
             let manager_vault = arkret_bridge_runtime::manager_archive::ManagerArchiveVault::open(
                 &manager_archive_path,
                 manager_archive_wrapping_key.clone(),
@@ -3153,7 +3157,7 @@ mod realm_native_fixture {
         let control = SigningKey::from_bytes(&[33; 32]);
         let next_key =
             arkret_canonical::ed25519_pubkey_to_did_key_multibase(next.verifying_key().as_bytes());
-        let archive = arkret::crypto::hpke::generate_x25519_keypair().unwrap();
+        let archive = arkret_crypto::hpke::generate_x25519_keypair().unwrap();
         let public = archive.public_key().to_vec();
         let intent_slot = format!(
             "candidate/content-backup/{}",
@@ -3166,7 +3170,7 @@ mod realm_native_fixture {
         drop(archive);
         let archive_private: arkret_models_crypto::SecretBytes = manager_archive.get(&intent_slot);
         let archive_public =
-            arkret::crypto::hpke::x25519_public_key(archive_private.expose()).unwrap();
+            arkret_crypto::hpke::x25519_public_key(archive_private.expose()).unwrap();
         assert_eq!(
             arkret_canonical::base64url_encode(archive_public),
             arkret_canonical::base64url_encode(&public),
@@ -4997,7 +5001,7 @@ mod realm_native_fixture {
         );
         let (inventory, archive_authority, archive_keys, _) =
             fixture_archive_inventory(fixture, native, actor).await;
-        let next_archive = arkret::crypto::hpke::generate_x25519_keypair().unwrap();
+        let next_archive = arkret_crypto::hpke::generate_x25519_keypair().unwrap();
         let next_archive_private =
             arkret_models_crypto::SecretBytes::new(next_archive.private_key().try_into().unwrap());
         receiving.archive.put(
@@ -5987,7 +5991,11 @@ mod realm_native_fixture {
         );
         changed = request.clone();
         if let Some(ActorId::Realm { realm_actor_id }) = &mut changed.requester_actor_id {
-            realm_actor_id.principal_id = governor.pcr.history.account.principal_id.clone();
+            *realm_actor_id = arkret_wire::RealmActorId::new(
+                realm_actor_id.realm_id.clone(),
+                governor.pcr.history.account.principal_id.clone(),
+            )
+            .unwrap();
         }
         let (status, value) = peer_keys_post(governor, account_station, &changed).await;
         assert_eq!(
@@ -7108,7 +7116,7 @@ mod realm_native_fixture {
                         let cipher =
                             chacha20poly1305::XChaCha20Poly1305::new_from_slice(&[0x53; 32])
                                 .unwrap();
-                        let plain = arkret::KeyBytes::new(
+                        let plain = arkret_keystore::KeyBytes::new(
                             cipher
                                 .decrypt(
                                     &chacha20poly1305::XNonce::try_from(nonce.as_slice()).unwrap(),
@@ -7119,7 +7127,7 @@ mod realm_native_fixture {
                                 )
                                 .unwrap(),
                         );
-                        let decoded = arkret::KeyBytes::new(
+                        let decoded = arkret_keystore::KeyBytes::new(
                             serde_json::from_slice::<Vec<u8>>(plain.as_slice()).unwrap(),
                         );
                         let record: Value = serde_json::from_slice(decoded.as_slice()).unwrap();
@@ -7285,8 +7293,8 @@ mod realm_native_fixture {
                 let parts: Vec<_> = raw.split('.').collect();
                 assert_eq!(parts.len(), 3);
                 assert_eq!(parts[0], "v1");
-                let nonce = arkret::base64url_decode(parts[1]).unwrap();
-                let bytes = arkret::base64url_decode(parts[2]).unwrap();
+                let nonce = arkret_canonical::base64url_decode(parts[1]).unwrap();
+                let bytes = arkret_canonical::base64url_decode(parts[2]).unwrap();
                 let cipher = XChaCha20Poly1305::new(&Key::from([0x53; 32]));
                 let nonce = XNonce::try_from(nonce.as_slice()).unwrap();
                 let plain = cipher
@@ -7317,8 +7325,8 @@ mod realm_native_fixture {
                     .unwrap();
                 format!(
                     "v1.{}.{}",
-                    arkret::base64url_encode(nonce),
-                    arkret::base64url_encode(encrypted)
+                    arkret_canonical::base64url_encode(nonce),
+                    arkret_canonical::base64url_encode(encrypted)
                 )
             }
             let mut retained_control = None;
@@ -7428,7 +7436,7 @@ mod realm_native_fixture {
                 json!(candidate.initial_resolution.did)
             );
             let document_url =
-                arkret::identity::DidWebvhResolver::document_url(&candidate.initial_resolution.did)
+                arkret_identity::DidWebvhResolver::document_url(&candidate.initial_resolution.did)
                     .unwrap();
             let parsed = url::Url::parse(&document_url).unwrap();
             let local_id = parsed.path_segments().unwrap().rev().nth(1).unwrap();
@@ -7886,7 +7894,7 @@ mod realm_native_fixture {
             .public_base_url
             .parse()
             .unwrap();
-        let client = arkret::ClientBuilder::new(station_url.clone())
+        let client = arkret_http_client::ClientBuilder::new(station_url.clone())
             .loopback_service_discovery(
                 station_url.host_str().unwrap(),
                 station_url.port().unwrap(),
@@ -7944,7 +7952,7 @@ mod realm_native_fixture {
         let make_edge = || make_edge_with_port(None);
         let edge = make_edge();
         let author = ManagedActorAuthoringService::new(edge.clone()).unwrap();
-        let external = arkret::GhostExternalTuple {
+        let external = arkret_models_applet::applet::GhostExternalTuple {
             protocol: "fixture".into(),
             instance_id: "bridge-native".into(),
             external_id: "user-1".into(),
@@ -8013,7 +8021,7 @@ mod realm_native_fixture {
                 serde_json::from_value(json!(original.payload)).unwrap();
             assert_eq!(
                 candidate.actor_role,
-                arkret::RealmActorCreatePayloadActorRole::Bot
+                arkret_models_applet::applet::RealmActorCreatePayloadActorRole::Bot
             );
             *native.actor_log.lock().unwrap() = candidate
                 .method_history_evidence
@@ -8251,8 +8259,10 @@ mod realm_native_fixture {
             .unwrap()
             .unwrap();
         let original_scope =
-            arkret::RealmActorDeviceAuthorizationValue::from_event(&original_authorization.event)
-                .unwrap();
+            arkret_models_applet::applet::RealmActorDeviceAuthorizationValue::from_event(
+                &original_authorization.event,
+            )
+            .unwrap();
         assert!(
             original_scope.scopes.permits(
                 &content_scope,
@@ -8757,7 +8767,8 @@ mod realm_native_fixture {
         let mut rejected_blob = original_blob.clone();
         rejected_blob.sha256 = arkret_canonical::sha256_hex(b"unpublished quota test");
         let rejected_ref =
-            arkret::BlobRef::new(format!("ak:blob:sha256:{}", rejected_blob.sha256)).unwrap();
+            arkret_identifiers::BlobRef::new(format!("ak:blob:sha256:{}", rejected_blob.sha256))
+                .unwrap();
         let guard = blob_upload_guard(
             &factory.fixture,
             package,
@@ -8960,13 +8971,13 @@ mod realm_native_fixture {
         let secret =
             arkret_mls::derive_attachment_content_key(&human_group, &root_context, &context)
                 .unwrap();
-        let resolver = |reference: &arkret::EncryptedAttachmentGroupStateRef| {
+        let resolver = |reference: &arkret_models_crypto::encrypted_attachment::EncryptedAttachmentGroupStateRef| {
             reference
                 .event_id()
                 .ok()
                 .filter(|id| id == &current.current_mls_commit_event_ref)
                 .map(
-                    |_| arkret::crypto::blob_aead::ResolvedAttachmentGroupState {
+                    |_| arkret_crypto::blob_aead::ResolvedAttachmentGroupState {
                         effective_scope: content_scope.clone(),
                         genesis_event_ref: current.genesis_event_ref.clone(),
                         epoch: human_group.epoch(),
@@ -8974,7 +8985,7 @@ mod realm_native_fixture {
                 )
         };
         assert_eq!(
-            arkret::crypto::blob_aead::decrypt_stream(&ciphertext, &descriptor, &secret, &resolver)
+            arkret_crypto::blob_aead::decrypt_stream(&ciphertext, &descriptor, &secret, &resolver)
                 .unwrap(),
             attachment_plaintext
         );
@@ -9152,7 +9163,11 @@ mod realm_native_fixture {
         .await
         .unwrap();
         assert_eq!(event_id, replay);
-        outbound.content = Some(arkret::ContentBlock::text("Conflicting replacement"));
+        outbound.content = Some(
+            arkret_models_collaboration::events_payloads::message::ContentBlock::text(
+                "Conflicting replacement",
+            ),
+        );
         assert!(
             boxed_step(|| devices.submit_message(&actor, &content_scope, outbound, external,))
                 .await
@@ -9165,12 +9180,15 @@ mod realm_native_fixture {
             })
             .await;
         }
-        let redaction = arkret::MessageRedactPayload {
-            message_id: arkret::MessageId::from_event_id(&arkret::EventId::new(&event_id).unwrap()),
-            track_name: None,
-            reason: Some("External author withdrew this message".into()),
-            preserve: None,
-        };
+        let redaction =
+            arkret_models_collaboration::events_payloads::message::MessageRedactPayload {
+                message_id: arkret_identifiers::MessageId::from_event_id(
+                    &arkret_identifiers::EventId::new(&event_id).unwrap(),
+                ),
+                track_name: None,
+                reason: Some("External author withdrew this message".into()),
+                preserve: None,
+            };
         let external_delete = json!({"protocol":"fixture","instance_id":"bridge-native","location_id":"native","event_id":"delete-reply-1"});
         let redaction_id = boxed_step(|| {
             devices.redact_bot_message(&device, redaction.clone(), external_delete.clone())
@@ -9223,7 +9241,7 @@ mod realm_native_fixture {
             boxed_step(|| devices.revoke_device(&device, revoke_operation, revoke_reason.clone()))
                 .await
                 .unwrap(),
-            arkret::RealmActorDeviceRevocationState::Pending,
+            arkret_models_applet::applet::RealmActorDeviceRevocationState::Pending,
         );
         assert_eq!(
             control_nonce_count(&factory.fixture.pool, &actor).await,
@@ -9291,7 +9309,7 @@ mod realm_native_fixture {
             boxed_step(|| devices.revoke_device(&device, revoke_operation, revoke_reason))
                 .await
                 .unwrap(),
-            arkret::RealmActorDeviceRevocationState::Accepted,
+            arkret_models_applet::applet::RealmActorDeviceRevocationState::Accepted,
         );
         eprintln!(
             "real Bridge runtime: native revoke terminal and cold private-key cleanup verified"
@@ -9390,7 +9408,7 @@ mod realm_native_fixture {
             );
             let candidate: RealmActorCreatePayload = serde_json::from_value(value).unwrap();
             retain_candidate_preview(&factory.fixture, &package, &candidate).await;
-            let event = arkret::author_realm_actor_create(
+            let event = arkret_identity::managed_actor_authoring::author_realm_actor_create(
                 candidate.clone(),
                 arkret_canonical::DigestSuite::Sha256,
                 candidate.control_signature.created_at,
@@ -9567,7 +9585,7 @@ mod realm_native_fixture {
             &native.archive,
         );
         retain_candidate_preview(&factory.fixture, &package, &candidate).await;
-        let event = arkret::author_realm_actor_create(
+        let event = arkret_identity::managed_actor_authoring::author_realm_actor_create(
             candidate.clone(),
             arkret_canonical::DigestSuite::Sha256,
             candidate.control_signature.created_at,

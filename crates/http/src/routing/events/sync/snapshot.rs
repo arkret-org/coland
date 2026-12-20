@@ -343,7 +343,7 @@ async fn build_global_sync_snapshot(
         realms: Some(arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeRealms {
             entries: sync_realms,
         }),
-        to_device: Some(arkret_models_collaboration::sync_frames::account_subscribe::RecipientDeliveryContainer {
+        to_device: Some(arkret_models_kernel::device_messages::DeviceMessagesGetResponseBody {
             deliveries: to_device,
             acknowledgement_token: to_device_ack_token,
             lost: to_device_lost,

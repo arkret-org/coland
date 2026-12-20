@@ -79,7 +79,7 @@ pub(super) async fn run_configuration(pool: PgPool) {
         .public_base_url
         .parse()
         .unwrap();
-    let client = arkret::ClientBuilder::new(station_url.clone())
+    let client = arkret_http_client::ClientBuilder::new(station_url.clone())
         .loopback_service_discovery(station_url.host_str().unwrap(), station_url.port().unwrap())
         .unwrap()
         .tls_certs_only(native_roots())

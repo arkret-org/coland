@@ -165,7 +165,12 @@ async fn actual_completion_receiver<F>(
     let first_audit = completion_journal_rows(path, "managed-authoring/delivery-audit/");
     assert_eq!(first_audit.len(), 1);
     let (status, outcome, _) = boxed_step(|| {
-        post_original_completion(fixture, &prepared, &bytes, arkret_canonical::Timestamp::now().as_second())
+        post_original_completion(
+            fixture,
+            &prepared,
+            &bytes,
+            arkret_canonical::Timestamp::now().as_second(),
+        )
     })
     .await;
     assert_eq!(
@@ -180,12 +185,16 @@ async fn actual_completion_receiver<F>(
     );
     let audit = completion_journal_rows(path, "managed-authoring/delivery-audit/");
     assert_eq!(audit.len(), 2);
-    let records = audit
-        .iter()
-        .map(|(_, raw)| {
-            serde_json::from_str::<arkret::AppletDeliveryAuthenticationRecord>(raw).unwrap()
-        })
-        .collect::<Vec<_>>();
+    let records =
+        audit
+            .iter()
+            .map(|(_, raw)| {
+                serde_json::from_str::<
+                    arkret_models_applet::applet::AppletDeliveryAuthenticationRecord,
+                >(raw)
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
     assert_eq!(
         records[0].stable_digest().unwrap(),
         records[1].stable_digest().unwrap()
@@ -210,7 +219,12 @@ async fn actual_completion_receiver<F>(
     mount_completion_receiver(native, edge.clone());
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     let (status, outcome, _) = boxed_step(|| {
-        post_original_completion(fixture, &prepared, &bytes, arkret_canonical::Timestamp::now().as_second())
+        post_original_completion(
+            fixture,
+            &prepared,
+            &bytes,
+            arkret_canonical::Timestamp::now().as_second(),
+        )
     })
     .await;
     assert_eq!(status, StatusCode::OK, "cold receipt recovery: {outcome}");
@@ -224,13 +238,19 @@ async fn actual_completion_receiver<F>(
         3
     );
     let expiry = prepared.context.as_ref().unwrap().material.expires_at;
-    let remaining = std::time::Duration::try_from(expiry - arkret_canonical::Timestamp::now()).unwrap_or_default();
+    let remaining = std::time::Duration::try_from(expiry - arkret_canonical::Timestamp::now())
+        .unwrap_or_default();
     tokio::time::sleep(remaining + std::time::Duration::from_millis(100)).await;
     assert!(arkret_canonical::Timestamp::now() >= expiry);
     let before_refusal = completion_journal_rows(path, "managed-authoring/");
     let business = boxed_step(|| native_business_footprint(fixture)).await;
     let (status, problem, mime) = boxed_step(|| {
-        post_original_completion(fixture, &prepared, &bytes, arkret_canonical::Timestamp::now().as_second())
+        post_original_completion(
+            fixture,
+            &prepared,
+            &bytes,
+            arkret_canonical::Timestamp::now().as_second(),
+        )
     })
     .await;
     assert_eq!(

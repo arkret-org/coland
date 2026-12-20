@@ -80,7 +80,8 @@ pub(super) async fn send_human_signal(
     let plaintext = arkret_canonical::canonical_json_bytes(&json!({
         "kind":"ak.typing", "target_ref":{"kind":"strand","strand_id":strand}, "typing":true, "payload_sequence":"1", "ttl_ms":25000
     })).unwrap();
-    let opened = arkret::open_signal_plaintext(&plaintext).unwrap();
+    let opened =
+        arkret_models_collaboration::signal_plaintext::open_signal_plaintext(&plaintext).unwrap();
     opened
         .bind_to_envelope(&actor, envelope.sent_at, envelope.expires_at)
         .unwrap();

@@ -12,8 +12,8 @@ fn retained_actor_devices(
         .into_iter()
         .filter_map(|(key, raw)| {
             let parts: Vec<_> = raw.split('.').collect();
-            let nonce = arkret::base64url_decode(parts[1]).unwrap();
-            let ciphertext = arkret::base64url_decode(parts[2]).unwrap();
+            let nonce = arkret_canonical::base64url_decode(parts[1]).unwrap();
+            let ciphertext = arkret_canonical::base64url_decode(parts[2]).unwrap();
             let plain = cipher
                 .decrypt(
                     &XNonce::try_from(nonce.as_slice()).unwrap(),
@@ -233,7 +233,7 @@ async fn run_manager_runtime_transfer(
     previous: &NativeService,
     candidate: &RealmActorCreatePayload,
     previous_config: &arkret_bridge_runtime::Config,
-    client: &arkret::http_client::Client,
+    client: &arkret_http_client::Client,
     previous_runtime: &arkret_bridge_runtime::managed_device::ManagedDeviceRuntime,
     previous_device: &arkret_bridge_runtime::managed_device::ManagedDevice,
     retained_path: &std::path::Path,
@@ -281,7 +281,7 @@ async fn run_manager_runtime_transfer(
     assert_eq!(view.actor_id.as_ref(), Some(actor));
     // A second subject stays on the original Service throughout the batch.
     let author = fixture_runtime_manager(previous, previous_edge.clone());
-    let external = arkret::GhostExternalTuple {
+    let external = arkret_models_applet::applet::GhostExternalTuple {
         protocol: "fixture".into(),
         instance_id: "bridge-native".into(),
         external_id: "stays-on-previous-service".into(),
@@ -531,7 +531,7 @@ async fn run_manager_runtime_transfer(
     .await
     .unwrap();
     let receiving_author = fixture_runtime_manager(&receiving, edge.clone());
-    let receiving_external = arkret::GhostExternalTuple {
+    let receiving_external = arkret_models_applet::applet::GhostExternalTuple {
         protocol: "fixture".into(),
         instance_id: "bridge-native".into(),
         external_id: "already-on-receiving-service".into(),
@@ -902,7 +902,7 @@ async fn run_manager_runtime_transfer(
         .nth(3)
         .unwrap()
         .to_owned();
-    let target_did: arkret::Did = format!(
+    let target_did: arkret_identifiers::Did = format!(
         "did:webvh:{}:{}",
         old_did.as_str().split(':').nth(2).unwrap(),
         locator.replace(":webvh:service", ":webvh:relocated-actor")
@@ -1116,8 +1116,8 @@ async fn run_manager_runtime_transfer(
                 continue;
             }
             let parts: Vec<_> = raw.split('.').collect();
-            let nonce = arkret::base64url_decode(parts[1]).unwrap();
-            let ciphertext = arkret::base64url_decode(parts[2]).unwrap();
+            let nonce = arkret_canonical::base64url_decode(parts[1]).unwrap();
+            let ciphertext = arkret_canonical::base64url_decode(parts[2]).unwrap();
             let plain = cipher
                 .decrypt(
                     &XNonce::try_from(nonce.as_slice()).unwrap(),
@@ -1156,8 +1156,8 @@ async fn run_manager_runtime_transfer(
                 .unwrap();
             let encoded = format!(
                 "v1.{}.{}",
-                arkret::base64url_encode(nonce),
-                arkret::base64url_encode(encrypted)
+                arkret_canonical::base64url_encode(nonce),
+                arkret_canonical::base64url_encode(encrypted)
             );
             assert!(
                 store

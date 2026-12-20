@@ -529,7 +529,11 @@ async fn native_claim_source(
     assert_eq!(response.status_code, Some(StatusCode::OK), "{body}");
     let resolution: arkret_models_identity::AuthenticatedServiceResolution =
         serde_json::from_str(&body).unwrap();
-    arkret::verify_keypackage_claim_outcome(outcome, &resolution).unwrap();
+    arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_outcome(
+        outcome,
+        &resolution,
+    )
+    .unwrap();
     let proof = &outcome
         .claims
         .iter()

@@ -106,7 +106,11 @@ pub(super) async fn run_active_revoke(
         .state
         .test_persistence()
         .device_revocations()
-        .applet_managed_device_authority(&candidate.actor_id, &device, arkret_canonical::Timestamp::now())
+        .applet_managed_device_authority(
+            &candidate.actor_id,
+            &device,
+            arkret_canonical::Timestamp::now(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -165,10 +169,10 @@ pub(super) async fn run_active_revoke(
             candidate.actor_id.clone(),
             candidate.creation_scope.clone(),
             EventKind::MessageCreate,
-            json!(arkret::MessageCreatePayload::with_content(
+            json!(arkret_models_collaboration::events_payloads::message::MessageCreatePayload::with_content(
                 strand_id.clone(),
                 "discussion",
-                arkret::ContentBlock::text(body)
+                arkret_models_collaboration::events_payloads::message::ContentBlock::text(body)
             )),
             Some(&child),
             &signer,
@@ -343,7 +347,11 @@ pub(super) async fn run_active_revoke(
             .state
             .test_persistence()
             .device_revocations()
-            .applet_managed_device_authority(&candidate.actor_id, &device, arkret_canonical::Timestamp::now())
+            .applet_managed_device_authority(
+                &candidate.actor_id,
+                &device,
+                arkret_canonical::Timestamp::now()
+            )
             .await
             .unwrap(),
         Some(authority.clone())

@@ -11,7 +11,7 @@
 //! land here only if they outgrow that scope.
 
 use arkret_identifiers::{DeviceId, Did, SpaceId};
-use arkret_wire::cursor::{Cursor, CursorPurpose};
+use arkret_server::cursor::{Cursor, CursorPurpose};
 use salvo::http::header;
 use salvo::prelude::*;
 

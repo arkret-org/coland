@@ -463,7 +463,7 @@ fn realm_review_create_event(
     candidate: &RealmActorCreatePayload,
     signer: &Ed25519PayloadSigner,
 ) -> Event {
-    arkret::author_realm_actor_create(
+    arkret_identity::managed_actor_authoring::author_realm_actor_create(
         candidate.clone(),
         arkret_canonical::DigestSuite::Sha256,
         candidate.control_signature.created_at,
@@ -1797,10 +1797,10 @@ async fn realm_review_message_case(pool: PgPool) {
         Some(&device),
         EventKind::MessageCreate,
         candidate.creation_scope.clone(),
-        json!(arkret::MessageCreatePayload::with_content(
+        json!(arkret_models_collaboration::events_payloads::message::MessageCreatePayload::with_content(
             strand_id,
             "discussion",
-            arkret::ContentBlock::text(
+            arkret_models_collaboration::events_payloads::message::ContentBlock::text(
                 "One actual Device, two independent grant approval contexts"
             )
         )),

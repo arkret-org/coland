@@ -81,9 +81,11 @@ pub(super) async fn peer_mls_reads(
         .json()
         .await
         .unwrap();
-    let material_request =
-        arkret::mls_roster_genesis_material_request(&peer_request, &pages[0].manifest)
-            .as_peer_request();
+    let material_request = arkret_mls::roster_authority::mls_roster_genesis_material_request(
+        &peer_request,
+        &pages[0].manifest,
+    )
+    .as_peer_request();
     let value = peer_read(
         recipient,
         governor,
@@ -94,7 +96,7 @@ pub(super) async fn peer_mls_reads(
     .await;
     let material: arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialResponseBody = serde_json::from_value(value.clone()).unwrap();
     material.validate_for_request(&material_request).unwrap();
-    arkret::install_verified_mls_roster_bindings(
+    arkret_mls::roster_authority::install_verified_mls_roster_bindings(
         group,
         &pages,
         &peer_request,
@@ -142,7 +144,7 @@ pub(super) async fn peer_mls_reads(
     let mut changed = pages.clone();
     changed[0].manifest.records_digest = Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap();
     assert!(
-        arkret::verify_mls_roster_authority_pages(
+        arkret_mls::roster_authority::verify_mls_roster_authority_pages(
             &changed,
             &peer_request,
             &governor.state.service_core_id(),

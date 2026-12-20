@@ -14,7 +14,7 @@
 mod native_backup_series;
 use std::fs;
 
-use arkret::crypto::backup;
+use arkret_crypto::backup;
 use arkret_models_crypto::{BackupActiveSeriesPointer, KeyBackupSummary, KeysBackupsPage};
 use arkret_schema::ProtocolSchemaRegistry;
 use arkret_schema_conformance::{default_spec_artifacts_dir, schema_registry_from_spec_artifacts};

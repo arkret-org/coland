@@ -369,7 +369,7 @@ async fn issuing_session_scenario() {
         .sync_cursors()
         .record_revocation(&coland_storage::CursorRevocation {
             cursor_digest: arkret_canonical::sha256_hex(
-                arkret_wire::cursor::Cursor::decode(&child)
+                arkret_server::cursor::Cursor::decode(&child)
                     .unwrap()
                     .h
                     .as_bytes(),

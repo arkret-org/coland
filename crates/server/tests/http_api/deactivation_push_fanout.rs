@@ -476,7 +476,7 @@ fn gateway_receipt(
         arkret_signatures::sign_ed25519_detached_jws(key, &receipt.proof_binding_bytes().unwrap())
             .unwrap(),
     );
-    arkret::verify_push_registration_installation_receipt(
+    arkret_signatures::push_registration_receipt::verify_push_registration_installation_receipt(
         &receipt,
         request,
         source,
@@ -671,7 +671,7 @@ async fn opaque_deactivation_recovery_body() {
     assert_eq!(committed.canonical_request, original);
     let exact_request = committed.request().unwrap();
     let receipt = committed.receipt.clone().unwrap();
-    arkret::verify_push_registration_installation_receipt(
+    arkret_signatures::push_registration_receipt::verify_push_registration_installation_receipt(
         &receipt,
         &exact_request,
         &account.station_id,

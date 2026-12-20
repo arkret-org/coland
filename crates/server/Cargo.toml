@@ -85,6 +85,7 @@ url.workspace = true
 uuid = { workspace = true, features = ["v4", "v7", "serde"] }
 
 [dev-dependencies]
+arkret-server.workspace = true
 # The server tests include the PostgreSQL Applet authoring fixtures by path.
 arkret-bridge-runtime.workspace = true
 arkret-policy = { workspace = true, features = ["extension-agent", "extension-applet"] }
@@ -98,7 +99,7 @@ coland-storage-postgres = { workspace = true, features = ["test-support"] }
 coland-contracts.workspace = true
 diesel = { workspace = true, features = ["postgres", "serde_json"] }
 diesel-async = { workspace = true, features = ["postgres", "deadpool"] }
-arkret = { workspace = true, features = ["mls"] }
+arkret-signatures = { workspace = true, features = ["push-receipt"] }
 arkret-crypto = { workspace = true, features = ["account-data"] }
 arkret-event-draft = { workspace = true, features = ["test-support"] }
 arkret-mls = { workspace = true, features = ["test-utils"] }

@@ -4584,7 +4584,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
         // rather than merging a staged transition or manufacturing a receipt.
         let mut encrypted_request = async |body:&str| {
             use coland_storage::KeyBackupStore as _;
-            let content = arkret::ContentBlock::text(body);
+            let content = arkret_models_collaboration::events_payloads::message::ContentBlock::text(body);
             let plaintext_payload = serde_json::json!({"strand_id":facts.main_strand_id,
                 "track_name":"discussion","content":content});
             let original = cited(&add.authority_commit,EventKind::MessageCreate,founder.clone(),
@@ -4595,7 +4595,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
                 &encryption_group,&original,&add_ref,&backups).expect("Direct content requires its native root publication");
             let outer = material.outer_event.clone();
             let header = arkret_models_crypto::EventContentPreEncryptionHeader::reconstruct(
-                "1.0","application/vnd.arkret.message+json",arkret::EncryptedPayloadScheme::EpochContentAead,
+                "1.0","application/vnd.arkret.message+json",arkret_wire::EncryptedPayloadScheme::EpochContentAead,
                 scope.clone(),EventKind::MessageCreate.as_str(),encryption_group.epoch(),add_ref.clone(),
                 encryption_group.local_content_sender_domain().unwrap(),
                 arkret_models_crypto::EventContentRoutingContext::None,material,
@@ -6900,7 +6900,10 @@ async fn claim_peer_package(
         updated_at: at.as_second(),
     };
     let admission = issuer_history.map(|history| {
-        arkret::verify_keypackage_claim_outcome(&outcome, history).unwrap();
+        arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_outcome(
+            &outcome, history,
+        )
+        .unwrap();
         std::sync::Arc::new(coland_storage::MlsKeyPackageClaimAdmission {
             request,
             post_join: None,

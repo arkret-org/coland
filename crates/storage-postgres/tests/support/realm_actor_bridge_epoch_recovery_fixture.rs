@@ -230,7 +230,7 @@ pub(super) async fn bridge_epoch_ack_loss_recovers_original(pool: PgPool) {
     }
     use arkret_bridge_runtime::{ArkretEdge, AuthoringJournal, FileAuthoringStore};
     let station_url: Url = fixture.state.config().public_base_url.parse().unwrap();
-    let client = arkret::ClientBuilder::new(station_url.clone())
+    let client = arkret_http_client::ClientBuilder::new(station_url.clone())
         .loopback_service_discovery(station_url.host_str().unwrap(), station_url.port().unwrap())
         .unwrap()
         .tls_certs_only(native_roots())
@@ -260,7 +260,7 @@ pub(super) async fn bridge_epoch_ack_loss_recovers_original(pool: PgPool) {
     )
     .unwrap();
     let intent = edge_a
-        .service_intent::<arkret::event_spec::CapabilityGrant>(
+        .service_intent::<arkret_wire::event_spec::CapabilityGrant>(
             &fixture.realm,
             CapabilityGrantPayload { grant: child },
         )

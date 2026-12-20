@@ -80,11 +80,14 @@ async fn root_recipient_prelocks_reject_foreign_missing_and_unsupported_without_
     let mut observer = database.pool().get().await.unwrap();
     let actor = native_actor();
     let realm = actor.as_realm_actor_id().unwrap().realm_id.clone();
-    let mut foreign = actor.as_realm_actor_id().unwrap().clone();
-    foreign.realm_id = RealmId::from_event_id(&arkret_wire::EventId::from_digest(
-        arkret_canonical::DigestSuite::Sha256,
-        [201; 32],
-    ));
+    let foreign = arkret_wire::RealmActorId::new(
+        RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [201; 32],
+        )),
+        actor.as_realm_actor_id().unwrap().principal_id.clone(),
+    )
+    .unwrap();
     let foreign = ActorId::realm(foreign);
     let service =
         ActorId::service(arkret_wire::DidCoreId::new("ak:did_core:web:other.example").unwrap());

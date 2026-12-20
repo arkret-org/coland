@@ -59,27 +59,7 @@ fn request_id() -> String {
     arkret_identifiers::new_prefixed_uuid7("ak:request:")
 }
 
-pub(crate) fn render_problem_envelope(
-    res: &mut Response,
-    status: StatusCode,
-    envelope: arkret_wire::problem_details::Problem,
-) {
-    let problem = envelope.with_status(status.as_u16());
-    let mut salvo_problem = salvo::http::Problem::new(status)
-        .kind(problem.problem_type)
-        .title(problem.title)
-        .detail(problem.detail)
-        .with_extensions(
-            problem
-                .extensions
-                .into_iter()
-                .collect::<serde_json::Map<_, _>>(),
-        );
-    if let Some(instance) = problem.instance {
-        salvo_problem = salvo_problem.instance(instance);
-    }
-    res.render(salvo_problem);
-}
+pub(crate) use arkret_server::salvo::render_problem as render_problem_envelope;
 
 pub fn render_error(res: &mut Response, status: StatusCode, code: &str, message: &str) {
     render_problem_envelope(
@@ -405,7 +385,9 @@ impl AppError {
             code: rejection.code(),
             message: rejection.message().to_owned().into_boxed_str(),
             status_context: rejection.status_context(),
-            reason_code: None,
+            reason_code: rejection
+                .reason()
+                .map(|reason| reason.as_str().to_owned().into()),
             reason_detail: None,
             private_detail: None,
             wire_details: (!rejection.details().is_empty())
@@ -622,14 +604,7 @@ impl From<ErrorCode> for AppError {
 
 impl From<arkret_wire::WireError> for AppError {
     fn from(error: arkret_wire::WireError) -> Self {
-        let mut result = Self::new(
-            error.error_code().unwrap_or(ErrorCode::SchemaViolation),
-            error.to_string(),
-        );
-        if let Some(reason) = error.reason_code() {
-            result = result.with_reason_code(reason.as_str());
-        }
-        result
+        Self::from_protocol_rejection(error.into())
     }
 }
 

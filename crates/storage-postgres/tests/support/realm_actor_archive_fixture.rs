@@ -2,7 +2,7 @@
 // KEK are never installed into a Device worker or its ordinary authoring store.
 pub(super) struct FixtureManagerArchive {
     path: std::path::PathBuf,
-    wrapping_key: arkret::KeyBytes,
+    wrapping_key: arkret_keystore::KeyBytes,
 }
 
 // Server-private fixture custody, encrypted as one immutable record. Neither
@@ -112,7 +112,7 @@ impl FixtureManagerArchive {
                 "arkret-fixture-manager-archive-{}.redb",
                 uuid::Uuid::now_v7()
             )),
-            wrapping_key: arkret::KeyBytes::new(rand::random::<[u8; 32]>().to_vec()),
+            wrapping_key: arkret_keystore::KeyBytes::new(rand::random::<[u8; 32]>().to_vec()),
         }
     }
 
@@ -121,7 +121,8 @@ impl FixtureManagerArchive {
         use chacha20poly1305::aead::{Aead as _, KeyInit as _, Payload};
         let store = arkret_bridge_runtime::FileAuthoringStore::new(self.path.clone()).unwrap();
         let old = store.load(key).unwrap();
-        let bytes = arkret::KeyBytes::new(arkret_canonical::canonical_json_bytes(value).unwrap());
+        let bytes =
+            arkret_keystore::KeyBytes::new(arkret_canonical::canonical_json_bytes(value).unwrap());
         if old.is_some() {
             drop(store);
             assert_eq!(
@@ -162,7 +163,7 @@ impl FixtureManagerArchive {
         );
     }
 
-    fn read_bytes(&self, key: &str) -> arkret::KeyBytes {
+    fn read_bytes(&self, key: &str) -> arkret_keystore::KeyBytes {
         use arkret_bridge_runtime::AuthoringStore as _;
         use chacha20poly1305::aead::{Aead as _, KeyInit as _, Payload};
         let store = arkret_bridge_runtime::FileAuthoringStore::new(self.path.clone()).unwrap();
@@ -176,7 +177,7 @@ impl FixtureManagerArchive {
         let cipher =
             chacha20poly1305::XChaCha20Poly1305::new_from_slice(self.wrapping_key.as_slice())
                 .unwrap();
-        arkret::KeyBytes::new(
+        arkret_keystore::KeyBytes::new(
             cipher
                 .decrypt(
                     &chacha20poly1305::XNonce::try_from(nonce.as_slice()).unwrap(),
@@ -583,7 +584,7 @@ pub(super) async fn fixture_select_native_series(
     )
     .unwrap();
     let event = event.into_event();
-    let context = arkret::ProducerVerificationContext {
+    let context = arkret_identity::ProducerVerificationContext {
         actor: event.actor_id.clone(),
         verification_method: service.package.webhook_signature_policy.key_ref.clone(),
         public_key: arkret_signatures::PublicKeyMaterial::Ed25519Raw {
@@ -591,7 +592,7 @@ pub(super) async fn fixture_select_native_series(
         },
         digest_suite: arkret_canonical::DigestSuite::Sha256,
     };
-    let transaction = arkret::VerifiedSubmission::verify(
+    let transaction = arkret_identity::VerifiedSubmission::verify(
         arkret_models_applet::AppletTransactionRequestBody::Events(
             arkret_models_applet::AppletEventTransactionRequestBody {
                 applet_id: service.package.applet_id.clone(),
@@ -864,7 +865,7 @@ async fn fixture_native_backup_outcomes(
 // The fixture knows its own daily wrapping key. This reads real encrypted
 // journal material for test authoring; it neither exports a manager key nor
 // adds a production secret or signing interface.
-fn fixture_daily_plain(key: &str, raw: &str) -> arkret::KeyBytes {
+fn fixture_daily_plain(key: &str, raw: &str) -> arkret_keystore::KeyBytes {
     use chacha20poly1305::aead::{Aead as _, KeyInit as _, Payload};
     let parts = raw.split('.').collect::<Vec<_>>();
     assert_eq!(parts.len(), 3);
@@ -872,7 +873,7 @@ fn fixture_daily_plain(key: &str, raw: &str) -> arkret::KeyBytes {
     let nonce = arkret_canonical::base64url_decode(parts[1]).unwrap();
     let ciphertext = arkret_canonical::base64url_decode(parts[2]).unwrap();
     let cipher = chacha20poly1305::XChaCha20Poly1305::new_from_slice(&[0x53; 32]).unwrap();
-    arkret::KeyBytes::new(
+    arkret_keystore::KeyBytes::new(
         cipher
             .decrypt(
                 &chacha20poly1305::XNonce::try_from(nonce.as_slice()).unwrap(),
@@ -906,8 +907,9 @@ async fn fixture_native_backup_transactions(
         arkret_canonical::canonical_sha256(&(&device.actor_id, &endpoint, root_ref)).unwrap()
     );
     let root_plain = fixture_daily_plain(&root_key, &store.load(&root_key).unwrap().unwrap());
-    let root_bytes =
-        arkret::KeyBytes::new(serde_json::from_slice::<Vec<u8>>(root_plain.as_slice()).unwrap());
+    let root_bytes = arkret_keystore::KeyBytes::new(
+        serde_json::from_slice::<Vec<u8>>(root_plain.as_slice()).unwrap(),
+    );
     let root: arkret_models_crypto::ContentRootBackupEntry =
         serde_json::from_slice(root_bytes.as_slice()).unwrap();
     assert_eq!(&root.root_ref, root_ref);
@@ -923,7 +925,7 @@ async fn fixture_native_backup_transactions(
             if authored.event_id() != &device.authorization_event_id {
                 return None;
             }
-            let seed = arkret::KeyBytes::new(
+            let seed = arkret_keystore::KeyBytes::new(
                 arkret_canonical::base64url_decode(record["device_seed"].as_str().unwrap())
                     .unwrap(),
             );
@@ -947,14 +949,14 @@ async fn fixture_native_backup_transactions(
         .unwrap();
     let input = prepare.value().unwrap().clone();
     let create_packet = || {
-        arkret::crypto::content_history::RealmActorContentRootBackupDraft {
+        arkret_crypto::content_history::RealmActorContentRootBackupDraft {
             backup_id: arkret_wire::BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7()))
                 .unwrap(),
             realm_actor_id: device.actor_id.as_realm_actor_id().unwrap().clone(),
             created_at: arkret_canonical::normalize_timestamp_canonical(
                 arkret_canonical::Timestamp::now(),
             ),
-            author: arkret::crypto::backup::KeyBackupAuthorizationBinding {
+            author: arkret_crypto::backup::KeyBackupAuthorizationBinding {
                 device_id: device.device_id.clone(),
                 verification_method: original.signature_proof.verification_method.clone(),
                 signature_algorithm: original.signature_proof.signature_algorithm,

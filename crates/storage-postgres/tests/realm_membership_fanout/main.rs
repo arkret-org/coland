@@ -5437,7 +5437,8 @@ fn recipient_claim_source(
     };
     let history = station.history.clone();
     let proof = outcome.claims[0].claim_attestation.clone();
-    arkret::verify_keypackage_claim_outcome(&outcome, &history).unwrap();
+    arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_outcome(&outcome, &history)
+        .unwrap();
     (
         arkret_models_kernel::authority_commit::MlsAddClaimSource {
             claim_attestation: proof,

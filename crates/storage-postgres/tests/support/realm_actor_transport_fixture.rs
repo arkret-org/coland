@@ -426,7 +426,7 @@ async fn realm_creation_uniqueness_refuses_new_originals(
         arkret_canonical::Timestamp::now(),
     )
     .unwrap();
-    let event = arkret::author_realm_actor_create(
+    let event = arkret_identity::managed_actor_authoring::author_realm_actor_create(
         candidate.clone(),
         arkret_canonical::DigestSuite::Sha256,
         candidate.control_signature.created_at,
@@ -743,7 +743,7 @@ async fn realm_creation_quota_exhaustion(
     )
     .unwrap();
     retain_candidate_preview(fixture, package, &candidate).await;
-    let event = arkret::author_realm_actor_create(
+    let event = arkret_identity::managed_actor_authoring::author_realm_actor_create(
         candidate.clone(),
         arkret_canonical::DigestSuite::Sha256,
         candidate.control_signature.created_at,

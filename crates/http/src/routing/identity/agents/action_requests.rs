@@ -328,6 +328,7 @@ pub(super) async fn list_self_agent_action_requests(
                 false,
                 None,
                 &[],
+                None,
             )
             .await
             .map_err(crate::routing::events::sync::cursor_revoke_error)?;

@@ -155,8 +155,7 @@ async fn prepared_group_from_discussion(
             "creator_leaf_authority":{
                 "leaf_signature_key_base64url":endpoint.signature_key_base64url,
                 "endpoint":endpoint.endpoint,"authorization_event_id":endpoint.authorization_event_ref
-            },"governance_binding":binding,
-            "created_at":arkret_canonical::format_timestamp_canonical(at)
+            },"governance_binding":binding
         }),
         at,
     );
@@ -770,8 +769,7 @@ async fn mismatched_sidecar_creator(
             "group_info_ref":blobs[0].blob_ref,"ratchet_tree_ref":blobs[1].blob_ref,
             "creator_leaf_authority":{"leaf_signature_key_base64url":declared.signature_key_base64url,
                 "endpoint":declared.endpoint,"authorization_event_id":declared.authorization_event_ref},
-            "governance_binding":binding,
-            "created_at":arkret_canonical::format_timestamp_canonical(at)
+            "governance_binding":binding
         }),
         at,
     );

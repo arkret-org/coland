@@ -213,3 +213,5 @@ mod tests;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use pairing::prepare_agent_scope_custody;
 pub(crate) use pairing::qualified_agent_scope_evidence;
+#[cfg(feature = "test-support")]
+pub(crate) use pairing::reconcile_accepted_agent_authorization;

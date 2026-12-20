@@ -1059,6 +1059,16 @@ impl AppState {
     ) -> Result<coland_storage::PreparedAgentScopeCustody, crate::error::AppError> {
         crate::routing::identity::agents::prepare_agent_scope_custody(self, body).await
     }
+    /// Drive the same pending-receipt reconciliation as the original pairing
+    /// reader without adding a public pairing endpoint.
+    #[cfg(feature = "test-support")]
+    pub async fn reconcile_pending_agent_receipt(
+        &self,
+        record: coland_storage::AgentPrincipalRecord,
+    ) -> Result<coland_storage::AgentPrincipalRecord, crate::error::AppError> {
+        crate::routing::identity::agents::reconcile_accepted_agent_authorization(self, record).await
+    }
+
     pub async fn qualified_agent_scope_evidence(
         &self,
         guard: &coland_storage::AgentEndpointGuard,

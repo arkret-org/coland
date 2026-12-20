@@ -182,7 +182,7 @@ pub(super) fn pairing_outcome_for_accepted_snapshot(
     })
 }
 
-pub(super) async fn reconcile_accepted_agent_authorization(
+pub(crate) async fn reconcile_accepted_agent_authorization(
     state: &AppState,
     agent_record: AgentPrincipalRecord,
 ) -> Result<AgentPrincipalRecord, AppError> {

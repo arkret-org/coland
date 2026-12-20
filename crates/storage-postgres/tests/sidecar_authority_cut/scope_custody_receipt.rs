@@ -57,6 +57,91 @@ async fn scope_custody_original_pairing_transaction_rolls_back_and_concurrent_ca
     assert_eq!(retained.scope_custody_ref, original.scope_custody_ref);
 }
 
+#[tokio::test]
+async fn scope_custody_revoked_original_signer_cannot_complete_a_frozen_receipt() {
+    use coland_storage::{DeviceRevocationStore as _, DeviceRevocationTransition};
+    use coland_storage_postgres::{PgDeviceRevocationStore, PgPersistenceStore};
+
+    let (fixture, prepared) = fixture_future(|| {
+        owned_consumer_fixture_with_prepared_scope(1, false, true, Default::default())
+    })
+    .await;
+    let (vault, intent, _) = *prepared.unwrap();
+    let store = coland_storage_postgres::PgAgentStore {
+        pool: fixture.pool.clone(),
+    };
+    let pending = store
+        .put_pairing_commit_intent_if_compatible(&intent)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(pending.pending_pairing_commit_intent.is_some());
+    let original = store
+        .pairing_receipt(&intent.authorize_event_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(original.encrypted_scope_custody.is_some());
+    let selector = fixture
+        .controller
+        .admit_founding_device(&PgPersistenceStore::new(fixture.pool.clone()))
+        .await
+        .unwrap();
+    // Persist the terminal gate for the exact authorization used to sign
+    // this disclosure. No controller identity or proof bytes are replaced.
+    let revoke_ref = arkret_wire::CommittedEventRef {
+        event_id: arkret_wire::EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [0x70; 32],
+        ),
+        commit_id: arkret_wire::StreamCommitId::from_digest([0x71; 32]),
+        stream_ref: selector.authorization_ref.stream_ref.clone(),
+        stream_position: selector.authorization_ref.stream_position + 1,
+    };
+    PgDeviceRevocationStore {
+        pool: fixture.pool.clone(),
+    }
+    .commit_revocation(&DeviceRevocationTransition {
+        selector,
+        revoke_ref,
+        committed_at: arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now(),
+        ),
+    })
+    .await
+    .unwrap();
+
+    let cold = vault.reopen();
+    let record = store.get(&intent.agent_id).await.unwrap().unwrap();
+    let err = fixture_future(|| cold.reconcile_pending_agent_receipt(record))
+        .await
+        .err()
+        .expect("revoked signer must not complete the original approval");
+    assert_eq!(
+        err.message.as_ref(),
+        "Agent pairing controller device lost authority"
+    );
+    let retained = store
+        .pairing_receipt(&intent.authorize_event_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        retained.encrypted_scope_custody,
+        original.encrypted_scope_custody
+    );
+    assert_eq!(
+        serde_json::to_value(&retained).unwrap(),
+        serde_json::to_value(&original).unwrap()
+    );
+    let after = store.get(&intent.agent_id).await.unwrap().unwrap();
+    assert_eq!(
+        after.pending_pairing_commit_intent,
+        pending.pending_pairing_commit_intent
+    );
+    assert_eq!(after.authorized_event_ref, pending.authorized_event_ref);
+}
+
 fn signed_status(
     fixture: &OwnedConsumerFixture,
     previous: Option<&AccountStatusRecord>,

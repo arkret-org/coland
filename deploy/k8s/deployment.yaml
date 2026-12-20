@@ -7,6 +7,8 @@ metadata:
     app: coland
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: coland
@@ -17,14 +19,46 @@ spec:
     spec:
       # Must exceed COLAND_READINESS_DRAIN_DELAY_SECS + COLAND_SHUTDOWN_GRACE_SECS + COLAND_WORKER_DRAIN_SECS.
       terminationGracePeriodSeconds: 45
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: coland
-          image: ghcr.io/arkret/coland:latest
+          image: ghcr.io/arkret-org/coland:0.3.0
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           ports:
             - name: http
               containerPort: 8698
+          envFrom:
+            - secretRef:
+                name: coland-runtime
           env:
+            - name: COLAND_PUBLIC_BASE_URL
+              value: "https://coland.example"
+            - name: COLAND_TRUST_DOMAIN
+              value: "ak:trust_domain:coland.example"
+            - name: COLAND_FIRST_PROVISIONING
+              value: "false"
+            - name: COLAND_KEYSTORE_BACKEND
+              value: encrypted_file
+            - name: COLAND_KEYSTORE_PATH
+              value: /var/lib/coland/keystore/coland.v1
+            - name: COLAND_SERVICE_IDENTITY_BUNDLE_DIR
+              value: /var/lib/coland/identity-bundle
+            - name: COLAND_ACCOUNT_AUTHORITY_URL
+              value: "https://coauth.example"
+            - name: COLAND_ACCOUNT_AUTHORITY_TRUST_DOMAIN
+              value: "ak:trust_domain:coauth.example"
             - name: COLAND_BIND
               value: "0.0.0.0:8698"
             - name: COLAND_READINESS_DRAIN_DELAY_SECS
@@ -45,3 +79,14 @@ spec:
               port: http
             initialDelaySeconds: 15
             periodSeconds: 20
+          volumeMounts:
+            - name: coland-data
+              mountPath: /var/lib/coland
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: coland-data
+          persistentVolumeClaim:
+            claimName: coland-data
+        - name: tmp
+          emptyDir: {}

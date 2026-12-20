@@ -6,6 +6,10 @@ metadata:
     {{- include "coland.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicaCount }}
+  {{- if .Values.persistence.enabled }}
+  strategy:
+    type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       {{- include "coland.selectorLabels" . | nindent 6 }}
@@ -14,6 +18,7 @@ spec:
       labels:
         {{- include "coland.selectorLabels" . | nindent 8 }}
     spec:
+      automountServiceAccountToken: false
       serviceAccountName: {{ include "coland.serviceAccountName" . }}
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       securityContext:
@@ -57,17 +62,21 @@ spec:
             periodSeconds: 20
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if .Values.persistence.enabled }}
           volumeMounts:
             - name: coland-data
               mountPath: /var/lib/coland
-          {{- end }}
-      {{- if .Values.persistence.enabled }}
+            - name: tmp
+              mountPath: /tmp
       volumes:
         - name: coland-data
+          {{- if .Values.persistence.enabled }}
           persistentVolumeClaim:
             claimName: {{ default (printf "%s-data" (include "coland.fullname" .)) .Values.persistence.existingClaim }}
-      {{- end }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: tmp
+          emptyDir: {}
       nodeSelector:
         {{- toYaml .Values.nodeSelector | nindent 8 }}
       affinity:

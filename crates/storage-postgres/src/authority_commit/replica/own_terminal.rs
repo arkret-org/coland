@@ -181,8 +181,12 @@ pub(super) async fn receive(
             .get_result::<Flag>(conn).await?.present { return Err(conflict(ConflictCode::DuplicateConflict,"terminal original differs")); }
         return Ok(Some(CommittedReplicaOutcome::Duplicate));
     }
-    sql_query("UPDATE mls_welcome_deliveries w SET state='invalidated' WHERE w.realm_id=$1 AND w.state='queued'
-        AND w.delivery_json->'recipient_actor_id'=$2 AND own_terminal_covers_commit(w.commit_event_pk,$2)")
+    sql_query("UPDATE mls_welcome_deliveries w SET state='invalidated' WHERE w.realm_id=$1 AND w.state IN ('queued','deferred')
+        AND (w.delivery_json->'recipient_actor_id'=$2 OR (w.recipient_endpoint_kind='agent_runtime'
+        AND EXISTS(SELECT 1 FROM agent_principals a WHERE a.id=w.recipient
+        AND a.controller_principal_id=$2#>>'{account_id,principal_id}'
+        AND w.delivery_json#>>'{recipient_actor_id,account_id,station_id}'=$2#>>'{account_id,station_id}')))
+        AND own_terminal_covers_commit(w.commit_event_pk,$2)")
         .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(serde_json::json!(event.actor_id)).execute(conn).await?;
     if let Some(join) = retired {
         sql_query("DELETE FROM replica_stream_anchors WHERE stream_key=$1 AND join_commit_id=$2 AND anchor_commit_id IS NULL")

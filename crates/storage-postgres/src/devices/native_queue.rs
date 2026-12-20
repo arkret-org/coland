@@ -578,31 +578,36 @@ pub(super) async fn read(
             .bind::<Text,_>(&token).bind::<Text,_>(subject(authority)?).bind::<Text,_>(authority.device_id.as_str()).bind::<Jsonb,_>(&binding)
             .bind::<Jsonb,_>(&scope).bind::<Array<BigInt>,_>(&cumulative).bind::<BigInt,_>(position).bind::<Timestamptz,_>(arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_hours(24))
             .execute(held.connection()).await.map_err(PersistenceError::database)?;
-        let cursor =
-            arkret_server::cursor::Cursor::new_at(arkret_canonical::Timestamp::now(), 3_600_000)
-                .map_err(PersistenceError::database)?;
-        let record = SyncCursorRecord {
-            handle: cursor.h.clone(),
-            binding_subject: Some(subject(authority)?),
-            device_id: Some(authority.device_id.to_string()),
-            session_id: None,
-            service_id: authority.governance_service_id.clone(),
-            filter_digest: None,
-            purpose: arkret_wire::ServiceOperationId::SELF_DEVICE_MESSAGES_READ_LIST_V1.to_owned(),
-            positions: None,
-            target: Some(
-                json!({"queue_position":position,"endpoint":endpoint_binding(endpoint)?,"delivered_positions":cumulative}),
-            ),
-            issued_at_ms: cursor.issued_at.as_millisecond(),
-            expires_at_ms: cursor.expires_at.as_millisecond(),
+        let next = if has_more {
+            let cursor = arkret_server::cursor::Cursor::new_at(
+                arkret_canonical::Timestamp::now(),
+                3_600_000,
+            )
+            .map_err(PersistenceError::database)?;
+            let record = SyncCursorRecord {
+                handle: cursor.h.clone(),
+                binding_subject: Some(subject(authority)?),
+                device_id: Some(authority.device_id.to_string()),
+                session_id: None,
+                service_id: authority.governance_service_id.clone(),
+                filter_digest: None,
+                purpose: arkret_wire::ServiceOperationId::SELF_DEVICE_MESSAGES_READ_LIST_V1
+                    .to_owned(),
+                positions: None,
+                target: Some(
+                    json!({"queue_position":position,"endpoint":endpoint_binding(endpoint)?,"delivered_positions":cumulative}),
+                ),
+                issued_at_ms: cursor.issued_at.as_millisecond(),
+                expires_at_ms: cursor.expires_at.as_millisecond(),
+            };
+            crate::sync_cursor::upsert_in_connection(held.connection(), &record, &inputs)
+                .await
+                .map_err(PgTransactionError::into_persistence)?;
+            Some(cursor.encode().map_err(PersistenceError::database)?)
+        } else {
+            None
         };
-        crate::sync_cursor::upsert_in_connection(held.connection(), &record, &inputs)
-            .await
-            .map_err(PgTransactionError::into_persistence)?;
-        (
-            Some(token),
-            Some(cursor.encode().map_err(PersistenceError::database)?),
-        )
+        (Some(token), next)
     };
     crate::sync_cursor::validate_issuance_inputs(held.connection(), &inputs)
         .await

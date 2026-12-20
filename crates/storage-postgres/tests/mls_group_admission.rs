@@ -880,7 +880,7 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
             arkret_wire::EventKind::MemberState,
             realm_scope(&realm_id),
             bob.clone(),
-            serde_json::json!({"member_actor_id":bob,"membership":"join"}),
+            serde_json::json!({"realm_id":realm_id,"member_actor_id":bob,"membership":"join"}),
             at,
         ),
         target_history.history.device_verification_method.clone(),
@@ -938,6 +938,7 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
         .await
         .unwrap()
         .unwrap();
+    let at = join.authority_commit.commit.committed_at;
     let target = mls.with_installation(
         ordinary_realm::next_request(
             &join.authority_commit,
@@ -1366,7 +1367,7 @@ async fn signed_member_join(
             arkret_wire::EventKind::MemberState,
             head.authority_commit.event.scope_ref.clone(),
             actor.clone(),
-            serde_json::json!({"member_actor_id":actor,"membership":"join"}),
+            serde_json::json!({"realm_id":head.authority_commit.event.require_realm_id().unwrap(),"member_actor_id":actor,"membership":"join"}),
             at,
         ),
         source.history.device_verification_method.clone(),
@@ -1490,6 +1491,11 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
     let pool = database.pool();
     let station = local_station(&pool).await;
     let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
+    // The second device countersigns a live rotation. Its 90-day
+    // capability must still be active when the transaction is admitted.
+    let created_at = arkret_canonical::normalize_timestamp_canonical(
+        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_hours(1),
+    );
     let mut source = pcr_genesis::PcrGenesisFixture::new_with(
         historical_claim_issuer_resolution()
             .normalized_did_document
@@ -1497,6 +1503,8 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
             .clone(),
         device_authorization_history::DeviceHistoryFixtureOptions {
             founding_device_signing_seed: [112; 32],
+            founding_not_before: created_at,
+            created_at,
             ..Default::default()
         },
     );
@@ -1691,13 +1699,17 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
     );
     assert!(
         queue
-            .issue_recipient_ack_token(&endpoint(&second_device.authorization), listed[0].position)
+            .issue_recipient_ack_token(
+                &endpoint(&second_device.authorization),
+                &[listed[0].position],
+                None
+            )
             .await
             .unwrap()
             .is_none()
     );
     let token = queue
-        .issue_recipient_ack_token(&endpoint(&recipient), listed[0].position)
+        .issue_recipient_ack_token(&endpoint(&recipient), &[listed[0].position], None)
         .await
         .unwrap()
         .expect("the exact endpoint ACKs its own Welcome");
@@ -1716,6 +1728,111 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
             .len(),
         1
     );
+
+    // An interrupted read cannot acknowledge a hidden item. Re-enabling
+    // this exact join publishes one new ordering position and one wakeup,
+    // even across independent readers resuming from a pre-pause cursor.
+    let selector = endpoint(&recipient);
+    let before = listed[0].position;
+    let mut conn = pool.get().await.unwrap();
+    let realm = queued.effective_scope.realm_id().unwrap();
+    assert_eq!(diesel::sql_query("INSERT INTO member_join_dispositions(realm_id,member_id,join_commit_id,status_record_id,status_sequence,permanent)
+    SELECT realm_id,member_id,current_commit_id,'hold',1,false FROM member_state_current_states WHERE realm_id=$1 AND member_id=$2")
+      .bind::<Text,_>(realm.as_str()).bind::<Text,_>(actor.to_string()).execute(&mut *conn).await.unwrap(),1);
+    drop(conn);
+    assert!(
+        queue
+            .list_recipient_deliveries(&selector, 0, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // A fresh branch sees the healthy DeviceMessage past the deferred
+    // Welcome, and acknowledging it must leave the earlier hole intact.
+    let sender = &second_device.authorization;
+    queue
+        .append(
+            Some(sender),
+            coland_storage::DeviceMessageRecord {
+                idempotency_key: format!("queue-{}", uuid::Uuid::now_v7()),
+                sender: sender.principal_id.to_string(),
+                recipient: recipient.principal_id.to_string(),
+                device_id: recipient.device_id.clone(),
+                recipient_device_authorization: recipient.clone(),
+                position: 0,
+                envelope: coland_storage::contract_tests::test_device_message_envelope(
+                    sender,
+                    &recipient,
+                    arkret_canonical::Timestamp::now(),
+                ),
+            },
+            1,
+        )
+        .await
+        .unwrap();
+    let healthy = queue
+        .list_recipient_deliveries(&selector, 0, 1)
+        .await
+        .unwrap();
+    assert_eq!(healthy.len(), 1);
+    assert!(healthy[0].position > before);
+    let before = healthy[0].position;
+    let receipt = queue
+        .issue_recipient_ack_token(&selector, &[before], None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        queue
+            .ack_recipient_with_token(&selector, &receipt)
+            .await
+            .unwrap(),
+        Some(1)
+    );
+    let mut conn = pool.get().await.unwrap();
+    assert_eq!(
+        diesel::sql_query(
+            "UPDATE member_join_dispositions SET resumed_by='resume' WHERE status_record_id='hold'"
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap(),
+        1
+    );
+    drop(conn);
+    let restarted = PgDeviceMessageStore {
+        pool: database.pool(),
+    };
+    let (a, b) = tokio::join!(
+        queue.list_recipient_deliveries(&selector, before, 10),
+        restarted.list_recipient_deliveries(&selector, before, 10)
+    );
+    let a = a.unwrap();
+    let b = b.unwrap();
+    assert_eq!((a.len(), b.len()), (1, 1));
+    assert!(a[0].position > before);
+    assert_eq!(a[0].position, b[0].position);
+    assert_eq!(
+        serde_json::json!(a[0].delivery),
+        serde_json::json!(listed[0].delivery)
+    );
+    assert!(
+        queue
+            .list_recipient_deliveries(&selector, a[0].position, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let mut conn = pool.get().await.unwrap();
+    #[derive(diesel::QueryableByName)]
+    struct Wakeups {
+        #[diesel(sql_type=BigInt)]
+        count: i64,
+    }
+    let wake= diesel::sql_query("SELECT COUNT(*) AS count FROM event_notification_relay WHERE payload::jsonb->>'origin'='recipient-queue'")
+    .get_result::<Wakeups>(&mut *conn).await.unwrap();
+    assert_eq!(wake.count, 1);
+    drop(conn);
 
     mls_device_revoke_fixture::accept_revoke(&pool, &source, &recipient, &second_device).await;
     #[derive(diesel::QueryableByName)]
@@ -1831,6 +1948,11 @@ async fn case_the_send_gate_refuses_a_revoked_device_at_the_mls_group_cut() {
     let pool = database.pool();
     let station = local_station(&pool).await;
     let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
+    // The second device countersigns a live rotation. Its 90-day
+    // capability must still be active when the transaction is admitted.
+    let created_at = arkret_canonical::normalize_timestamp_canonical(
+        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_hours(1),
+    );
     let mut source = pcr_genesis::PcrGenesisFixture::new_with(
         historical_claim_issuer_resolution()
             .normalized_did_document
@@ -1838,13 +1960,21 @@ async fn case_the_send_gate_refuses_a_revoked_device_at_the_mls_group_cut() {
             .clone(),
         device_authorization_history::DeviceHistoryFixtureOptions {
             founding_device_signing_seed: [112; 32],
+            founding_not_before: created_at,
+            created_at,
             ..Default::default()
         },
     );
     source.register_private_owner(&persistence).await.unwrap();
-    let revoked = Box::pin(source.admit_founding_device(&persistence))
+    Box::pin(source.admit_founding_device(&persistence))
         .await
         .expect("accepted founding device");
+    // Revoking the generation anchor suspends its entire delegation tree.
+    // Enroll two independent children so the sibling really remains active.
+    let target = Box::pin(source.admit_accepted_device(&persistence, [42; 32]))
+        .await
+        .expect("accepted target device");
+    let revoked = target.authorization.clone();
     let active_device = Box::pin(source.admit_accepted_device(&persistence, [43; 32]))
         .await
         .expect("accepted second device");
@@ -1946,12 +2076,8 @@ async fn case_the_send_gate_refuses_a_revoked_device_at_the_mls_group_cut() {
         [
             (
                 &revoked,
-                source.history.founding_device_signing_seed,
-                allocate(
-                    &revoked,
-                    &source.history.device_verification_method,
-                    source.history.founding_device_signing_seed,
-                ),
+                target.signing_seed,
+                allocate(&revoked, &target.verification_method, target.signing_seed),
             ),
             (
                 &active,
@@ -1970,10 +2096,7 @@ async fn case_the_send_gate_refuses_a_revoked_device_at_the_mls_group_cut() {
         commit.authority_commit.mls_state.as_ref().unwrap().epoch
     );
     let leaves = mls.tracker(&commit_ref).leaves().unwrap();
-    for (device, seed) in [
-        (&revoked, source.history.founding_device_signing_seed),
-        (&active, [43; 32]),
-    ] {
+    for (device, seed) in [(&revoked, target.signing_seed), (&active, [43; 32])] {
         let signature_key = arkret_canonical::base64url_encode(
             ed25519_dalek::SigningKey::from_bytes(&seed)
                 .verifying_key()
@@ -1995,11 +2118,8 @@ async fn case_the_send_gate_refuses_a_revoked_device_at_the_mls_group_cut() {
         &mut source,
     ))
     .await;
-    let revoked_author = mls_send_content_fixture::Author::new(
-        &revoked,
-        &source.history.did,
-        source.history.founding_device_signing_seed,
-    );
+    let revoked_author =
+        mls_send_content_fixture::Author::new(&revoked, &source.history.did, target.signing_seed);
     let active_author =
         mls_send_content_fixture::Author::new(&active, &source.history.did, [43; 32]);
     let strand = &discussion.strand_id;

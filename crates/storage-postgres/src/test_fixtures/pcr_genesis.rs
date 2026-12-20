@@ -26,7 +26,8 @@ use coland_storage::{
 };
 
 use super::device_authorization_history::{
-    DeviceAuthorizationSpec, DeviceHistoryFixture, DeviceHistoryFixtureOptions, possession_with,
+    DeviceAuthorizationSpec, DeviceHistoryFixture, DeviceHistoryFixtureOptions,
+    possession_with_authority,
 };
 
 fn hash(value: &str) -> Hash {
@@ -302,7 +303,7 @@ impl PcrGenesisFixture {
     ) -> PersistenceResult<AcceptedDevice> {
         let device_id = DeviceId::new(format!("ak:device:{}", uuid::Uuid::now_v7()))
             .expect("fixture device id");
-        let payload = possession_with(
+        let payload = possession_with_authority(
             &self.history.account,
             DeviceAuthorizationSpec {
                 device_id: device_id.clone(),
@@ -317,6 +318,8 @@ impl PcrGenesisFixture {
                 authorized_device_generation: 1,
                 applet_id: None,
             },
+            self.history.root_seed,
+            self.history.founding_device_signing_seed,
         );
         let event = self.history.event(
             EventKind::DeviceAuthorize,

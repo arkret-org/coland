@@ -1,0 +1,190 @@
+//! PostgreSQL regressions for the persistence boundary. Synthetic rows avoid
+//! relying on crypto/session fixtures to exercise ACK and transition races.
+use diesel_async::SimpleAsyncConnection;
+
+use super::*;
+
+const AGENT: &str = "ak:did_core:key:queue1156";
+fn endpoint() -> RecipientQueueSelector {
+    RecipientQueueSelector::AgentRuntime {
+        agent_id: AGENT.into(),
+        verification_method: "method".into(),
+        authorization_event_ref: "auth".into(),
+    }
+}
+async fn seed(pool: &PgPool) {
+    let mut conn = pg_conn(pool).await.unwrap();
+    conn.batch_execute(r#"
+ INSERT INTO agent_principals(id,controller_principal_id,principal_control_realm_id,authorized_event_ref,authorized_verification_method,authorized_key_event,created_at,updated_at)
+ VALUES('ak:did_core:key:queue1156','owner','ak:realm:'||repeat('A',44),'auth','method','{}',now(),now());
+ WITH producer AS (
+ INSERT INTO canonical_events(id,digest_suite,digest,actor_id,realm_id,scope_ref,kind,canonical_bytes,envelope,state,committed_at)
+ VALUES('\x01'::bytea||sha256('queue'::bytea),1,sha256('queue'::bytea),'actor','A','{}','ak.mls.commit','\x00','{}','committed',now()) RETURNING pk)
+ INSERT INTO mls_welcome_deliveries(welcome_id,realm_id,commit_event_pk,recipient,recipient_endpoint_kind,recipient_verification_method,recipient_authorization_event_ref,keypackage_claim_ref,position,delivery_json)
+ SELECT 'w'||i,CASE WHEN i<3 THEN 'A' ELSE 'B' END,pk,'ak:did_core:key:queue1156','agent_runtime','method','auth','claim'||i,i,
+ '{"recipient_actor_id":{"account_id":{"principal_id":"ak:did_core:key:queue1156","station_id":"H"}}}'::jsonb FROM producer,generate_series(1,6) i;
+ "#).await.unwrap();
+}
+
+async fn states(pool: &PgPool) -> Value {
+    let mut conn = pg_conn(pool).await.unwrap();
+    sql_query("SELECT jsonb_agg(state ORDER BY position) AS payload FROM mls_welcome_deliveries")
+        .get_result::<JsonPayloadRow>(&mut conn)
+        .await
+        .unwrap()
+        .payload
+}
+
+#[tokio::test]
+async fn exact_pages_do_not_merge_lost_responses_and_parallel_ack_is_idempotent() {
+    let db = crate::test_database::TestDatabase::lease().await;
+    let pool = db.pool();
+    seed(&pool).await;
+    let selector = endpoint();
+    let first = issue_recipient_ack_token(&pool, &selector, &[1, 3], None)
+        .await
+        .unwrap()
+        .unwrap();
+    let lost = issue_recipient_ack_token(&pool, &selector, &[2], None)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut conn = pg_conn(&pool).await.unwrap();
+    conn.batch_execute(
+        "UPDATE mls_welcome_deliveries SET state='deferred' WHERE position IN (1,2);
+ UPDATE mls_welcome_deliveries SET state='invalidated' WHERE position=3;
+ UPDATE mls_welcome_deliveries SET visible_position=10 WHERE position=4",
+    )
+    .await
+    .unwrap();
+    assert!(
+        issue_recipient_ack_token(&pool, &selector, &[4], Some(&first))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let next = issue_recipient_ack_token(&pool, &selector, &[5, 10], Some(&first))
+        .await
+        .unwrap()
+        .unwrap();
+    conn.batch_execute("UPDATE mls_welcome_deliveries SET visible_position=12 WHERE position=4")
+        .await
+        .unwrap();
+    // Fail the final receipt write after updating Welcome rows. The whole
+    // ACK, including delivered_at, must roll back before the same token retries.
+    conn.batch_execute("ALTER TABLE agent_recipient_delivery_ack_tokens ADD CONSTRAINT test_fail_ack CHECK(consumed_at IS NULL)").await.unwrap();
+    let failed = ack_recipient_with_token(&pool, &selector, &next).await;
+    conn.batch_execute(
+        "ALTER TABLE agent_recipient_delivery_ack_tokens DROP CONSTRAINT test_fail_ack",
+    )
+    .await
+    .unwrap();
+    drop(conn);
+    assert!(failed.is_err());
+    assert_eq!(
+        states(&pool).await,
+        serde_json::json!([
+            "deferred",
+            "deferred",
+            "invalidated",
+            "queued",
+            "queued",
+            "queued"
+        ])
+    );
+    let (a, b) = tokio::join!(
+        ack_recipient_with_token(&pool, &selector, &next),
+        ack_recipient_with_token(&pool, &selector, &next)
+    );
+    let mut counts = [a.unwrap().unwrap(), b.unwrap().unwrap()];
+    counts.sort();
+    assert_eq!(counts, [0, 3]);
+    assert_eq!(
+        states(&pool).await,
+        serde_json::json!([
+            "delivered",
+            "deferred",
+            "invalidated",
+            "delivered",
+            "delivered",
+            "queued"
+        ])
+    );
+    assert_eq!(
+        ack_recipient_with_token(&pool, &selector, &first)
+            .await
+            .unwrap(),
+        Some(0)
+    );
+    assert_eq!(
+        ack_recipient_with_token(&pool, &selector, &lost)
+            .await
+            .unwrap(),
+        Some(1)
+    );
+}
+
+#[tokio::test]
+async fn controller_departure_and_agent_rotation_are_atomic_pause_is_reversible() {
+    let db = crate::test_database::TestDatabase::lease().await;
+    let pool = db.pool();
+    seed(&pool).await;
+    let selector = endpoint();
+    let token = issue_recipient_ack_token(&pool, &selector, &[1, 3], None)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut conn = pg_conn(&pool).await.unwrap();
+    conn.batch_execute(
+        "UPDATE mls_welcome_deliveries SET state='deferred' WHERE position IN(1,4);
+ UPDATE agent_principals SET state='paused';",
+    )
+    .await
+    .unwrap();
+    conn.batch_execute(
+        "BEGIN; UPDATE agent_principals SET authorized_event_ref='other'; ROLLBACK;",
+    )
+    .await
+    .unwrap();
+    assert!(
+        ack_recipient_with_token(&pool, &selector, &token)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        states(&pool).await,
+        serde_json::json!([
+            "deferred", "queued", "queued", "deferred", "queued", "queued"
+        ])
+    );
+    conn.batch_execute(r#"UPDATE agent_principals SET state='active';
+ INSERT INTO member_state_current_states(realm_id,member_id,membership,current_commit_id,current_stream_position,value,updated_at)
+ VALUES('A','{"account_id":{"principal_id":"owner","station_id":"H"}}','leave','left',2,'{"membership":"leave"}',now());"#).await.unwrap();
+    assert_eq!(
+        ack_recipient_with_token(&pool, &selector, &token)
+            .await
+            .unwrap(),
+        Some(1)
+    );
+    conn.batch_execute("UPDATE agent_principals SET authorized_event_ref='next'")
+        .await
+        .unwrap();
+    assert!(
+        ack_recipient_with_token(&pool, &selector, &token)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        states(&pool).await,
+        serde_json::json!([
+            "invalidated",
+            "invalidated",
+            "delivered",
+            "invalidated",
+            "invalidated",
+            "invalidated"
+        ])
+    );
+}

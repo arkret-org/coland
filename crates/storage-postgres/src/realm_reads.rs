@@ -131,7 +131,7 @@ pub(crate) async fn ordinary_delivery_guard(
     station: &DidCoreId,
     input: &AccountContentDeliveryInput,
 ) -> PersistenceResult<Option<Box<dyn AccountContentDeliveryGuard>>> {
-    if input.realm_link_reads.is_empty() {
+    if input.realm_link_reads.is_empty() && input.future_materials.is_empty() {
         return Ok(None);
     }
     if input.agent_endpoint.is_some()
@@ -153,6 +153,17 @@ pub(crate) async fn ordinary_delivery_guard(
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
+    if !input.future_materials.is_empty() {
+        // Keep the original queue rows locked through the actual handoff.
+        // Welcome-only pages use the verified local replica, including on H.
+        Box::pin(crate::account_content_delivery::lock_queued_welcomes(
+            conn, account, input,
+        ))
+        .await?;
+        if input.realm_link_reads.is_empty() {
+            return Ok(Some(guard));
+        }
+    }
     let pcr = crate::human_account_identity::human_realm_in_connection(conn, account).await?;
     let mut realms = input
         .realms

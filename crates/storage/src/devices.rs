@@ -100,7 +100,7 @@ pub trait DeviceMessageStore: Send + Sync {
         &self,
         batch: DeviceMessageBatchRecord,
     ) -> PersistenceResult<DeviceMessageBatchCommitOutcome>;
-    /// Issue a bearer ack token for the delivered high-water queue position.
+    /// Issue a bearer token for one delivered DeviceMessage.
     async fn issue_ack_token(
         &self,
         recipient: &str,
@@ -129,10 +129,13 @@ pub trait DeviceMessageStore: Send + Sync {
         queue_position: i64,
         limit: usize,
     ) -> PersistenceResult<Vec<RecipientDeliveryRecord>>;
+    /// Freeze the actually returned visible positions and the same endpoint's
+    /// preceding cursor receipt. A fresh read never inherits another branch.
     async fn issue_recipient_ack_token(
         &self,
         selector: &RecipientQueueSelector,
-        queue_position: i64,
+        positions: &[i64],
+        previous: Option<&str>,
     ) -> PersistenceResult<Option<String>>;
     async fn ack_recipient_with_token(
         &self,

@@ -229,7 +229,8 @@ pub trait DeviceMessagePort: Send + Sync {
     async fn issue_recipient_ack_token(
         &self,
         selector: &RecipientQueueSelector,
-        queue_position: i64,
+        positions: &[i64],
+        previous: Option<&str>,
     ) -> ServiceResult<Option<String>>;
     async fn acknowledge_recipient_deliveries(
         &self,
@@ -511,10 +512,11 @@ impl DeliveryService {
     pub async fn issue_recipient_ack_token(
         &self,
         selector: &RecipientQueueSelector,
-        queue_position: i64,
+        positions: &[i64],
+        previous: Option<&str>,
     ) -> ServiceResult<Option<String>> {
         self.device_messages
-            .issue_recipient_ack_token(selector, queue_position)
+            .issue_recipient_ack_token(selector, positions, previous)
             .await
     }
 
@@ -825,7 +827,8 @@ mod tests {
         async fn issue_recipient_ack_token(
             &self,
             _selector: &RecipientQueueSelector,
-            _queue_position: i64,
+            _positions: &[i64],
+            _previous: Option<&str>,
         ) -> ServiceResult<Option<String>> {
             Ok(None)
         }

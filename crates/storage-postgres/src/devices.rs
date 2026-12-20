@@ -75,8 +75,8 @@ struct DeviceMessageAckTokenRow {
     recipient: String,
     #[diesel(sql_type = Text)]
     device_id: String,
-    #[diesel(sql_type = BigInt)]
-    queue_position: i64,
+    #[diesel(sql_type = sql_types::Array<BigInt>)]
+    delivered_positions: Vec<i64>,
     #[diesel(sql_type = Jsonb)]
     recipient_device_authorization: Value,
     #[diesel(sql_type = Timestamptz)]
@@ -527,7 +527,8 @@ impl DeviceMessageStore for PgDeviceMessageStore {
         device_id: &str,
         queue_position: i64,
     ) -> PersistenceResult<Option<String>> {
-        queue_authority::issue_ack_token(&self.pool, recipient, device_id, queue_position).await
+        queue_authority::issue_ack_token(&self.pool, recipient, device_id, &[queue_position], None)
+            .await
     }
     async fn ack_with_token(
         &self,
@@ -561,9 +562,10 @@ impl DeviceMessageStore for PgDeviceMessageStore {
     async fn issue_recipient_ack_token(
         &self,
         selector: &RecipientQueueSelector,
-        queue_position: i64,
+        positions: &[i64],
+        previous: Option<&str>,
     ) -> PersistenceResult<Option<String>> {
-        queue_authority::issue_recipient_ack_token(&self.pool, selector, queue_position).await
+        queue_authority::issue_recipient_ack_token(&self.pool, selector, positions, previous).await
     }
 
     async fn ack_recipient_with_token(

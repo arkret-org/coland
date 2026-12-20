@@ -2718,30 +2718,7 @@ async fn revalidate_content_inputs_in_connection(
         if !queued {
             return Err(unavailable("future material queue source changed"));
         }
-        let controller = delivery_reader_in_connection(&mut *conn, realm, &actor, at)
-            .await?
-            .ok_or_else(|| unavailable("future material controller is unavailable"))?;
-        let owner = controller
-            .as_account_id()
-            .ok_or_else(|| unavailable("controller is not an Account"))?;
-        let resources = crate::agent_management_admission::event_content_resources(&full.event)?;
-
-        if !direct_delivery_in_connection(conn, realm).await? {
-            let policies = crate::policy_current_states::read_replicated_mls_management_policies(
-                conn, realm, owner,
-            )
-            .await?;
-            crate::agent_management_admission::require_content_policy(
-                &policies,
-                realm,
-                owner,
-                account,
-                AgentPolicyOperation::Deliver,
-                CapabilityActionId::EventRead,
-                &resources,
-                at,
-            )?;
-        }
+        require_welcome_delivery_policy(conn, realm, &actor, account, &full, at).await?;
     }
     Box::pin(revalidate_committed_events_in_connection(
         &mut *conn,
@@ -2757,6 +2734,172 @@ async fn revalidate_content_inputs_in_connection(
 
 mod agent_membership;
 
+async fn require_welcome_delivery_policy(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    actor: &ActorId,
+    account: &AccountId,
+    full: &arkret_wire::CommittedEventFullView,
+    at: arkret_canonical::Timestamp,
+) -> PersistenceResult<()> {
+    let controller = delivery_reader_in_connection(&mut *conn, realm, actor, at)
+        .await?
+        .ok_or_else(|| unavailable("future material controller is unavailable"))?;
+    let owner = controller
+        .as_account_id()
+        .ok_or_else(|| unavailable("controller is not an Account"))?;
+    let resources = crate::agent_management_admission::event_content_resources(&full.event)?;
+
+    if !direct_delivery_in_connection(conn, realm).await? {
+        if !crate::authority_commit::accepted_current_member_joined_in_connection(
+            conn,
+            realm,
+            &controller,
+        )
+        .await?
+        {
+            return Err(unavailable("the current controller is not joined"));
+        }
+        let current = sql_query(
+            "SELECT EXISTS(SELECT 1 FROM member_state_current_states
+             WHERE realm_id=$1 AND member_id=$2 AND current_stream_position<=$3) AS present",
+        )
+        .bind::<Text, _>(realm.as_str())
+        .bind::<Text, _>(controller.to_string())
+        .bind::<diesel::sql_types::BigInt, _>(full.commit.stream_position as i64)
+        .get_result::<crate::query_rows::ExistsRow>(conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        if !current.present {
+            return Err(unavailable("Welcome predates controller membership"));
+        }
+
+        let policies = crate::policy_current_states::read_replicated_mls_management_policies(
+            conn, realm, owner,
+        )
+        .await?;
+        crate::agent_management_admission::require_content_policy(
+            &policies,
+            realm,
+            owner,
+            account,
+            AgentPolicyOperation::Deliver,
+            CapabilityActionId::EventRead,
+            &resources,
+            at,
+        )?;
+    }
+    Ok(())
+}
+
+/// Shared by page selection and the final handoff. Only local verified
+/// evidence is consulted. A missing proof can recover without a new Welcome.
+pub(crate) async fn welcome_eligible(
+    conn: &mut AsyncPgConnection,
+    welcome: &arkret_wire::MlsWelcomeDelivery,
+) -> PersistenceResult<bool> {
+    let actor = &welcome.recipient_actor_id;
+    let Some(account) = actor.as_account_id() else {
+        return Ok(false);
+    };
+    let Some(realm) = welcome.effective_scope.realm_id() else {
+        return Ok(false);
+    };
+    let Some(full) = crate::committed_disclosure::accepted_full_event_in_connection(
+        conn,
+        &welcome.commit_event_ref,
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    if full.event.scope_ref != welcome.effective_scope
+        || full.event.kind != arkret_wire::EventKind::MlsCommit
+    {
+        return Ok(false);
+    }
+    if crate::sidecar_authority_cut::private_id(conn, &welcome.effective_scope)
+        .await?
+        .is_some()
+    {
+        return crate::sidecar_access::handshake_event_in_connection(conn, &full.event, actor)
+            .await;
+    }
+    if !crate::authority_commit::accepted_current_member_joined_in_connection(conn, realm, actor)
+        .await?
+    {
+        return Ok(false);
+    }
+    let digest = welcome
+        .durable_receipt_digest()
+        .map_err(PersistenceError::database)?;
+    let member = sql_query(
+        "SELECT EXISTS(
+           SELECT 1 FROM member_state_current_states m
+           JOIN keypackage_claim_welcome_bindings b ON b.claim_id=$4 AND b.welcome_id=$5
+             AND b.commit_event_ref=$6 AND b.welcome_digest=$7
+           JOIN peer_keypackage_claims l USING(source_id,claim_request_id)
+           LEFT JOIN realm_claim_issuer_histories h USING(source_id,claim_request_id)
+           CROSS JOIN LATERAL jsonb_array_elements(COALESCE(l.outcome,h.closed_claim_outcome)->'claims') c
+           WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join'
+             AND member_join_eligible(m.realm_id,m.member_id,m.current_commit_id)
+             AND m.current_stream_position<=$3 AND c->>'claim_id'=$4
+             AND (c#>>'{claim_attestation,target_membership_commit_id}' IS NULL
+               OR c#>>'{claim_attestation,target_membership_commit_id}'=m.current_commit_id)
+             AND NOT EXISTS(SELECT 1 FROM replica_stream_anchors a
+               WHERE a.realm_id=m.realm_id AND a.anchor_commit_id IS NULL)
+         ) AS present",
+    )
+    .bind::<Text,_>(realm.as_str())
+    .bind::<Text,_>(actor.to_string())
+    .bind::<diesel::sql_types::BigInt,_>(full.commit.stream_position as i64)
+    .bind::<Text,_>(welcome.keypackage_claim_ref.as_str())
+    .bind::<Text,_>(welcome.welcome_id.as_str())
+    .bind::<Text,_>(welcome.commit_event_ref.as_str())
+    .bind::<Text,_>(digest.to_string())
+    .get_result::<crate::query_rows::ExistsRow>(conn)
+    .await.map_err(PersistenceError::database)?;
+    if !member.present {
+        return Ok(false);
+    }
+    let at = arkret_canonical::Timestamp::now();
+    if !Box::pin(
+        crate::committed_disclosure::full_welcome_event_for_member_in_connection(
+            conn, &full, actor, at,
+        ),
+    )
+    .await?
+    {
+        return Ok(false);
+    }
+    if matches!(
+        welcome.recipient_endpoint,
+        arkret_wire::EndpointId::AgentRuntime { .. }
+    ) {
+        require_welcome_delivery_policy(conn, realm, actor, account, &full, at).await?;
+    }
+    Ok(true)
+}
+
+pub(crate) async fn lock_queued_welcomes(
+    conn: &mut AsyncPgConnection,
+    account: &AccountId,
+    input: &coland_storage::AccountContentDeliveryInput,
+) -> PersistenceResult<()> {
+    for welcome in &input.future_materials {
+        let queued = sql_query("SELECT true AS present FROM mls_welcome_deliveries WHERE welcome_id=$1 AND state='queued' AND delivery_json=$2 FOR SHARE")
+        .bind::<Text,_>(welcome.welcome_id.as_str()).bind::<diesel::sql_types::Jsonb,_>(serde_json::json!(welcome))
+        .get_result::<crate::query_rows::ExistsRow>(conn).await.optional().map_err(PersistenceError::database)?;
+        if queued.is_none()
+            || welcome.recipient_actor_id.as_account_id() != Some(account)
+            || !Box::pin(welcome_eligible(conn, welcome)).await?
+        {
+            return Err(unavailable("Welcome is not currently deliverable"));
+        }
+    }
+    Ok(())
+}
+
 async fn acquire_with_native_reply(
     pool: &crate::PgPool,
     account: &AccountId,
@@ -2767,6 +2910,9 @@ async fn acquire_with_native_reply(
     let input = input.clone();
     let mut guard = DeliveryGuard::begin(pool).await?;
     lock_scope_evidence_owner(guard.connection(), &input).await?;
+    if input.agent_endpoint.is_some() {
+        Box::pin(lock_queued_welcomes(guard.connection(), account, &input)).await?;
+    }
     if let Some(items) = input.agent_membership_list.as_deref() {
         return Box::pin(agent_membership::acquire(
             guard, account, station, &input, items,

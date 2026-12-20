@@ -407,3 +407,5 @@ DROP TABLE IF EXISTS public.call_leases CASCADE;
 DROP TABLE IF EXISTS realm_schema_current_states CASCADE;
 DROP TABLE IF EXISTS realm_search_policy_current_states CASCADE;
 DROP TABLE IF EXISTS actor_profile_realm_override_current_states CASCADE;
+
+DROP FUNCTION IF EXISTS invalidate_member_welcomes(), invalidate_agent_welcomes(), invalidate_device_welcomes() CASCADE;

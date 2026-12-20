@@ -883,7 +883,7 @@ async fn get_device_messages(
     }
     let session = aa.authenticated_session(state, req).await?;
     let cursor = cursor.into_inner();
-    let cursor_position = match cursor {
+    let (cursor_position, previous) = match cursor {
         Some(cursor) => match parse_device_messages_cursor(
             &cursor,
             state,
@@ -912,7 +912,7 @@ async fn get_device_messages(
                 return Err(crate::app_error!(CursorExpired, "cursor has expired",));
             }
         },
-        None => 0,
+        None => (0, None),
     };
     let page_limit = match limit.into_inner() {
         Some(0) => return Err(AppError::param_invalid("limit must be greater than zero")),
@@ -968,7 +968,11 @@ async fn get_device_messages(
         Some(
             state
                 .deliveries()
-                .issue_recipient_ack_token(&selector, delivered_position)
+                .issue_recipient_ack_token(
+                    &selector,
+                    &page.iter().map(|r| r.position).collect::<Vec<_>>(),
+                    previous.as_deref(),
+                )
                 .await
                 .map_err(|error| AppError::internal(error.to_string()))?
                 .ok_or_else(|| {
@@ -979,13 +983,18 @@ async fn get_device_messages(
                 })?,
         )
     };
-    let next_cursor = if page.is_empty() && !lost {
+    let next_cursor = if !has_more {
         None
     } else {
         Some(
-            device_messages_cursor(state, &session, to_device_position)
-                .await
-                .map_err(|_| AppError::internal("cannot persist device queue cursor".to_owned()))?,
+            device_messages_cursor(
+                state,
+                &session,
+                to_device_position,
+                acknowledgement_token.as_deref(),
+            )
+            .await
+            .map_err(|_| AppError::internal("cannot persist device queue cursor".to_owned()))?,
         )
     };
     coland_http::result::guarded_json_ok(

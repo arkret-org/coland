@@ -19,6 +19,7 @@ pub struct SyncCursor {
     /// deltas cannot mask later visible timeline events.
     pub account_positions: BTreeMap<String, i64>,
     pub to_device_position: i64,
+    pub to_device_ack: Option<String>,
     pub account_summary_position: i64,
     /// Retained Station-CAS change-log position used only to prove that an
     /// account continuation still has complete replay coverage.
@@ -274,6 +275,7 @@ pub async fn sync_token_for_client_sync(
         false,
         None,
         &[],
+        None,
     )
     .await
     .expect("test account cursor must persist")
@@ -293,6 +295,7 @@ pub(crate) async fn sync_token_for_account_positions(
     detail_turn: bool,
     detail_next_realm: Option<String>,
     input_authorities: &[CursorState],
+    queue_ack: Option<&str>,
 ) -> Result<String, SyncCursorError> {
     let issued_at = arkret_canonical::Timestamp::now();
     let (account_id, device_id) = cursor_account_device(state, session);
@@ -302,6 +305,7 @@ pub(crate) async fn sync_token_for_account_positions(
         "realms": realms_positions,
         "account_realms": account_realms_positions,
         "to_device": to_device_position,
+        "queue_ack":queue_ack,
         "account_summary": account_summary_position,
         "account_data_change": account_data_change_position,
         "global_baseline": global_baseline,
@@ -644,6 +648,10 @@ pub(crate) async fn parse_account_cursor(
         positions,
         account_positions,
         to_device_position,
+        to_device_ack: positions_value
+            .get("queue_ack")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         account_summary_position: positions_value
             .get("account_summary")
             .and_then(Value::as_i64)
@@ -673,6 +681,7 @@ fn validate_account_positions_shape(value: &Value) -> Result<(), SyncCursorError
         "realms",
         "account_realms",
         "to_device",
+        "queue_ack",
         "account_summary",
         "account_data_change",
         "global_baseline",
@@ -698,7 +707,9 @@ fn validate_account_positions_shape(value: &Value) -> Result<(), SyncCursorError
             return Err(SyncCursorError::Integrity("invalid account position"));
         }
     }
-    if !object["detail_filter"].is_object()
+    if !(object["queue_ack"].is_null()
+        || object["queue_ack"].as_str().is_some_and(|s| !s.is_empty()))
+        || !object["detail_filter"].is_object()
         || !object["detail_positions"]
             .as_object()
             .is_some_and(|positions| positions.len() <= 16)
@@ -717,7 +728,7 @@ mod account_position_shape_tests {
 
     #[test]
     fn retired_global_coordinates_are_rejected_not_defaulted() {
-        let current = json!({"realms":{},"account_realms":{},"to_device":0,"account_summary":0,"account_data_change":0,"global_baseline":null,"detail_filter":{},"detail_positions":{},"detail_turn":false,"detail_next_realm":null});
+        let current = json!({"realms":{},"account_realms":{},"to_device":0,"queue_ack":null,"account_summary":0,"account_data_change":0,"global_baseline":null,"detail_filter":{},"detail_positions":{},"detail_turn":false,"detail_next_realm":null});
         validate_account_positions_shape(&current).unwrap();
         for key in ["device_lists", "notifications", "account_data", "devices"] {
             let mut retired = current.clone();
@@ -1256,9 +1267,10 @@ pub(crate) async fn device_messages_cursor(
     state: &AppState,
     session: &SessionIdentityState,
     position: i64,
+    queue_ack: Option<&str>,
 ) -> Result<String, SyncCursorError> {
     let (subject, device, endpoint) = recipient_queue_cursor_binding(state, session)?;
-    let target = json!({"queue_position":position,"endpoint":endpoint});
+    let target = json!({"queue_position":position,"endpoint":endpoint,"queue_ack":queue_ack});
     let cursor =
         arkret_server::cursor::Cursor::new_at(arkret_canonical::Timestamp::now(), 3_600_000)
             .map_err(|_| SyncCursorError::Integrity("invalid queue expiry"))?;
@@ -1290,7 +1302,7 @@ pub(crate) async fn parse_device_messages_cursor(
     state: &AppState,
     session: &SessionIdentityState,
     now_ms: i64,
-) -> Result<i64, SyncCursorError> {
+) -> Result<(i64, Option<String>), SyncCursorError> {
     let cursor =
         decode_sync_cursor_for(token, now_ms, &arkret_server::cursor::CursorPurpose::Stream)?;
     if cursor.purpose != arkret_server::cursor::CursorPurpose::Stream {
@@ -1323,5 +1335,16 @@ pub(crate) async fn parse_device_messages_cursor(
         .and_then(|target| target.get("queue_position"))
         .and_then(Value::as_i64)
         .filter(|position| *position >= 0)
+        .map(|position| {
+            (
+                position,
+                stored
+                    .target
+                    .as_ref()
+                    .and_then(|target| target.get("queue_ack"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            )
+        })
         .ok_or(SyncCursorError::Integrity("queue position absent"))
 }

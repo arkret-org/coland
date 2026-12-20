@@ -140,11 +140,15 @@ pub async fn accept_revoke(
         )
         .unwrap()
     };
+    // The signed history is deterministic, but admission checks the approval
+    // and transaction window against the live Station clock.
+    let created_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let request = SecurityRotationTransactionCreateRequestBody::from_prepared_rotations(
         TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap(),
         account.clone(),
         device,
-        at + jiff::SignedDuration::from_hours(1),
+        created_at + jiff::SignedDuration::from_hours(1),
         unit(revoke.clone()),
         digest(b"future-rotated-secret"),
         vec![BackupRotationPlan {
@@ -171,7 +175,7 @@ pub async fn accept_revoke(
     let (initial, canonical_request) = SecurityTransactionCreateRequestBody::SecurityRotation(
         coland_test_support::approve_test_rotation(request),
     )
-    .into_rotation_resource(at)
+    .into_rotation_resource(created_at)
     .unwrap();
     let transactions = PgSecurityTransactionStore { pool: pool.clone() };
     let mut proposed = transactions

@@ -1623,12 +1623,13 @@ CREATE TABLE public.mls_welcome_deliveries (
     -- accepted Commit only (encryption-and-audit.md Â§2.6).
     keypackage_claim_ref text NOT NULL UNIQUE,
     position bigint NOT NULL DEFAULT nextval('public.recipient_delivery_position_seq'),
+    visible_position bigint,
     delivery_json jsonb NOT NULL,
-    state text DEFAULT 'queued' NOT NULL CHECK (state IN ('queued', 'delivered', 'invalidated')),
+    state text DEFAULT 'queued' NOT NULL CHECK (state IN ('queued', 'deferred', 'delivered', 'invalidated')),
     queued_at timestamptz DEFAULT now() NOT NULL,
     delivered_at timestamptz,
     CONSTRAINT mls_welcome_deliveries_state_fields CHECK (
-        (state IN ('queued', 'invalidated') AND delivered_at IS NULL)
+        (state IN ('queued', 'deferred', 'invalidated') AND delivered_at IS NULL)
         OR (state = 'delivered' AND delivered_at IS NOT NULL)
     ),
     CONSTRAINT mls_welcome_deliveries_endpoint_fields CHECK (
@@ -2151,15 +2152,13 @@ CREATE TABLE public.device_message_ack_tokens (
     device_id text NOT NULL,
     recipient_device_authorization jsonb NOT NULL,
     effective_scope jsonb,
-    delivered_positions bigint[],
+    delivered_positions bigint[] NOT NULL,
     queue_position bigint NOT NULL,
     issued_at timestamp with time zone DEFAULT now() NOT NULL,
     expires_at timestamp with time zone NOT NULL,
     consumed_at timestamp with time zone,
     CONSTRAINT device_message_ack_tokens_exact_page_check CHECK (
-        (effective_scope IS NULL AND delivered_positions IS NULL)
-        OR (effective_scope IS NOT NULL AND delivered_positions IS NOT NULL
-            AND array_ndims(delivered_positions)=1 AND cardinality(delivered_positions)>0
+        (array_ndims(delivered_positions)=1 AND cardinality(delivered_positions)>0
             AND array_position(delivered_positions,NULL) IS NULL)
     )
 );
@@ -2171,6 +2170,7 @@ CREATE TABLE public.agent_recipient_delivery_ack_tokens (
     agent_id text NOT NULL,
     verification_method text NOT NULL,
     authorization_event_ref text NOT NULL,
+    delivered_positions bigint[] NOT NULL CHECK (cardinality(delivered_positions)>0 AND array_position(delivered_positions,NULL) IS NULL),
     queue_position bigint NOT NULL,
     issued_at timestamptz DEFAULT now() NOT NULL,
     expires_at timestamptz NOT NULL,
@@ -6818,3 +6818,65 @@ CREATE TABLE actor_profile_realm_override_current_states (
     CHECK(jsonb_typeof(value)='object'),
     CHECK(jsonb_typeof(value->'assertions')='array')
 );
+
+-- These projections are shared by local acceptance and replica installation.
+-- End only a proven prior generation. Missing evidence and pause are reversible.
+CREATE INDEX pending_welcome_realm ON mls_welcome_deliveries(realm_id,recipient)
+ WHERE state IN ('queued','deferred');
+CREATE FUNCTION invalidate_member_welcomes() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE actor jsonb;
+BEGIN
+ IF NEW.membership NOT IN ('leave','ban','join') THEN RETURN NEW; END IF;
+ IF TG_OP='UPDATE' AND OLD.current_commit_id=NEW.current_commit_id THEN RETURN NEW; END IF;
+ -- member_id is the canonical ActorId. Invites and snapshot installs
+ -- need not carry a producer event or repeat that identity inside value.
+ IF NEW.member_id IS JSON OBJECT THEN actor := NEW.member_id::jsonb;
+ ELSE RETURN NEW;
+ END IF;
+ UPDATE mls_welcome_deliveries w SET state='invalidated'
+ WHERE w.realm_id=NEW.realm_id AND w.state IN ('queued','deferred')
+ AND (w.delivery_json->'recipient_actor_id'=actor OR (w.recipient_endpoint_kind='agent_runtime'
+     AND EXISTS(SELECT 1 FROM agent_principals a WHERE a.id=w.recipient
+       AND a.controller_principal_id=actor#>>'{account_id,principal_id}'
+       AND w.delivery_json#>>'{recipient_actor_id,account_id,station_id}'=actor#>>'{account_id,station_id}')))
+ AND (NEW.membership IN ('leave','ban') OR EXISTS (
+     SELECT 1 FROM stream_commits c WHERE c.event_pk=w.commit_event_pk AND c.realm_id=NEW.realm_id
+       AND c.stream_position<NEW.current_stream_position));
+ RETURN NEW;
+END $$;
+CREATE TRIGGER end_member_welcomes AFTER INSERT OR UPDATE ON member_state_current_states
+ FOR EACH ROW EXECUTE FUNCTION invalidate_member_welcomes();
+
+CREATE FUNCTION invalidate_agent_welcomes() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.state='deactivated' OR OLD.authorized_event_ref IS DISTINCT FROM NEW.authorized_event_ref
+    OR OLD.authorized_verification_method IS DISTINCT FROM NEW.authorized_verification_method THEN
+   UPDATE mls_welcome_deliveries SET state='invalidated'
+    WHERE recipient=OLD.id AND recipient_endpoint_kind='agent_runtime'
+    AND recipient_authorization_event_ref=OLD.authorized_event_ref
+    AND recipient_verification_method=OLD.authorized_verification_method AND state IN ('queued','deferred');
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE TRIGGER end_agent_welcomes AFTER UPDATE ON agent_principals
+ FOR EACH ROW EXECUTE FUNCTION invalidate_agent_welcomes();
+
+CREATE FUNCTION invalidate_device_welcomes() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_TABLE_NAME='pcr_device_authorization_current_states' THEN
+   UPDATE mls_welcome_deliveries SET state='invalidated'
+    WHERE recipient_endpoint_kind='device' AND recipient_device_id=NEW.device_id
+    AND recipient_device_authorization#>>'{authorization_ref,stream_ref,realm_id}'=NEW.realm_id
+    AND recipient_authorization_event_ref<>NEW.value->>'device_authorize_event_id'
+    AND state IN ('queued','deferred');
+ ELSIF OLD.value<>NEW.value THEN
+   UPDATE mls_welcome_deliveries SET state='invalidated'
+    WHERE recipient_endpoint_kind='device' AND state IN ('queued','deferred')
+    AND recipient_device_authorization#>>'{authorization_ref,stream_ref,realm_id}'=NEW.realm_id;
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE TRIGGER end_device_welcomes AFTER INSERT OR UPDATE ON pcr_device_authorization_current_states
+ FOR EACH ROW EXECUTE FUNCTION invalidate_device_welcomes();
+CREATE TRIGGER end_generation_welcomes AFTER UPDATE ON pcr_device_generation_current_states
+ FOR EACH ROW EXECUTE FUNCTION invalidate_device_welcomes();

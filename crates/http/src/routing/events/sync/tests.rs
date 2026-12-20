@@ -338,8 +338,19 @@ async fn accepted_leave_preserves_the_ordinary_unavailable_continuation() {
 
 #[tokio::test]
 async fn obsolete_private_cursor_context_returns_resync_frame() {
-    let state = test_state();
-    let session = roster_session(&state, ROSTER_CALLER);
+    use coland_test_support::pcr_genesis::PcrGenesisFixture;
+    let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
+    let mut config = test_config();
+    config.seed_demo_data = false;
+    let state = AppState::new(config, database.db());
+    database.bind_device_inventory_station(state.service_id());
+    let store = state.test_persistence();
+    let genesis = PcrGenesisFixture::new(state.service_did());
+    let device = genesis.admit_founding_device(store.as_ref()).await.unwrap();
+    let mut session = cursor_session_for_account(&state, &genesis.history.account).await;
+    session.endpoint = coland_services::identity::SessionEndpointState::HumanDevice {
+        device_id: device.device_id,
+    };
     let cursor = "ak:cursor:01964137000070008000000000000001";
     let body: AccountSubscribeParameters =
         serde_json::from_value(json!({"after": cursor, "catchup_requested": true})).unwrap();
@@ -347,7 +358,7 @@ async fn obsolete_private_cursor_context_returns_resync_frame() {
         global_baseline: Some(json!({
             "snapshot_cursor": cursor,
             "snapshot_watermark": 0,
-            "snapshot_expires_at_ms": (arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_millisecond(),
+            "snapshot_expires_at_ms": (arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_hours(1)).as_millisecond(),
             "offsets": {},
             "completed": [],
             "positions": {},
@@ -1312,7 +1323,7 @@ impl CommittedRealm {
                 realm_id: self.head.event.require_realm_id().expect("Realm fixture"),
             },
             author,
-            json!({"member_actor_id":arkret_wire::ActorId::account(member.clone()),"membership":membership}),
+            json!({"realm_id":self.head.event.require_realm_id().unwrap(),"member_actor_id":arkret_wire::ActorId::account(member.clone()),"membership":membership}),
             self.head.commit.committed_at,
         );
         let transaction = Self::transaction(
@@ -1468,11 +1479,15 @@ async fn admit_sync_revoke_terminal(
         EventKind::KeyBackupActiveSeries,
         serde_json::to_value(pointer).unwrap(),
     );
+    // The signed history is deterministic, but admission checks the approval
+    // and transaction window against the live Station clock.
+    let created_at =
+        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let request = SecurityRotationTransactionCreateRequestBody::from_prepared_rotations(
         TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap(),
         account.clone(),
         authorizer.clone(),
-        at + jiff::SignedDuration::from_hours(1),
+        created_at + jiff::SignedDuration::from_hours(1),
         PreparedEventUnit::new(
             arkret_canonical::DigestSuite::Sha256,
             arkret_wire::EventAdmissionSubmission::new(revoke.clone()),
@@ -1507,7 +1522,7 @@ async fn admit_sync_revoke_terminal(
     let (initial, canonical_request) = SecurityTransactionCreateRequestBody::SecurityRotation(
         coland_test_support::approve_test_rotation(request),
     )
-    .into_rotation_resource(at)
+    .into_rotation_resource(created_at)
     .unwrap();
     let transaction_id = initial.transaction_id().clone();
     let transactions = store.security_transactions();
@@ -2031,7 +2046,7 @@ async fn account_cursor_roundtrips_station_cas_replay_position() {
         None,
         BTreeMap::new(),
         BTreeMap::new(),
-        0,
+        5,
         0,
         41,
         None,
@@ -2039,6 +2054,7 @@ async fn account_cursor_roundtrips_station_cas_replay_position() {
         false,
         None,
         &[],
+        Some("page-1"),
     )
     .await
     .expect("account cursor mints");
@@ -2053,6 +2069,7 @@ async fn account_cursor_roundtrips_station_cas_replay_position() {
     .await
     .expect("account cursor parses");
     assert_eq!(parsed.account_data_change_position, 41);
+    assert_eq!(parsed.to_device_ack.as_deref(), Some("page-1"));
 }
 
 /// 0441: an Account stream cursor, and so every window position it
@@ -2079,6 +2096,7 @@ async fn account_cursor_is_bound_to_its_account_and_filter() {
         false,
         None,
         &[],
+        None,
     )
     .await
     .expect("account cursor mints");
@@ -2689,7 +2707,9 @@ async fn account_and_device_queue_cursors_reject_cross_operation_resume() {
         7,
     )
     .await;
-    let queue = device_messages_cursor(&state, &session, 7).await.unwrap();
+    let queue = device_messages_cursor(&state, &session, 7, Some("prior"))
+        .await
+        .unwrap();
     assert_ne!(account, queue);
     assert!(
         parse_account_cursor(&queue, &state, Some(&session), None, now, false)
@@ -2710,7 +2730,7 @@ async fn account_and_device_queue_cursors_reject_cross_operation_resume() {
         parse_device_messages_cursor(&queue, &state, &session, now)
             .await
             .unwrap(),
-        7
+        (7, Some("prior".to_owned()))
     );
     parse_account_cursor(&account, &state, Some(&session), None, now, false)
         .await

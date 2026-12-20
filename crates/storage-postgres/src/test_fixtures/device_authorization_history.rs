@@ -111,7 +111,7 @@ pub fn possession_with(
     )
 }
 
-fn possession_with_authority(
+pub(super) fn possession_with_authority(
     account: &AccountId,
     spec: DeviceAuthorizationSpec,
     root_seed: [u8; 32],
@@ -315,6 +315,7 @@ pub struct DeviceHistoryFixture {
     /// One accepted `StreamCommit` per Event in `events`, in the same order.
     pub commits: Vec<StreamCommit>,
     pub founding_device_id: DeviceId,
+    pub(super) root_seed: [u8; 32],
     pub founding_device_signing_seed: [u8; 32],
     /// The founding device's verification method; every Event the fixture
     /// appends after the PCR create is signed with the founding device key.
@@ -482,6 +483,7 @@ impl DeviceHistoryFixture {
             events: Vec::new(),
             commits: Vec::new(),
             founding_device_id: options.founding_device_id,
+            root_seed: options.root_seed,
             founding_device_signing_seed: options.founding_device_signing_seed,
             device_verification_method,
             created_at: options.created_at,

@@ -229,6 +229,8 @@ fn policy_principal(
         coland_test_support::device_authorization_history::DeviceHistoryFixtureOptions {
             local_id: label.into(),
             founding_device_id: authorization.device_id,
+            founding_not_before: authorization.not_before,
+            created_at: events[0].created_at,
             founding_device_signing_seed: signing_seed,
             ..Default::default()
         },

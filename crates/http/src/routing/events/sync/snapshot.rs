@@ -100,6 +100,7 @@ pub(crate) async fn build_publishable_sync_snapshot(
             false,
             after_cursor.detail_next_realm.clone(),
             &after_cursor.input_authorities,
+            None,
         )
         .await
         .map_err(cursor::issuance_problem)?;
@@ -258,7 +259,11 @@ async fn build_global_sync_snapshot(
             to_device_position = to_device_position.max(max_position);
             to_device_ack_token = match state
                 .deliveries()
-                .issue_recipient_ack_token(&selector, max_position)
+                .issue_recipient_ack_token(
+                    &selector,
+                    &page.iter().map(|r| r.position).collect::<Vec<_>>(),
+                    after_cursor.to_device_ack.as_deref(),
+                )
                 .await
             {
                 Ok(Some(token)) => Some(token),
@@ -276,6 +281,7 @@ async fn build_global_sync_snapshot(
                     state,
                     session,
                     to_device_position,
+                    to_device_ack_token.as_deref(),
                 )
                 .await
                 {
@@ -288,14 +294,20 @@ async fn build_global_sync_snapshot(
             }
         }
         if to_device_limited && to_device_next_cursor.is_none() {
-            to_device_next_cursor =
-                match cursor::device_messages_cursor(state, session, to_device_position).await {
-                    Ok(cursor) => Some(cursor),
-                    Err(error) => {
-                        tracing::error!(?error, "recipient queue continuation unavailable");
-                        return Err(account_unavailable());
-                    }
-                };
+            to_device_next_cursor = match cursor::device_messages_cursor(
+                state,
+                session,
+                to_device_position,
+                to_device_ack_token.as_deref(),
+            )
+            .await
+            {
+                Ok(cursor) => Some(cursor),
+                Err(error) => {
+                    tracing::error!(?error, "recipient queue continuation unavailable");
+                    return Err(account_unavailable());
+                }
+            };
         }
         deliveries
     } else {
@@ -324,6 +336,9 @@ async fn build_global_sync_snapshot(
         true,
         after_cursor.detail_next_realm.clone(),
         &after_cursor.input_authorities,
+        to_device_ack_token
+            .as_deref()
+            .or(after_cursor.to_device_ack.as_deref()),
     )
     .await;
     let cursor = match cursor {

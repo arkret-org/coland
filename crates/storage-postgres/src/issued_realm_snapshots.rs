@@ -1964,7 +1964,7 @@ async fn still_disclosable(
     }
 }
 
-/// See [`coland_storage::AuthorityCommitStore::freeze_account_realm_window`].
+/// See [`coland_storage::SnapshotPort::freeze_account_realm_window`].
 ///
 /// One `REPEATABLE READ` cut holds, in order: the shared retention lock that
 /// excludes issued-snapshot GC, the share-locked governing tenure, the
@@ -2496,7 +2496,7 @@ pub(crate) async fn freeze_window(
     conn.finish(result).await
 }
 
-/// See [`coland_storage::AuthorityCommitStore::account_window_basis`].
+/// See [`coland_storage::SnapshotPort::account_window_basis`].
 pub(crate) async fn account_window_basis(
     pool: &PgPool,
     realm_id: &arkret_wire::RealmId,
@@ -3354,7 +3354,7 @@ mod tests {
             pool: database.pool(),
         };
         assert_eq!(
-            coland_storage::AuthorityCommitStore::latest_snapshot(&store, &snapshot.realm_id)
+            coland_storage::SnapshotPort::latest_snapshot(&store, &snapshot.realm_id)
                 .await
                 .unwrap(),
             Some(handoff),

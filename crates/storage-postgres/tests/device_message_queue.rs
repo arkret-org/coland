@@ -824,7 +824,7 @@ impl CommittedAgent {
         .unwrap();
 
         // Active Account row separates the Agent account barrier from the PCR gate.
-        use coland_storage::AuthorityCommitStore as _;
+        use coland_storage::authority_ports::*;
         let accepted_genesis = store
             .committed_event(&genesis.event_id)
             .await
@@ -1411,9 +1411,8 @@ async fn controller_agent_discussion(
     // Match the accepted-controller fixture's real local account registration.
     // This establishes account presence/continuity, while ownership still comes
     // from accepted Agent provision and controller-bound membership Events.
-    use coland_storage::{
-        AuthorityCommitStore as _, EventCommitUnitOfWork as _, IdentityStoreRegistry as _,
-    };
+    use coland_storage::authority_ports::*;
+    use coland_storage::{EventCommitUnitOfWork as _, IdentityStoreRegistry as _};
     let controller_pcr = agent
         .store
         .committed_event(&agent.controller.events[0].event_id)
@@ -1512,9 +1511,8 @@ where
 #[inline(never)]
 fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Future<Output = ()>>> {
     Box::pin(async {
-        use coland_storage::{
-            AuthorityCommitStore as _, EventCommitUnitOfWork as _, MlsGroupCurrentStore as _,
-        };
+        use coland_storage::authority_ports::*;
+        use coland_storage::{EventCommitUnitOfWork as _, MlsGroupCurrentStore as _};
 
         let database = TestDatabase::lease().await;
         let pool = database.pool();
@@ -1936,7 +1934,7 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
 /// coordinates, duplicate replay, PCR independence, and post-revoke retention.
 #[tokio::test]
 async fn postgres_historical_agent_key_survives_revocation_at_exact_coordinate() {
-    use coland_storage::AuthorityCommitStore as _;
+    use coland_storage::authority_ports::*;
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let (agent, _recipient) = CommittedAgent::provision(&pool).await;

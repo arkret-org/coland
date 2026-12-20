@@ -657,7 +657,7 @@ async fn list_relation_projections(
         coland_http::util::query_param(req, "state").unwrap_or_else(|| "active".to_owned());
 
     let durable_current = state
-        .persistence()
+        .content_authority()
         .relation_current_states()
         .await
         .map_err(|error| {

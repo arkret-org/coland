@@ -641,7 +641,7 @@ mod direct_evidence_tests {
         let store = crate::authority_commit::PgAuthorityCommitStore {
             pool: database.pool(),
         };
-        use coland_storage::AuthorityCommitStore as _;
+        use coland_storage::authority_ports::*;
         assert!(
             store
                 .direct_conversation_replica_cut(

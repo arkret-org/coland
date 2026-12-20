@@ -9,8 +9,9 @@ use std::pin::Pin;
 
 use arkret_models_kernel::governance::grant_constraint::{AuthorityRootRef, IssuerAuthorityRef};
 use arkret_wire::{ActorId, EventKind, GrantId, RealmAuthorityRootValue, RealmId, StrandId};
+use coland_storage::authority_ports::*;
 use coland_storage::{
-    AuthorityCommitStore, AuthorityCommitTransaction, CapabilityGrantCurrentStateRecord,
+    AuthorityCommitTransaction, CapabilityGrantCurrentStateRecord,
     CapabilityGrantCurrentStateStore, CapabilityGrantCurrentStatus, ConflictCode,
     EventCommitRequest, EventCommitUnitOfWork,
 };

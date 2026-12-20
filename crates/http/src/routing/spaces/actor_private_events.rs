@@ -98,7 +98,7 @@ pub(super) async fn submit_actor_private_event(
         accepted_at,
     };
     let result = state
-        .persistence()
+        .actor_control()
         .submit_actor_private_event(&submission)
         .await
         .map_err(|error| crate::state::actor_private_refusal(error.into()))?;

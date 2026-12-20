@@ -74,7 +74,7 @@ pub(super) async fn commit(
         )
         .await?;
     state
-        .persistence()
+        .principal_directory()
         .admit_principal_resolution_update(coland_storage::PrincipalResolutionUpdateWrite {
             transaction,
             log_entries,

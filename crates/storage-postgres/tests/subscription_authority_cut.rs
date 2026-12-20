@@ -1,6 +1,7 @@
 //! Accepted history policy provenance binds durable subscription progress.
 use arkret_wire::{EventKind, StreamCommitId};
-use coland_storage::{AccountRealmStreamList, AuthorityCommitStore, EventCommitUnitOfWork};
+use coland_storage::authority_ports::*;
+use coland_storage::{AccountRealmStreamList, EventCommitUnitOfWork};
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork};

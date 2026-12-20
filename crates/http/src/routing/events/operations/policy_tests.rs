@@ -913,7 +913,7 @@ async fn commit_accountability_grant(
         .await
         .expect("PCR head transaction");
     state
-        .persistence()
+        .actor_control()
         .admit_accountability_grant(coland_storage::AccountabilityGrantAdmissionWrite {
             commit: transaction,
             queued_at: committed_at,

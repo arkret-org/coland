@@ -1,4 +1,4 @@
-use coland_storage::AuthorityCommitStore;
+use coland_storage::authority_ports::*;
 
 use super::{
     PendingHandshakeChecks, PgAuthorityCommitStore, RealmId, TestDatabase, accepted_controller,

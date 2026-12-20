@@ -472,7 +472,7 @@ async fn deliver_bundles(
         &request.known_endpoint_bundle_ids,
         |id| async move {
             state
-                .persistence()
+                .endpoint_authority()
                 .endpoint_auth_bundle_by_id(&id)
                 .await
                 .ok()
@@ -886,7 +886,7 @@ async fn current_agent_key(
         return None;
     }
     let entry = state
-        .persistence()
+        .endpoint_authority()
         .endpoint_auth_bundle(
             owner,
             &key.authorization_ref.event_id,
@@ -1023,7 +1023,7 @@ async fn current_realm_device_key(
         return None;
     };
     let authority = state
-        .persistence()
+        .device_credentials()
         .applet_managed_device_authority(actor_id, device_id, arkret_canonical::Timestamp::now())
         .await
         .ok()??;

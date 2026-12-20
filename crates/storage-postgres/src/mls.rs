@@ -296,13 +296,25 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         )>,
     > {
         let mut conn = pg_conn(&self.pool).await?;
-        sql_query("SELECT jsonb_build_array(l.outcome,COALESCE((SELECT jsonb_agg(e->'claim_id') FROM jsonb_array_elements(l.outcome->'claims') e
+        sql_query("WITH due AS (
+            SELECT source_id, claim_request_id FROM peer_keypackage_claims
+            WHERE keypackage_id IS NOT NULL AND key_package_use='single_use'
+              AND outcome IS NOT NULL AND state IN ('claimed','revoked','expired','consumed')
+              AND claim_expires_at_unix_ms<=extract(epoch FROM clock_timestamp())*1000
+              AND (finality_retry_at IS NULL OR finality_retry_at<=clock_timestamp())
+              AND (source_id,claim_request_id)>($1,$2)
+            ORDER BY source_id,claim_request_id LIMIT 16 FOR UPDATE SKIP LOCKED
+        ), reserved AS (
+            UPDATE peer_keypackage_claims p SET
+              finality_retry_at=clock_timestamp()+interval '1 minute'*(1<<p.finality_retry_exponent),
+              finality_retry_exponent=least(5,p.finality_retry_exponent+1)
+            FROM due WHERE (p.source_id,p.claim_request_id)=(due.source_id,due.claim_request_id)
+            RETURNING p.*
+        )
+        SELECT jsonb_build_array(l.outcome,COALESCE((SELECT jsonb_agg(e->'claim_id') FROM jsonb_array_elements(l.outcome->'claims') e
             WHERE NOT EXISTS(SELECT 1 FROM keypackage_claim_welcome_bindings b WHERE b.claim_id=e->>'claim_id' AND b.source_id=l.source_id AND b.claim_request_id=l.claim_request_id)
               AND NOT EXISTS(SELECT 1 FROM mls_claim_entry_finalities f WHERE f.source_id=l.source_id AND f.claim_request_id=l.claim_request_id AND f.claim_id=e->>'claim_id')), '[]'::jsonb))
-            AS payload FROM peer_keypackage_claims l WHERE keypackage_id IS NOT NULL
-            AND key_package_use='single_use' AND outcome IS NOT NULL AND state IN ('claimed','revoked','expired','consumed')
-            AND claim_expires_at_unix_ms<=extract(epoch FROM clock_timestamp())*1000 AND (source_id,claim_request_id)>($1,$2)
-            ORDER BY source_id,claim_request_id LIMIT 16").bind::<Text,_>(after.0).bind::<Text,_>(after.1)
+            AS payload FROM reserved l ORDER BY source_id,claim_request_id").bind::<Text,_>(after.0).bind::<Text,_>(after.1)
             .get_results::<crate::JsonPayloadRow>(&mut conn).await.map_err(PersistenceError::database)?.into_iter()
             .map(|r|serde_json::from_value(r.payload).map_err(PersistenceError::database)).collect()
     }

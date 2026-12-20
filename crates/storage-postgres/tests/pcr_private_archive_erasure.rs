@@ -12,10 +12,11 @@ use arkret_models_kernel::events_payloads::event_wire::ErasureTrigger;
 use arkret_models_kernel::governance::erasure::*;
 use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_wire::{AccountId, ActorId, Did, DidCoreId};
+use coland_storage::authority_ports::*;
 use coland_storage::{
     AccountErasureExecution, AccountErasureExecutionState, AccountPk, AccountRecord,
-    AccountStatusReplicaAppend, AuthorityCommitStore as _, ConflictCode, IdempotencyStore as _,
-    IdentityStoreRegistry as _, PersistenceError, PersistenceResult, SyncStoreRegistry as _,
+    AccountStatusReplicaAppend, ConflictCode, IdempotencyStore as _, IdentityStoreRegistry as _,
+    PersistenceError, PersistenceResult, SyncStoreRegistry as _,
 };
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::{

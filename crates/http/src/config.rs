@@ -1,3 +1,5 @@
+/// Reserved file in the root of the shared Tus staging directory.
+pub const TUS_VOLUME_MARKER: &str = ".coland-tus-volume";
 pub const SERVICE_IDENTITY_KEYSTORE_APP: &str = "coland.service-identity";
 /// Explicitly provisioned Service secret; runtime paths only load this key.
 pub const SERVICE_CUSTODY_KEY_REF: &str = "coland:service:scope-custody:v1";
@@ -312,11 +314,11 @@ pub struct AppConfig {
     /// When set, the `livekit` media focus issues a standard LiveKit JWT
     /// (`HS256` over `header.payload`, signed with the API Secret) instead
     /// of failing closed. `COLAND_LIVEKIT_API_KEY` /
-    /// `COLAND_LIVEKIT_API_SECRET` (secret also accepts `_FILE`). v1
-    /// supports a single API Key/Secret pair; multi-deployment LiveKit
-    /// (one pair per LiveKit cluster, keyed by focus `issuer_kid`) is a
-    /// follow-up.
+    /// Shared cluster only. The API key identifies LiveKit, separately
+    /// from the Station verification method that signs participant bindings.
     pub livekit: LiveKitConfig,
+    /// Explicit per-focus credentials. Mutually exclusive with a shared cluster.
+    pub livekit_foci: BTreeMap<String, LiveKitConfig>,
     /// Offer the independent producer upload operation on an HTTPS Station.
     pub capture_blob_upload: bool,
     pub capture_host_policy: Option<std::path::PathBuf>,
@@ -614,6 +616,8 @@ pub struct AppConfig {
     /// copy of it — see
     /// [`crate::security::sovereign_enclave_allowed_outbound_hosts`].
     pub sovereign_enclave_allowed_outbound_hosts: Vec<String>,
+    pub egress_policy: crate::security::EgressPolicy,
+    pub trust_forwarded_for: bool,
     /// P5 (5.4) — structured-logging output format. Defaults to
     /// [`LogFormat::Json`] in production (`COLAND_DEVELOPMENT_MODE=false`)
     /// and [`LogFormat::Plain`] in development. Override at any time via
@@ -793,16 +797,11 @@ impl Default for IceServersConfig {
 /// LiveKit API credentials used to mint `bindings/livekit.md` §2 backend
 /// tokens (standard LiveKit JWT, `HS256` signed with the API Secret).
 ///
-/// v1 carries a single `(api_key, api_secret)` pair. Deployments that run
-/// multiple LiveKit clusters MUST map each focus `issuer_kid` to its own
-/// API Key/Secret; that multi-pair mapping is intentionally deferred and a
-/// single configured pair is matched against the focus `issuer_kid` at
-/// sign time.
+/// API keys identify backend credentials. The protocol issuer_kid remains a
+/// separate verification method of the current media service.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct LiveKitConfig {
-    /// LiveKit API Key. In the LiveKit binding the media focus
-    /// `issuer_kid` is the LiveKit API Key; the token issuer fails closed
-    /// when the focus-declared `issuer_kid` does not equal this value.
+    /// LiveKit API key for this execution deployment.
     pub api_key: Option<String>,
     /// LiveKit API Secret. HMAC-SHA256 signing key for the JWT. Never
     /// surfaced in any public cell, `/health`, or describe payload.
@@ -980,6 +979,7 @@ impl AppConfig {
             ),
             ice: IceServersConfig::default(),
             livekit: LiveKitConfig::default(),
+            livekit_foci: Default::default(),
             capture_blob_upload: false,
             capture_host_policy: None,
             capture_host_inbox: None,
@@ -1054,6 +1054,8 @@ impl AppConfig {
             receive_policy_constraints: None,
             sovereign_enclave_enabled: false,
             sovereign_enclave_allowed_outbound_hosts: Vec::new(),
+            egress_policy: Default::default(),
+            trust_forwarded_for: false,
             log_format: LogFormat::Plain,
         }
     }
@@ -1116,6 +1118,7 @@ impl AppConfig {
         let object_storage = load_object_storage_config(values)?;
         let ice = load_ice_servers_config(values)?;
         let livekit = load_livekit_config(values)?;
+        let livekit_foci = load_livekit_foci(values, &livekit)?;
         let media = load_media_issuer_config(values)?;
         let account_authority_url = env_non_empty(values, "COLAND_ACCOUNT_AUTHORITY_URL")
             .map(|value| {
@@ -1542,10 +1545,8 @@ impl AppConfig {
         let sovereign_enclave_allowed_outbound_hosts = egress_policy
             .sovereign_enclave_allowed_outbound_hosts
             .clone();
-        crate::security::install_egress_policy(egress_policy);
-        crate::ratelimit::install_forwarded_for_trust(
-            env_bool(values, "COLAND_RATE_LIMIT_TRUST_X_FORWARDED_FOR")?.unwrap_or(false),
-        );
+        let trust_forwarded_for =
+            env_bool(values, "COLAND_RATE_LIMIT_TRUST_X_FORWARDED_FOR")?.unwrap_or(false);
         let trust_domain = env_non_empty(values, "COLAND_TRUST_DOMAIN").ok_or_else(|| {
             anyhow::anyhow!(
                 "COLAND_TRUST_DOMAIN is required; it cannot be derived from the service core id"
@@ -1572,6 +1573,7 @@ impl AppConfig {
             object_storage,
             ice,
             livekit,
+            livekit_foci,
             capture_host_policy: values
                 .get("COLAND_CAPTURE_HOST_POLICY")
                 .map(std::path::PathBuf::from),
@@ -1652,6 +1654,8 @@ impl AppConfig {
             receive_policy_constraints,
             sovereign_enclave_enabled,
             sovereign_enclave_allowed_outbound_hosts,
+            egress_policy,
+            trust_forwarded_for,
             log_format,
         })
     }
@@ -2802,4 +2806,82 @@ mod service_custody_provision_tests {
         assert!(provision_service_custody_key(&wrong).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
+}
+
+impl AppConfig {
+    pub(crate) fn livekit_for(&self, focus: &str) -> Option<&LiveKitConfig> {
+        if self.livekit_foci.is_empty() {
+            Some(&self.livekit)
+        } else {
+            self.livekit_foci.get(focus)
+        }
+    }
+}
+
+fn load_livekit_foci(
+    values: &BTreeMap<String, String>,
+    shared: &LiveKitConfig,
+) -> anyhow::Result<BTreeMap<String, LiveKitConfig>> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Cluster {
+        focus_id: String,
+        api_key: String,
+        api_secret: String,
+        admission_token: String,
+        execution_connect_url: String,
+    }
+    let Some(raw) = values.get("COLAND_LIVEKIT_FOCI") else {
+        return Ok(Default::default());
+    };
+    anyhow::ensure!(
+        *shared == LiveKitConfig::default(),
+        "shared and per-focus LiveKit credentials cannot be combined"
+    );
+    let entries: Vec<Cluster> =
+        serde_json::from_str(raw).map_err(|_| anyhow::anyhow!("invalid COLAND_LIVEKIT_FOCI"))?;
+    anyhow::ensure!(!entries.is_empty(), "COLAND_LIVEKIT_FOCI cannot be empty");
+    let mut foci = BTreeMap::<String, LiveKitConfig>::new();
+    for entry in entries {
+        let url = url::Url::parse(&entry.execution_connect_url)
+            .map_err(|_| anyhow::anyhow!("invalid LiveKit endpoint"))?;
+        anyhow::ensure!(
+            arkret_wire::validate_bounded_non_typed_identifier(&entry.focus_id, 64).is_ok()
+                && url.scheme() == "wss"
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.fragment().is_none()
+                && url.query().is_none()
+                && !entry.api_key.trim().is_empty()
+                && entry.api_secret.len() >= 32
+                && entry.admission_token.len() >= 32
+                && entry.admission_token.bytes().all(|b| b.is_ascii_graphic())
+                && entry.api_secret != entry.admission_token,
+            "invalid LiveKit focus credentials"
+        );
+        anyhow::ensure!(
+            !foci
+                .values()
+                .any(|v| v.api_key.as_ref() == Some(&entry.api_key)
+                    || v.admission_token.as_ref() == Some(&entry.admission_token)
+                    || v.api_secret.as_ref() == Some(&entry.api_secret)
+                    || v.execution_connect_url
+                        .as_deref()
+                        .and_then(|u| url::Url::parse(u).ok())
+                        .as_ref()
+                        == Some(&url)),
+            "LiveKit clusters require distinct credentials and URLs"
+        );
+        let config = LiveKitConfig {
+            api_key: Some(entry.api_key),
+            api_secret: Some(entry.api_secret),
+            admission_token: Some(entry.admission_token),
+            execution_connect_url: Some(entry.execution_connect_url),
+        };
+        anyhow::ensure!(
+            foci.insert(entry.focus_id, config).is_none(),
+            "duplicate LiveKit focus"
+        );
+    }
+    Ok(foci)
 }

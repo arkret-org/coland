@@ -6,6 +6,7 @@ pub mod committed_receipt;
 pub mod delivery;
 pub mod events;
 pub mod federation;
+pub mod forward_evidence;
 pub mod governance;
 pub mod hydration;
 pub mod identity;

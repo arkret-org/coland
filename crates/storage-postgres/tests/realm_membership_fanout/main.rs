@@ -23,11 +23,12 @@ mod realm_terminal_replica_cases;
 mod space_parent_replica_cases;
 
 use arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody;
+use coland_storage::authority_ports::*;
 use coland_storage::{
-    AuthorityCommitStore, AuthorityCommitTransaction, CommittedChainNode, CommittedReplica,
-    CommittedReplicaOutcome, CommittedReplicaRole, ConflictCode, CurrentRealmAuthority,
-    EventCommitRequest, EventCommitUnitOfWork, OrdinaryRealmBootstrapCommitUnit,
-    RealmFanoutAuthorityWitness, ReplicaAnchorInstall,
+    AuthorityCommitTransaction, CommittedChainNode, CommittedReplica, CommittedReplicaOutcome,
+    CommittedReplicaRole, ConflictCode, CurrentRealmAuthority, EventCommitRequest,
+    EventCommitUnitOfWork, OrdinaryRealmBootstrapCommitUnit, RealmFanoutAuthorityWitness,
+    ReplicaAnchorInstall,
 };
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgPool};
@@ -1210,7 +1211,7 @@ async fn with_origin_bundle(pool: &PgPool, mut source: CommittedReplica) -> Comm
         .and_then(|fact| fact.user_bundle_id())
     {
         let store = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
-        let bundle = coland_storage::PersistenceStore::endpoint_auth_bundle_by_id(&store, id)
+        let bundle = coland_storage::EndpointAuthorityStore::endpoint_auth_bundle_by_id(&store, id)
             .await
             .unwrap();
         source.endpoint_auth_bundle = Some(bundle);

@@ -1285,7 +1285,7 @@ async fn recovery_terminal_unit_fences_old_device_and_replays_after_response_los
 }
 
 async fn assert_recovery_original_has_immutable_signer(slot: usize) {
-    use coland_storage::AuthorityCommitStore as _;
+    use coland_storage::authority_ports::*;
 
     let fixture = fixture().await;
     let account = &fixture.pcr.history.account;
@@ -1406,7 +1406,7 @@ async fn recovery_authorize_retains_its_immutable_historical_signer() {
 
 #[tokio::test]
 async fn recovery_policy_retains_its_immutable_historical_signer_after_replacement() {
-    use coland_storage::AuthorityCommitStore as _;
+    use coland_storage::authority_ports::*;
 
     let fixture = fixture().await;
     let policy_event = fixture.pcr.history.events.last().unwrap();

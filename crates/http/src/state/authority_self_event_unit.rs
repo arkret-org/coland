@@ -113,110 +113,7 @@ pub(super) struct SelfEventUnitEffects {
     pub(super) content_backup_source: Option<coland_storage::BoundContentBackupSource>,
 }
 
-/// Kinds whose authorization and domain pre-state are decided only at the
-/// accepting transaction's cut, by native domain gates and any typed current
-/// writers. History controls are durable facts with no current writer. The
-/// in-process projection is not consulted for admission.
-fn decided_at_commit_cut(kind: &arkret_wire::EventKind) -> bool {
-    matches!(
-        kind,
-        arkret_wire::EventKind::MlsHistoryRequest
-            | arkret_wire::EventKind::MlsHistoryGrant
-            | arkret_wire::EventKind::MlsHistoryRecovery
-            | arkret_wire::EventKind::RealmActorStatusSet
-            | arkret_wire::EventKind::RealmActorRecoverySet
-            | arkret_wire::EventKind::RealmGhostProfileUpdate
-            | arkret_wire::EventKind::RealmGhostStatusSet
-            | arkret_wire::EventKind::RealmGhostCreate
-            | arkret_wire::EventKind::PollClose
-            | arkret_wire::EventKind::ProfileCreate
-            | arkret_wire::EventKind::ProfileUpdate
-            | arkret_wire::EventKind::ProfileRealmOverride
-            | arkret_wire::EventKind::SidecarSoloBegin
-            | arkret_wire::EventKind::SidecarAudienceConfirm
-            | arkret_wire::EventKind::SidecarPermissionSet
-            | arkret_wire::EventKind::SidecarEndpointConfirm
-            | arkret_wire::EventKind::SidecarContextAttach
-            | arkret_wire::EventKind::SidecarExchangeControl
-            | arkret_wire::EventKind::RealmOrganization
-            | arkret_wire::EventKind::RealmLink
-            | arkret_wire::EventKind::RealmSetDefaultStrand
-            | arkret_wire::EventKind::RealmJoinRule
-            | arkret_wire::EventKind::RealmHistoryAccess
-            | arkret_wire::EventKind::RealmDiscovery
-            | arkret_wire::EventKind::RealmAlias
-            | arkret_wire::EventKind::RealmSchema
-            | arkret_wire::EventKind::RealmSearchPolicy
-            | arkret_wire::EventKind::ModerationDecision
-            | arkret_wire::EventKind::ModerationDecisionLift
-            | arkret_wire::EventKind::Redaction
-            | arkret_wire::EventKind::SpaceCreate
-            | arkret_wire::EventKind::SpaceUpdate
-            | arkret_wire::EventKind::SpaceParent
-            | arkret_wire::EventKind::SpaceTombstone
-            | arkret_wire::EventKind::SchemaDefine
-            | arkret_wire::EventKind::RealmPolicyBundle
-            | arkret_wire::EventKind::PolicySet
-            | arkret_wire::EventKind::PolicyAction
-            | arkret_wire::EventKind::AgentActionApprove
-            | arkret_wire::EventKind::StrandCreate
-            | arkret_wire::EventKind::RealmProfile
-            | arkret_wire::EventKind::ScopeReadReceiptPolicy
-            | arkret_wire::EventKind::RealmPlaintextVisibleServices
-            | arkret_wire::EventKind::RealmPreviewPolicy
-            | arkret_wire::EventKind::RealmAssetPrivacyPolicy
-            | arkret_wire::EventKind::RealmTombstone
-            | arkret_wire::EventKind::RealmArchive
-            | arkret_wire::EventKind::RealmRestore
-            | arkret_wire::EventKind::RealmFreeze
-            | arkret_wire::EventKind::RealmUnfreeze
-            | arkret_wire::EventKind::StrandUpdate
-            | arkret_wire::EventKind::StrandTracksUpdate
-            | arkret_wire::EventKind::RsvpSet
-            | arkret_wire::EventKind::StrandArchive
-            | arkret_wire::EventKind::StrandRestore
-            | arkret_wire::EventKind::StrandStageSet
-            | arkret_wire::EventKind::StrandMove
-            | arkret_wire::EventKind::StrandReorder
-            | arkret_wire::EventKind::SpaceRebalanceRanks
-            | arkret_wire::EventKind::StrandWatchSet
-            | arkret_wire::EventKind::AgentInteractionSet
-            | arkret_wire::EventKind::RealmInviteLinkCreate
-            | arkret_wire::EventKind::RealmInviteLinkRevoke
-            | arkret_wire::EventKind::RealmInviteLinkAccept
-            | arkret_wire::EventKind::InviteCreate
-            | arkret_wire::EventKind::InviteRevoke
-            | arkret_wire::EventKind::InviteCancel
-            | arkret_wire::EventKind::InviteAccept
-            | arkret_wire::EventKind::MemberState
-            | arkret_wire::EventKind::CapabilityGrant
-            | arkret_wire::EventKind::CapabilityRevoke
-            | arkret_wire::EventKind::CapabilityRelinquish
-            | arkret_wire::EventKind::MessageRevise
-            | arkret_wire::EventKind::MemberIdentityUpdate
-            | arkret_wire::EventKind::CallCreate
-            | arkret_wire::EventKind::CallState
-            | arkret_wire::EventKind::CallRecordingStart
-            | arkret_wire::EventKind::RealmMediaService
-            | arkret_wire::EventKind::MessageCreate
-            | arkret_wire::EventKind::MessageRedact
-            | arkret_wire::EventKind::MlsGenesis
-            | arkret_wire::EventKind::MlsCommit
-            | arkret_wire::EventKind::RelationCreate
-            | arkret_wire::EventKind::RelationReplace
-            | arkret_wire::EventKind::RelationUpdate
-            | arkret_wire::EventKind::RelationTombstone
-            | arkret_wire::EventKind::SpaceArchive
-            | arkret_wire::EventKind::SpaceRestore
-            | arkret_wire::EventKind::ReactionAdd
-            | arkret_wire::EventKind::PinAdd
-            | arkret_wire::EventKind::PinRemove
-            | arkret_wire::EventKind::PinReorder
-            | arkret_wire::EventKind::ReactionRemove
-            | arkret_wire::EventKind::MimiRoomBinding
-            | arkret_wire::EventKind::AppletBridgeError
-    )
-}
+use coland_domain::reducer::decided_at_commit_cut;
 
 /// Keep private exchange fields in their registered carriers. The SDK validates
 /// the signed scope and the closed binding or control object. Other payloads
@@ -955,7 +852,7 @@ fn commit_prepared_self_event_unit<'a>(
     if mls_attempt.is_some() || !command.authority_commit.welcomes.is_empty() {
         return Box::pin(async move {
             let result = state
-                .persistence()
+                .mls_admission()
                 .commit_mls_submission(
                     *command,
                     realm_organization_proof,
@@ -1133,7 +1030,7 @@ pub(crate) async fn submit_applet_event(
             )
             .await?;
         let outcome = state
-            .persistence()
+            .private_backup()
             .commit_native_backup_series(
                 coland_storage::KeyBackupActiveSeriesCommitWrite {
                     commit: transaction,
@@ -1203,7 +1100,6 @@ pub(crate) async fn submit_applet_ghost_creation(
     submission: &EventAdmissionSubmission,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
     use arkret_wire::{ActorId, ApprovalContext, ManagementOperation};
-    use coland_storage::management_review::{ManagementReviewStatus, ManagementReviewTarget};
     let denied = || {
         ServiceError::protocol(
             arkret_wire::ErrorCode::CapabilityDenied,
@@ -1221,56 +1117,41 @@ pub(crate) async fn submit_applet_ghost_creation(
         .approval_signatures
         .as_deref()
         .unwrap_or_default();
-    signatures
-        .iter()
-        .find_map(|vote| {
-            let ApprovalContext::Management {
+    if !signatures.iter().any(|vote| {
+        matches!(
+            &vote.input.approval_context,
+            ApprovalContext::Management {
                 management_operation: ManagementOperation::MapGhost,
                 ..
-            } = &vote.input.approval_context
-            else {
-                return None;
-            };
-            (arkret_wire::project_did_to_core_id(&vote.input.approver_did)
+            }
+        ) && caller.signing_principal_id().is_some()
+            && arkret_wire::project_did_to_core_id(&vote.input.approver_did)
                 .ok()
                 .as_ref()
                 == caller.signing_principal_id()
-                && caller.signing_principal_id().is_some())
-            .then_some(())
-        })
-        .ok_or_else(denied)?;
-    let material = state
-        .persistence()
-        .management_review_event_material(event, Some(&caller), signatures)
-        .await?;
-    let ManagementReviewTarget::Event { event: original } = &material.request.target;
-    if !matches!(
-        material.outcome.status,
-        ManagementReviewStatus::Approved | ManagementReviewStatus::Consumed
-    ) || material.request.management_operation != ManagementOperation::MapGhost
-        || original.as_ref() != event
-        || !material
-            .outcome
-            .approval_signatures
-            .iter()
-            .eq(signatures.iter().filter(|vote| {
-                matches!(
-                    vote.input.approval_context,
-                    ApprovalContext::Management { .. }
-                )
-            }))
-    {
+    }) {
         return Err(denied());
     }
     if let Some(outcome) = exact_replay(state, event).await? {
+        if !state
+            .accepted_management_votes(event, signatures, &caller)
+            .await?
+        {
+            return Err(denied());
+        }
         return Ok(outcome);
     }
-    let current = crate::routing::extensions::applet_bridge::prepare_event_current(
-        state,
-        &material.request.target,
-    )
-    .await?
-    .ok_or_else(denied)?;
+    if !state
+        .management_approval_accounts(event, signatures)
+        .await?
+        .iter()
+        .any(|a| Some(a) == caller.as_account_id())
+    {
+        return Err(denied());
+    }
+    let current = crate::routing::extensions::applet_bridge::prepare_event_current(state, event)
+        .await?
+        .ok_or_else(denied)?;
     let service_did_document = current.service_did_document;
     commit_event_unit(
         state,

@@ -67,7 +67,7 @@ pub(crate) async fn admit_account_data_set(
         accepted_at: arkret_canonical::Timestamp::now(),
     };
     let outcome = state
-        .persistence()
+        .actor_control()
         .admit_actor_private_account_data(&admission)
         .await?;
     if outcome == ActorPrivateAccountDataOutcome::Applied {

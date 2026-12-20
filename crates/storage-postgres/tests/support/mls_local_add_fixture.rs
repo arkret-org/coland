@@ -35,7 +35,7 @@ pub async fn add(
     )
     .unwrap()
     .with_endpoint_auth_bundle(
-        coland_storage::PersistenceStore::endpoint_auth_bundle(
+        coland_storage::EndpointAuthorityStore::endpoint_auth_bundle(
             &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
             &arkret_wire::AccountId::new(
                 recipient.principal_id.clone(),

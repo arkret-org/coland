@@ -112,7 +112,7 @@ async fn authorizing_device_active(
     device_id: &DeviceId,
 ) -> Result<bool, AppError> {
     state
-        .persistence()
+        .device_credentials()
         .pcr_device_admission(account_id, device_id, arkret_canonical::Timestamp::now())
         .await
         .map(|admission| admission == arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow)
@@ -981,7 +981,7 @@ async fn try_advance_rotation_erase(
         None => {
             let authorizer = resource.authorizing_device_id.clone();
             if state
-                .persistence()
+                .device_credentials()
                 .pcr_device_admission(&resource.account_id, &authorizer, now)
                 .await?
                 != arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
@@ -1640,7 +1640,7 @@ async fn submit_recovery_unit(
     }
     validate_frozen_session_policy(state, &recovery_session, None).await?;
     let principal = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_by_account_id(&receipt.account_id)
         .await
         .map_err(|e| AppError::internal(e.to_string()))?

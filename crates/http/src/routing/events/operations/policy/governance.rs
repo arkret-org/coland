@@ -105,7 +105,10 @@ pub(super) async fn validate_member_state_policy(
             if scope_has_accepted_mls_genesis(state, &realm_scope).await?
                 && !crate::routing::mls::has_claimable_realm_membership_keypackage(
                     state,
-                    target.signing_principal_id().ok_or("capability_denied")?.as_str(),
+                    target
+                        .signing_principal_id()
+                        .ok_or("capability_denied")?
+                        .as_str(),
                     operation_realm_id.as_str(),
                 )
                 .await
@@ -214,7 +217,10 @@ async fn agent_controlled_by_record(
         .ok()
         .flatten()
         .filter(|record| {
-            Some(record.controller_principal_id.as_str()) == controller_actor_id.signing_principal_id().map(|id| id.as_str())
+            Some(record.controller_principal_id.as_str())
+                == controller_actor_id
+                    .signing_principal_id()
+                    .map(|id| id.as_str())
         })
 }
 
@@ -243,14 +249,15 @@ async fn has_active_accountability_grant(
     agent_id: &arkret_wire::ActorId,
     controller_actor_id: &arkret_wire::ActorId,
 ) -> bool {
-    let (Some(controller), Some(agent)) = (controller_actor_id.signing_principal_id(), agent_id.signing_principal_id()) else { return false; };
+    let (Some(controller), Some(agent)) = (
+        controller_actor_id.signing_principal_id(),
+        agent_id.signing_principal_id(),
+    ) else {
+        return false;
+    };
     state
-        .persistence()
-        .accountability_verified_at(
-            controller,
-            agent,
-            arkret_canonical::Timestamp::now(),
-        )
+        .actor_control()
+        .accountability_verified_at(controller, agent, arkret_canonical::Timestamp::now())
         .await
         .unwrap_or(false)
 }
@@ -261,15 +268,16 @@ async fn agent_controlled_by(
     controller_actor_id: &arkret_wire::ActorId,
     require_active: bool,
 ) -> bool {
-    let Some(agent) = agent_id.signing_principal_id() else { return false; };
-    let Ok(Some(record)) = state
-        .agent_pairings()
-        .agent(agent.as_str())
-        .await
-    else {
+    let Some(agent) = agent_id.signing_principal_id() else {
         return false;
     };
-    Some(record.controller_principal_id.as_str()) == controller_actor_id.signing_principal_id().map(|id| id.as_str())
+    let Ok(Some(record)) = state.agent_pairings().agent(agent.as_str()).await else {
+        return false;
+    };
+    Some(record.controller_principal_id.as_str())
+        == controller_actor_id
+            .signing_principal_id()
+            .map(|id| id.as_str())
         && (!require_active || record.state == AgentLifecycleState::Active)
 }
 
@@ -566,7 +574,13 @@ pub(super) fn moderation_actor<'a>(
         }
         _ => return Ok(None),
     };
-    if operation.context.sender.signing_principal_id().map(|id| id.as_str()) != Some(actor_principal) {
+    if operation
+        .context
+        .sender
+        .signing_principal_id()
+        .map(|id| id.as_str())
+        != Some(actor_principal)
+    {
         return Err("moderation_actor_mismatch");
     }
     Ok(Some(&operation.context.sender))

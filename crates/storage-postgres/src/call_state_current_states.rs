@@ -1637,6 +1637,7 @@ async fn first_media_join(
 
 pub(crate) async fn livekit_admission_in_connection(
     conn: &mut AsyncPgConnection,
+    cluster: Option<(&str, &str)>,
     room: &str,
     identity: &str,
     media: &arkret_models_collaboration::call_invitation::CallInvitationMedia,
@@ -1663,6 +1664,25 @@ pub(crate) async fn livekit_admission_in_connection(
     let Some(focus) = participant.focus_id.as_deref() else {
         return Ok(None);
     };
+    // Authenticate the hook against the same snapshot as the join. A token
+    // issued for one cluster must not authorize a participant on another.
+    if let Some((expected_focus, expected_url)) = cluster {
+        let realm = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
+        if focus != expected_focus
+            || !media_in_connection(conn, &realm)
+                .await?
+                .is_some_and(|service| {
+                    service.foci.iter().any(|entry| {
+                        entry.focus_id.as_str() == focus
+                            && entry.connect_url.as_str() == expected_url
+                    })
+                })
+        {
+            return Ok(None);
+        }
+    }
     if participant.participant_id.as_deref() != Some(identity)
         || event.event_id != commit.event_ref
         || event

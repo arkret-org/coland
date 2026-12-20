@@ -5,21 +5,18 @@ use ordinary_realm::human_profile;
 #[path = "../support/hydration.rs"]
 mod hydration;
 mod ordinary_bootstrap_fault_cases;
-use coland_storage_postgres::test_fixtures::{ordinary_realm, pcr_genesis};
-#[path = "../support/sql_fault_matrix.rs"]
-mod sql_fault_matrix;
-
 use arkret_models_kernel::authority_commit::{
     OrdinaryRealmBootstrapUnitKind, OrdinaryRealmBootstrapUnitSubmission,
     SelfAuthoritySubmitRequestBody,
 };
 use coland_services::projection::ProjectionService;
+use coland_storage::authority_ports::*;
 use coland_storage::{
-    AuthorityCommitStore, AuthorityCommitTransaction, CurrentRealmAuthority, EventCommitRequest,
-    EventCommitUnitOfWork, OrdinaryRealmBootstrapCommitOutcome, OrdinaryRealmBootstrapCommitUnit,
-    SelfProducerCommitGuard,
+    AuthorityCommitTransaction, CurrentRealmAuthority, EventCommitRequest, EventCommitUnitOfWork,
+    OrdinaryRealmBootstrapCommitOutcome, OrdinaryRealmBootstrapCommitUnit, SelfProducerCommitGuard,
 };
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::{ordinary_realm, pcr_genesis, sql_fault_matrix};
 use coland_storage_postgres::{
     PgAuthorityCommitStore, PgEventCommitUnitOfWork, account_snapshot_material,
 };

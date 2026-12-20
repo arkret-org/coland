@@ -281,7 +281,7 @@ async fn request_owner(
     // disconnect/cancellation; E first commits its native negative projection
     // and then drains this owner without any PG lock held.
     if let Err(error) = state
-        .persistence()
+        .content_authority()
         .require_private_account_owner(account)
         .await
     {

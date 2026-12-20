@@ -220,7 +220,7 @@ pub(crate) async fn verify(
         .await
     } else {
         state
-            .persistence()
+            .device_credentials()
             .recheck_applet_managed_device(&authority, &metadata, signature_expires_at)
             .await
     }

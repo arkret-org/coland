@@ -100,7 +100,7 @@ pub(crate) async fn device_check(
     .await
     .map_err(|_| hidden())?;
     let checked_at = state
-        .persistence()
+        .mls_admission()
         .check_join_device(
             &reservation.target,
             reservation.issued_at,
@@ -165,7 +165,7 @@ pub(super) async fn issue_receipt(
         return Err(denied());
     }
     state
-        .persistence()
+        .mls_admission()
         .check_join_device(&r.committer, r.issued_at, session.expires_at)
         .await
         .map_err(|_| denied())?;
@@ -177,7 +177,7 @@ pub(super) async fn issue_receipt(
         }
     };
     if let Some(saved) = state
-        .persistence()
+        .mls_admission()
         .join_receipt_stage(&command, None)
         .await
         .map_err(map_store)?
@@ -277,7 +277,7 @@ pub(super) async fn issue_receipt(
         serde_json::json!({"request":query,"response":response,"issuer_history":history});
     json_ok(
         state
-            .persistence()
+            .mls_admission()
             .join_receipt_stage(
                 &command,
                 Some(coland_storage::VerifiedJoinReceiptStage {

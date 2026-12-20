@@ -72,16 +72,31 @@ pub(super) fn livekit_admission_router() -> Router {
 }
 
 pub(crate) fn authenticated_livekit_admission(req: &Request, state: &AppState) -> bool {
-    use subtle::ConstantTimeEq as _;
+    authenticated_cluster(req, state).is_some()
+}
 
-    let Some(expected) = state.config().livekit.admission_token.as_deref() else {
-        return false;
-    };
-    req.headers()
-        .get("authorization")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .is_some_and(|token| bool::from(token.as_bytes().ct_eq(expected.as_bytes())))
+struct ExecutionScope<'a>(Option<(&'a str, &'a str)>);
+
+fn authenticated_cluster<'a>(req: &Request, state: &'a AppState) -> Option<ExecutionScope<'a>> {
+    use subtle::ConstantTimeEq as _;
+    let token = req
+        .headers()
+        .get("authorization")?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")?;
+    let matches = |expected: &str| bool::from(token.as_bytes().ct_eq(expected.as_bytes()));
+    let config = state.config();
+    if config.livekit_foci.is_empty() {
+        return matches(config.livekit.admission_token.as_deref()?).then_some(ExecutionScope(None));
+    }
+    config.livekit_foci.iter().find_map(|(focus, entry)| {
+        let expected = entry.admission_token.as_deref()?;
+        matches(expected).then_some(ExecutionScope(Some((
+            focus.as_str(),
+            entry.execution_connect_url.as_deref()?,
+        ))))
+    })
 }
 
 fn livekit_execution_url(connect_url: &str) -> Option<url::Url> {
@@ -100,6 +115,25 @@ fn livekit_execution_url(connect_url: &str) -> Option<url::Url> {
     url.set_query(None);
     url.set_fragment(None);
     Some(url)
+}
+
+async fn livekit_transport(
+    url: url::Url,
+    development: bool,
+) -> Result<(url::Url, reqwest::Client), String> {
+    if !development && url.scheme() != "https" {
+        return Err("LiveKit execution requires TLS".into());
+    }
+    tokio::task::spawn_blocking(move || {
+        crate::security::validate_http_url_for_egress_with_pinned_client(
+            url.as_str(),
+            "livekit_media_control",
+            development,
+            std::time::Duration::from_secs(2),
+        )
+    })
+    .await
+    .map_err(|_| "LiveKit resolution interrupted".to_owned())?
 }
 
 pub(crate) async fn prepare_verified_livekit_stop(
@@ -127,14 +161,6 @@ pub(crate) async fn prepare_verified_livekit_stop(
     else {
         return Ok(None);
     };
-    let livekit = &state.config().livekit;
-    let (Some(connect), Some(secret)) = (&livekit.execution_connect_url, &livekit.admission_token)
-    else {
-        return Ok(None);
-    };
-    let Some(url) = livekit_execution_url(connect) else {
-        return Ok(None);
-    };
     let Some(cut) = state
         .authority_commits()
         .call_current_cut(&event_realm_id, &payload.call_id, &event.actor_id)
@@ -143,6 +169,16 @@ pub(crate) async fn prepare_verified_livekit_stop(
         return Ok(None);
     };
     let Some(focus) = cut.focus.and_then(|focus| focus.session_focus) else {
+        return Ok(None);
+    };
+    let Some(livekit) = state.config().livekit_for(focus.as_str()) else {
+        return Ok(None);
+    };
+    let (Some(connect), Some(secret)) = (&livekit.execution_connect_url, &livekit.admission_token)
+    else {
+        return Ok(None);
+    };
+    let Some(url) = livekit_execution_url(connect) else {
         return Ok(None);
     };
     let configured = state
@@ -175,17 +211,14 @@ pub(crate) async fn prepare_verified_livekit_stop(
         payload.call_id.as_str(),
         focus.as_str(),
     );
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .build()
+    let (url, client) = livekit_transport(url, state.config().development_mode)
+        .await
         .map_err(|_| {
             ServiceError::Conflict(
                 "temporarily_unavailable: LiveKit control unavailable".to_owned(),
             )
         })?;
-    let response = client
+    let mut response = client
         .post(url)
         .header("X-Arkret-Execution-Token", secret)
         .json(
@@ -207,7 +240,16 @@ pub(crate) async fn prepare_verified_livekit_stop(
         participant_sid: String,
         capture_ids: Vec<String>,
     }
-    let proof = response.json::<VerifiedPublication>().await.map_err(|_| {
+    let mut payload = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| {
+        ServiceError::Conflict("temporarily_unavailable: LiveKit proof interrupted".into())
+    })? {
+        if payload.len() + chunk.len() > 32768 {
+            return Ok(None);
+        }
+        payload.extend_from_slice(&chunk);
+    }
+    let proof = serde_json::from_slice::<VerifiedPublication>(&payload).map_err(|_| {
         ServiceError::Conflict(
             "temporarily_unavailable: LiveKit control proof unavailable".to_owned(),
         )
@@ -240,23 +282,11 @@ pub(crate) async fn prepare_verified_livekit_stop(
 
 pub fn spawn_livekit_control_worker(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let settings = &state.config().livekit;
-        let (Some(connect), Some(secret)) =
-            (&settings.execution_connect_url, &settings.admission_token)
-        else {
+        if state.config().livekit_foci.is_empty()
+            && state.config().livekit.admission_token.is_none()
+        {
             return;
-        };
-        let Some(url) = livekit_execution_url(connect) else {
-            return;
-        };
-        let Ok(client) = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(2))
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .build()
-        else {
-            return;
-        };
+        }
         let governor = state.service_core_id();
         let mut ticks = tokio::time::interval(std::time::Duration::from_millis(500));
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -276,6 +306,17 @@ pub fn spawn_livekit_control_worker(state: AppState) -> tokio::task::JoinHandle<
                 if state.is_draining() {
                     return;
                 }
+                let Some(settings) = state.config().livekit_for(&intent.focus_id) else {
+                    continue;
+                };
+                let (Some(connect), Some(secret)) =
+                    (&settings.execution_connect_url, &settings.admission_token)
+                else {
+                    continue;
+                };
+                let Some(url) = livekit_execution_url(connect) else {
+                    continue;
+                };
                 if intent.connect_url != *connect {
                     continue;
                 }
@@ -289,7 +330,12 @@ pub fn spawn_livekit_control_worker(state: AppState) -> tokio::task::JoinHandle<
                 if authority.service_id != governor {
                     continue;
                 }
-                let response = client.post(url.clone()).header("X-Arkret-Execution-Token", secret)
+                let Ok((target, client)) =
+                    livekit_transport(url.clone(), state.config().development_mode).await
+                else {
+                    continue;
+                };
+                let response = client.post(target).header("X-Arkret-Execution-Token", secret)
                     .json(&json!({"room":intent.room,"identity":intent.participant_id,"participant_sid":intent.participant_sid,
                         "track_sid":intent.track_sid,"source":intent.media,"operation":"stop"}))
                     .send().await;
@@ -339,14 +385,14 @@ async fn livekit_admission(depot: &mut Depot, req: &mut Request, res: &mut Respo
     use salvo::http::StatusCode;
 
     let state = depot.get_typed::<AppState>().expect("state injected");
-    if state.config().livekit.admission_token.is_none() {
+    if state.config().livekit_foci.is_empty() && state.config().livekit.admission_token.is_none() {
         res.status_code(StatusCode::NOT_FOUND);
         return;
     }
-    if !authenticated_livekit_admission(req, state) {
+    let Some(cluster) = authenticated_cluster(req, state) else {
         res.status_code(StatusCode::UNAUTHORIZED);
         return;
-    }
+    };
     let Ok(body) = req.parse_json::<LiveKitAdmissionRequest>().await else {
         res.status_code(StatusCode::BAD_REQUEST);
         return;
@@ -358,6 +404,7 @@ async fn livekit_admission(depot: &mut Depot, req: &mut Request, res: &mut Respo
     let result = state
         .authority_commits()
         .check_livekit_admission(
+            cluster.0,
             &body.room,
             &body.identity,
             &arkret_models_collaboration::call_invitation::CallInvitationMedia {
@@ -743,7 +790,7 @@ struct IssuedMediaToken {
 /// JWT (`bindings/livekit.md` §2).
 struct MediaTokenSigningContext<'a> {
     station_signing_key: &'a ed25519_dalek::SigningKey,
-    livekit: &'a crate::config::LiveKitConfig,
+    livekit: Option<&'a crate::config::LiveKitConfig>,
 }
 
 trait MediaTokenIssuer {
@@ -773,15 +820,17 @@ impl MediaTokenIssuer for LiveKitMediaIssuer {
         request: &MediaTokenIssueRequestBody<'_>,
         ctx: &MediaTokenSigningContext<'_>,
     ) -> Result<IssuedMediaToken, AppError> {
-        if ctx.livekit.admission_token.is_none()
-            || ctx.livekit.execution_connect_url.as_deref()
-                != Some(request.focus.connect_url.as_str())
+        let config = ctx
+            .livekit
+            .ok_or_else(|| focus_unavailable_error("no LiveKit credentials for selected focus"))?;
+        if config.admission_token.is_none()
+            || config.execution_connect_url.as_deref() != Some(request.focus.connect_url.as_str())
         {
             return Err(focus_unavailable_error(
                 "LiveKit execution is unavailable for the selected focus",
             ));
         }
-        issue_livekit_backend_token(request, ctx.livekit)
+        issue_livekit_backend_token(request, config)
     }
 }
 
@@ -968,7 +1017,7 @@ async fn handle_rtc_token_with_original(
     };
     let signing_ctx = MediaTokenSigningContext {
         station_signing_key: &signing_key,
-        livekit: &state.config().livekit,
+        livekit: state.config().livekit_for(&focus.focus_id),
     };
     let issued_token =
         media_token_issuer_for(focus.provider).issue(&issue_request, &signing_ctx)?;
@@ -1947,12 +1996,12 @@ pub(crate) async fn peer_rtc_token(
         expires_at: received + SignedDuration::from_hours(24),
     };
     state
-        .persistence()
+        .request_receipts()
         .record_idempotency(&receipt)
         .await
         .map_err(|e| crate::app_error!(TemporarilyUnavailable, e.to_string()))?;
     let winner = state
-        .persistence()
+        .request_receipts()
         .scoped_idempotency_record(
             &receipt.authenticated_actor,
             operation,

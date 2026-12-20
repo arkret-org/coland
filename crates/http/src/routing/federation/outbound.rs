@@ -119,7 +119,7 @@ pub(crate) async fn resolved_peer_route(
         Ok(route) => route,
         Err(initial_error) => {
             if !state
-                .persistence()
+                .station_directory()
                 .stored_service_route_quarantine(&core, service_kind, 1)
                 .await
                 .map_err(|error| error.to_string())?

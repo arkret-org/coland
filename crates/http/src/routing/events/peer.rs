@@ -30,7 +30,9 @@ use coland_services::events::RealmMetadata as RealmMetaRecord;
 use jiff::SignedDuration;
 use salvo::http::StatusCode;
 use salvo::prelude::*;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 
 use super::{render_error, validate_did};
 use crate::state::AppState;
@@ -329,7 +331,7 @@ async fn append_validated_account_status_record(
 ) -> Result<coland_storage::AccountStatusReplicaAppend, AppError> {
     let candidate_receipt = sign_account_status_receipt(state, record)?;
     state
-        .persistence()
+        .account_lifecycle()
         .append_account_status_record(record, &candidate_receipt)
         .await
         .map_err(|_| AppError::internal("account-status replica unavailable"))
@@ -362,7 +364,7 @@ async fn refresh_current_account_status_inner(
         None
     };
     let mut expected = state
-        .persistence()
+        .account_lifecycle()
         .current_account_status_record(authority.as_str(), account)
         .await
         .map_err(|_| AppError::internal("Account lifecycle replica unavailable"))?;
@@ -493,7 +495,7 @@ async fn refresh_current_account_status_inner(
             AppError::capability_denied("Account Authority has no current lifecycle head")
         })?;
         let current = state
-            .persistence()
+            .account_lifecycle()
             .current_account_status_record(authority.as_str(), account)
             .await
             .map_err(|_| AppError::internal("Account lifecycle replica unavailable"))?
@@ -550,7 +552,7 @@ async fn peer_account_status_resolve(
     }
 
     if state
-        .persistence()
+        .principal_directory()
         .principal_resolution_by_account_id(&request.account_id)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?
@@ -562,7 +564,7 @@ async fn peer_account_status_resolve(
     // read must finish that authoritative resolve before exposing its replica.
     refresh_current_account_status(state, &request.account_id).await?;
     let current_exists = state
-        .persistence()
+        .account_lifecycle()
         .current_account_status_record(request.account_authority_id.as_str(), &request.account_id)
         .await
         .map_err(|error| {
@@ -574,7 +576,7 @@ async fn peer_account_status_resolve(
     }
     let fetch_limit = request.limit.saturating_add(1);
     let mut records = state
-        .persistence()
+        .account_lifecycle()
         .resolve_account_status_records(
             request.account_authority_id.as_str(),
             &request.account_id,
@@ -663,7 +665,7 @@ async fn enqueue_account_status_fanout(
     let window_ms = i64::try_from(state.config().deactivation_propagation_window_ms)
         .map_err(|_| AppError::internal("deactivation propagation window exceeds i64"))?;
     let projection = state
-        .persistence()
+        .account_lifecycle()
         .begin_account_status_propagation(
             record,
             &target_ids,
@@ -931,7 +933,7 @@ async fn validate_account_status_publication(
     let authority =
         arkret_wire::AccountId::new(record.account_id.principal_id.clone(), local_server);
     let resolution = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_by_account_id(&authority)
         .await
         .map_err(|error| {
@@ -2180,7 +2182,7 @@ mod account_status_refresh_http_pg_tests {
 
         async fn rows(&self) -> Vec<AccountStatusRecord> {
             self.state
-                .persistence()
+                .account_lifecycle()
                 .resolve_account_status_records(
                     self.state.service_id(),
                     &self.pcr.history.account,
@@ -2194,7 +2196,7 @@ mod account_status_refresh_http_pg_tests {
         async fn receipt(&self, sequence: u64) -> AccountStatusReceipt {
             let receipt = self
                 .state
-                .persistence()
+                .account_lifecycle()
                 .account_status_receipt(
                     self.state.service_id(),
                     &self.pcr.history.account,
@@ -2451,7 +2453,7 @@ mod account_status_refresh_http_pg_tests {
         assert!(
             fixture
                 .state
-                .persistence()
+                .account_lifecycle()
                 .account_status_receipt(fixture.state.service_id(), &fixture.pcr.history.account, 1)
                 .await
                 .unwrap()
@@ -2485,7 +2487,7 @@ mod account_status_refresh_http_pg_tests {
         assert!(
             fixture
                 .state
-                .persistence()
+                .account_lifecycle()
                 .account_status_receipt(fixture.state.service_id(), &fixture.pcr.history.account, 1)
                 .await
                 .unwrap()
@@ -2507,7 +2509,7 @@ mod account_status_refresh_http_pg_tests {
         assert!(
             fixture
                 .state
-                .persistence()
+                .account_lifecycle()
                 .current_account_status_record(
                     fixture.state.service_id(),
                     &fixture.pcr.history.account

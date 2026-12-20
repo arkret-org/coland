@@ -179,7 +179,7 @@ pub(super) async fn resolve(
     // The persistence lookup returns the independently verified account chain
     // at this authority cut. A client-supplied dictionary cannot replace it.
     let current = state
-        .persistence()
+        .endpoint_authority()
         .endpoint_auth_bundle(
             &owner_account_id,
             &authorization,

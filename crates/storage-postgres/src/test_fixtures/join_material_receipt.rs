@@ -7,7 +7,7 @@ use arkret_wire::{
 };
 use coland_storage::AuthorityCommitTransaction;
 
-pub(super) fn signed_submission(
+pub fn signed_submission(
     join: &AuthorityCommitTransaction,
     group: &MlsGroupValue,
     (target, target_key): (MlsJoinSigner, [u8; 32]),

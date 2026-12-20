@@ -451,103 +451,34 @@ async fn persist_agent_principal(
 
 #[async_trait]
 impl AgentStore for PgAgentStore {
-    async fn management_review_request(
-        &self,
-        caller: &arkret_wire::ActorId,
-        request: &coland_storage::management_review::ManagementReviewRequestBody,
-        producer: Option<&coland_storage::SelfProducerCommitGuard>,
-        current: &coland_storage::ManagementReviewCurrent,
-        _at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
-        let mut conn = pg_conn(&self.pool)
-            .await
-            .map_err(PersistenceError::database)?;
-        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            Ok(crate::agent_management_review::request_in_connection(
-                conn, caller, request, producer, current,
-            )
-            .await?)
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
-    }
-    async fn management_review_status(
-        &self,
-        caller: &arkret_wire::ActorId,
-        request: &coland_storage::management_review::ManagementReviewLookupRequestBody,
-        current: &coland_storage::ManagementReviewCurrent,
-        _at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
-        let mut conn = pg_conn(&self.pool)
-            .await
-            .map_err(PersistenceError::database)?;
-        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            Ok(crate::agent_management_review::status_in_connection(
-                conn,
-                caller,
-                &request.request_id,
-                current,
-            )
-            .await?)
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
-    }
-    async fn management_review_event_material(
+    /// Resolve participants for the submitted candidate before current-account checks.
+    async fn management_approval_accounts(
         &self,
         event: &arkret_wire::Event,
-        caller: Option<&arkret_wire::ActorId>,
         signatures: &[arkret_wire::ApprovalSignature],
-    ) -> PersistenceResult<coland_storage::ManagementReviewMaterial> {
+    ) -> coland_storage::PersistenceResult<Vec<arkret_wire::AccountId>> {
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            Ok(
-                crate::agent_management_review::event_material_in_connection(
-                    conn, event, caller, signatures,
-                )
-                .await?,
-            )
+            Ok(crate::agent_management_review::approval_accounts(conn, event, signatures).await?)
         })
         .await
         .map_err(PgTransactionError::into_persistence)
     }
-    async fn management_review_material(
+    /// Match the authenticated actor and exact votes against a committed candidate.
+    async fn accepted_management_votes(
         &self,
-        caller: &arkret_wire::ActorId,
-        id: &str,
-        new_signatures: &[arkret_wire::ApprovalSignature],
-    ) -> PersistenceResult<coland_storage::ManagementReviewMaterial> {
+        event: &arkret_wire::Event,
+        signatures: &[arkret_wire::ApprovalSignature],
+        actor: &arkret_wire::ActorId,
+    ) -> coland_storage::PersistenceResult<bool> {
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            Ok(crate::agent_management_review::material_in_connection(
-                conn,
-                caller,
-                id,
-                new_signatures,
-            )
-            .await?)
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
-    }
-    async fn management_review_decide(
-        &self,
-        caller: &arkret_wire::ActorId,
-        request: &coland_storage::management_review::ManagementReviewDecisionRequestBody,
-        methods: &[coland_storage::ApprovalHistoricalMethod],
-        current: &coland_storage::ManagementReviewCurrent,
-        _at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
-        let mut conn = pg_conn(&self.pool)
-            .await
-            .map_err(PersistenceError::database)?;
-        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            Ok(crate::agent_management_review::decide_in_connection(
-                conn, caller, request, methods, current,
+            Ok(crate::agent_management_review::accepted_management_votes(
+                conn, event, signatures, actor,
             )
             .await?)
         })

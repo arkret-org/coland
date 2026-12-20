@@ -11,7 +11,8 @@ pub async fn controller_recovery_recipient(
     arkret_wire::StreamCommit,
     crate::agent_origin::ControllerRecoveryRecipient,
 ) {
-    use coland_storage::{AuthorityCommitStore, RecoveryPolicyStore};
+    use coland_storage::RecoveryPolicyStore;
+    use coland_storage::authority_ports::*;
     let account = &principal.history.account;
     let realm = &principal.unit.transactions[0]
         .event

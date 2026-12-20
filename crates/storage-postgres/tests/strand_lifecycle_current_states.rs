@@ -1,9 +1,8 @@
 //! Strand progress and lifecycle transitions through the accepting PostgreSQL UOW.
 //! Signatures use the ordinary structural fixture; these are storage-cut tests.
 use arkret_wire::{ActorId, EventKind, StrandId};
-use coland_storage::{
-    AuthorityCommitStore, AuthorityCommitTransaction, EventCommitRequest, EventCommitUnitOfWork,
-};
+use coland_storage::authority_ports::*;
+use coland_storage::{AuthorityCommitTransaction, EventCommitRequest, EventCommitUnitOfWork};
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{PgEventCommitUnitOfWork, PgPool};

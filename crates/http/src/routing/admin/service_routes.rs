@@ -122,17 +122,17 @@ async fn load_detail(
 ) -> Result<AdminServiceRouteDetail, AppError> {
     let observed_at = arkret_canonical::Timestamp::now();
     let floor = state
-        .persistence()
+        .station_directory()
         .service_route_method_state(&service_id, &service_kind)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;
     let route_cache = state
-        .persistence()
+        .station_directory()
         .service_route_cache(&service_id, &service_kind)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;
     let mut quarantines = state
-        .persistence()
+        .station_directory()
         .stored_service_route_quarantine(&service_id, &service_kind, DETAIL_LIMIT + 1)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;
@@ -213,7 +213,7 @@ async fn admin_list_service_routes(
         .clamp(1, state.config().admin_max_page_limit.min(100));
     let after = decode_cursor(cursor.into_inner())?;
     let mut keys = state
-        .persistence()
+        .station_directory()
         .stored_service_route_keys(after.as_ref(), limit + 1)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;

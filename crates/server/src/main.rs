@@ -189,6 +189,7 @@ async fn run(raw_args: Vec<String>) -> anyhow::Result<()> {
                 first_provisioning: false,
             },
         )?;
+        coland_http::security::install_network_policy(&config)?;
         let db = Db::connect(
             config
                 .database_url
@@ -224,6 +225,7 @@ async fn run(raw_args: Vec<String>) -> anyhow::Result<()> {
                 first_provisioning: false,
             },
         )?;
+        coland_http::security::install_network_policy(&config)?;
         let db = Db::connect(
             config
                 .database_url
@@ -255,6 +257,7 @@ async fn run(raw_args: Vec<String>) -> anyhow::Result<()> {
                 first_provisioning: false,
             },
         )?;
+        coland_http::security::install_network_policy(&config)?;
         let from = arg_value(&raw_args, "--from").context("migrate-base requires --from URL")?;
         let to = arg_value(&raw_args, "--to").context("migrate-base requires --to URL")?;
         let db = Db::connect(
@@ -298,6 +301,45 @@ fn prepare_server_on_heap(
     Box::pin(prepare_server(raw_args))
 }
 
+// Serialize initialization on the shared filesystem before any replica
+// proposes its volume to PostgreSQL. Never replace an existing identifier.
+fn tus_volume_id(root: &std::path::Path) -> anyhow::Result<uuid::Uuid> {
+    use std::io::{Read, Write};
+
+    std::fs::create_dir_all(root)?;
+    let path = root.join(coland_http::config::TUS_VOLUME_MARKER);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) => anyhow::ensure!(meta.is_file(), "Tus volume marker must be a regular file"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)?;
+    file.lock()?;
+    let len = file.metadata()?.len();
+    if len == 0 {
+        let id = uuid::Uuid::new_v4();
+        file.write_all(id.as_bytes())?;
+        file.sync_all()?;
+        #[cfg(unix)]
+        std::fs::File::open(root)?.sync_all()?;
+        return Ok(id);
+    }
+    anyhow::ensure!(len == 16, "invalid Tus staging volume marker length");
+    let mut bytes = [0; 16];
+    file.read_exact(&mut bytes)?;
+    let id = uuid::Uuid::from_bytes(bytes);
+    anyhow::ensure!(
+        id.get_version_num() == 4,
+        "invalid Tus staging volume marker"
+    );
+    Ok(id)
+}
+
 async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> {
     // Configuration comes first: the subscriber, the exporter and everything
     // after all read `AppConfig`, so there is one parse of every value.
@@ -312,6 +354,7 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
             first_provisioning: raw_args.iter().any(|arg| arg == "--first-provisioning"),
         },
     )?;
+    coland_http::security::install_network_policy(&config)?;
 
     // Keep this guard alive for the process lifetime so the non-blocking
     // file appender drains its channel on shutdown. Dropping the guard
@@ -338,6 +381,11 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
         },
     )
     .await?;
+    let staging = config.resumable_upload_dir.clone();
+    let volume_id = tokio::task::spawn_blocking(move || tus_volume_id(&staging))
+        .await?
+        .context("cannot initialize COLAND_RESUMABLE_UPLOAD_DIR shared volume marker")?;
+    db.bind_tus_staging_volume(volume_id).await?;
     let bootstrap = crate::bootstrap::resolve_and_build_persistence(&config, &db).await?;
     let bootstrap = if matches!(
         bootstrap.state,

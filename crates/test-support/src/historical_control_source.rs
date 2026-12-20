@@ -2,7 +2,7 @@
 //! This helper prepares material only; production admission decides and freezes it.
 use arkret_canonical::Timestamp;
 use arkret_wire::{AccountId, DeviceId, Did, DidCoreId, DidUrl, EventId};
-use coland_storage::AuthorityCommitStore;
+use coland_storage::authority_ports::*;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgPool};
 use ed25519_dalek::SigningKey;
 use jiff::SignedDuration;
@@ -259,7 +259,7 @@ impl HistoricalControlStation {
                 arkret_signatures::device_projection::sign_device_projection_attestation(
                     arkret_models_crypto::DeviceProjectionAttestationCore {
                         endpoint_auth_bundle_id:
-                            coland_storage::PersistenceStore::endpoint_auth_bundle(
+                            coland_storage::EndpointAuthorityStore::endpoint_auth_bundle(
                                 &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
                                 controller,
                                 authorization,

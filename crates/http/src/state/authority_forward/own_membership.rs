@@ -123,7 +123,7 @@ pub(in crate::state) async fn original_signer_bound(
     // A later forwarding attempt may have used a different evidence instance.
     // Resolve the fact pinned by this Commit from the original device archive.
     Ok(state
-        .persistence()
+        .device_credentials()
         .forwarded_bound_account_device_signer_fact(event, commit, source)
         .await?
         .is_some())

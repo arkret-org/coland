@@ -248,7 +248,7 @@ pub(crate) async fn agent_binding_is_accepted(
         .map_err(|error| schema_error(format!("Agent DID projection failed: {error}")))?;
     let agent_account = AccountId::new(agent_core_id, state.service_core_id());
     let Some(resolution) = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_by_account_id(&agent_account)
         .await
         .map_err(|error| {
@@ -529,7 +529,7 @@ pub(crate) async fn agent_pcr_genesis_accepted_at(
         .as_account_id()
         .ok_or_else(|| schema_error("Agent actor is not an account"))?;
     let Some(resolution) = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_by_account_id(agent_account)
         .await
         .map_err(|error| AppError::internal(format!("Agent PCR lookup failed: {error}")))?
@@ -593,7 +593,7 @@ pub(crate) async fn qualified_agent_scope_binding_at(
         .as_account_id()
         .ok_or_else(|| schema_error("Agent Account is missing"))?;
     let resolution = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_by_account_id(account)
         .await
         .map_err(|error| AppError::internal(format!("Agent PCR source lookup failed: {error}")))?
@@ -805,7 +805,7 @@ async fn validate_active_agent_accountability(
     let agent_id = DidCoreId::new(agent_record.id.clone())
         .map_err(|_| schema_error("stored Agent principal is invalid"))?;
     let active = state
-        .persistence()
+        .actor_control()
         .accountability_verified_at(&controller_account_id.principal_id, &agent_id, accepted_at)
         .await
         .map_err(|error| AppError::internal(format!("accountability lookup failed: {error}")))?;

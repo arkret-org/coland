@@ -5,7 +5,6 @@
 use arkret_models_kernel::governance::erasure::ErasureStorageBoundary;
 use arkret_wire::AccountStatusRecordId;
 use coland_storage::{AccountErasureExecution, AccountErasureExecutionState as ExecutionState};
-use jiff::SignedDuration;
 
 use crate::error::AppError;
 use crate::state::AppState;
@@ -160,7 +159,7 @@ async fn run_execution(
             .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
         };
         execution = state
-            .persistence()
+            .account_lifecycle()
             .complete_account_erasure(&execution, &sign)
             .await
             .map_err(|error| AppError::internal(format!("atomic erasure completion: {error}")))?;
@@ -193,7 +192,7 @@ async fn run_execution(
 pub async fn run_once(state: &AppState) -> Result<usize, AppError> {
     let mut processed = 0_usize;
     for record in state
-        .persistence()
+        .account_lifecycle()
         .erasure_pending_account_status_records(256)
         .await
         .map_err(|error| AppError::internal(format!("erasure record scan: {error}")))?

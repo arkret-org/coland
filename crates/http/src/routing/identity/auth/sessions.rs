@@ -716,7 +716,7 @@ async fn enforce_session_device_revocation_gate(
             )
         })?;
     let admission = state
-        .persistence()
+        .device_credentials()
         .pcr_device_admission(&account, &device_id, now())
         .await
         .map_err(|error| {
@@ -792,7 +792,7 @@ async fn enforce_session_device_revocation_gate(
         ));
     }
     let status = state
-        .persistence()
+        .device_credentials()
         .device_revocation_gate_status(&selector)
         .await
         .map_err(|_| {

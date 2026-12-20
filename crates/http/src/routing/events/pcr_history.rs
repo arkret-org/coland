@@ -106,7 +106,7 @@ pub(crate) async fn private_reader(
         None => account.clone(),
     };
     let coland_storage::CurrentPrincipalRead::Ready { pcr_realm_id, .. } = state
-        .persistence()
+        .principal_directory()
         .current_principal(&controller)
         .await
         .map_err(|e| AppError::internal(e.to_string()))?
@@ -140,7 +140,7 @@ pub(crate) async fn owner_reader(
         None => account.clone(),
     };
     let bound = state
-        .persistence()
+        .principal_directory()
         .current_principal(&routed_controller)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;

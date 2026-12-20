@@ -253,7 +253,7 @@ pub(crate) async fn organization_policy_blocks_federation(
         return true;
     };
     state
-        .persistence()
+        .content_authority()
         .require_organization_moderation_authority(&realm_id, arkret_canonical::Timestamp::now())
         .await
         .is_err()

@@ -11,9 +11,10 @@
 //! Signatures are structural-only; these fixtures exercise the storage
 //! boundary, not signature verification.
 
+use coland_storage::authority_ports::*;
 use coland_storage::{
-    AuthorityCommitStore, AuthorityCommitTransaction, CurrentRealmAuthority, EventCommitRequest,
-    EventCommitUnitOfWork, OrdinaryRealmBootstrapCommitUnit,
+    AuthorityCommitTransaction, CurrentRealmAuthority, EventCommitRequest, EventCommitUnitOfWork,
+    OrdinaryRealmBootstrapCommitUnit,
 };
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgPool};
 

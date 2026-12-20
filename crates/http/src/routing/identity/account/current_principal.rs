@@ -36,7 +36,7 @@ pub(super) async fn resolve(
         .as_account_id()
         .ok_or_else(|| AppError::not_found("current principal not found"))?;
     let read = state
-        .persistence()
+        .principal_directory()
         .current_principal(account_id)
         .await
         .map_err(|_| crate::app_error!(TemporarilyUnavailable, "current principal unavailable",))?;

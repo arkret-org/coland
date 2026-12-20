@@ -151,7 +151,7 @@ async fn submit_inner(
         ));
     }
     let current = state
-        .persistence()
+        .device_credentials()
         .applet_managed_event_producer(event, arkret_canonical::Timestamp::now())
         .await?
         .ok_or_else(|| denied("native producer has no accepted current authority"))?;

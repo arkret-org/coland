@@ -104,6 +104,15 @@ pub use agents::*;
 pub use applets::*;
 pub use audit::*;
 pub use authority_commit::*;
+
+/// Authority adapter method traits for concrete store consumers.
+pub mod authority_ports {
+    pub use super::{
+        ActorControlPort, AuthorityCommitStore, ForwardPort, FoundingPort, HandoffPort,
+        HistoryPort, MediaPort, MembershipPort, MlsPort, ProducerPort, ReplicaPort, SidecarPort,
+        SnapshotPort, StreamCommitPort,
+    };
+}
 pub use backup_series_erase::*;
 pub use blobs::*;
 pub use consent_current::*;
@@ -866,6 +875,46 @@ pub trait ResolutionStoreRegistry: Send + Sync {
     fn service_routes(&self) -> &dyn ServiceRouteStore;
 }
 
+#[async_trait::async_trait]
+pub trait EndpointAuthorityStore: Send + Sync {
+    async fn verify_and_store_remote_endpoint_bundle(
+        &self,
+        entry: &arkret_wire::EndpointAuthBundleEntry,
+        account: &arkret_wire::AccountId,
+        device: &arkret_wire::DeviceId,
+        authorization: &arkret_wire::EventId,
+        at: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<()>;
+    async fn endpoint_auth_bundle_by_id(
+        &self,
+        id: &arkret_wire::EndpointAuthBundleId,
+    ) -> PersistenceResult<arkret_wire::EndpointAuthBundleEntry>;
+    async fn register_endpoint_reconfirmation(
+        &self,
+        candidate: &arkret_wire::EndpointCapabilityProposal,
+        at: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<EndpointReconfirmation>;
+    async fn endpoint_reconfirmation(
+        &self,
+        account: &arkret_wire::AccountId,
+        subject: &arkret_wire::EndpointSubject,
+        candidate_digest: Option<&arkret_wire::Hash>,
+        candidate_pop_signature: Option<&arkret_wire::Base64UrlString>,
+        at: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<EndpointReconfirmation>;
+    async fn current_endpoint_auth_bundle(
+        &self,
+        account: &arkret_wire::AccountId,
+        at: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<arkret_wire::EndpointAuthBundle>;
+    async fn endpoint_auth_bundle(
+        &self,
+        account: &arkret_wire::AccountId,
+        authorization: &arkret_wire::EventId,
+        at: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<arkret_wire::EndpointAuthBundleEntry>;
+}
+
 /// Complete persistence capability assembled by an infrastructure adapter.
 pub trait PersistenceStore:
     EventCommitUnitOfWork
@@ -875,76 +924,12 @@ pub trait PersistenceStore:
     + EventProjectionStoreRegistry
     + MlsAgentStoreRegistry
     + SyncStoreRegistry
+    + EndpointAuthorityStore
     + ResolutionStoreRegistry
     + Send
     + Sync
 {
     fn authority_commits(&self) -> &dyn AuthorityCommitStore;
-    /// Resolve the exact accepted endpoint at a live or historic cut.
-    fn verify_and_store_remote_endpoint_bundle<'a>(
-        &'a self,
-        entry: &'a arkret_wire::EndpointAuthBundleEntry,
-        account: &'a arkret_wire::AccountId,
-        device: &'a arkret_wire::DeviceId,
-        authorization: &'a arkret_wire::EventId,
-        at: arkret_canonical::Timestamp,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PersistenceResult<()>> + Send + 'a>>;
-    fn endpoint_auth_bundle_by_id<'a>(
-        &'a self,
-        id: &'a arkret_wire::EndpointAuthBundleId,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<
-                    Output = PersistenceResult<arkret_wire::EndpointAuthBundleEntry>,
-                > + Send
-                + 'a,
-        >,
-    >;
-    fn register_endpoint_reconfirmation<'a>(
-        &'a self,
-        candidate: &'a arkret_wire::EndpointCapabilityProposal,
-        at: arkret_canonical::Timestamp,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = PersistenceResult<EndpointReconfirmation>> + Send + 'a,
-        >,
-    >;
-    fn endpoint_reconfirmation<'a>(
-        &'a self,
-        account: &'a arkret_wire::AccountId,
-        subject: &'a arkret_wire::EndpointSubject,
-        candidate_digest: Option<&'a arkret_wire::Hash>,
-        candidate_pop_signature: Option<&'a arkret_wire::Base64UrlString>,
-        at: arkret_canonical::Timestamp,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = PersistenceResult<EndpointReconfirmation>> + Send + 'a,
-        >,
-    >;
-    fn current_endpoint_auth_bundle<'a>(
-        &'a self,
-        account: &'a arkret_wire::AccountId,
-        at: arkret_canonical::Timestamp,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = PersistenceResult<arkret_wire::EndpointAuthBundle>>
-                + Send
-                + 'a,
-        >,
-    >;
-    fn endpoint_auth_bundle<'a>(
-        &'a self,
-        account: &'a arkret_wire::AccountId,
-        authorization: &'a arkret_wire::EventId,
-        at: arkret_canonical::Timestamp,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<
-                    Output = PersistenceResult<arkret_wire::EndpointAuthBundleEntry>,
-                > + Send
-                + 'a,
-        >,
-    >;
     fn account_device_signer_evidence(&self) -> &dyn AccountDeviceSignerEvidenceStore;
     /// `ak.private.read_cursor.v1` account-private winners.
     fn read_cursors(&self) -> &dyn ReadCursorStore;
@@ -1008,7 +993,6 @@ mod conflict_code_tests {
 mod realm_owner_transfer;
 pub use realm_owner_transfer::OwnerTransferSuccessorSource;
 
-pub mod management_review;
 
 mod watch_cell;
 pub use watch_cell::{WatchCellKey, WatchCellRead};

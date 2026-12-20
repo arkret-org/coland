@@ -136,6 +136,7 @@ pub async fn retry_service_identity(
         anyhow::bail!("service identity bootstrap produced no serving identity")
     };
     let resolution_commitment = persistence
+        .station_directory()
         .stored_service_identity()
         .await
         .map_err(|error| anyhow::anyhow!("reading service resolution commitment failed: {error}"))?
@@ -177,6 +178,7 @@ async fn resolve_service_identity(
         .await;
     }
     let existing = persistence
+        .station_directory()
         .stored_service_identity()
         .await
         .map_err(|error| anyhow::anyhow!("reading persisted service identity failed: {error}"))?;
@@ -226,6 +228,7 @@ async fn resolve_service_identity(
         )
         .await?
     } else if let Some(outcome) = persistence
+        .station_directory()
         .service_registration(&configured_key)
         .await
         .map_err(|error| anyhow::anyhow!("reading local service registration failed: {error}"))?
@@ -299,6 +302,7 @@ async fn resolve_external_service_identity(
 ) -> anyhow::Result<DidCoreIdentityState> {
     let provider = external_provider(config)?;
     let existing = persistence
+        .station_directory()
         .stored_service_identity()
         .await
         .map_err(|error| anyhow::anyhow!("reading persisted service identity failed: {error}"))?;
@@ -779,10 +783,12 @@ async fn ensure_identity_bundle(
         anyhow::bail!("service identity bundle backend is unavailable: {error}");
     }
     let history = persistence
+        .station_directory()
         .webvh_history(stored.identity.did.as_str())
         .await
         .map_err(|error| anyhow::anyhow!("reading service WebVH history failed: {error}"))?;
     let mut prior_receipts = persistence
+        .station_directory()
         .service_registration_receipts(&stored.identity.service_id)
         .await?;
     let mut visited = Vec::new();
@@ -936,6 +942,7 @@ async fn restore_identity_bundle(
         created_at: now,
     };
     match persistence
+        .station_directory()
         .commit_service_registration(request.registration_key()?, outcome, document, event)
         .await
         .map_err(|error| anyhow::anyhow!("restoring service registration failed: {error}"))?
@@ -991,6 +998,7 @@ async fn restore_identity_bundle(
             created_at,
         };
         match persistence
+            .station_directory()
             .commit_webvh_log_operation(Some(previous_digest), document, event, None)
             .await
             .map_err(|error| anyhow::anyhow!("replaying service WebVH history failed: {error}"))?
@@ -1005,6 +1013,7 @@ async fn restore_identity_bundle(
     }
     validate_stored_service_identity(persistence, config, key_store, &bundle.identity).await?;
     persistence
+        .station_directory()
         .retain_service_registration_receipts(bundle.receipt_chains.clone())
         .await?;
     persist_stored_identity(persistence, bundle.identity).await
@@ -1150,6 +1159,7 @@ async fn persist_stored_identity(
         .validate()
         .map_err(|error| anyhow::anyhow!("service identity is invalid: {error}"))?;
     persistence
+        .station_directory()
         .store_service_identity(identity.clone())
         .await
         .map_err(|error| anyhow::anyhow!("persisting service identity failed: {error}"))?;
@@ -1217,6 +1227,7 @@ async fn validate_stored_service_identity(
     // rotation. A newly discovered mismatch fails closed instead.
 
     let log = persistence
+        .station_directory()
         .webvh_history(stored.identity.did.as_str())
         .await
         .map_err(|error| {
@@ -1329,6 +1340,7 @@ async fn reconcile_pending_local_rotation(
         load_signing_seed(config, key_store, &stored.identity.active_signing_key_ref)?;
     validate_service_signing_binding(&stored, &signing_seed)?;
     let history = persistence
+        .station_directory()
         .webvh_history(stored.identity.did.as_str())
         .await
         .map_err(|error| {
@@ -1765,6 +1777,7 @@ async fn authorize_account_authority_key(
     let did = stored.identity.did.clone();
     let method_id = format!("{did}#{ACCOUNT_AUTHORITY_ASSERTION_METHOD_FRAGMENT}");
     let entries = persistence
+        .station_directory()
         .webvh_history(did.as_str())
         .await
         .map_err(|error| anyhow::anyhow!("reading the Station WebVH history failed: {error}"))?;
@@ -1952,7 +1965,10 @@ async fn publish_service_document_successor_impl(
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow::anyhow!("service successor omits DID"))?
         .parse()?;
-    let entries = persistence.webvh_history(predecessor_did.as_str()).await?;
+    let entries = persistence
+        .station_directory()
+        .webvh_history(predecessor_did.as_str())
+        .await?;
     let head = entries
         .last()
         .ok_or_else(|| anyhow::anyhow!("service DID has no native history"))?;
@@ -2108,6 +2124,7 @@ async fn publish_service_document_successor_impl(
         created_at: now,
     };
     match persistence
+        .station_directory()
         .commit_webvh_log_operation(
             Some(head.event_digest.clone()),
             document,
@@ -2239,6 +2256,7 @@ async fn mint_local_service_identity(
         created_at: issued_at,
     };
     let committed = persistence
+        .station_directory()
         .commit_service_registration(registration_key.clone(), outcome, document, event)
         .await
         .map_err(|error| {
@@ -2598,6 +2616,7 @@ mod tests {
         );
 
         let history = persistence
+            .station_directory()
             .webvh_history(rotated.identity.did.as_str())
             .await
             .expect("history");
@@ -2614,6 +2633,7 @@ mod tests {
             .expect("second boot");
         assert_eq!(
             persistence
+                .station_directory()
                 .webvh_history(rotated.identity.did.as_str())
                 .await
                 .expect("history")
@@ -2644,6 +2664,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let first_head = persistence
+            .station_directory()
             .webvh_history(before.identity.did.as_str())
             .await
             .unwrap();
@@ -2687,6 +2708,7 @@ mod tests {
         );
         assert_eq!(
             persistence
+                .station_directory()
                 .webvh_history(before.identity.did.as_str())
                 .await
                 .unwrap()
@@ -2715,6 +2737,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let history = persistence
+            .station_directory()
             .webvh_history(before.identity.did.as_str())
             .await
             .unwrap();
@@ -2865,6 +2888,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let history = persistence
+            .station_directory()
             .webvh_history(after.identity.did.as_str())
             .await
             .unwrap();
@@ -2953,6 +2977,7 @@ mod tests {
         );
         assert_eq!(
             persistence
+                .station_directory()
                 .webvh_history(before.identity.did.as_str())
                 .await
                 .unwrap()
@@ -3026,6 +3051,7 @@ mod tests {
             &new_seed
         );
         let history = persistence
+            .station_directory()
             .webvh_history(after.identity.did.as_str())
             .await
             .unwrap();
@@ -3088,6 +3114,7 @@ mod tests {
         .expect("restart serves the new signer without another successor");
         assert_eq!(
             persistence
+                .station_directory()
                 .webvh_history(after.identity.did.as_str())
                 .await
                 .unwrap()
@@ -3211,6 +3238,7 @@ mod tests {
         let original = first.identity().unwrap().clone();
         let first_stored = store.service_identity().get().await.unwrap().unwrap();
         let first_log = persistence
+            .station_directory()
             .webvh_history(original.did.as_str())
             .await
             .unwrap();
@@ -3248,6 +3276,7 @@ mod tests {
         ));
         assert_eq!(
             persistence
+                .station_directory()
                 .webvh_history(original.did.as_str())
                 .await
                 .unwrap()
@@ -3270,6 +3299,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             persistence
+                .station_directory()
                 .webvh_history(original.did.as_str())
                 .await
                 .unwrap()
@@ -3303,6 +3333,7 @@ mod tests {
             changed.public_base_url
         );
         let log = persistence
+            .station_directory()
             .webvh_history(original.did.as_str())
             .await
             .unwrap();
@@ -3312,6 +3343,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             persistence
+                .station_directory()
                 .webvh_history(original.did.as_str())
                 .await
                 .unwrap()
@@ -3342,6 +3374,7 @@ mod tests {
             .unwrap();
         let latest = store.service_identity().get().await.unwrap().unwrap();
         let logs = persistence
+            .station_directory()
             .webvh_history(original.did.as_str())
             .await
             .unwrap();
@@ -3438,6 +3471,7 @@ mod tests {
         let scid = old_did.split(':').nth(2).unwrap();
         let new_did = format!("did:webvh:{scid}:moved.example:webvh:service");
         let mut logs = persistence
+            .station_directory()
             .webvh_history(&old_did)
             .await
             .unwrap()
@@ -3510,7 +3544,11 @@ mod tests {
         )
         .await
         .unwrap();
-        let history = restored_persistence.webvh_history(&new_did).await.unwrap();
+        let history = restored_persistence
+            .station_directory()
+            .webvh_history(&new_did)
+            .await
+            .unwrap();
         assert_eq!(history.len(), 2);
         assert_eq!(history[0].did, old_did);
         assert_eq!(history[1].did, new_did);
@@ -3850,6 +3888,7 @@ mod tests {
         let identity = restored.identity().unwrap();
         assert_eq!(
             empty_persistence
+                .station_directory()
                 .webvh_history(identity.did.as_str())
                 .await
                 .unwrap()

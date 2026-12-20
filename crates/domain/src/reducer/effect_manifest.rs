@@ -3,6 +3,7 @@
 const EFFECT_MANIFEST: &[EffectRegistration] = &[
     EffectRegistration {
         kind: arkret_wire::event_kind_str::ACCOUNT_DATA_SET,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::PrivateServiceEffect,
         scope: EventWireScope::ActorPrivateEvent,
         reducer_input: false,
@@ -10,6 +11,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::AGENT_ACTION_APPROVE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -17,6 +19,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::AGENT_ACTION_REJECT,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::PrivateServiceEffect,
         scope: EventWireScope::ActorPrivateEvent,
         reducer_input: false,
@@ -24,6 +27,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::AGENT_ACTION_REQUEST,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::PrivateServiceEffect,
         scope: EventWireScope::ActorPrivateEvent,
         reducer_input: false,
@@ -31,6 +35,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::AGENT_INTERACTION_SET,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -38,6 +43,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::AGENT_KEY_AUTHORIZE,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -45,6 +51,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::AGENT_KEY_REVOKE,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -52,6 +59,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::AGENT_PROVISION,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -59,6 +67,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::SIDECAR_EXCHANGE_CONTROL,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -66,6 +75,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::APPLET_BRIDGE_ERROR,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::DurableFactNoCurrentProjection,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -73,6 +83,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::REALM_ACTOR_CONTROL_RESET,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -80,6 +91,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::REALM_ACTOR_CONTROL_UPDATE,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -87,6 +99,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::REALM_ACTOR_CREATE,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -94,6 +107,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::REALM_ACTOR_DEVICES_RESET,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -101,6 +115,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::REALM_ACTOR_MANAGER_CHANGE,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -108,6 +123,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::REALM_ACTOR_RECOVERY_BEGIN,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -115,6 +131,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::REALM_ACTOR_RECOVERY_SET,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -122,6 +139,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::REALM_ACTOR_STATUS_SET,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -129,6 +147,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::APPLET_REGISTRATION,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -136,6 +155,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::AUDIT_ACCESSED,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::DurableFactNoCurrentProjection,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -143,6 +163,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::AUDIT_ERASURE_RECEIPT,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::DurableFactNoCurrentProjection,
         scope: EventWireScope::DurableEvent,
         reducer_input: false,
@@ -150,6 +171,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::CALL_CREATE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -157,6 +179,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::CALL_RECORDING_START,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -164,6 +187,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::CALL_STATE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -171,6 +195,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::CAPABILITY_GRANT,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -178,6 +203,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::CAPABILITY_RELINQUISH,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -185,6 +211,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::CAPABILITY_REVOKE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -192,6 +219,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::CONSENT_REPLACE,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -199,6 +227,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::CONTACT_ACCEPTED,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::PrivateServiceEffect,
         scope: EventWireScope::DurableEvent,
         reducer_input: false,
@@ -206,6 +235,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::CONTACT_REJECTED,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::PrivateServiceEffect,
         scope: EventWireScope::DurableEvent,
         reducer_input: false,
@@ -213,6 +243,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::CONTACT_REQUESTED,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::PrivateServiceEffect,
         scope: EventWireScope::DurableEvent,
         reducer_input: false,
@@ -220,6 +251,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::CONTACT_SCOPE_UPDATE,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::PrivateServiceEffect,
         scope: EventWireScope::DurableEvent,
         reducer_input: false,
@@ -227,6 +259,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::CONTACT_TOMBSTONE,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::PrivateServiceEffect,
         scope: EventWireScope::DurableEvent,
         reducer_input: false,
@@ -234,6 +267,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::DEVICE_AUTHORIZE,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -241,6 +275,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::DEVICE_PUSH_ROUTE,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::PrivateServiceEffect,
         scope: EventWireScope::ActorPrivateEvent,
         reducer_input: false,
@@ -248,6 +283,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::DEVICE_REANCHOR,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -255,6 +291,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::DEVICE_REVOKE,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -262,6 +299,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::DIRECT_CONVERSATION_BOUND,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -269,6 +307,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::IDENTITY_ACCOUNTABILITY_GRANT,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -276,6 +315,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::IDENTITY_RESOLUTION_UPDATE,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -283,6 +323,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::INVITE_ACCEPT,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -290,6 +331,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::INVITE_CANCEL,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -297,6 +339,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_INVITE_LINK_CREATE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -304,6 +347,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_INVITE_LINK_REVOKE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -311,6 +355,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_INVITE_LINK_ACCEPT,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -318,6 +363,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::INVITE_CREATE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -325,6 +371,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::INVITE_REVOKE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -332,6 +379,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::KEY_BACKUP_ACTIVE_SERIES,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -339,6 +387,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::MEMBER_IDENTITY_UPDATE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -346,6 +395,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::MEMBER_STATE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -353,6 +403,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::MESSAGE_CREATE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -360,6 +411,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::MESSAGE_REDACT,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -367,6 +419,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::MESSAGE_REVISE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -374,6 +427,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::MIMI_ROOM_BINDING,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -381,6 +435,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::MLS_COMMIT,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -388,6 +443,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::MLS_GENESIS,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -395,6 +451,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::MLS_HISTORY_GRANT,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::DurableFactNoCurrentProjection,
         scope: EventWireScope::DurableEvent,
         reducer_input: false,
@@ -402,6 +459,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::MLS_HISTORY_RECOVERY,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::DurableFactNoCurrentProjection,
         scope: EventWireScope::DurableEvent,
         reducer_input: false,
@@ -409,6 +467,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::MLS_HISTORY_REQUEST,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::DurableFactNoCurrentProjection,
         scope: EventWireScope::DurableEvent,
         reducer_input: false,
@@ -416,6 +475,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::MODERATION_DECISION,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -423,6 +483,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::MODERATION_REVIEW_RESOLVE,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -430,6 +491,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::MODERATION_DECISION_LIFT,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -437,6 +499,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::PIN_ADD,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -444,6 +507,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::PIN_REMOVE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -451,6 +515,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::PIN_REORDER,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -458,6 +523,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::POLICY_ACTION,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -465,6 +531,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::POLICY_SET,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -472,6 +539,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::PROFILE_CREATE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -479,6 +547,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::PROFILE_REALM_OVERRIDE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -486,6 +555,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::PROFILE_UPDATE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -493,6 +563,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REACTION_ADD,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -500,6 +571,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REACTION_REMOVE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -507,6 +579,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::READ_CURSOR_ADVANCE,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::PrivateServiceEffect,
         scope: EventWireScope::ActorPrivateEvent,
         reducer_input: false,
@@ -514,6 +587,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_ALIAS,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -521,6 +595,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_ARCHIVE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -528,6 +603,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::REALM_ASSET_PRIVACY_POLICY,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -535,6 +611,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_AUTHORITY_RESET,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -542,6 +619,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_CREATE,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -549,6 +627,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::REALM_DISCOVERY,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -556,6 +635,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_FREEZE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -563,6 +643,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_GOVERNANCE_STATION_CHANGE,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::AuthorityCommitEffect,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -570,6 +651,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::REALM_HISTORY_ACCESS,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -577,6 +659,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::REALM_JOIN_RULE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -584,6 +667,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_LINK,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -591,6 +675,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_MEDIA_SERVICE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -598,6 +683,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::REALM_ORGANIZATION,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -605,6 +691,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_OWNER_TRANSFER,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -612,6 +699,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_PLAINTEXT_VISIBLE_SERVICES,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -619,6 +707,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::REALM_POLICY_BUNDLE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -626,6 +715,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_PREVIEW_POLICY,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -633,6 +723,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_PROFILE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -640,6 +731,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::SCOPE_READ_RECEIPT_POLICY,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -647,6 +739,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::REALM_RESTORE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -654,6 +747,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::REALM_SCHEMA,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -661,6 +755,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_SEARCH_POLICY,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -668,6 +763,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_SET_DEFAULT_STRAND,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -675,6 +771,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_TOMBSTONE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -682,6 +779,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::REALM_UNFREEZE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -689,6 +787,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::REDACTION,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -696,6 +795,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::RELATION_CREATE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -703,6 +803,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::RELATION_TOMBSTONE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -710,6 +811,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::RELATION_UPDATE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -717,6 +819,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::RSVP_SET,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -724,6 +827,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::SCHEMA_DEFINE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -731,6 +835,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::SELF_AGENT_DEACTIVATE,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -738,6 +843,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::SELF_AGENT_PAUSE,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -745,6 +851,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::SELF_AGENT_RESUME,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -752,6 +859,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::SIDECAR_CONTEXT_ATTACH,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -759,6 +867,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::SIDECAR_SOLO_BEGIN,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::DurableFactNoCurrentProjection,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -766,6 +875,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::SIDECAR_AUDIENCE_CONFIRM,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::DurableFactNoCurrentProjection,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -773,6 +883,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::SIDECAR_ENDPOINT_CONFIRM,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::DurableFactNoCurrentProjection,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -780,6 +891,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::SIDECAR_PERMISSION_SET,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::DurableFactNoCurrentProjection,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -787,6 +899,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::SPACE_ARCHIVE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -794,6 +907,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::SPACE_CREATE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -801,6 +915,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::SPACE_PARENT,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -808,6 +923,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::SPACE_RESTORE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -815,6 +931,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::SPACE_TOMBSTONE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -822,6 +939,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::SPACE_UPDATE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -829,6 +947,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::STRAND_ARCHIVE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -836,6 +955,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::STRAND_CREATE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -843,6 +963,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::STRAND_MOVE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -850,6 +971,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::STRAND_REORDER,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -857,6 +979,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::STRAND_RESTORE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -864,6 +987,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::STRAND_STAGE_SET,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -871,6 +995,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::STRAND_TRACKS_UPDATE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -878,6 +1003,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::STRAND_UPDATE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -885,6 +1011,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::STRAND_WATCH_SET,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -892,6 +1019,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::AGENT_PARTICIPATION_SET,
+        admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::PrivateServiceEffect,
         scope: EventWireScope::ActorPrivateEvent,
         reducer_input: false,
@@ -899,6 +1027,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::POLL_CLOSE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::DurableFactNoCurrentProjection,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -906,6 +1035,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_GHOST_CREATE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -913,6 +1043,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_GHOST_PROFILE_UPDATE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -920,6 +1051,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::REALM_GHOST_STATUS_SET,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -927,6 +1059,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::RELATION_REPLACE,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -934,6 +1067,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::SPACE_REBALANCE_RANKS,
+        admission: AdmissionPath::CommitCut,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,

@@ -636,6 +636,13 @@ pub trait PushRegistrationHandoffStore: Send + Sync {
         limit: usize,
     ) -> PersistenceResult<PushRegistrationHandoffExpiryPage>;
 
+    /// Reserve the next background attempt for one exact revoked original.
+    /// The receipt still has to match its immutable registration and digest.
+    async fn reserve_revocation_retry(
+        &self,
+        intent: &PushRegistrationHandoffIntentRecord,
+    ) -> PersistenceResult<bool>;
+
     /// Stable, bounded retry view for the dedicated public-Gateway revoke
     /// worker. This is intentionally separate from the federation outbox.
     async fn list_awaiting_revoked_intents(

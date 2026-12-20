@@ -219,7 +219,7 @@ pub(crate) async fn submit_recovery_policy(
     let policy_account = validate_recovery_policy(payload)
         .map_err(|error| ServiceError::protocol(error.code, error.message))?;
     let origin = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_for_realm(
             &event
                 .require_realm_id()

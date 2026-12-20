@@ -925,11 +925,8 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
                 commit,
             }
         } else {
-            let target = coland_storage::management_review::ManagementReviewTarget::Event {
-                event: Box::new(event.clone()),
-            };
             let current =
-                crate::routing::extensions::applet_bridge::prepare_event_current(state, &target)
+                crate::routing::extensions::applet_bridge::prepare_event_current(state, event)
                     .await?
                     .ok_or_else(|| {
                         ServiceError::Conflict(
@@ -1163,11 +1160,9 @@ async fn submit_applet_control(
             let (manager, prepared) = if submission.event.kind
                 == arkret_wire::EventKind::RealmActorManagerChange
             {
-                let target = coland_storage::management_review::ManagementReviewTarget::Event {
-                    event: Box::new(submission.event.clone()),
-                };
                 let current = crate::routing::extensions::applet_bridge::prepare_event_current(
-                    app_state, &target,
+                    app_state,
+                    &submission.event,
                 )
                 .await?
                 .ok_or_else(|| {
@@ -2138,7 +2133,7 @@ async fn authority_bundle(req: &mut Request, depot: &Depot, res: &mut Response) 
     }
     if let Ok(app) = state(depot) {
         match app
-            .persistence()
+            .principal_directory()
             .principal_resolution_for_realm(&request.realm_id)
             .await
         {

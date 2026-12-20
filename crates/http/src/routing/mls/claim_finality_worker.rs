@@ -35,7 +35,7 @@ async fn advance_clocks(state: &AppState) {
             break;
         }
         if let Err(error) = state
-            .persistence()
+            .mls_admission()
             .advance_mls_admission_clocks(&state.service_core_id())
             .await
         {
@@ -62,7 +62,7 @@ async fn maintain_claims(state: &AppState) {
             break;
         }
         let Ok(batches) = state
-            .persistence()
+            .mls_admission()
             .resumable_claim_batches((&cursor.0, &cursor.1))
             .await
         else {
@@ -94,7 +94,7 @@ async fn maintain_claims(state: &AppState) {
                 }
             }
             if let Err(error) = state
-                .persistence()
+                .mls_admission()
                 .freeze_claim_closure(
                     &cursor.0,
                     &cursor.1,
@@ -137,7 +137,7 @@ async fn check_entry(state: &AppState, p: &KeyPackageClaimAttestation) -> Result
         return Ok(());
     }
     let Some(source) = state
-        .persistence()
+        .mls_admission()
         .claim_source_for_add(&p.claim_id)
         .await
         .map_err(|e| AppError::internal(e.to_string()))?
@@ -181,7 +181,7 @@ async fn check_entry(state: &AppState, p: &KeyPackageClaimAttestation) -> Result
             .service_verification_method("station-signing")
             .map_err(AppError::internal)?;
         state
-            .persistence()
+            .mls_admission()
             .claim_finality(p, &g, &method, &move |b| key.sign(b).to_bytes())
             .await
             .map_err(|e| AppError::internal(e.to_string()))?
@@ -231,7 +231,7 @@ async fn check_entry(state: &AppState, p: &KeyPackageClaimAttestation) -> Result
     )
     .map_err(|e| AppError::internal(e.to_string()))?;
     state
-        .persistence()
+        .mls_admission()
         .retain_claim_finality(&proof, &history, &serde_json::json!(located.bundle))
         .await
         .map_err(|e| AppError::internal(e.to_string()))

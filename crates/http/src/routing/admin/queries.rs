@@ -177,7 +177,7 @@ pub(super) async fn account_status_propagation_state_for_admin(
         return Ok(None);
     }
     let transition = state
-        .persistence()
+        .account_lifecycle()
         .current_account_status_propagation_projection(
             account_id,
             arkret_canonical::Timestamp::now(),
@@ -577,7 +577,7 @@ pub(super) async fn admin_list_capabilities(
     };
 
     let mut rows: Vec<CapabilitySummary> = state
-        .persistence()
+        .content_authority()
         .all_capability_grant_current_states()
         .await
         .map_err(|error| AppError::internal(format!("capability grant read failed: {error}")))?

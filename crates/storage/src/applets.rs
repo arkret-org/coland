@@ -31,17 +31,6 @@ pub trait AppletStore: Send + Sync {
     ) -> PersistenceResult<
         Option<arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef>,
     >;
-    /// Internal exact-candidate lookup for current Account lock planning.
-    async fn configuration_review_account(
-        &self,
-        _request: &crate::management_review::ManagementReviewRequestBody,
-    ) -> PersistenceResult<Option<arkret_wire::AccountId>>;
-
-    async fn configuration_review_id(
-        &self,
-        _intent: &arkret_models_applet::AppletConfigurationExecutionIntent,
-    ) -> PersistenceResult<Option<arkret_wire::RequestId>>;
-
     async fn configuration_candidate_account(
         &self,
         _event: &arkret_wire::Event,
@@ -163,6 +152,12 @@ pub trait AppletStore: Send + Sync {
         &self,
         subject_key: &str,
     ) -> PersistenceResult<Option<AppletAuthoringPreviewRecord>>;
+    async fn claim_authoring_completions(
+        &self,
+        limit: u32,
+        token: &str,
+    ) -> PersistenceResult<Vec<AppletAuthoringCompletion>>;
+    async fn retry_authoring_completions(&self, token: &str) -> PersistenceResult<()>;
     async fn pending_authoring_completions(
         &self,
         _limit: u32,

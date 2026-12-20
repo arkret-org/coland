@@ -66,7 +66,10 @@ async fn serve(state: &AppState, job: Request) -> anyhow::Result<()> {
     let mut challenge = [0; 64];
     pipe.read_exact(&mut challenge).await?;
     anyhow::ensure!(challenge == job.challenge.as_bytes());
-    let config = &state.config().livekit;
+    let config = state
+        .config()
+        .livekit_for(&job.focus)
+        .ok_or_else(|| anyhow::anyhow!("no credentials for selected focus"))?;
     let key = config
         .api_key
         .as_deref()

@@ -1,4 +1,12 @@
+use arkret_models_collaboration::call_invitation::CallInvitationSendRequestBody;
+
 use super::{PersistenceResult, SignalRelayRecord, async_trait};
+
+/// Short-lived lookup coordinates only. Neither lookup authorizes a call.
+pub enum InvitationLookup<'a> {
+    Signal(&'a str),
+    Answer(&'a str),
+}
 
 /// Live relay for admitted `SignalEnvelope`s (`sync/signal.md` §4).
 ///
@@ -8,6 +16,16 @@ use super::{PersistenceResult, SignalRelayRecord, async_trait};
 /// starts after its admitted relay head; reconnects do not recover a gap.
 #[async_trait]
 pub trait SignalRelayStore: Send + Sync {
+    async fn retain_invitation(
+        &self,
+        request: &CallInvitationSendRequestBody,
+    ) -> PersistenceResult<bool>;
+    async fn invitation(
+        &self,
+        holder: &arkret_wire::AccountId,
+        key: InvitationLookup<'_>,
+    ) -> PersistenceResult<Option<CallInvitationSendRequestBody>>;
+
     /// Atomically suppress exact replay before allocating relay progress.
     /// Only the winning insertion returns true and may wake or relay.
     async fn append(&self, record: SignalRelayRecord) -> PersistenceResult<bool>;

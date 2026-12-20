@@ -11,45 +11,6 @@ use serde_json::Value;
 
 use crate::policy_current_states::ManagementPolicyRow;
 
-/// Older private snapshots also stored the SQL write time on these specific
-/// current rows. Keep every other key, including timestamps inside signed
-/// documents. Leave the original vote/audit material in storage intact.
-pub(crate) fn matches_saved(current: &Value, saved: &Value) -> bool {
-    if current == saved {
-        return true;
-    }
-    fn strip_write_time(row: &mut Value) {
-        if let Some(object) = row.as_object_mut() {
-            object.remove("updated_at");
-        }
-    }
-    let mut saved = saved.clone();
-    for key in [
-        "candidate_membership",
-        "interaction",
-        "membership",
-        "authority_root",
-        "policy_bundle",
-    ] {
-        if let Some(row) = saved.get_mut(key) {
-            strip_write_time(row);
-        }
-    }
-    if let Some(rows) = saved
-        .get_mut("policy_revisions")
-        .and_then(Value::as_array_mut)
-    {
-        rows.iter_mut().for_each(strip_write_time);
-    }
-    if let Some(rows) = saved
-        .get_mut("grant_revisions")
-        .and_then(Value::as_object_mut)
-    {
-        rows.values_mut().for_each(strip_write_time);
-    }
-    current == &saved
-}
-
 #[derive(QueryableByName, Serialize)]
 pub(crate) struct MembershipPin {
     #[diesel(sql_type = Text)]

@@ -9,9 +9,48 @@ const GUARDED_PACKAGES: &[&str] = &[
     "coland-storage",
     "coland-domain",
     "coland-contracts",
+    "coland-test-support",
+    "coland-keystore-keygen",
+    "xtask",
+];
+
+// These edges only link a test target to its adapter or test harness.
+// They must not become a production or build-script dependency.
+const TEST_EDGES: &[(&str, &[&str])] = &[
+    (
+        "coland",
+        &["coland-contracts", "coland-domain", "coland-test-support"],
+    ),
+    (
+        "coland-http",
+        &[
+            "coland-storage-postgres",
+            "coland-test-support",
+            "diesel",
+            "diesel-async",
+        ],
+    ),
+    (
+        "coland-services",
+        &["coland-storage-postgres", "diesel", "diesel-async"],
+    ),
+    (
+        "coland-storage-postgres",
+        &[
+            "coland-storage-postgres",
+            "coland-test-support",
+            "coland-http",
+            "coland-services",
+        ],
+    ),
 ];
 
 const ALLOWED: &[(&str, &str)] = &[
+    ("coland-test-support", "coland-domain"),
+    ("coland-test-support", "coland-http"),
+    ("coland-test-support", "coland-services"),
+    ("coland-test-support", "coland-storage"),
+    ("coland-test-support", "coland-storage-postgres"),
     ("coland", "coland-http"),
     ("coland", "coland-services"),
     ("coland", "coland-storage"),
@@ -122,21 +161,30 @@ fn main() {
         if !guarded.contains(name) {
             continue;
         }
+        let manifest = std::path::Path::new(package["manifest_path"].as_str().unwrap());
+        let root = manifest.parent().unwrap().canonicalize().unwrap();
+        for tree in ["src", "tests", "examples", "benches", "build.rs"] {
+            let path = root.join(tree);
+            if path.exists() {
+                check_sources(&root, &path, &mut errors);
+            }
+        }
         graph.entry(name.to_owned()).or_default();
         let dependencies = package["dependencies"]
             .as_array()
             .expect("package dependencies must be an array");
         for dependency in dependencies {
-            if dependency["kind"]
+            let dependency_package = dependency["name"]
                 .as_str()
-                .is_some_and(|kind| kind != "normal")
+                .expect("dependency package name");
+            let test = dependency["kind"].as_str() == Some("dev");
+            if test
+                && TEST_EDGES
+                    .iter()
+                    .any(|(from, edges)| *from == name && edges.contains(&dependency_package))
             {
                 continue;
             }
-            let dependency_name = dependency["name"]
-                .as_str()
-                .expect("dependency name must be a string");
-            let dependency_package = dependency["rename"].as_str().unwrap_or(dependency_name);
             if workspace_names.contains(dependency_package) && guarded.contains(dependency_package)
             {
                 graph
@@ -215,4 +263,40 @@ fn detect_cycle(
     path.pop();
     active.remove(node);
     visited.insert(node.to_owned());
+}
+
+fn check_sources(root: &std::path::Path, path: &std::path::Path, errors: &mut Vec<String>) {
+    if path.is_dir() {
+        for entry in std::fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            if !entry.file_type().unwrap().is_symlink() {
+                check_sources(root, &entry.path(), errors);
+            }
+        }
+        return;
+    }
+    if !path.extension().is_some_and(|ext| ext == "rs") {
+        return;
+    }
+    let source = std::fs::read_to_string(path).unwrap();
+    for (line, raw) in source.lines().enumerate() {
+        let declaration = raw.trim_start();
+        if !(declaration.starts_with("#[path") || declaration.starts_with("include!(")) {
+            continue;
+        }
+        let Some(relative) = declaration.split('"').nth(1) else {
+            continue;
+        };
+        let target = path.parent().unwrap().join(relative);
+        if target
+            .canonicalize()
+            .is_ok_and(|file| !file.starts_with(root))
+        {
+            errors.push(format!(
+                "source crosses package boundary at {}:{}: {relative}",
+                path.display(),
+                line + 1
+            ));
+        }
+    }
 }

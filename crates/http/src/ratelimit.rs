@@ -319,19 +319,6 @@ impl RateLimiterMiddleware {
     }
 }
 
-fn forwarded_for_trusted() -> bool {
-    TRUST_FORWARDED_FOR.get().copied().unwrap_or(false)
-}
-
-static TRUST_FORWARDED_FOR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-
-/// Install whether `X-Forwarded-For` may be trusted for client attribution.
-///
-/// Read once by the configuration loader. The first call wins.
-pub fn install_forwarded_for_trust(trusted: bool) {
-    let _ = TRUST_FORWARDED_FOR.set(trusted);
-}
-
 /// The client address to attribute a request to, or `None` when
 /// `X-Forwarded-For` is not trusted.
 ///
@@ -341,7 +328,7 @@ pub fn install_forwarded_for_trust(trusted: bool) {
 /// matters wherever the result is used as a rate-limit key or recorded as
 /// request provenance.
 pub(crate) fn trusted_forwarded_client(req: &Request) -> Option<String> {
-    if !forwarded_for_trusted() {
+    if !crate::security::forwarded_for_trusted() {
         return None;
     }
     let header = req

@@ -4,7 +4,8 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use coland_storage::{AuthorityCommitStore, ConflictCode};
+use coland_storage::ConflictCode;
+use coland_storage::authority_ports::*;
 use coland_storage_postgres::PgAuthorityCommitStore;
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::test_fixtures::ordinary_realm;

@@ -18,11 +18,12 @@ use arkret_models_collaboration::governance::peer_contact::{
 };
 use arkret_models_identity::ServiceResolutionCarrier;
 use arkret_wire::{DidUrl, EventId, EventKind, Hash};
+use coland_storage::authority_ports::*;
 use coland_storage::{
-    AuthorityCommitStore, AuthorityCommitTransaction, ContactCompletionAction,
-    ContactCompletionBinding, ContactCompletionDraft, ContactCompletionIntent,
-    ContactDeliveryTarget, ContactProjectionCommit, ContactRecord, ContactRequestSlotState,
-    ContactStore, EventCommitRequest, EventCommitUnitOfWork,
+    AuthorityCommitTransaction, ContactCompletionAction, ContactCompletionBinding,
+    ContactCompletionDraft, ContactCompletionIntent, ContactDeliveryTarget,
+    ContactProjectionCommit, ContactRecord, ContactRequestSlotState, ContactStore,
+    EventCommitRequest, EventCommitUnitOfWork,
 };
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::test_fixtures::ordinary_realm;

@@ -1,3 +1,4 @@
+use arkret_models_kernel::authority_commit::MlsGroupStateMaterial;
 use arkret_wire::{AuthorityCommitStatus, AuthorityRejectionStatus, RealmId, ScopeRef};
 
 use super::*;

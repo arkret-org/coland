@@ -372,7 +372,7 @@ async fn principal_authorized_device_binding_with_account_authority_async(
     }
 
     let durable = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_by_account_id(authority)
         .await
         .map_err(|error| {
@@ -691,7 +691,7 @@ pub fn verify_principal_authorized_event_proof_async<'a>(
         let authority_key =
             arkret_wire::AccountId::new(expected_principal_id.clone(), station_id.clone());
         let durable = state
-            .persistence()
+            .principal_directory()
             .principal_resolution_by_account_id(&authority_key)
             .await
             .map_err(|error| {

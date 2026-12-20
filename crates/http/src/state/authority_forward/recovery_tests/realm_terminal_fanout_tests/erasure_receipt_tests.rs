@@ -240,7 +240,7 @@ async fn receipt_delivery(
 ) -> coland_storage::FederationOutboxRecord {
     let rows = source
         .state
-        .persistence()
+        .content_authority()
         .erasure_receipt_deliveries(id)
         .await
         .unwrap();
@@ -472,7 +472,7 @@ async fn run(departure: Option<&str>) {
     let frozen = receipt_delivery(&source, &package.receipt.receipt_id).await;
     let holders = source
         .state
-        .persistence()
+        .content_authority()
         .historical_content_holders_for_actor(&ActorId::account(owner.pcr.history.account.clone()))
         .await
         .unwrap();
@@ -484,7 +484,7 @@ async fn run(departure: Option<&str>) {
     assert!(
         source
             .state
-            .persistence()
+            .content_authority()
             .historical_content_holders_for_actor(&ActorId::account(same_principal_elsewhere))
             .await
             .unwrap()

@@ -1,7 +1,8 @@
 //! Real PostgreSQL Call genesis and capability admission. These UoW fixtures
 //! are structural TCB inputs; HTTP tests separately prove producer signatures.
 use arkret_wire::{ActorId, EventKind};
-use coland_storage::{AuthorityCommitStore, EventCommitRequest, EventCommitUnitOfWork};
+use coland_storage::authority_ports::*;
+use coland_storage::{EventCommitRequest, EventCommitUnitOfWork};
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgPool};
@@ -1063,7 +1064,7 @@ async fn exercise_actor_roster(plaintext: bool) {
     if plaintext {
         let before = footprint(&pool).await;
         let err = store
-            .check_livekit_admission(&room, &original_identity, &publish, &issuer)
+            .check_livekit_admission(None, &room, &original_identity, &publish, &issuer)
             .await
             .unwrap_err();
         assert!(
@@ -1089,7 +1090,7 @@ async fn exercise_actor_roster(plaintext: bool) {
     );
     assert!(
         store
-            .check_livekit_admission(&room, &original_identity, &publish, &issuer)
+            .check_livekit_admission(None, &room, &original_identity, &publish, &issuer)
             .await
             .unwrap()
             .is_some()
@@ -1104,6 +1105,7 @@ async fn exercise_actor_roster(plaintext: bool) {
     assert!(
         !store
             .check_livekit_admission(
+                None,
                 "ak_call_0000000000000000",
                 &original_identity,
                 &publish,
@@ -1116,6 +1118,7 @@ async fn exercise_actor_roster(plaintext: bool) {
     assert!(
         !store
             .check_livekit_admission(
+                None,
                 &room,
                 &original_identity,
                 &CallInvitationMedia {
@@ -1188,7 +1191,7 @@ async fn exercise_actor_roster(plaintext: bool) {
     uow.commit_event(renewed.clone()).await.unwrap();
     assert!(
         store
-            .check_livekit_admission(&room, &original_identity, &publish, &issuer)
+            .check_livekit_admission(None, &room, &original_identity, &publish, &issuer)
             .await
             .unwrap()
             .is_some()
@@ -1277,7 +1280,7 @@ async fn exercise_actor_roster(plaintext: bool) {
     }
     assert!(
         !store
-            .check_livekit_admission(&room, &original_identity, &publish, &issuer)
+            .check_livekit_admission(None, &room, &original_identity, &publish, &issuer)
             .await
             .unwrap()
             .is_some()
@@ -1307,7 +1310,7 @@ async fn exercise_actor_roster(plaintext: bool) {
         context.participant_id = current.participants[0].0.participant_id.clone().unwrap();
         assert!(
             store
-                .check_livekit_admission(&room, &context.participant_id, &publish, &issuer)
+                .check_livekit_admission(None, &room, &context.participant_id, &publish, &issuer)
                 .await
                 .unwrap()
                 .is_some()
@@ -1315,7 +1318,7 @@ async fn exercise_actor_roster(plaintext: bool) {
     }
     assert!(
         !store
-            .check_livekit_admission(&room, &original_identity, &publish, &issuer)
+            .check_livekit_admission(None, &room, &original_identity, &publish, &issuer)
             .await
             .unwrap()
             .is_some()
@@ -1407,6 +1410,7 @@ async fn exercise_actor_roster(plaintext: bool) {
     assert_eq!(
         store
             .check_livekit_admission(
+                None,
                 &room,
                 target.participant_id.as_deref().unwrap(),
                 &publish,
@@ -1501,6 +1505,7 @@ async fn exercise_actor_roster(plaintext: bool) {
     assert!(
         !store
             .check_livekit_admission(
+                None,
                 &room,
                 latest_cut.participants[0]
                     .0

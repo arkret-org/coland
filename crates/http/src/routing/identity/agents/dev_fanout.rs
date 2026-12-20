@@ -30,7 +30,7 @@ pub(super) async fn require_controller_principal_control_realm(
         .with_internal_reason("account_id_mismatch"));
     }
     let record = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_by_account_id(authority)
         .await
         .map_err(|error| {
@@ -241,7 +241,7 @@ pub(super) async fn submit_signed_agent_event(
         .await
         .map_err(|error| agent_control_admission_error(error.conflict_code(), error.detail()))?;
     state
-        .persistence()
+        .actor_control()
         .admit_agent_control_event(coland_storage::AgentControlAdmissionWrite {
             commit: transaction,
             queued_at: committed_at,

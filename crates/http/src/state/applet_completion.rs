@@ -38,34 +38,48 @@ pub fn spawn_pending_applet_completion_sweeper(state: AppState) -> tokio::task::
 /// One bounded sweep. Acknowledgements follow successful registered HTTP
 /// responses only; any transport, validation or storage failure is retried.
 pub async fn deliver_pending_applet_completions(state: &AppState) -> Result<usize, String> {
+    use futures_util::{StreamExt, stream};
+    let token = uuid::Uuid::new_v4().to_string();
     let pending = state
         .event_queries()
-        .pending_applet_authoring_completions(16)
+        .claim_applet_authoring_completions(16, &token)
         .await
-        .map_err(|error| error.to_string())?;
-    let mut delivered = 0;
-    for completion in pending {
-        if state.is_draining() {
-            break;
-        }
-        match deliver_one(state, &completion).await {
+        .map_err(|e| e.to_string())?;
+    if pending.is_empty() {
+        return Ok(0);
+    }
+    let mut attempts = stream::iter(pending).map(|completion| async move {
+        if state.is_draining() {return Ok(false);}
+        match deliver_one(state,&completion).await {
             Ok(delivery_key) => {
-                state
-                    .event_queries()
-                    .acknowledge_applet_authoring_completion(
-                        &completion.applet_id,
-                        &completion.request_digest,
-                        &delivery_key,
-                        arkret_canonical::Timestamp::now(),
-                    )
-                    .await
-                    .map_err(|error| error.to_string())?;
-                delivered += 1;
+                state.event_queries().acknowledge_applet_authoring_completion(
+                    &completion.applet_id,&completion.request_digest,&delivery_key,
+                    arkret_canonical::Timestamp::now()
+                ).await.map_err(|error|error.to_string())?;
+                Ok::<_,String>(true)
             }
             Err(error) => {
-                tracing::warn!(%error,applet_id=%completion.applet_id,request_digest=%completion.request_digest,"accepted Applet completion retained for retry")
+                tracing::warn!(%error,applet_id=%completion.applet_id,request_digest=%completion.request_digest,"accepted Applet completion retained for retry");
+                Ok(false)
             }
         }
+    }).buffer_unordered(4);
+    let mut delivered = 0;
+    let mut failed = None;
+    while let Some(result) = attempts.next().await {
+        match result {
+            Ok(true) => delivered += 1,
+            Ok(false) => {}
+            Err(error) => failed = Some(error),
+        }
+    }
+    state
+        .event_queries()
+        .retry_applet_authoring_completions(&token)
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Some(error) = failed {
+        return Err(error);
     }
     Ok(delivered)
 }

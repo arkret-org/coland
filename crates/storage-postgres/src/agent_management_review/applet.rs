@@ -1,25 +1,26 @@
-//! Native Device Event and creation facts for the shared private management ledger.
+//! Native Device Event and creation facts at business admission.
 use arkret_models_applet::RealmActorCreatePayload;
 use coland_storage::ManagementReviewCurrent;
+use diesel::sql_types::Timestamptz;
 
 use super::*;
 use crate::capability_grant_current_states::CapabilityGrantCurrentStateReadRow;
 
-pub(super) fn native_event(request: &ManagementReviewRequestBody) -> bool {
-    matches!(&request.target, ManagementReviewTarget::Event {event} if event.applet_id.is_some())
+pub(super) fn native_event(request: &ManagementCandidate<'_>) -> bool {
+    request.event.applet_id.is_some()
 }
 
-pub(super) fn event_target(request: &ManagementReviewRequestBody) -> PersistenceResult<&Event> {
+pub(super) fn event_target<'a>(request: &ManagementCandidate<'a>) -> PersistenceResult<&'a Event> {
     request.validate().map_err(invalid)?;
     if request.management_operation == ManagementOperation::MapGhost {
-        let ManagementReviewTarget::Event { event } = &request.target;
+        let event = request.event;
         crate::realm_ghost::creation(event)?.ok_or_else(hidden)?;
         return Ok(event);
     }
     if creation(request) {
         return creation_target(request).map(|(event, _)| event);
     }
-    let ManagementReviewTarget::Event { event } = &request.target;
+    let event = request.event;
     if crate::applet_scope_profiles::is_profile(event) {
         if request.management_operation != ManagementOperation::Publish
             || request
@@ -35,7 +36,7 @@ pub(super) fn event_target(request: &ManagementReviewRequestBody) -> Persistence
         }
         return Ok(event);
     }
-    let ManagementReviewTarget::Event { event } = &request.target;
+    let event = request.event;
     if !native_event(request)
         || !matches!(
             (
@@ -61,7 +62,7 @@ pub(super) fn event_target(request: &ManagementReviewRequestBody) -> Persistence
 
 pub(super) async fn event_pins(
     conn: &mut AsyncPgConnection,
-    request: &ManagementReviewRequestBody,
+    request: &ManagementCandidate<'_>,
     at: Timestamp,
     current: &ManagementReviewCurrent,
 ) -> PersistenceResult<(Value, Vec<PolicyRequirement>)> {
@@ -204,15 +205,18 @@ pub(super) async fn event_pins(
     ))
 }
 
-pub(super) fn creation(request: &ManagementReviewRequestBody) -> bool {
-    matches!(&request.target, ManagementReviewTarget::Event { event } if matches!(event.kind, EventKind::RealmActorCreate | EventKind::RealmGhostCreate))
+pub(super) fn creation(request: &ManagementCandidate<'_>) -> bool {
+    matches!(
+        request.event.kind,
+        EventKind::RealmActorCreate | EventKind::RealmGhostCreate
+    )
 }
 
-fn creation_target(
-    request: &ManagementReviewRequestBody,
-) -> PersistenceResult<(&Event, RealmActorCreatePayload)> {
+fn creation_target<'a>(
+    request: &ManagementCandidate<'a>,
+) -> PersistenceResult<(&'a Event, RealmActorCreatePayload)> {
     request.validate().map_err(invalid)?;
-    let ManagementReviewTarget::Event { event } = &request.target;
+    let event = request.event;
     let candidate = crate::realm_actor_control::creation(event)?.ok_or_else(hidden)?;
     if request.requester_actor_id != event.actor_id
         || request.effective_scope != candidate.creation_scope
@@ -222,7 +226,7 @@ fn creation_target(
     Ok((event, candidate))
 }
 
-pub(super) fn beneficiary(request: &ManagementReviewRequestBody) -> PersistenceResult<ActorId> {
+pub(super) fn beneficiary(request: &ManagementCandidate<'_>) -> PersistenceResult<ActorId> {
     if request.management_operation == ManagementOperation::MapGhost {
         // A lightweight Ghost has no Account. Only the requester is excluded.
         return Ok(event_target(request)?.actor_id.clone());
@@ -230,7 +234,7 @@ pub(super) fn beneficiary(request: &ManagementReviewRequestBody) -> PersistenceR
     Ok(creation_target(request)?.1.actor_id)
 }
 
-/// The Realm lock serializes the private review ledger with first acceptance.
+/// The Realm lock serializes first acceptance of the creation request.
 pub(super) async fn require_creation_original(
     conn: &mut AsyncPgConnection,
     event: &Event,
@@ -240,11 +244,6 @@ pub(super) async fn require_creation_original(
         "SELECT to_jsonb(EXISTS(
            SELECT 1 FROM realm_actor_creations WHERE realm_id=$1 AND applet_id=$2
              AND request_id=$3 AND event_id<>$4
-           UNION ALL
-           SELECT 1 FROM management_review_requests WHERE realm_id=$1
-             AND management_operation IN ('create_bot','map_ghost')
-             AND request_body#>>'{target,event,payload,applet_id}'=$2
-             AND request_body#>>'{target,event,payload,request_id}'=$3 AND target_digest<>$5
          )) AS value",
     )
     .bind::<Text, _>(
@@ -256,7 +255,6 @@ pub(super) async fn require_creation_original(
     .bind::<Text, _>(candidate.applet_id.as_str())
     .bind::<Text, _>(candidate.request_id.as_str())
     .bind::<Text, _>(event.event_id.as_str())
-    .bind::<Text, _>(arkret_canonical::canonical_sha256(event).map_err(invalid)?)
     .get_result::<JsonRow>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
@@ -312,43 +310,9 @@ pub(crate) async fn require_creation_preview(
     Ok(())
 }
 
-pub(super) async fn require_fresh_creation_preview(
-    conn: &mut AsyncPgConnection,
-    request: &ManagementReviewRequestBody,
-    at: Timestamp,
-) -> PersistenceResult<()> {
-    let (event, candidate) = creation_target(request)?;
-    require_creation_original(conn, event, &candidate).await?;
-    if at >= candidate.expires_at {
-        return Err(refused(
-            "failed_precondition",
-            "creation candidate expired before review registration",
-        ));
-    }
-    require_creation_preview(conn, &candidate, at).await
-}
-
-pub(super) async fn lock(
-    conn: &mut AsyncPgConnection,
-    request: &ManagementReviewRequestBody,
-    _station: &arkret_wire::DidCoreId,
-) -> PersistenceResult<()> {
-    if creation(request) {
-        let event = event_target(request)?;
-        crate::realm_authorization_cut::lock_realm_authorization_cut(
-            conn,
-            &event
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?,
-        )
-        .await?;
-    }
-    Ok(())
-}
-
 pub(super) async fn pins(
     conn: &mut AsyncPgConnection,
-    request: &ManagementReviewRequestBody,
+    request: &ManagementCandidate<'_>,
     at: Timestamp,
     current: &ManagementReviewCurrent,
 ) -> PersistenceResult<(Value, Vec<PolicyRequirement>)> {
@@ -451,7 +415,7 @@ pub(super) async fn pins(
         .remove("accepted_at");
     Ok((
         json!({"candidate":event.payload,"producer":signer,
-        "original_target_digest":request.target.canonical_target_digest().map_err(invalid)?,
+        "original_target_digest":arkret_canonical::canonical_sha256(request.event).map_err(invalid)?,
         "registration":installation.value["registration_event"],"package":installation.value["package"],
         "installation_status":installation.value["status"],"grant_revisions":grants,
         "authority_root":root,"policies":policies,

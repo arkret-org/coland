@@ -1,9 +1,8 @@
 //! Real PCR signatures, exact revisions and rollback for Consent admission.
 
 use arkret_wire::{ActorId, DetachedSignatureContext, Did, DidUrl, Event, EventKind, StreamCommit};
-use coland_storage::{
-    AuthorityCommitStore, ConsentAdmissionOutcome, ConsentAdmissionWrite, ConsentCurrentStore,
-};
+use coland_storage::authority_ports::*;
+use coland_storage::{ConsentAdmissionOutcome, ConsentAdmissionWrite, ConsentCurrentStore};
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::test_fixtures::{device_authorization_history, pcr_genesis};
 use coland_storage_postgres::{

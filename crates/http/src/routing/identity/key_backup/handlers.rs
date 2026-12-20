@@ -251,7 +251,7 @@ pub(super) async fn put_key_backup(
         let input = super::sidecar::writer(state, &session).await?;
         let writer = coland_storage::AgentRootBackupWriter::Runtime(&input);
         let result = state
-            .persistence()
+            .private_backup()
             .put_agent_root_backup(writer, &backup, &idempotency_key)
             .await
             .map_err(super::native::storage_error)?;
@@ -270,7 +270,7 @@ pub(super) async fn put_key_backup(
         .await
         .map_err(|error| AppError::capability_denied(error.to_string()))?;
     state
-        .persistence()
+        .device_credentials()
         .device_revocation_gate_status(&device_gate)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?

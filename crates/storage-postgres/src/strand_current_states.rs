@@ -1170,7 +1170,8 @@ fn validate_calendar_profile(
 
 #[cfg(test)]
 mod signed_scope_tests {
-    use coland_storage::{AuthorityCommitStore as _, EventCommitUnitOfWork as _};
+    use coland_storage::EventCommitUnitOfWork as _;
+    use coland_storage::authority_ports::*;
     use serde_json::json;
 
     use super::*;

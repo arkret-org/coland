@@ -320,28 +320,6 @@ pub use coland_storage::{
     reason = "The port preserves the complete typed authoring and authority context."
 )]
 pub trait AppletPort: Send + Sync {
-    /// Internal exact-candidate lookup for current Account lock planning.
-    async fn configuration_review_account(
-        &self,
-        _request: &coland_storage::management_review::ManagementReviewRequestBody,
-    ) -> ServiceResult<Option<arkret_wire::AccountId>> {
-        if _request.configuration_ref.is_none() {
-            return Ok(None);
-        }
-        Err(crate::ServiceError::Internal(
-            "configuration ledger unavailable".into(),
-        ))
-    }
-
-    async fn configuration_review_id(
-        &self,
-        _intent: &arkret_models_applet::AppletConfigurationExecutionIntent,
-    ) -> ServiceResult<Option<arkret_wire::RequestId>> {
-        Err(crate::ServiceError::Internal(
-            "configuration ledger unavailable".into(),
-        ))
-    }
-
     async fn configuration_candidate_account(
         &self,
         _event: &arkret_wire::Event,
@@ -486,10 +464,17 @@ pub trait AppletPort: Send + Sync {
         &self,
         candidate: AppletAuthoringPreviewState,
     ) -> ServiceResult<AppletAuthoringPreviewState>;
-    async fn pending_applet_authoring_completions(
+    async fn claim_applet_authoring_completions(
         &self,
         _limit: u32,
+        _token: &str,
     ) -> ServiceResult<Vec<coland_storage::AppletAuthoringCompletion>> {
+        Err(coland_storage::PersistenceError::Internal(
+            "durable Applet completion delivery is unavailable".to_owned(),
+        )
+        .into())
+    }
+    async fn retry_applet_authoring_completions(&self, _token: &str) -> ServiceResult<()> {
         Err(coland_storage::PersistenceError::Internal(
             "durable Applet completion delivery is unavailable".to_owned(),
         )
@@ -1002,20 +987,6 @@ impl EventQueryService {
         self.applets.issue_applet_authoring_preview(candidate).await
     }
 
-    pub async fn configuration_review_account(
-        &self,
-        request: &coland_storage::management_review::ManagementReviewRequestBody,
-    ) -> ServiceResult<Option<arkret_wire::AccountId>> {
-        self.applets.configuration_review_account(request).await
-    }
-
-    pub async fn configuration_review_id(
-        &self,
-        intent: &arkret_models_applet::AppletConfigurationExecutionIntent,
-    ) -> ServiceResult<Option<arkret_wire::RequestId>> {
-        self.applets.configuration_review_id(intent).await
-    }
-
     pub async fn configuration_candidate_account(
         &self,
         event: &arkret_wire::Event,
@@ -1090,13 +1061,17 @@ impl EventQueryService {
             .invalidate_widget_token(install, token_ref, at)
             .await
     }
-    pub async fn pending_applet_authoring_completions(
+    pub async fn claim_applet_authoring_completions(
         &self,
         limit: u32,
+        token: &str,
     ) -> ServiceResult<Vec<coland_storage::AppletAuthoringCompletion>> {
         self.applets
-            .pending_applet_authoring_completions(limit)
+            .claim_applet_authoring_completions(limit, token)
             .await
+    }
+    pub async fn retry_applet_authoring_completions(&self, token: &str) -> ServiceResult<()> {
+        self.applets.retry_applet_authoring_completions(token).await
     }
     pub async fn acknowledge_applet_authoring_completion(
         &self,

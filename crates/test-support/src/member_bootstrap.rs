@@ -2,7 +2,7 @@
 
 use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact;
 use arkret_wire::{CommittedEventFullView, RealmId};
-use coland_storage::AuthorityCommitStore;
+use coland_storage::authority_ports::*;
 
 pub fn genesis_from_unit(
     unit: &coland_storage::OrdinaryRealmBootstrapCommitUnit,

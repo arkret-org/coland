@@ -9,15 +9,6 @@ pub(crate) async fn prepare_event_approvals(
     submission: &arkret_wire::EventAdmissionSubmission,
     at: arkret_canonical::Timestamp,
 ) -> ServiceResult<Option<EventApprovalCommit>> {
-    prepare_event_approvals_with_management_current(state, submission, at, None).await
-}
-
-pub(crate) async fn prepare_event_approvals_with_management_current(
-    state: &AppState,
-    submission: &arkret_wire::EventAdmissionSubmission,
-    at: arkret_canonical::Timestamp,
-    prepared_current: Option<&coland_storage::ManagementReviewCurrent>,
-) -> ServiceResult<Option<EventApprovalCommit>> {
     let configuration_account = if submission.event.kind == arkret_wire::EventKind::RealmActorCreate
     {
         state
@@ -52,47 +43,32 @@ pub(crate) async fn prepare_event_approvals_with_management_current(
     } else {
         Vec::new()
     };
-    let management = methods.iter().any(|method| {
+    let has_management = methods.iter().any(|method| {
         matches!(
             &method.signature.input.approval_context,
             arkret_wire::ApprovalContext::Management { .. }
         )
     });
-    let management_current = if !management && configuration_account.is_none() {
+    let management_current = if !has_management && configuration_account.is_none() {
         None
-    } else if configuration_account.is_none() && prepared_current.is_some() {
-        prepared_current.cloned()
     } else {
         let mut accounts = configuration_account
             .into_iter()
             .collect::<std::collections::BTreeSet<_>>();
-        if let Some(current) = prepared_current {
+        if has_management && let Some(signatures) = &submission.approval_signatures {
             accounts.extend(
-                current
-                    .observations
-                    .iter()
-                    .map(|observation| observation.record().account_id.clone()),
+                state
+                    .management_approval_accounts(&submission.event, signatures)
+                    .await
+                    .map_err(ServiceError::from)?,
             );
-        }
-        if management && let Some(signatures) = &submission.approval_signatures {
-            let caller = (!(submission.event.applet_id.is_some()
-                && submission.event.executed_by.is_none()))
-            .then_some(&submission.event.actor_id);
-            let material = state
-                .persistence()
-                .management_review_event_material(&submission.event, caller, signatures)
-                .await
-                .map_err(ServiceError::from)?;
-            accounts.extend(material.accounts);
         }
         let mut current = observe_management_accounts(state, accounts).await?;
         if submission.event.applet_id.is_some() && submission.event.executed_by.is_none() {
             current.applet_event =
                 crate::routing::extensions::applet_bridge::prepare_event_current(
                     state,
-                    &coland_storage::management_review::ManagementReviewTarget::Event {
-                        event: Box::new(submission.event.clone()),
-                    },
+                    &submission.event,
                 )
                 .await?;
         }

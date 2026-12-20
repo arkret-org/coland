@@ -241,7 +241,8 @@ and rollout-only switches that should be managed deliberately.
 | `COLAND_CAPTURE_HOST_POLICY` | unset | Absolute operator-controlled policy file outside the host inbox. Governors deny hosted forwarding without a matching policy. |
 | `COLAND_CAPTURE_HOST_INBOX` | unset | Private absolute directory on the HTTPS host. Both host settings are required for forwarding. Atomically rename the signed input to ready.json and consume result.json before starting another job. Check for a result with a controlled test job. |
 | `COLAND_CAPTURE_LEASE_INBOX` | unset | Private absolute directory for the HTTPS issuer and supervisor. Use an existing directory distinct from the host inbox, without symlinks. Requires capture uploads enabled. Publish lease.json atomically and verify the challenge response on the supervisor channel. |
-| `COLAND_LIVEKIT_API_KEY` | unset | LiveKit API Key. In the LiveKit binding (`bindings/livekit.md` §2) this is the focus `issuer_kid`; the `livekit` focus token issuer fails closed unless the realm focus `issuer_kid` matches this value. |
+| COLAND_LIVEKIT_API_KEY | unset | API key for a shared LiveKit deployment. The JWT issuer identifies LiveKit. The protocol issuer_kid identifies the Station signing method. |
+| COLAND_LIVEKIT_FOCI_FILE | unset | Mount a secret JSON array for distinct LiveKit deployments. Each entry requires focus_id, execution_connect_url (wss), api_key, api_secret and admission_token. Supply unique URLs and credentials. Use this setting alone, without shared cluster settings. Missing focus bindings fail closed. |
 | `COLAND_LIVEKIT_API_SECRET` | unset | LiveKit API Secret (`*_FILE` form supported). HMAC-SHA256 signing key for the LiveKit JWT; never exposed in any cell, `/health`, or describe payload. Required together with `COLAND_LIVEKIT_API_KEY` to mint LiveKit backend tokens. |
 | `COLAND_RESUMABLE_UPLOAD_DIR` | `./coland-resumable-uploads` | Directory for resumable-upload staging files. |
 | `COLAND_RESUMABLE_UPLOAD_TTL_SECS` | `86400` | Incomplete resumable-upload TTL; minimum 60 seconds. |
@@ -255,6 +256,29 @@ Validate the env block on the target host once:
 ```bash
 coland --bind "${COLAND_BIND}" --help    # cheap startup sanity check
 ```
+
+### Mount shared Tus staging storage
+
+Mount the same persistent read/write filesystem at `COLAND_RESUMABLE_UPLOAD_DIR`
+for every HTTP replica sharing a database, including deployments using S3 for
+completed blobs. It must support coherent cross-host file locks and durable
+writes. Provision the mount before the first server starts. The first server
+creates and syncs a random binary identifier in `.coland-tus-volume` and
+registers it in PostgreSQL (`public.tus_staging_volume`). Concurrent starts
+on a shared volume converge on that identifier. A replica with a different
+volume refuses to serve. Maintenance commands do not claim a volume.
+
+A mismatch usually means a missing or incorrect mount. Stop the affected
+replica, correct the mount and restart. To replace the disk, stop **all**
+replicas, copy or restore the entire staging tree including its hidden marker
+from a consistent backup, then mount that single replacement everywhere.
+Never copy just the marker or run independent writable clones. The identifier
+cannot distinguish clones or detect mount changes after startup. If the
+volume is permanently lost, keep all servers stopped, confirm the loss of
+all incomplete uploads, fence off the original volume, and have the database
+operator clear the singleton with `DELETE FROM public.tus_staging_volume;`.
+Start one server against a fresh shared directory before bringing up peers.
+Clients must restart incomplete uploads after this recovery.
 
 ## 3. Run the binary
 

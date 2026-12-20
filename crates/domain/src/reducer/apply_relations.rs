@@ -232,7 +232,7 @@ impl ProjectionState {
     fn check_relation_effective_scope(
         &self,
         _realm_id: &str,
-        relation: &Value,
+        _relation: &Value,
         relation_kind: &str,
     ) -> Result<(), &'static str> {
         if relation_kind == "confidential_discussion_of" {

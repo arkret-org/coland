@@ -962,7 +962,7 @@ pub(crate) async fn accepted_account_profile(
         state.service_core_id().clone(),
     );
     state
-        .persistence()
+        .actor_control()
         .current_actor_profile(&account)
         .await
         .map_err(|error| AppError::internal(format!("read accepted Actor Profile: {error}")))?
@@ -987,7 +987,7 @@ async fn resolved_actor_profile_evidence(
         return Ok(None);
     }
     let Some(record) = state
-        .persistence()
+        .actor_control()
         .current_actor_profile(account)
         .await
         .map_err(|error| AppError::internal(format!("read accepted Actor Profile: {error}")))?
@@ -1031,7 +1031,7 @@ async fn resolve_actor_profiles(
     // never a legal relationship selector even if its owner happens to be a
     // member there through device projections.
     let selector_is_pcr = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_for_realm(&body.realm_id)
         .await
         .map_err(|error| AppError::internal(format!("classify Actor Profile selector: {error}")))?
@@ -1116,14 +1116,14 @@ async fn read_principal_resolution_audit(
         ));
     }
     let record = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_by_account_id(&body.account_id)
         .await
         .map_err(|error| AppError::internal(format!("load principal resolution audit: {error}")))?
         .ok_or_else(|| AppError::not_found("principal resolution audit unavailable"))?;
 
     let full_history = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_history(&body.account_id, None, 258)
         .await
         .map_err(|error| {
@@ -1143,7 +1143,7 @@ async fn read_principal_resolution_audit(
             );
         }
         state
-            .persistence()
+            .principal_directory()
             .principal_resolution_history(&body.account_id, Some(cursor.as_str()), 1)
             .await
             .map_err(|_| {
@@ -1190,7 +1190,7 @@ async fn read_principal_resolution_audit(
             )
             .map_err(|e| AppError::internal(e.to_string()))?;
         let accepted = state
-            .persistence()
+            .content_authority()
             .committed_event(&next.event_id)
             .await
             .map_err(|e| AppError::internal(e.to_string()))?
@@ -1276,7 +1276,7 @@ async fn read_principal_resolution_audit(
     let founding_device_authorize_event = authorize.event;
     let genesis_commits = [create.commit, authorize.commit];
     let current_resolution_commit = state
-        .persistence()
+        .content_authority()
         .committed_event(&record.current_event.event_id)
         .await
         .map_err(|error| AppError::internal(format!("load current resolution commit: {error}")))?
@@ -1286,7 +1286,7 @@ async fn read_principal_resolution_audit(
         Vec::with_capacity(predecessor_resolution_events.len());
     for event in &predecessor_resolution_events {
         let commit = state
-            .persistence()
+            .content_authority()
             .committed_event(&event.event_id)
             .await
             .map_err(|error| AppError::internal(format!("load resolution commit: {error}")))?
@@ -2056,7 +2056,7 @@ async fn account_device_summary(
         })?;
     let accepted = match authorized_event_id.as_ref() {
         Some(event_id) => state
-            .persistence()
+            .content_authority()
             .committed_event(event_id)
             .await
             .map_err(|error| {

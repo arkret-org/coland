@@ -215,7 +215,7 @@ async fn peer_bootstrap(
     }
     if body.content_intent.is_some() {
         let outcome = state
-            .persistence()
+            .content_authority()
             .governed_agent_content_intent(&body, &state.service_core_id())
             .await
             .map_err(|error| {

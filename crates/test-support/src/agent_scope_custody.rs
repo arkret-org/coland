@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use coland_storage::AuthorityCommitStore as _;
+use coland_storage::authority_ports::*;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgPersistenceStore};
 
 use super::{device_authorization_history, historical_control_source};

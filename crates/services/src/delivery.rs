@@ -12,19 +12,40 @@ use serde_json::Value;
 
 use crate::ServiceResult;
 
+#[derive(Debug, thiserror::Error)]
+pub enum ObjectAccessError {
+    #[error("invalid object key")]
+    InvalidKey,
+    #[error("invalid object range")]
+    InvalidRange,
+    #[error("object not found")]
+    NotFound,
+    #[error("object exceeds requested read limit")]
+    LimitExceeded,
+    #[error("object storage unavailable")]
+    Unavailable,
+    #[error("object failed integrity check")]
+    Corrupt,
+}
+
 #[async_trait]
 pub trait ObjectStoragePort: Send + Sync {
     fn backend_name(&self) -> String;
     fn object_key_for_sha256(&self, sha256: &str) -> String;
-    async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<(), String>;
-    async fn put_file(&self, key: &str, file_path: &std::path::Path) -> Result<(), String>;
-    async fn get(&self, key: &str) -> Result<Vec<u8>, String>;
+    async fn put(&self, key: &str, bytes: bytes::Bytes) -> Result<(), ObjectAccessError>;
+    async fn put_file(
+        &self,
+        key: &str,
+        file_path: &std::path::Path,
+    ) -> Result<(), ObjectAccessError>;
+    async fn read_bounded(&self, key: &str, max_bytes: usize)
+    -> Result<Vec<u8>, ObjectAccessError>;
     async fn get_range_stream(
         &self,
         key: &str,
         range: std::ops::Range<u64>,
-    ) -> Result<BoxStream<'static, Result<Bytes, String>>, String>;
-    async fn delete(&self, key: &str) -> Result<(), String>;
+    ) -> Result<BoxStream<'static, Result<Bytes, ObjectAccessError>>, ObjectAccessError>;
+    async fn delete(&self, key: &str) -> Result<(), ObjectAccessError>;
 }
 
 #[derive(Clone, Debug)]
@@ -268,7 +289,11 @@ impl DeliveryService {
         self.object_storage.object_key_for_sha256(sha256)
     }
 
-    pub async fn put_object(&self, key: &str, bytes: Vec<u8>) -> Result<(), String> {
+    pub async fn put_object(
+        &self,
+        key: &str,
+        bytes: bytes::Bytes,
+    ) -> Result<(), ObjectAccessError> {
         self.object_storage.put(key, bytes).await
     }
 
@@ -276,7 +301,7 @@ impl DeliveryService {
         &self,
         key: &str,
         file_path: &std::path::Path,
-    ) -> Result<(), String> {
+    ) -> Result<(), ObjectAccessError> {
         self.object_storage.put_file(key, file_path).await
     }
 
@@ -287,47 +312,66 @@ impl DeliveryService {
         self.blobs.mls_public_bytes(reference).await
     }
 
-    pub async fn get_object(&self, key: &str) -> Result<Vec<u8>, String> {
-        if let Some(reference) = key.strip_prefix("capture/") {
+    pub async fn read_object_bounded(
+        &self,
+        key: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, ObjectAccessError> {
+        let bytes = if let Some(reference) = key.strip_prefix("capture/") {
             let bytes = self
                 .blobs
                 .capture_bytes(reference)
                 .await
-                .map_err(|e| e.to_string())?
-                .ok_or("capture object unavailable")?;
+                .map_err(|_| ObjectAccessError::Unavailable)?
+                .ok_or(ObjectAccessError::NotFound)?;
             if reference
                 != format!(
                     "ak:blob:sha256:{}",
                     arkret_canonical::canonical::sha256_hex(&bytes)
                 )
             {
-                return Err("capture object corrupt".into());
+                return Err(ObjectAccessError::Corrupt);
             }
-            return Ok(bytes);
-        }
-        if let Some(reference) = key.strip_prefix(coland_storage::MLS_PUBLIC_STORAGE_PREFIX) {
-            return self
-                .blobs
+            bytes
+        } else if let Some(reference) = key.strip_prefix(coland_storage::MLS_PUBLIC_STORAGE_PREFIX)
+        {
+            self.blobs
                 .mls_public_bytes(reference)
                 .await
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| "accepted MLS public bytes are unavailable".to_owned());
+                .map_err(|_| ObjectAccessError::Unavailable)?
+                .ok_or(ObjectAccessError::NotFound)?
+        } else {
+            self.object_storage.read_bounded(key, max_bytes).await?
+        };
+        if bytes.len() > max_bytes {
+            return Err(ObjectAccessError::LimitExceeded);
         }
-        self.object_storage.get(key).await
+        Ok(bytes)
     }
 
     pub async fn get_object_range_stream(
         &self,
+        object_size: usize,
         key: &str,
         range: std::ops::Range<u64>,
-    ) -> Result<BoxStream<'static, Result<Bytes, String>>, String> {
+    ) -> Result<BoxStream<'static, Result<Bytes, ObjectAccessError>>, ObjectAccessError> {
+        if range.start > range.end || range.end > object_size as u64 {
+            return Err(ObjectAccessError::InvalidRange);
+        }
+        if range.is_empty() {
+            return Ok(Box::pin(futures_util::stream::empty()));
+        }
         if key.starts_with("capture/") || key.starts_with(coland_storage::MLS_PUBLIC_STORAGE_PREFIX)
         {
-            let bytes = Bytes::from(self.get_object(key).await?);
-            let start = usize::try_from(range.start).map_err(|e| e.to_string())?;
-            let end = usize::try_from(range.end).map_err(|e| e.to_string())?;
+            let bytes = Bytes::from(self.read_object_bounded(key, object_size).await?);
+            if bytes.len() != object_size {
+                return Err(ObjectAccessError::Corrupt);
+            }
+            let start =
+                usize::try_from(range.start).map_err(|_| ObjectAccessError::InvalidRange)?;
+            let end = usize::try_from(range.end).map_err(|_| ObjectAccessError::InvalidRange)?;
             if start > end || end > bytes.len() {
-                return Err("invalid MLS public byte range".into());
+                return Err(ObjectAccessError::InvalidRange);
             }
             let slice = bytes.slice(start..end);
             return Ok(Box::pin(futures_util::stream::once(
@@ -606,15 +650,27 @@ mod tests {
             format!("sha256/{sha256}")
         }
 
-        async fn put(&self, _key: &str, _bytes: Vec<u8>) -> Result<(), String> {
+        async fn put(
+            &self,
+            _key: &str,
+            _bytes: bytes::Bytes,
+        ) -> Result<(), super::ObjectAccessError> {
             Ok(())
         }
 
-        async fn put_file(&self, _key: &str, _file_path: &std::path::Path) -> Result<(), String> {
+        async fn put_file(
+            &self,
+            _key: &str,
+            _file_path: &std::path::Path,
+        ) -> Result<(), super::ObjectAccessError> {
             Ok(())
         }
 
-        async fn get(&self, _key: &str) -> Result<Vec<u8>, String> {
+        async fn read_bounded(
+            &self,
+            _key: &str,
+            _max_bytes: usize,
+        ) -> Result<Vec<u8>, super::ObjectAccessError> {
             Ok(Vec::new())
         }
 
@@ -622,11 +678,14 @@ mod tests {
             &self,
             _key: &str,
             _range: std::ops::Range<u64>,
-        ) -> Result<BoxStream<'static, Result<Bytes, String>>, String> {
+        ) -> Result<
+            BoxStream<'static, Result<Bytes, super::ObjectAccessError>>,
+            super::ObjectAccessError,
+        > {
             Ok(Box::pin(futures_util::stream::empty()))
         }
 
-        async fn delete(&self, _key: &str) -> Result<(), String> {
+        async fn delete(&self, _key: &str) -> Result<(), super::ObjectAccessError> {
             Ok(())
         }
     }

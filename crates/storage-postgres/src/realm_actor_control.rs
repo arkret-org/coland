@@ -319,7 +319,6 @@ pub(crate) async fn admit_creation(
     conn: &mut AsyncPgConnection,
     event: &Event,
     commit: &StreamCommit,
-    review: Option<&crate::agent_management_review::ReviewAdmission>,
 ) -> PersistenceResult<()> {
     let event_realm_id = event
         .require_realm_id()
@@ -340,21 +339,15 @@ pub(crate) async fn admit_creation(
         }
         return Err(denied("Realm actor identity is already occupied"));
     }
-    if commit.committed_at >= candidate.expires_at
-        && !review.is_some_and(|approval| approval.applies_to(event))
-    {
-        return Err(denied(
-            "Realm actor candidate expired before acceptance or review registration",
-        ));
+    if commit.committed_at >= candidate.expires_at {
+        return Err(denied("Realm actor candidate expired before acceptance"));
     }
-    if review.is_none() {
-        crate::agent_management_review::applet::require_creation_preview(
-            conn,
-            &candidate,
-            candidate.control_signature.created_at,
-        )
-        .await?;
-    }
+    crate::agent_management_review::applet::require_creation_preview(
+        conn,
+        &candidate,
+        candidate.control_signature.created_at,
+    )
+    .await?;
     arkret_identity::verify_realm_actor_creation_identity(&candidate, commit.committed_at)
         .map_err(denied)?;
     let genesis = sql_query("SELECT e.envelope->'payload'->'object' AS value FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.kind='ak.realm.create' AND e.state='committed' ORDER BY c.stream_position LIMIT 1")
@@ -367,7 +360,8 @@ pub(crate) async fn admit_creation(
     }
     let registration = crate::managed_message_actor::registration(conn, event).await?;
     if registration.service_id != candidate.service_id
-        || candidate.actor_id.require_signing_principal_id()? == &registration.controller_principal_id
+        || candidate.actor_id.require_signing_principal_id()?
+            == &registration.controller_principal_id
     {
         return Err(denied("creation manager differs from active registration"));
     }

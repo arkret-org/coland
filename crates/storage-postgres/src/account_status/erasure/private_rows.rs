@@ -270,6 +270,11 @@ pub(super) async fn purge(
             .map_err(PersistenceError::database)?;
     }
 
+    sql_query("DELETE FROM signal_invitation WHERE holder=$1")
+        .bind::<Text, _>(account.to_string())
+        .execute(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
     sql_query("DELETE FROM signal_relay_watermark WHERE actor_id=$1")
         .bind::<Text, _>(&actor)
         .execute(&mut *conn)

@@ -2,14 +2,12 @@
 //! Authenticated peer source is a precondition of this storage port; HTTP
 //! signature and serving-lifecycle coverage belongs to the HTTP regression.
 
-use coland_test_support::organization_origin;
-#[path = "support/sql_fault_matrix.rs"]
-mod sql_fault_matrix;
-
 use arkret_wire::{AuthoritySubmitResponseBody, GenesisGovernance};
 use coland_storage::{ActorProfileStore as _, PrincipalResolutionStore as _};
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::sql_fault_matrix;
 use coland_storage_postgres::{PgActorProfileStore, PgPrincipalResolutionStore};
+use coland_test_support::organization_origin;
 use diesel_async::RunQueryDsl as _;
 use organization_origin::OrganizationFixture;
 

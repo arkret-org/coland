@@ -426,7 +426,7 @@ pub(super) async fn account_device_producer_key(
             )
         })?;
     let admission = state
-        .persistence()
+        .device_credentials()
         .pcr_device_admission(account, &device_id, arkret_canonical::Timestamp::now())
         .await?;
     if let Some(refusal) = ServiceError::device_admission_refusal(
@@ -443,7 +443,7 @@ pub(super) async fn account_device_producer_key(
         )
         .await?;
     let gate = state
-        .persistence()
+        .device_credentials()
         .device_revocation_gate_status(&selector)
         .await?;
     if let Some(refusal) = ServiceError::device_admission_refusal(

@@ -22,7 +22,7 @@ pub(crate) async fn actor_realm_authorization(
     at: arkret_canonical::Timestamp,
 ) -> Result<ActorRealmAuthorization, AppError> {
     state
-        .persistence()
+        .content_authority()
         .actor_realm_authorization(realm_id, actor, at)
         .await
         .map_err(|error| AppError::internal(format!("authorization cut read failed: {error}")))

@@ -57,7 +57,7 @@ async fn freeze(
     let devices = if let Some(source) = &agent {
         bundles.push(
             state
-                .persistence()
+                .endpoint_authority()
                 .endpoint_auth_bundle_by_id(&source.endpoint_auth_bundle_id)
                 .await?,
         );
@@ -70,7 +70,12 @@ async fn freeze(
                 .direct_forward_device_bundle_id(&item.event, at)
                 .await?;
             if !bundles.iter().any(|b| b.endpoint_auth_bundle_id == id) {
-                bundles.push(state.persistence().endpoint_auth_bundle_by_id(&id).await?);
+                bundles.push(
+                    state
+                        .endpoint_authority()
+                        .endpoint_auth_bundle_by_id(&id)
+                        .await?,
+                );
             }
         }
         bundles.sort_by(|a, b| {

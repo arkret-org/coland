@@ -30,7 +30,7 @@ pub(super) async fn read(req: &mut Request, depot: &mut Depot) -> JsonResult<ser
         let owner=match reader {
             ClaimReader::Device{actor,device_id}=>{
                 let Some(account)=actor.as_account_id() else {return json_ok(pending())};
-                let Some(principal)=state.persistence().principal_resolution_by_account_id(account).await
+                let Some(principal)=state.principal_directory().principal_resolution_by_account_id(account).await
                     .map_err(|e|AppError::internal(e.to_string()))? else {return json_ok(pending())};
                 let binding=current_keypackage_trust_binding(state,&account.principal_id,&device_id).await?;
                 let Some(original)=binding.device_authorize_event_id else {return json_ok(pending())};
@@ -52,7 +52,7 @@ pub(super) async fn read(req: &mut Request, depot: &mut Depot) -> JsonResult<ser
         .service_verification_method("station-signing")
         .map_err(|error| AppError::internal(error.to_string()))?;
     let result: KeyPackageDisposalResponseBody = state
-        .persistence()
+        .mls_admission()
         .keypackage_disposal(coland_storage::KeyPackageDisposalRead {
             reference: &request.keypackage_ref,
             owner: &owner,

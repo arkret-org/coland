@@ -12,7 +12,7 @@ pub(super) async fn resolve_completion(
 ) -> JsonResult<ContactOperationResponseBody> {
     materialize_contact_completions(state).await?;
     let result = state
-        .persistence()
+        .consent_requests()
         .contact_completion_for_request(
             &binding.authenticated_actor,
             &binding.idempotency_key,
@@ -43,7 +43,7 @@ pub(crate) async fn materialize_contact_completions(state: &AppState) -> Result<
     let mut after = None;
     loop {
         let ready = state
-            .persistence()
+            .consent_requests()
             .committed_contact_completion_intents(64, after.as_ref())
             .await
             .map_err(|error| AppError::internal(error.to_string()))?;
@@ -69,7 +69,7 @@ async fn materialize_one(
     ready: &CommittedContactCompletionIntent,
 ) -> Result<(), AppError> {
     let committed = state
-        .persistence()
+        .content_authority()
         .committed_event(&ready.committed_ref.event_id)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?
@@ -170,7 +170,7 @@ async fn materialize_one(
         None
     };
     state
-        .persistence()
+        .consent_requests()
         .finalize_contact_completion_intent(
             ready,
             &ContactCompletionResult::Accepted {
@@ -471,7 +471,7 @@ async fn latest_direction_proof(
             )
         })?;
     let committed = state
-        .persistence()
+        .content_authority()
         .committed_event(head)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?

@@ -1276,7 +1276,7 @@ pub(crate) async fn foreign_content_ceiling(
         view.realm_ids = issue.resource_scope.realm_ids.clone();
     }
     let current = state
-        .persistence()
+        .content_authority()
         .home_content_queries(issue)
         .await
         .map_err(temporary)?;

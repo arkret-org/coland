@@ -1,5 +1,6 @@
 //! Unjoined own-Agent provisioning does not consume a Sidecar decoder budget.
-use coland_storage::{ActorProfileStore, AgentProvisionAdmissionWrite, AuthorityCommitStore};
+use coland_storage::authority_ports::*;
+use coland_storage::{ActorProfileStore, AgentProvisionAdmissionWrite};
 use coland_storage_postgres::test_fixtures::{
     device_authorization_history, ordinary_realm, pcr_genesis,
 };

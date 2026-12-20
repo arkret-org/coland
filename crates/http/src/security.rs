@@ -14,7 +14,7 @@ const DEFAULT_HTTPS_PORT: u16 = 443;
 
 /// Every input that can change an egress or federation verdict, parsed once.
 ///
-/// The values are installed once at startup by [`install_egress_policy`] and
+/// The values are installed once at startup by [`install_network_policy`] and
 /// are immutable afterwards, which is what lets the ~74 call sites of the
 /// functions below stay parameterless.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -28,24 +28,34 @@ pub struct EgressPolicy {
     pub sovereign_enclave_allowed_outbound_hosts: Vec<String>,
 }
 
-static EGRESS_POLICY: OnceLock<EgressPolicy> = OnceLock::new();
+// A process owns one station. Reject a conflicting second bootstrap instead of
+// silently using either instance's outbound or client-attribution rules.
+static NETWORK_POLICY: OnceLock<(EgressPolicy, bool)> = OnceLock::new();
 
-/// Install the process egress policy. The first call wins; later calls are
-/// ignored so a test harness cannot silently reconfigure a live gate.
-pub fn install_egress_policy(policy: EgressPolicy) {
-    let _ = EGRESS_POLICY.set(policy);
+pub fn install_network_policy(config: &AppConfig) -> anyhow::Result<()> {
+    let mut egress = config.egress_policy.clone();
+    egress.sovereign_enclave_enabled = config.sovereign_enclave_enabled;
+    egress
+        .sovereign_enclave_allowed_outbound_hosts
+        .clone_from(&config.sovereign_enclave_allowed_outbound_hosts);
+    let policy = (egress, config.trust_forwarded_for);
+    anyhow::ensure!(
+        NETWORK_POLICY.get_or_init(|| policy.clone()) == &policy,
+        "conflicting Station network policy"
+    );
+    Ok(())
 }
 
-/// The installed policy, or an empty one.
-///
-/// An empty policy is the fail-closed reading everywhere it matters: no
-/// sovereign enclave, no allowlists, no denylists, and
-/// `allow_private_networks` deferring to `development_mode`.
+pub(crate) fn forwarded_for_trusted() -> bool {
+    NETWORK_POLICY.get().is_some_and(|(_, trust)| *trust)
+}
+
 fn egress_policy() -> &'static EgressPolicy {
-    static EMPTY: OnceLock<EgressPolicy> = OnceLock::new();
-    EGRESS_POLICY
+    static DEFAULT: OnceLock<EgressPolicy> = OnceLock::new();
+    NETWORK_POLICY
         .get()
-        .unwrap_or_else(|| EMPTY.get_or_init(EgressPolicy::default))
+        .map(|(policy, _)| policy)
+        .unwrap_or_else(|| DEFAULT.get_or_init(EgressPolicy::default))
 }
 
 /// The hosts outbound HTTP may reach when the sovereign enclave profile is on.

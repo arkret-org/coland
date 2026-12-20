@@ -1,6 +1,7 @@
 //! RSVP current is an authority-ordered whole-entry register per responder.
 
-use coland_storage::{AuthorityCommitStore, EventCommitUnitOfWork};
+use coland_storage::EventCommitUnitOfWork;
+use coland_storage::authority_ports::*;
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgPool};

@@ -52,7 +52,7 @@ pub(crate) async fn current_public_principal_resolution(
     authority: &AccountId,
 ) -> Result<(PublicPrincipalResolution, W3cDidDocument), AppError> {
     let record = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_by_account_id(authority)
         .await
         .map_err(|error| AppError::internal(format!("principal resolution store failed: {error}")))?

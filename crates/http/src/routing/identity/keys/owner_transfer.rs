@@ -32,7 +32,7 @@ pub(super) async fn issue_current(
         return Ok(None);
     }
     let Some((core, authorization)) = state
-        .persistence()
+        .device_credentials()
         .prepare_owner_transfer_current(component)
         .await?
     else {
@@ -57,7 +57,7 @@ pub(super) async fn issue_current(
         service_resolution,
     };
     let reference = match state
-        .persistence()
+        .device_credentials()
         .retain_owner_transfer_current(&evidence, &authorization, component)
         .await
     {

@@ -1,7 +1,7 @@
 //! Whole-value self watch CAS, durable read and rollback through the production UOW.
+use coland_storage::authority_ports::*;
 use coland_storage::{
-    AuthorityCommitStore, EventCommitRequest, EventCommitUnitOfWork, SelfExactCurrentRead,
-    WatchCellKey, WatchCellRead,
+    EventCommitRequest, EventCommitUnitOfWork, SelfExactCurrentRead, WatchCellKey, WatchCellRead,
 };
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::test_fixtures::ordinary_realm;

@@ -43,8 +43,7 @@ pub mod runtime_settings;
 pub mod security;
 pub mod security_rotation_worker;
 #[cfg(test)]
-#[path = "../../storage-postgres/tests/support/sql_fault_matrix.rs"]
-mod sql_fault_matrix;
+use coland_storage_postgres::test_fixtures::sql_fault_matrix;
 pub mod state;
 mod test_material_admission;
 pub mod util;
@@ -130,31 +129,6 @@ pub fn service_with_request_size_limit(state: AppState, max_request_size_bytes: 
         ),
         cors_allow_origin,
     )
-}
-
-/// Resolve the authenticated AA observations and original Applet evidence for
-/// private review fixtures. No public review operation is registered.
-#[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub async fn test_review_current(
-    state: &AppState,
-    accounts: std::collections::BTreeSet<arkret_wire::AccountId>,
-    target: &coland_storage::management_review::ManagementReviewTarget,
-) -> coland_services::ServiceResult<coland_storage::ManagementReviewCurrent> {
-    let mut current = approval_admission::observe_management_accounts(state, accounts).await?;
-    current.applet_event =
-        routing::extensions::applet_bridge::prepare_event_current(state, target).await?;
-    Ok(current)
-}
-
-#[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub async fn test_review_methods(
-    state: &AppState,
-    signatures: &[arkret_wire::ApprovalSignature],
-    at: arkret_canonical::Timestamp,
-) -> coland_services::ServiceResult<Vec<coland_storage::ApprovalHistoricalMethod>> {
-    approval_admission::prepare_approval_methods(state, signatures, at).await
 }
 
 /// Exercise the production current-device selector after a committed PCR unit.

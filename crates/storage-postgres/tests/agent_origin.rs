@@ -1,9 +1,10 @@
 //! Actual original admission, immutable source and current-cut regressions.
 //! These fixtures require PostgreSQL; no memory/skip fallback exists.
 use arkret_wire::{Did, DidUrl, EventKind, RealmId};
+use coland_storage::authority_ports::*;
 use coland_storage::{
     ActorProfileStore, AgentControlAdmissionWrite, AgentProvisionAdmissionWrite,
-    AuthorityCommitStore, AuthorityCommitTransaction, EventCommitUnitOfWork,
+    AuthorityCommitTransaction, EventCommitUnitOfWork,
 };
 use coland_storage_postgres::test_fixtures::{
     device_authorization_history as device_history_fixture, ordinary_realm,

@@ -197,7 +197,7 @@ pub(super) async fn admit_forwarded(
         ));
     }
     if let Some(original) = state
-        .persistence()
+        .actor_control()
         .organization_pcr_genesis_original(&request, &peer.source_service_id)
         .await?
     {
@@ -249,7 +249,7 @@ pub(super) async fn admit_forwarded(
             Some(&fact),
         )?;
     state
-        .persistence()
+        .actor_control()
         .admit_organization_pcr_genesis(coland_storage::OrganizationPcrGenesisAdmissionWrite {
             transaction,
             request,

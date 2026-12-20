@@ -353,24 +353,6 @@ impl crate::events::MessagePort for PersistenceEventReader {
 
 #[async_trait::async_trait]
 impl crate::events::AppletPort for PersistenceEventReader {
-    async fn configuration_review_account(
-        &self,
-        request: &coland_storage::management_review::ManagementReviewRequestBody,
-    ) -> crate::ServiceResult<Option<arkret_wire::AccountId>> {
-        Ok(self
-            .0
-            .applets()
-            .configuration_review_account(request)
-            .await?)
-    }
-
-    async fn configuration_review_id(
-        &self,
-        intent: &arkret_models_applet::AppletConfigurationExecutionIntent,
-    ) -> crate::ServiceResult<Option<arkret_wire::RequestId>> {
-        Ok(self.0.applets().configuration_review_id(intent).await?)
-    }
-
     async fn configuration_candidate_account(
         &self,
         event: &arkret_wire::Event,
@@ -461,15 +443,19 @@ impl crate::events::AppletPort for PersistenceEventReader {
             .await?)
     }
 
-    async fn pending_applet_authoring_completions(
+    async fn claim_applet_authoring_completions(
         &self,
         limit: u32,
+        token: &str,
     ) -> crate::ServiceResult<Vec<coland_storage::AppletAuthoringCompletion>> {
         Ok(self
             .0
             .applets()
-            .pending_authoring_completions(limit)
+            .claim_authoring_completions(limit, token)
             .await?)
+    }
+    async fn retry_applet_authoring_completions(&self, token: &str) -> crate::ServiceResult<()> {
+        Ok(self.0.applets().retry_authoring_completions(token).await?)
     }
     async fn acknowledge_applet_authoring_completion(
         &self,

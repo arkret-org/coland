@@ -1848,6 +1848,24 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
         Ok(page)
     }
 
+    async fn reserve_revocation_retry(
+        &self,
+        intent: &PushRegistrationHandoffIntentRecord,
+    ) -> PersistenceResult<bool> {
+        let mut conn = pg_conn(&self.pool).await?;
+        let claimed=sql_query("UPDATE push_registration_handoff_intents
+           SET retry_not_before = clock_timestamp() + interval '30 seconds' * (1 << retry_exponent::integer),
+               retry_exponent = LEAST(retry_exponent + 1, 6)
+           WHERE source_station_id = $1 AND registration_id = $2 AND request_digest = $3
+             AND desired_state = 'revoked' AND status = 'awaiting_receipt'
+             AND (retry_not_before IS NULL OR retry_not_before <= clock_timestamp())")
+            .bind::<Text,_>(intent.source_station_id.as_str())
+            .bind::<Text,_>(intent.registration_id.as_str())
+            .bind::<Text,_>(intent.request_digest.as_str())
+            .execute(&mut conn).await.map_err(PersistenceError::database)?;
+        Ok(claimed == 1)
+    }
+
     async fn list_awaiting_revoked_intents(
         &self,
         source_station_id: &DidCoreId,

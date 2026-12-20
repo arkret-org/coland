@@ -725,7 +725,8 @@ async fn insert_singleton(
 
 #[cfg(test)]
 mod tests {
-    use coland_storage::{AuthorityCommitStore, EventCommitUnitOfWork, EventStore};
+    use coland_storage::authority_ports::*;
+    use coland_storage::{EventCommitUnitOfWork, EventStore};
 
     use super::*;
 

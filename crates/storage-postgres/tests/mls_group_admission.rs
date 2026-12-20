@@ -14,17 +14,17 @@ mod mls_local_add_fixture;
 use coland_test_support::mls_public_fixture;
 #[path = "support/mls_send_content_fixture.rs"]
 mod mls_send_content_fixture;
-use coland_storage_postgres::test_fixtures::ordinary_realm;
-#[path = "support/remote_member_join.rs"]
-mod remote_member_join;
 use arkret_models_crypto::MlsGovernanceBindingPayload;
+use coland_storage::authority_ports::*;
 use coland_storage::{
-    AuthorityCommitStore, ConflictCode, DeviceMessageStore, DeviceRevocationGateSelector,
-    EventCommitRequest, EventCommitUnitOfWork, MlsGroupCurrentStore, MlsKeyPackageStore,
-    RecipientQueueSelector, VerifiedMlsWelcome,
+    ConflictCode, DeviceMessageStore, DeviceRevocationGateSelector, EventCommitRequest,
+    EventCommitUnitOfWork, MlsGroupCurrentStore, MlsKeyPackageStore, RecipientQueueSelector,
+    VerifiedMlsWelcome,
 };
 use coland_storage_postgres::test_database::TestDatabase;
-use coland_storage_postgres::test_fixtures::pcr_genesis;
+use coland_storage_postgres::test_fixtures::{
+    join_material_receipt, ordinary_realm, pcr_genesis, remote_member_join,
+};
 use coland_storage_postgres::{
     PgAuthorityCommitStore, PgDeviceMessageStore, PgEventCommitUnitOfWork, PgMlsGroupCurrentStore,
     PgPool,
@@ -32,10 +32,8 @@ use coland_storage_postgres::{
 use coland_test_support::signed_claim;
 use diesel::sql_types::{BigInt, Binary, Jsonb, Text, Timestamptz};
 use diesel_async::RunQueryDsl;
-use remote_member_join::{historical_claim_issuer_resolution, prepare_remote_member_join};
-#[path = "support/join_material_receipt.rs"]
-mod join_material_receipt;
 use mls_public_fixture::MlsFixture;
+use remote_member_join::{historical_claim_issuer_resolution, prepare_remote_member_join};
 
 // Complete large Future construction before polling on the default stack.
 #[inline(never)]
@@ -667,7 +665,7 @@ async fn consumed_proposals_freeze_with_winning_commit_and_same_tuple_replacemen
     )
     .unwrap()
     .with_endpoint_auth_bundle(
-        coland_storage::PersistenceStore::endpoint_auth_bundle(
+        coland_storage::EndpointAuthorityStore::endpoint_auth_bundle(
             &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
             &arkret_wire::AccountId::new(
                 target.selector.principal_id.clone(),
@@ -1564,7 +1562,7 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
     )
     .unwrap()
     .with_endpoint_auth_bundle(
-        coland_storage::PersistenceStore::endpoint_auth_bundle(
+        coland_storage::EndpointAuthorityStore::endpoint_auth_bundle(
             &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
             &arkret_wire::AccountId::new(
                 recipient.principal_id.clone(),
@@ -3053,7 +3051,7 @@ async fn mls_retry_commit(
     )
     .unwrap()
     .with_endpoint_auth_bundle(
-        coland_storage::PersistenceStore::endpoint_auth_bundle(
+        coland_storage::EndpointAuthorityStore::endpoint_auth_bundle(
             &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
             &arkret_wire::AccountId::new(
                 recipient.principal_id.clone(),

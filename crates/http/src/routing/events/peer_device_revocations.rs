@@ -346,7 +346,7 @@ pub(super) async fn check_private_current_device(
     }
     let expected_authorization_ref = match request.expected_device_authorize_event_id.as_ref() {
         Some(event_id) if request.expected_device_generation_ref == current_generation_ref => state
-            .persistence()
+            .content_authority()
             .committed_event(event_id)
             .await
             .map_err(|error| AppError::internal(error.to_string()))?
@@ -368,7 +368,7 @@ pub(super) async fn check_private_current_device(
         ),
     };
     let linearization = state
-        .persistence()
+        .device_credentials()
         .linearize_device_revocation_gate(
             coland_storage::DeviceRevocationGateLinearizationRequest {
                 principal_id: request.account_id.principal_id.clone(),

@@ -1,6 +1,7 @@
 //! MIMI binding lineage is decided by the real PostgreSQL authority unit.
 use arkret_wire::EventKind;
-use coland_storage::{AuthorityCommitStore, EventCommitRequest, EventCommitUnitOfWork};
+use coland_storage::authority_ports::*;
+use coland_storage::{EventCommitRequest, EventCommitUnitOfWork};
 use coland_storage_postgres::PgEventCommitUnitOfWork;
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::test_fixtures::ordinary_realm;

@@ -104,7 +104,7 @@ pub(in crate::routing) async fn request(
         actor
     };
     let operation = operation_id.as_str();
-    let store = state.persistence();
+    let store = state.request_receipts();
     let accepted = ConsentRequestResponseBody::accepted();
     let existing = store
         .scoped_idempotency_record(ledger_actor, operation, &idempotency_key)
@@ -192,7 +192,7 @@ async fn admit_local_request(
 ) -> Result<(), AppError> {
     let request = body.request();
     let origin = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_by_account_id(&request.holder_account_id)
         .await
         .map_err(unavailable)?;
@@ -262,7 +262,7 @@ pub(super) async fn require_peer_holder(
     holder: &AccountId,
 ) -> Result<(), AppError> {
     let origin = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_by_account_id(holder)
         .await
         .map_err(unavailable)?
@@ -286,7 +286,7 @@ async fn execute_at_authority(
     require_peer_holder(state, &request.holder_account_id).await?;
     let prepared = super::invites::prepare_private_invite(state, request, key).await?;
     state
-        .persistence()
+        .consent_requests()
         .consent_private_command_prepared(
             request,
             source,
@@ -363,7 +363,7 @@ pub(super) async fn execute_until(
         ));
     }
     let origin = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_by_account_id(holder)
         .await
         .map_err(unavailable)?
@@ -375,7 +375,7 @@ pub(super) async fn execute_until(
         super::call_admission::holder_location(state, holder).await?;
         let prepared = super::invites::prepare_native_invite(state, holder, &command, key).await?;
         return state
-            .persistence()
+            .consent_requests()
             .consent_native_command(
                 holder,
                 &context,
@@ -455,7 +455,7 @@ pub(super) async fn execute_until(
         return Err(unavailable("private reply crossed an authority transition"));
     }
     state
-        .persistence()
+        .consent_requests()
         .observe_consent_private_cut(&request, &outcome)
         .await
         .map_err(unavailable)?;
@@ -560,7 +560,7 @@ async fn project_verified_effects(
     head: &arkret_wire::CommitStreamHead,
 ) -> Result<ConsentPrivateEffectsPublishResponseBody, AppError> {
     let projection = state
-        .persistence()
+        .consent_requests()
         .project_consent_effect_publication(
             request,
             source,
@@ -612,7 +612,7 @@ async fn publish_pending(state: &AppState) -> Result<(), AppError> {
     }
     let issuer = state.service_core_id();
     let holders = state
-        .persistence()
+        .consent_requests()
         .pending_consent_effect_holders(&issuer)
         .await
         .map_err(unavailable)?;
@@ -622,7 +622,7 @@ async fn publish_pending(state: &AppState) -> Result<(), AppError> {
         }
         let attempt = async {
             let origin = state
-                .persistence()
+                .principal_directory()
                 .principal_resolution_by_account_id(&holder)
                 .await
                 .map_err(unavailable)?
@@ -632,7 +632,7 @@ async fn publish_pending(state: &AppState) -> Result<(), AppError> {
                 .is_human()
             {
                 let updates = state
-                    .persistence()
+                    .consent_requests()
                     .drain_native_consent_effects(&holder, &issuer)
                     .await
                     .map_err(unavailable)?;
@@ -640,7 +640,7 @@ async fn publish_pending(state: &AppState) -> Result<(), AppError> {
                 return Ok::<(), AppError>(());
             }
             let Some(publication) = state
-                .persistence()
+                .consent_requests()
                 .prepare_consent_effect_publication(
                     &holder,
                     &issuer,
@@ -680,7 +680,7 @@ async fn publish_pending(state: &AppState) -> Result<(), AppError> {
             };
             outcome.validate_for_request(request).map_err(unavailable)?;
             state
-                .persistence()
+                .consent_requests()
                 .acknowledge_consent_effect_publication(&holder, &issuer, publication.sequence)
                 .await
                 .map_err(unavailable)

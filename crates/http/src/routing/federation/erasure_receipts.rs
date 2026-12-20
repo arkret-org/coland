@@ -5,7 +5,6 @@ use arkret_models_kernel::governance::erasure::{
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::jobs::IdempotencyState;
-use jiff::SignedDuration;
 use salvo::extract::{JsonBody, PathParam};
 use salvo::prelude::*;
 
@@ -207,7 +206,7 @@ async fn submit(
         expires_at: now + jiff::SignedDuration::from_hours((3650) * 24),
     };
     let landed = state
-        .persistence()
+        .request_receipts()
         .record_idempotency_with_lookup(&response_record, &lookup)
         .await
         .map_err(|error| {

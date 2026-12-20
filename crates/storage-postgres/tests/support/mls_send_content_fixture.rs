@@ -11,10 +11,8 @@ use arkret_crypto::content_history::{
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_crypto::*;
 use arkret_wire::{ActorId, Did, EventKind};
-use coland_storage::{
-    AuthorityCommitStore as _, IdentityStoreRegistry as _, KeyBackupStore as _,
-    MlsGroupCurrentStore as _,
-};
+use coland_storage::authority_ports::*;
+use coland_storage::{IdentityStoreRegistry as _, KeyBackupStore as _, MlsGroupCurrentStore as _};
 use coland_storage_postgres::{PgAuthorityCommitStore, PgKeyBackupStore, PgMlsGroupCurrentStore};
 use ed25519_dalek::Signer as _;
 
@@ -64,7 +62,7 @@ pub async fn enroll(
         )
         .unwrap()
         .with_endpoint_auth_bundle(
-            coland_storage::PersistenceStore::endpoint_auth_bundle(
+            coland_storage::EndpointAuthorityStore::endpoint_auth_bundle(
                 &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
                 &arkret_wire::AccountId::new(
                     recipient.principal_id.clone(),

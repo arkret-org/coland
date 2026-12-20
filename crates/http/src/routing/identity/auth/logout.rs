@@ -118,7 +118,7 @@ pub(super) async fn logout(
         (record, true)
     } else {
         let record = state
-            .persistence()
+            .push_handoffs()
             .push_hard_logout_journal(&digest)
             .await
             .map_err(|error| AppError::internal(error.to_string()))?
@@ -139,7 +139,7 @@ pub(super) async fn logout(
     require_logout_body(req).await?;
     let journal = if reserve {
         state
-            .persistence()
+            .push_handoffs()
             .reserve_push_hard_logout_journal(&record)
             .await
             .map_err(|error| AppError::internal(error.to_string()))?
@@ -153,7 +153,7 @@ pub(super) async fn logout(
     if !journal.auth_side_confirmed {
         trigger_auth_side_auth_session_logout(state, &grant_secret).await?;
         state
-            .persistence()
+            .push_handoffs()
             .mark_push_hard_logout_auth_confirmed(&digest)
             .await
             .map_err(|error| AppError::internal(error.to_string()))?;
@@ -180,7 +180,7 @@ pub(super) async fn logout(
     )
     .await?;
     state
-        .persistence()
+        .push_handoffs()
         .mark_push_hard_logout_completed(&digest, now())
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;

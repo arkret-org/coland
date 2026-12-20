@@ -657,7 +657,7 @@ async fn contact_authority_realm(
         AppError::internal(format!("Contact authority PCR id is invalid: {error}"))
     })?;
     let authority = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_for_realm(&realm_id)
         .await
         .map_err(|error| AppError::internal(format!("Contact authority lookup: {error}")))?
@@ -1091,7 +1091,7 @@ pub(crate) async fn local_requester_current_proof(
         ));
     }
     let Some(resolution) = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_for_realm(
             &request_event
                 .require_realm_id()
@@ -1155,7 +1155,7 @@ fn commit<'a>(
             request_hash: request_hash.clone(),
         };
         if let Some(persisted) = state
-            .persistence()
+            .consent_requests()
             .contact_completion_for_request(
                 &authenticated_actor,
                 &response_binding.idempotency_key,

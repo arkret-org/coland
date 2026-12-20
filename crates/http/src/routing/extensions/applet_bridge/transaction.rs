@@ -188,7 +188,7 @@ pub(super) async fn require_signal_installation(
     // The internal, same-cut reader proves current instance/epoch, issuer and
     // parent grant continuity. A stored install response alone is not authority.
     let material = state
-        .persistence()
+        .content_authority()
         .applet_authority_material(
             applet,
             service,
@@ -229,7 +229,7 @@ async fn durable_transaction_event_ref(
         ));
     }
     let record = state
-        .persistence()
+        .content_authority()
         .committed_event(submitted_event_id)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?

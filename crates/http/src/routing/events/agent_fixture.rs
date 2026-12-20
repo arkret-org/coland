@@ -1,5 +1,6 @@
 //! Accepted Agent provision and controller Account used by HTTP policy tests.
-use coland_storage::{AuthorityCommitStore as _, EventCommitUnitOfWork as _};
+use coland_storage::EventCommitUnitOfWork as _;
+use coland_storage::authority_ports::*;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork};
 use coland_test_support::agent_origin::OriginFixture;
 

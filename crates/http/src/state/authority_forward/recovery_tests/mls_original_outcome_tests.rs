@@ -4,6 +4,7 @@
 //! signature, native Device acceptance, or H replica-readiness execution.
 
 use arkret_models_crypto::{MlsCommitPayload, MlsGovernanceBindingPayload};
+use arkret_models_kernel::authority_commit::MlsGroupStateMaterial;
 use arkret_wire::{
     AuthorityCommitStatus, AuthorityRejectionStatus, BlobRef, EventId, StreamCommit,
 };

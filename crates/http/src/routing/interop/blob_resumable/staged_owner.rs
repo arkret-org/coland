@@ -169,6 +169,9 @@ pub(super) async fn directories(root: PathBuf) -> std::io::Result<Vec<String>> {
                 .file_name()
                 .into_string()
                 .map_err(|_| invalid("invalid tus owner filename"))?;
+            if key == crate::config::TUS_VOLUME_MARKER && entry.file_type()?.is_file() {
+                continue;
+            }
             if !is_owner_key(&key)
                 || !entry.file_type()?.is_dir()
                 || entry.file_type()?.is_symlink()

@@ -1,8 +1,7 @@
 use arkret_models_kernel::events_payloads::{RealmOrganizationPayload, SignatureMaterial};
 use base64::Engine as _;
-use coland_storage::{
-    AuthorityCommitStore, EventCommitUnitOfWork, RealmOrganizationStatementStore,
-};
+use coland_storage::authority_ports::*;
+use coland_storage::{EventCommitUnitOfWork, RealmOrganizationStatementStore};
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{

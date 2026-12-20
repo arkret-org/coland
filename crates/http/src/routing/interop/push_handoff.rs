@@ -88,7 +88,7 @@ pub(super) async fn register(
     )
     .map_err(service_storage_error)?;
     let existing = state
-        .persistence()
+        .push_handoffs()
         .push_registration_handoff_for_local_route(&source_station_id, &local_route)
         .await
         .map_err(service_storage_error)?;
@@ -101,7 +101,7 @@ pub(super) async fn register(
         &input.body,
     )?;
     if let Some((push_target_id, expires_at)) = state
-        .persistence()
+        .push_handoffs()
         .frozen_push_registration(&source_station_id, &registration_id, &client_input_digest)
         .await
         .map_err(service_storage_error)?
@@ -115,7 +115,7 @@ pub(super) async fn register(
         });
     }
     if let Some(previous) = state
-        .persistence()
+        .push_handoffs()
         .push_registration_by_id(&source_station_id, &registration_id)
         .await
         .map_err(service_storage_error)?
@@ -184,7 +184,7 @@ pub(super) async fn register(
                 supersedes_registration_id: predecessor,
             };
             let write = state
-                .persistence()
+                .push_handoffs()
                 .ensure_push_registration_handoff_intent(
                     &source_station_id,
                     &local_route,
@@ -227,7 +227,7 @@ pub(super) async fn register(
         &origin,
     )?;
     let committed = state
-        .persistence()
+        .push_handoffs()
         .commit_verified_push_registration_handoff(
             &source_station_id,
             &local_route,
@@ -259,7 +259,7 @@ pub(super) async fn unregister(
 ) -> Result<usize, AppError> {
     let source_station_id = state.service_core_id();
     let intents = state
-        .persistence()
+        .push_handoffs()
         .begin_public_push_unregistration(
             account_id,
             device_id,
@@ -318,7 +318,7 @@ async fn retry_awaiting_revocations_once(
 ) -> Result<coland_services::push_handoff::RevokeRetryReport, AppError> {
     let source_station_id = state.service_core_id();
     match state
-        .persistence()
+        .push_handoffs()
         .expire_public_push_registrations(
             &source_station_id,
             arkret_canonical::Timestamp::now(),
@@ -353,13 +353,13 @@ async fn retry_awaiting_revocations_once(
             let source_station_id = source_station_id.clone();
             async move {
                 state
-                    .persistence()
+                    .push_handoffs()
                     .awaiting_public_push_revocations(&source_station_id, after.as_ref(), limit)
                     .await
                     .map_err(service_storage_error)
             }
         },
-        |intent| confirm_revoked_intent(state, &source_station_id, intent),
+        |intent| retry_revoked_intent(state, &source_station_id, intent),
     )
     .await
 }
@@ -369,7 +369,7 @@ async fn reconcile_confirmed_hard_logouts_once(
     cursor: &mut Option<String>,
 ) -> Result<(), AppError> {
     let rows = state
-        .persistence()
+        .push_handoffs()
         .pending_confirmed_push_hard_logouts(cursor.as_deref(), REVOKE_RETRY_BATCH_LIMIT)
         .await
         .map_err(service_storage_error)?;
@@ -380,7 +380,7 @@ async fn reconcile_confirmed_hard_logouts_once(
             unregister_for_hard_logout(state, &row.account_id, &row.device_id, row.created_at)
                 .await?;
             state
-                .persistence()
+                .push_handoffs()
                 .mark_push_hard_logout_completed(
                     &row.grant_token_digest,
                     arkret_canonical::Timestamp::now(),
@@ -419,55 +419,9 @@ pub fn spawn_public_push_revoke_retry_worker(
         let mut expiry_cursor = None;
         let mut revoke_cursor = None;
         let mut hard_logout_cursor = None;
-        // The lifecycle snapshot is durable. Re-run once per terminal
-        // transition on each process start, then let the receipt worker
-        // confirm any tombstones left awaiting a Gateway response.
-        let mut reconciled_deactivations = std::collections::BTreeMap::new();
         loop {
             tokio::select! {
                 _ = ticker.tick() => {}
-                changed = drain.changed() => {
-                    if changed.is_err() || drain.borrow().is_some() {
-                        break;
-                    }
-                    continue;
-                }
-            }
-            let reconcile = async {
-                for (account_id, lifecycle) in state.identities().account_lifecycles_snapshot() {
-                    if account_id.station_id != state.service_core_id() {
-                        continue;
-                    }
-                    if !matches!(lifecycle.state.as_str(), "deactivated" | "erasure_pending")
-                        || reconciled_deactivations.get(account_id.principal_id.as_str())
-                            == Some(&lifecycle.changed_at)
-                    {
-                        continue;
-                    }
-                    match state
-                        .persistence()
-                        .begin_public_push_account_deactivation(
-                            &account_id,
-                            arkret_canonical::Timestamp::now(),
-                        )
-                        .await
-                    {
-                        Ok(_) => {
-                            reconciled_deactivations.insert(
-                                account_id.principal_id.as_str().to_owned(),
-                                lifecycle.changed_at,
-                            );
-                        }
-                        Err(_) => tracing::warn!(
-                            worker = "public_push_revoke_retry",
-                            stage = "reconcile_account_deactivation",
-                            "public Push Gateway account deactivation reconciliation failed"
-                        ),
-                    }
-                }
-            };
-            tokio::select! {
-                _ = reconcile => {}
                 changed = drain.changed() => {
                     if changed.is_err() || drain.borrow().is_some() {
                         break;
@@ -534,7 +488,7 @@ pub(crate) async fn confirm_deactivated_account_push_revocations(
         return Err(AppError::internal("push deactivation Account is not local"));
     }
     state
-        .persistence()
+        .push_handoffs()
         .begin_public_push_account_deactivation(account, arkret_canonical::Timestamp::now())
         .await
         .map_err(service_storage_error)?;
@@ -542,7 +496,7 @@ pub(crate) async fn confirm_deactivated_account_push_revocations(
     let mut complete = true;
     loop {
         let page = state
-            .persistence()
+            .push_handoffs()
             .awaiting_public_push_revocations(
                 &source_station_id,
                 cursor.as_ref(),
@@ -555,7 +509,7 @@ pub(crate) async fn confirm_deactivated_account_push_revocations(
         cursor = page.last().map(PushRegistrationHandoffRetryCursor::after);
         for intent in page {
             if intent.local_route.account_id == *account
-                && confirm_revoked_intent(state, &source_station_id, intent)
+                && retry_revoked_intent(state, &source_station_id, intent)
                     .await
                     .is_err()
             {
@@ -568,6 +522,25 @@ pub(crate) async fn confirm_deactivated_account_push_revocations(
     }
 }
 
+async fn retry_revoked_intent(
+    state: &AppState,
+    source: &arkret_wire::DidCoreId,
+    intent: PushRegistrationHandoffIntentRecord,
+) -> Result<(), AppError> {
+    if !state
+        .push_handoffs()
+        .reserve_revocation_retry(&intent)
+        .await
+        .map_err(service_storage_error)?
+    {
+        return Err(handoff_unavailable(
+            "Gateway revocation already reserved or settled",
+            &intent.destination_gateway_id,
+        ));
+    }
+    confirm_revoked_intent(state, source, intent).await
+}
+
 async fn confirm_revoked_intent(
     state: &AppState,
     source_station_id: &arkret_wire::DidCoreId,
@@ -576,7 +549,7 @@ async fn confirm_revoked_intent(
     // A queued predecessor must never race an unresolved successor to the
     // Gateway. Once superseded, its signed replacement already closed it.
     let latest = state
-        .persistence()
+        .push_handoffs()
         .push_registration_handoff_for_local_route(source_station_id, &intent.local_route)
         .await
         .map_err(service_storage_error)?;
@@ -601,7 +574,7 @@ async fn confirm_revoked_intent(
         }
     }
     if state
-        .persistence()
+        .push_handoffs()
         .push_registration_by_id(source_station_id, &intent.registration_id)
         .await
         .map_err(service_storage_error)?
@@ -627,7 +600,7 @@ async fn confirm_revoked_intent(
     }
     let (_, receipt) = send_and_verify_handoff_intent(state, &origin, &gateway, &intent).await?;
     let committed = state
-        .persistence()
+        .push_handoffs()
         .commit_verified_push_registration_handoff_receipt(
             source_station_id,
             &intent.registration_id,
@@ -742,7 +715,7 @@ async fn replay_verified_registration(
     })?;
     let registration = local_registration(&record, &request, account_id, push_route_id, origin)?;
     let committed = state
-        .persistence()
+        .push_handoffs()
         .commit_verified_push_registration_handoff(
             source_station_id,
             local_route,

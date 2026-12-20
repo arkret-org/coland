@@ -4,9 +4,10 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use coland_storage::{PersistenceError, PersistenceResult};
-use coland_storage_postgres::PgPool;
 use diesel::sql_types::{Jsonb, Text};
 use diesel_async::RunQueryDsl;
+
+use crate::PgPool;
 
 #[derive(diesel::QueryableByName)]
 struct Table {

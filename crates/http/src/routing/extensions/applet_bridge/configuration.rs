@@ -461,127 +461,6 @@ async fn govern(
     let Some(event) = source.create_event.as_deref() else {
         return Ok(retained);
     };
-    let mut approval_signatures = request.approval_signatures.clone().unwrap_or_default();
-    if let Some(review_id) = state
-        .event_queries()
-        .configuration_review_id(&intent)
-        .await
-        .map_err(service_error)?
-    {
-        use coland_storage::management_review::ManagementReviewStatus as ReviewStatus;
-        let caller = ActorId::service(intent.service_id.clone());
-        let management_votes = approval_signatures
-            .iter()
-            .filter(|signature| {
-                matches!(
-                    &signature.input.approval_context,
-                    arkret_wire::ApprovalContext::Management { .. }
-                )
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        let material = state
-            .persistence()
-            .management_review_material(&caller, review_id.as_str(), &management_votes)
-            .await
-            .map_err(coland_services::ServiceError::from)
-            .map_err(service_error)?;
-        let expected_ref = coland_storage::management_review::AppletConfigurationRef {
-            request_id: intent.request_id.clone(),
-            intent_digest: intent.digest().map_err(unavailable)?,
-        };
-        let coland_storage::management_review::ManagementReviewTarget::Event { event: reviewed } =
-            &material.request.target;
-        if material.request.configuration_ref.as_ref() != Some(&expected_ref)
-            || reviewed.as_ref() != event
-        {
-            return Err(unavailable(
-                "configuration review changed its original binding",
-            ));
-        }
-        let mut accounts = material
-            .accounts
-            .into_iter()
-            .collect::<std::collections::BTreeSet<_>>();
-        accounts.insert(ingress.requester_account_id.clone());
-        let mut review_current =
-            crate::approval_admission::observe_management_accounts(state, accounts)
-                .await
-                .map_err(service_error)?;
-        review_current.applet_event = super::prepare_event_current(state, &material.request.target)
-            .await
-            .map_err(service_error)?;
-        if material.outcome.status == ReviewStatus::Pending && !management_votes.is_empty() {
-            let at = arkret_canonical::Timestamp::now();
-            let mut all_votes = material.outcome.approval_signatures.clone();
-            for signature in &management_votes {
-                if !all_votes.contains(signature) {
-                    all_votes.push(signature.clone());
-                }
-            }
-            let methods =
-                crate::approval_admission::prepare_approval_methods(state, &all_votes, at)
-                    .await
-                    .map_err(service_error)?;
-            // The authenticated administrator forwards original votes. This is
-            // the existing decision gate, with the real Account as caller.
-            state
-                .persistence()
-                .management_review_decide(
-                    &ActorId::account(ingress.requester_account_id.clone()),
-                    &coland_storage::management_review::ManagementReviewDecisionRequestBody {
-                        request_id: review_id.to_string(),
-                        expected_status: ReviewStatus::Pending,
-                        decision:
-                            coland_storage::management_review::ManagementReviewDecision::Approve,
-                        approval_signatures: management_votes,
-                    },
-                    &methods,
-                    &review_current,
-                    at,
-                )
-                .await
-                .map_err(coland_services::ServiceError::from)
-                .map_err(service_error)?;
-        }
-        let review = state
-            .persistence()
-            .management_review_status(
-                &caller,
-                &coland_storage::management_review::ManagementReviewLookupRequestBody {
-                    request_id: review_id.to_string(),
-                },
-                &review_current,
-                arkret_canonical::Timestamp::now(),
-            )
-            .await
-            .map_err(coland_services::ServiceError::from)
-            .map_err(service_error)?;
-        if review.status != ReviewStatus::Approved && review.status != ReviewStatus::Consumed {
-            return state
-                .event_queries()
-                .applet_configuration(
-                    &governor,
-                    &intent,
-                    Command::Recover,
-                    &review_current,
-                    &Ingress {
-                        request: ConfigurationRequest {
-                            command: Command::Recover,
-                            ..request.clone()
-                        },
-                        ..ingress.clone()
-                    },
-                )
-                .await
-                .map_err(service_error);
-        }
-        for signature in review.approval_signatures {
-            if !approval_signatures.contains(&signature) {
-                approval_signatures.push(signature);
-            }
-        }
-    }
     // Admission occurs after the Applet has authored its native identity.
     // The earlier transport issuance time cannot predate the creation Commit.
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
@@ -591,21 +470,16 @@ async fn govern(
         mls_join_admission_receipt: None,
         membership_compensation_delegation: None,
         event: event.clone(),
-        approval_signatures: (!approval_signatures.is_empty()).then_some(approval_signatures),
+        approval_signatures: request.approval_signatures.clone(),
         agent_runtime_key_claim: None,
     };
     let prepared = crate::approval_admission::prepare_event_approvals(state, &submission, at)
         .await
         .map_err(service_error)?;
-    let producer = super::prepare_event_current(
-        state,
-        &coland_storage::management_review::ManagementReviewTarget::Event {
-            event: Box::new(event.clone()),
-        },
-    )
-    .await
-    .map_err(service_error)?
-    .ok_or_else(|| unavailable("current Service authority absent"))?;
+    let producer = super::prepare_event_current(state, event)
+        .await
+        .map_err(service_error)?
+        .ok_or_else(|| unavailable("current Service authority absent"))?;
     let digest = arkret_wire::Hash::new(
         arkret_canonical::canonical_sha256(
             &arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
@@ -615,7 +489,7 @@ async fn govern(
         .map_err(unavailable)?,
     )
     .map_err(unavailable)?;
-    state
+    let admission = state
         .authority_commits()
         .admit_realm_actor_creation(
             event,
@@ -630,8 +504,18 @@ async fn govern(
             prepared.as_ref(),
             &digest,
         )
-        .await
-        .map_err(service_error)?;
+        .await;
+    if let Err(error) = admission {
+        // A candidate can be returned for client-side collection. Never collect
+        // votes on the Station or hide a rejected submission of signed votes.
+        if request.approval_signatures.is_none()
+            && retained.admission_status == Admission::Pending
+            && error.conflict_code() == Some(coland_storage::ConflictCode::ApprovalRequired)
+        {
+            return Ok(retained);
+        }
+        return Err(service_error(error));
+    }
     state
         .event_queries()
         .applet_configuration(

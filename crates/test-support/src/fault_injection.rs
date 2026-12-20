@@ -125,113 +125,73 @@ impl FaultInjectingStore {
     }
 }
 
-impl PersistenceStore for FaultInjectingStore {
-    fn verify_and_store_remote_endpoint_bundle<'a>(
-        &'a self,
-        entry: &'a arkret_wire::EndpointAuthBundleEntry,
-        account: &'a arkret_wire::AccountId,
-        device: &'a arkret_wire::DeviceId,
-        authorization: &'a arkret_wire::EventId,
+#[async_trait::async_trait]
+impl coland_storage::EndpointAuthorityStore for FaultInjectingStore {
+    async fn verify_and_store_remote_endpoint_bundle(
+        &self,
+        entry: &arkret_wire::EndpointAuthBundleEntry,
+        account: &arkret_wire::AccountId,
+        device: &arkret_wire::DeviceId,
+        authorization: &arkret_wire::EventId,
         at: arkret_canonical::Timestamp,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = coland_storage::PersistenceResult<()>> + Send + 'a>,
-    > {
-        self.inner.verify_and_store_remote_endpoint_bundle(
-            entry,
-            account,
-            device,
-            authorization,
-            at,
-        )
+    ) -> coland_storage::PersistenceResult<()> {
+        self.inner
+            .verify_and_store_remote_endpoint_bundle(entry, account, device, authorization, at)
+            .await
     }
-    fn endpoint_auth_bundle_by_id<'a>(
-        &'a self,
-        id: &'a arkret_wire::EndpointAuthBundleId,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<
-                    Output = coland_storage::PersistenceResult<
-                        arkret_wire::EndpointAuthBundleEntry,
-                    >,
-                > + Send
-                + 'a,
-        >,
-    > {
-        self.inner.endpoint_auth_bundle_by_id(id)
+    async fn endpoint_auth_bundle_by_id(
+        &self,
+        id: &arkret_wire::EndpointAuthBundleId,
+    ) -> coland_storage::PersistenceResult<arkret_wire::EndpointAuthBundleEntry> {
+        self.inner.endpoint_auth_bundle_by_id(id).await
     }
-    fn register_endpoint_reconfirmation<'a>(
-        &'a self,
-        candidate: &'a arkret_wire::EndpointCapabilityProposal,
+    async fn register_endpoint_reconfirmation(
+        &self,
+        candidate: &arkret_wire::EndpointCapabilityProposal,
         at: arkret_canonical::Timestamp,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<
-                    Output = coland_storage::PersistenceResult<
-                        coland_storage::EndpointReconfirmation,
-                    >,
-                > + Send
-                + 'a,
-        >,
-    > {
-        self.inner.register_endpoint_reconfirmation(candidate, at)
+    ) -> coland_storage::PersistenceResult<coland_storage::EndpointReconfirmation> {
+        self.inner
+            .register_endpoint_reconfirmation(candidate, at)
+            .await
     }
-    fn endpoint_reconfirmation<'a>(
-        &'a self,
-        account: &'a arkret_wire::AccountId,
-        subject: &'a arkret_wire::EndpointSubject,
-        candidate_digest: Option<&'a arkret_wire::Hash>,
-        candidate_pop_signature: Option<&'a arkret_wire::Base64UrlString>,
+    async fn endpoint_reconfirmation(
+        &self,
+        account: &arkret_wire::AccountId,
+        subject: &arkret_wire::EndpointSubject,
+        candidate_digest: Option<&arkret_wire::Hash>,
+        candidate_pop_signature: Option<&arkret_wire::Base64UrlString>,
         at: arkret_canonical::Timestamp,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<
-                    Output = coland_storage::PersistenceResult<
-                        coland_storage::EndpointReconfirmation,
-                    >,
-                > + Send
-                + 'a,
-        >,
-    > {
-        self.inner.endpoint_reconfirmation(
-            account,
-            subject,
-            candidate_digest,
-            candidate_pop_signature,
-            at,
-        )
+    ) -> coland_storage::PersistenceResult<coland_storage::EndpointReconfirmation> {
+        self.inner
+            .endpoint_reconfirmation(
+                account,
+                subject,
+                candidate_digest,
+                candidate_pop_signature,
+                at,
+            )
+            .await
     }
-    fn current_endpoint_auth_bundle<'a>(
-        &'a self,
-        account: &'a arkret_wire::AccountId,
+    async fn current_endpoint_auth_bundle(
+        &self,
+        account: &arkret_wire::AccountId,
         at: arkret_canonical::Timestamp,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<
-                    Output = coland_storage::PersistenceResult<arkret_wire::EndpointAuthBundle>,
-                > + Send
-                + 'a,
-        >,
-    > {
-        self.inner.current_endpoint_auth_bundle(account, at)
+    ) -> coland_storage::PersistenceResult<arkret_wire::EndpointAuthBundle> {
+        self.inner.current_endpoint_auth_bundle(account, at).await
     }
-    fn endpoint_auth_bundle<'a>(
-        &'a self,
-        account: &'a arkret_wire::AccountId,
-        authorization: &'a arkret_wire::EventId,
+    async fn endpoint_auth_bundle(
+        &self,
+        account: &arkret_wire::AccountId,
+        authorization: &arkret_wire::EventId,
         at: arkret_canonical::Timestamp,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<
-                    Output = coland_storage::PersistenceResult<
-                        arkret_wire::EndpointAuthBundleEntry,
-                    >,
-                > + Send
-                + 'a,
-        >,
-    > {
-        self.inner.endpoint_auth_bundle(account, authorization, at)
+    ) -> coland_storage::PersistenceResult<arkret_wire::EndpointAuthBundleEntry> {
+        self.inner
+            .endpoint_auth_bundle(account, authorization, at)
+            .await
     }
+}
 
+impl PersistenceStore for FaultInjectingStore {
     fn authority_commits(&self) -> &dyn coland_storage::AuthorityCommitStore {
         self.inner.authority_commits()
     }
@@ -424,64 +384,27 @@ struct FaultAgentStore {
 
 #[async_trait]
 impl AgentStore for FaultAgentStore {
-    async fn management_review_event_material(
+    /// Resolve participants for the submitted candidate before current-account checks.
+    async fn management_approval_accounts(
         &self,
         event: &arkret_wire::Event,
-        caller: Option<&arkret_wire::ActorId>,
         signatures: &[arkret_wire::ApprovalSignature],
-    ) -> PersistenceResult<coland_storage::ManagementReviewMaterial> {
+    ) -> coland_storage::PersistenceResult<Vec<arkret_wire::AccountId>> {
         self.inner
             .agents()
-            .management_review_event_material(event, caller, signatures)
+            .management_approval_accounts(event, signatures)
             .await
     }
-    async fn management_review_material(
+    /// Match the authenticated actor and exact votes against a committed candidate.
+    async fn accepted_management_votes(
         &self,
-        caller: &arkret_wire::ActorId,
-        request_id: &str,
-        new_signatures: &[arkret_wire::ApprovalSignature],
-    ) -> PersistenceResult<coland_storage::ManagementReviewMaterial> {
+        event: &arkret_wire::Event,
+        signatures: &[arkret_wire::ApprovalSignature],
+        actor: &arkret_wire::ActorId,
+    ) -> coland_storage::PersistenceResult<bool> {
         self.inner
             .agents()
-            .management_review_material(caller, request_id, new_signatures)
-            .await
-    }
-    async fn management_review_request(
-        &self,
-        caller: &arkret_wire::ActorId,
-        request: &coland_storage::management_review::ManagementReviewRequestBody,
-        producer: Option<&coland_storage::SelfProducerCommitGuard>,
-        current: &coland_storage::ManagementReviewCurrent,
-        at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
-        self.inner
-            .agents()
-            .management_review_request(caller, request, producer, current, at)
-            .await
-    }
-    async fn management_review_status(
-        &self,
-        caller: &arkret_wire::ActorId,
-        request: &coland_storage::management_review::ManagementReviewLookupRequestBody,
-        current: &coland_storage::ManagementReviewCurrent,
-        at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
-        self.inner
-            .agents()
-            .management_review_status(caller, request, current, at)
-            .await
-    }
-    async fn management_review_decide(
-        &self,
-        caller: &arkret_wire::ActorId,
-        request: &coland_storage::management_review::ManagementReviewDecisionRequestBody,
-        methods: &[coland_storage::ApprovalHistoricalMethod],
-        current: &coland_storage::ManagementReviewCurrent,
-        at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
-        self.inner
-            .agents()
-            .management_review_decide(caller, request, methods, current, at)
+            .accepted_management_votes(event, signatures, actor)
             .await
     }
     async fn pairing_receipt(

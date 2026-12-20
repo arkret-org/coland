@@ -2,19 +2,16 @@
 //! leaf signing keys are deliberately independent. These are adapter tests,
 //! not HTTP admission or complete history-recovery acceptance.
 
-#[path = "../../../storage-postgres/tests/support/join_material_receipt.rs"]
-mod join_material_receipt;
-use coland_storage_postgres::test_fixtures::ordinary_realm;
-#[path = "../../../storage-postgres/tests/support/remote_member_join.rs"]
-mod remote_member_join;
-
 use arkret_mls::{ArkretMlsGroup, ArkretMlsIdentity, ArkretMlsSigner, MlsPublicGroupTracker};
 use arkret_models_crypto::{ContentEndpoint, MlsCommitPayload, MlsGovernanceBindingPayload};
 use arkret_wire::{ActorId, BlobRef, EndpointId, EventKind};
+use coland_storage::authority_ports::*;
 use coland_storage::{
-    AuthorityCommitStore as _, DeliveryPolicyStoreRegistry as _, EventCommitRequest,
-    EventCommitUnitOfWork as _, MlsGroupCurrentStore as _, MlsInstalledBase, MlsPublicBlob,
-    MlsStateInstallation,
+    DeliveryPolicyStoreRegistry as _, EventCommitRequest, EventCommitUnitOfWork as _,
+    MlsGroupCurrentStore as _, MlsInstalledBase, MlsPublicBlob, MlsStateInstallation,
+};
+use coland_storage_postgres::test_fixtures::{
+    join_material_receipt, ordinary_realm, remote_member_join,
 };
 use coland_storage_postgres::{
     PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgMlsGroupCurrentStore, PgPool, TestDatabase,

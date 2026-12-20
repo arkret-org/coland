@@ -4,9 +4,10 @@ mod hydration;
 
 use arkret_models_identity::{HistoricalSignerKeyQuerySender, SignerKeyQuerySelector};
 use arkret_wire::{CommittedEventRef, Did};
+use coland_storage::authority_ports::*;
 use coland_storage::{
-    AuthorityCommitStore, AuthorityCommitWriteOutcome, DeviceRevocationStore,
-    EventCommitUnitOfWork, SelfProducerCommitGuard,
+    AuthorityCommitWriteOutcome, DeviceRevocationStore, EventCommitUnitOfWork,
+    SelfProducerCommitGuard,
 };
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::{
@@ -1053,7 +1054,8 @@ mod forward_retention {
     //! witnesses. These PG ports do not establish peer HTTP authority verification.
     use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
     use arkret_wire::{Did, EventAdmissionSubmission};
-    use coland_storage::{AuthorityCommitStore, ForwardAttemptStatus, QueuedEventStatus};
+    use coland_storage::authority_ports::*;
+    use coland_storage::{ForwardAttemptStatus, QueuedEventStatus};
     use coland_storage_postgres::test_database::TestDatabase;
     use coland_storage_postgres::{PgAuthorityCommitStore, PgPool};
     use diesel::sql_query;

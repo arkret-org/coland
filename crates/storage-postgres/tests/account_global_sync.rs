@@ -463,7 +463,7 @@ async fn racing_stream_commit_accepts_only_one_event_and_rolls_back_the_loser() 
         ),
         last_handoff_ref: None,
     };
-    coland_storage::AuthorityCommitStore::install_genesis_authority(
+    coland_storage::ReplicaPort::install_genesis_authority(
         &coland_storage_postgres::PgAuthorityCommitStore { pool: pool.clone() },
         &authority,
     )

@@ -188,7 +188,11 @@ async fn cache_public_genesis_material(
                 .to_owned();
             let key = state.deliveries().object_key_for_sha256(&sha256);
             let size_bytes = bytes.len() as i64;
-            state.deliveries().put_object(&key, bytes).await?;
+            state
+                .deliveries()
+                .put_object(&key, bytes.into())
+                .await
+                .map_err(|e| e.to_string())?;
             state
                 .deliveries()
                 .store_blob_if_absent(
@@ -208,7 +212,11 @@ async fn cache_public_genesis_material(
                         redacted: false,
                         visibility:
                             arkret_models_collaboration::objects::blob::BlobVisibility::RealmBound,
-                        uploaded_by: genesis.actor_id.require_signing_principal_id().map_err(|error| error.to_string())?.to_string(),
+                        uploaded_by: genesis
+                            .actor_id
+                            .require_signing_principal_id()
+                            .map_err(|error| error.to_string())?
+                            .to_string(),
                         created_at: commit.committed_at,
                     },
                 )

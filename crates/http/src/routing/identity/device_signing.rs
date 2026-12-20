@@ -92,7 +92,7 @@ pub(crate) async fn current_device_authorization(
         return Ok(None);
     };
     let revocation_gate_active = state
-        .persistence()
+        .device_credentials()
         .device_revocation_gate_status(&selector)
         .await?
         == coland_storage::DeviceRevocationGateStatus::Active;
@@ -183,7 +183,7 @@ pub(crate) async fn current_device_identity(
         return Ok(None);
     }
     let admission = state
-        .persistence()
+        .device_credentials()
         .pcr_device_admission(&account, &device, arkret_canonical::Timestamp::now())
         .await?;
     if admission != arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow {
@@ -196,7 +196,7 @@ pub(crate) async fn current_device_identity(
     )
     .await?;
     let accepted = state
-        .persistence()
+        .content_authority()
         .committed_event(&selector.authorization_ref.event_id)
         .await?
         .ok_or_else(|| ServiceError::SchemaViolation("accepted device Event is missing".into()))?;

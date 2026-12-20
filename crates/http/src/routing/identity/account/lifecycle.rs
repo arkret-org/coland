@@ -180,7 +180,7 @@ async fn run_account_deactivation_fanout(
         .await
         .map_err(AppError::internal)?;
     state
-        .persistence()
+        .push_handoffs()
         .begin_public_push_account_deactivation(account_id, now())
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;
@@ -405,7 +405,7 @@ pub(crate) async fn durable_deactivation_peer_service_targets_for_account(
     let local_service_id = arkret_wire::DidCoreId::new(state.service_id().clone())
         .map_err(|error| AppError::internal(format!("local service id is invalid: {error}")))?;
     let mut observations = state
-        .persistence()
+        .account_lifecycle()
         .discover_account_status_affected_services(account_id, &local_service_id, observed_at)
         .await
         .map_err(|error| {
@@ -431,7 +431,7 @@ pub(crate) async fn durable_deactivation_peer_service_targets_for_account(
             .collect::<Result<Vec<_>, AppError>>()?,
     );
     let durable = state
-        .persistence()
+        .account_lifecycle()
         .merge_account_status_affected_services(account_id, &observations)
         .await
         .map_err(|error| {
@@ -537,7 +537,7 @@ pub(crate) async fn fanout_erasure_receipt(
 ) -> Result<(), AppError> {
     let peers = if let Some(realm) = &package.receipt.scope.realm_id {
         state
-            .persistence()
+            .content_authority()
             .historical_content_holders(std::slice::from_ref(realm))
             .await
     } else {
@@ -545,7 +545,7 @@ pub(crate) async fn fanout_erasure_receipt(
             AppError::param_invalid("erasure scope lacks an exact Account or Realm")
         })?;
         state
-            .persistence()
+            .content_authority()
             .historical_content_holders_for_actor(&arkret_wire::ActorId::account(account.clone()))
             .await
     }

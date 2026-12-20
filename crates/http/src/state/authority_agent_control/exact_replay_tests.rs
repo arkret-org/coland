@@ -9,10 +9,11 @@ use arkret_wire::{
 };
 use coland_services::authority_commit::AuthorityProtocolPort;
 use coland_services::identity::{SessionEndpointState, SessionIdentityState};
+use coland_storage::authority_ports::*;
 use coland_storage::{
     AccountPk, AccountRecord, ActorProfileStore, AgentControlAdmissionWrite,
-    AgentPcrGenesisAdmissionWrite, AgentProvisionAdmissionWrite, AuthorityCommitStore,
-    AuthorityCommitTransaction, IdentityStoreRegistry,
+    AgentPcrGenesisAdmissionWrite, AgentProvisionAdmissionWrite, AuthorityCommitTransaction,
+    IdentityStoreRegistry,
 };
 use coland_storage_postgres::{
     PgActorProfileStore, PgAuthorityCommitStore, PgPersistenceStore, PgPool,
@@ -963,7 +964,7 @@ async fn accepted_agent_rejects_private_proxy_and_effect_publication_without_eff
         .unwrap();
     let error = f
         .state
-        .persistence()
+        .consent_requests()
         .project_consent_effect_publication(
             &publication,
             &f.agent.station_id,

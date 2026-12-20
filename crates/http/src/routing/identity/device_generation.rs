@@ -45,7 +45,7 @@ pub async fn current_device_generation(
         .map_err(|error| ServiceError::Internal(format!("local Station id is invalid: {error}")))?;
     let account = arkret_wire::AccountId::new(principal_id, station_id);
     Ok(state
-        .persistence()
+        .device_credentials()
         .pcr_device_generation(&account)
         .await?
         .map(|generation| DeviceGenerationView {
@@ -102,7 +102,7 @@ pub async fn active_device_revocation_gate_selector(
     // device is still usable (not pending, revoked or fenced) is
     // the same-cut PCR device status, and nothing else.
     let admission = state
-        .persistence()
+        .device_credentials()
         .pcr_device_admission(&account, &device_id, arkret_canonical::Timestamp::now())
         .await
         .map_err(|error| {
@@ -120,7 +120,7 @@ pub async fn active_device_revocation_gate_selector(
         ));
     }
     let accepted = state
-        .persistence()
+        .content_authority()
         .committed_event(&target_device_authorize_event_id)
         .await?
         .ok_or_else(|| {

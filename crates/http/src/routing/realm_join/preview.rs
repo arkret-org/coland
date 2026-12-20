@@ -197,7 +197,7 @@ pub(super) async fn governance_preview(
     }
     let link_holder = if request.realm_invite_link_id.is_some() {
         state
-            .persistence()
+            .invite_requests()
             .check_realm_invite_link_preview(request, crate::wire::now())
             .await
             .map_err(|error| match error {
@@ -276,7 +276,7 @@ async fn invite_binds_requester(
     requester: &AccountId,
 ) -> Result<bool, AppError> {
     let candidates = state
-        .persistence()
+        .invite_requests()
         .open_directed_invites_for_invitee(requester, Some(realm_id))
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;

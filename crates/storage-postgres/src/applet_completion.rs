@@ -55,10 +55,25 @@ pub(crate) async fn retain(
 pub(crate) async fn pending(
     conn: &mut AsyncPgConnection,
     limit: u32,
+    token: Option<&str>,
 ) -> PersistenceResult<Vec<AppletAuthoringCompletion>> {
-    sql_query(format!("SELECT {FIELDS} AS value FROM applet_authoring_completions c WHERE delivered_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at<=clock_timestamp()) AND EXISTS(SELECT 1 FROM realm_authorities a WHERE a.realm_id=c.realm_id AND a.service_id=current_device_inventory_station()) AND EXISTS(SELECT 1 FROM realm_actor_current_states m WHERE m.realm_id=c.realm_id AND m.selector=jsonb_build_object('kind','realm_actor_manager','actor_id',c.actor_id) AND m.value->>'service_id'=c.destination_id) AND NOT EXISTS(SELECT 1 FROM realm_authorities a JOIN stream_commits rc ON rc.realm_id=a.realm_id AND rc.governance_generation=a.generation JOIN canonical_events e ON e.pk=rc.event_pk WHERE a.realm_id=c.realm_id AND e.kind='ak.realm.governance_station.change') ORDER BY next_attempt_at NULLS FIRST,accepted_at,applet_id,request_digest LIMIT $1"))
-        .bind::<BigInt,_>(i64::from(limit.min(128))).load::<Row>(conn).await.map_err(PersistenceError::database)?
-        .into_iter().map(decode).collect()
+    let source = " FROM applet_authoring_completions c WHERE delivered_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at<=clock_timestamp()) AND EXISTS(SELECT 1 FROM realm_authorities a WHERE a.realm_id=c.realm_id AND a.service_id=current_device_inventory_station()) AND EXISTS(SELECT 1 FROM realm_actor_current_states m WHERE m.realm_id=c.realm_id AND m.selector=jsonb_build_object('kind','realm_actor_manager','actor_id',c.actor_id) AND m.value->>'service_id'=c.destination_id) AND NOT EXISTS(SELECT 1 FROM realm_authorities a JOIN stream_commits rc ON rc.realm_id=a.realm_id AND rc.governance_generation=a.generation JOIN canonical_events e ON e.pk=rc.event_pk WHERE a.realm_id=c.realm_id AND e.kind='ak.realm.governance_station.change') ORDER BY next_attempt_at NULLS FIRST,accepted_at,applet_id,request_digest LIMIT $1";
+    let rows = if let Some(token) = token {
+        sql_query(
+        format!("WITH due AS (SELECT applet_id AS aid,request_digest AS digest {source} FOR UPDATE SKIP LOCKED)
+          UPDATE applet_authoring_completions c SET claim_token=$2,
+           next_attempt_at=clock_timestamp()+interval '2 minutes',retry_exponent=least(11,retry_exponent+1)
+          FROM due WHERE c.applet_id=due.aid AND c.request_digest=due.digest RETURNING {FIELDS} AS value")).bind::<BigInt,_>(i64::from(limit.min(128))).bind::<Text,_>(token).load::<Row>(conn).await
+    } else {
+        sql_query(format!("SELECT {FIELDS} AS value {source}"))
+            .bind::<BigInt, _>(i64::from(limit.min(128)))
+            .load::<Row>(conn)
+            .await
+    };
+    rows.map_err(PersistenceError::database)?
+        .into_iter()
+        .map(decode)
+        .collect()
 }
 
 pub(crate) async fn prepare(
@@ -110,9 +125,6 @@ pub(crate) async fn prepare(
             ));
         }
     }
-    sql_query("UPDATE applet_authoring_completions SET next_attempt_at=clock_timestamp()+INTERVAL '1 second' WHERE applet_id=$1 AND request_digest=$2 AND delivered_at IS NULL")
-        .bind::<Text,_>(completion.applet_id.as_str()).bind::<Text,_>(completion.request_digest.as_str())
-        .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     let at = arkret_canonical::Timestamp::now();
     if completion.source_id == *governor
         && completion.delivery_key_digest.as_ref() == Some(delivery_key_digest)
@@ -178,5 +190,18 @@ pub(crate) async fn acknowledge(
             "failed_precondition: creation completion delivery key changed".into(),
         ));
     }
+    Ok(())
+}
+
+pub(crate) async fn retry(conn: &mut AsyncPgConnection, token: &str) -> PersistenceResult<()> {
+    sql_query(
+        "UPDATE applet_authoring_completions SET claim_token=NULL,
+        next_attempt_at=clock_timestamp()+interval '1 second'*(1<<greatest(0,retry_exponent-1))
+        WHERE claim_token=$1 AND delivered_at IS NULL",
+    )
+    .bind::<Text, _>(token)
+    .execute(conn)
+    .await
+    .map_err(PersistenceError::database)?;
     Ok(())
 }

@@ -200,7 +200,7 @@ async fn issue_invite_locator(
         token.as_bytes(),
     )?;
     let outcome = state
-        .persistence()
+        .invite_requests()
         .locator_issue_or_replay(coland_storage::InviteLocatorIssue {
             proposed: &record,
             replacement,
@@ -419,7 +419,7 @@ async fn receive_private_invite_delivery(
         )
         .map_err(|_| AppError::param_invalid("invalid request digest"))?;
         let bound = state
-            .persistence()
+            .invite_requests()
             .locator_bind_delivery(
                 holder,
                 principal_locator_digest,
@@ -697,7 +697,7 @@ async fn self_invites_dispatch(
     let op = "ak.self.invites.command.dispatch.v1";
     let request_hash = canonical::canonical_sha256(&dispatch)
         .map_err(|e| AppError::param_invalid(e.to_string()))?;
-    let store = state.persistence();
+    let store = state.request_receipts();
     let timestamp = now();
     let proposed = IdempotencyRecord {
         authenticated_actor: session_actor.clone(),
@@ -928,7 +928,7 @@ async fn require_dispatchable_invite_event(
             .map_err(|_| invite_event_precondition("Invite Realm unavailable"))?;
         let target = &dispatch.invite_address.account_id;
         let candidates = state
-            .persistence()
+            .invite_requests()
             .open_directed_invites_for_invitee(target, Some(&realm))
             .await
             .map_err(|_| invite_event_precondition("Invite state unconfirmed"))?;
@@ -1065,13 +1065,13 @@ async fn enqueue_remote_invite_delivery(
         ..pending.clone()
     };
     if !state
-        .persistence()
+        .invite_requests()
         .complete_invite_dispatch(pending, &completed, &delivery_row)
         .await
         .map_err(|e| AppError::internal(e.to_string()))?
     {
         let existing = state
-            .persistence()
+            .request_receipts()
             .scoped_idempotency_record(
                 &pending.authenticated_actor,
                 &pending.operation_id,
@@ -1209,7 +1209,7 @@ async fn resolve_invite_locator(
         .delivery_reference()
         .map_err(|_| AppError::internal("invalid signed locator"))?;
     if !state
-        .persistence()
+        .invite_requests()
         .locator_register_resolution(&locator_ref, &reference, now())
         .await
         .map_err(|_| AppError::internal("invite registration unavailable"))?
@@ -1701,7 +1701,7 @@ mod invite_locator_security_tests {
         )
         .unwrap();
         let outcome = state
-            .persistence()
+            .invite_requests()
             .locator_issue_or_replay(coland_storage::InviteLocatorIssue {
                 proposed: &record,
                 replacement: None,

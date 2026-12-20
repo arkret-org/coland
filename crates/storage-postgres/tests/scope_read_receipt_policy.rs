@@ -1,7 +1,8 @@
 //! Scope policy admission, independent replacements and zero-write refusals.
 
 use arkret_wire::{CurrentSelector, CurrentState, EventKind, StreamRef};
-use coland_storage::{AuthorityCommitStore, EventCommitUnitOfWork};
+use coland_storage::EventCommitUnitOfWork;
+use coland_storage::authority_ports::*;
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork};

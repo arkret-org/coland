@@ -54,7 +54,7 @@ async fn targeted_cut(
         return Err(invalid("invalid holder current audience or nonce"));
     }
     state
-        .persistence()
+        .consent_requests()
         .consent_current_cut(&request.holder_account_id, &request.peer, device)
         .await
         .map_err(unavailable)
@@ -79,7 +79,7 @@ async fn verified_holder_location(
     holder: &AccountId,
 ) -> Result<HolderLocation, AppError> {
     let origin = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_by_account_id(holder)
         .await
         .map_err(unavailable)?
@@ -473,7 +473,7 @@ async fn admission_at_authority(
         actor_id: request.invitation.inviter_actor_id.clone(),
     };
     let cut = state
-        .persistence()
+        .consent_requests()
         .consent_current_cut(
             &request.invitation.holder_account_id,
             &peer,
@@ -527,7 +527,7 @@ pub(crate) async fn require_human_home(
     holder: &AccountId,
 ) -> Result<(), AppError> {
     let origin = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_by_account_id(holder)
         .await
         .map_err(unavailable)?
@@ -685,7 +685,7 @@ pub(crate) async fn media_admission(
         actor_id: invitation.inviter_actor_id.clone(),
     };
     let cut = state
-        .persistence()
+        .consent_requests()
         .consent_current_cut(holder, &peer, Some(device_id))
         .await
         .map_err(unavailable)?;
@@ -729,7 +729,7 @@ pub(crate) async fn fresh_admission(
             )
             .map_err(unavailable)?;
         let origin = state
-            .persistence()
+            .principal_directory()
             .principal_resolution_by_account_id(holder)
             .await
             .map_err(unavailable)?
@@ -999,10 +999,14 @@ pub(crate) async fn check_answer_at_origin(
     }
     let desired = participant.signed_media().map_err(|_| denied())?;
     let original = state
-        .call_invitations
-        .lock()
-        .values()
-        .find(|record| {
+        .invite_requests()
+        .pending_call(
+            holder,
+            coland_storage::InvitationLookup::Answer(&binding.invitation_digest),
+        )
+        .await
+        .map_err(|_| denied())?
+        .filter(|record| {
             let invite = &record.invitation;
             &invite.holder_account_id == holder
                 && invite.call_id == payload.call_id
@@ -1010,7 +1014,6 @@ pub(crate) async fn check_answer_at_origin(
                 && desired.is_subset_of(&invite.media)
                 && CallAnswerInvitation::from_invitation(invite).as_ref().ok() == Some(binding)
         })
-        .cloned()
         .ok_or_else(denied)?;
     let request = CallInvitationAdmissionRequestBody {
         invitation: original.invitation,
@@ -1085,14 +1088,13 @@ async fn accept_local_invitation(
         }
     }
     validate_relation(state, &request).await?;
-    let key = format!(
-        "{}:{}",
-        request.invitation.holder_account_id, request.invitation.envelope_digest
-    );
+    if !state
+        .invite_requests()
+        .retain_call(&request)
+        .await
+        .map_err(|_| unavailable("temporary invitation relay unavailable"))?
     {
-        let mut invitations = state.call_invitations.lock();
-        invitations.retain(|_, v| v.invitation.expires_at > arkret_canonical::Timestamp::now());
-        invitations.insert(key, request.clone());
+        return Err(unavailable("temporary invitation relay rejected binding"));
     }
     super::events::sync::signal::accept_peer_signal(state, source, &request.envelope).await
 }
@@ -1184,12 +1186,17 @@ pub(crate) async fn delivery_for_device(
     holder: &AccountId,
     device: &arkret_wire::DeviceId,
 ) -> Result<Option<Box<CallInvitationEnvelope>>, AppError> {
-    let key = format!(
-        "{}:{}",
-        holder,
-        canonical_request_digest(envelope).map_err(invalid)?
-    );
-    let request = state.call_invitations.lock().get(&key).cloned();
+    let digest = canonical_request_digest(envelope).map_err(invalid)?;
+    let request = state
+        .invite_requests()
+        .pending_call(holder, coland_storage::InvitationLookup::Signal(&digest))
+        .await
+        .map_err(|_| unavailable("temporary invitation relay unavailable"))?
+        .filter(|item| {
+            item.invitation.holder_account_id == *holder
+                && item.invitation.expires_at > arkret_canonical::Timestamp::now()
+                && item.envelope == *envelope
+        });
     let Some(request) = request else {
         return Ok(None);
     };

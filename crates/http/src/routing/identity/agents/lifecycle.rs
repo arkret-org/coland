@@ -243,7 +243,7 @@ pub(super) async fn provision_agent(
         expires_at: now_utc + jiff::SignedDuration::from_hours(24),
     };
     let result = state
-        .persistence()
+        .actor_control()
         .admit_owned_agent_provision(coland_storage::OwnedAgentProvisionAdmissionWrite {
             request: body,
             provision,
@@ -484,7 +484,7 @@ pub(super) async fn get_agent(
         let provision_event_ref = EventId::new(provision_event_ref_str)
             .map_err(|error| AppError::internal(format!("invalid provision_event_id: {error}")))?;
         let resolution = state
-            .persistence()
+            .principal_directory()
             .principal_resolution_by_account_id(&agent_account_id)
             .await
             .map_err(|error| AppError::internal(format!("Agent PCR lookup failed: {error}")))?
@@ -565,7 +565,7 @@ pub(super) async fn get_agent(
             ));
         }
         let entry = state
-            .persistence()
+            .endpoint_authority()
             .endpoint_auth_bundle(
                 &view.key_state.controller_account_id,
                 agent_key_authorization_ref,
@@ -610,7 +610,7 @@ pub(super) async fn get_agent(
     // must not disappear from the controller's revocation surface.
     let agent_actor = arkret_wire::ActorId::account(agent_account_id);
     view.grants = state
-        .persistence()
+        .content_authority()
         .active_capability_grants_for_subject(&agent_actor)
         .await
         .map_err(|error| AppError::internal(format!("agent grant read failed: {error}")))?

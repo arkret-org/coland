@@ -35,7 +35,7 @@ pub(super) async fn read(
         ));
     }
     let outcome = state
-        .persistence()
+        .content_authority()
         .applet_authority_material(
             &verified.applet_id,
             &verified.service_id,

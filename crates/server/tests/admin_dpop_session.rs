@@ -341,10 +341,9 @@ async fn dpop_session_reaches_every_admin_router_once() {
 async fn production_dpop_session_is_scope_checked_and_authenticated_once() {
     // The loopback Account Authority mock is a private address; production
     // egress refuses it unless the process policy allows it explicitly.
-    coland_http::security::install_egress_policy(coland_http::security::EgressPolicy {
-        allow_private_networks: Some(true),
-        ..Default::default()
-    });
+    let mut config = coland_http::config::AppConfig::test_default();
+    config.egress_policy.allow_private_networks = Some(true);
+    coland_http::security::install_network_policy(&config).unwrap();
     let session = grant_session("production", |config| {
         config.development_mode = false;
     })

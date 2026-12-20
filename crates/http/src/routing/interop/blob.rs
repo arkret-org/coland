@@ -998,7 +998,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 };
                 let stream = match state
                     .deliveries()
-                    .get_object_range_stream(&blob.storage_key, object_range)
+                    .get_object_range_stream(total_len, &blob.storage_key, object_range)
                     .await
                 {
                     Ok(stream) => stream,
@@ -1310,7 +1310,11 @@ async fn try_recover_profile_avatar_blob(
         return None;
     }
     let storage_key = state.deliveries().object_key_for_sha256(sha256);
-    let bytes = match state.deliveries().get_object(&storage_key).await {
+    let bytes = match state
+        .deliveries()
+        .read_object_bounded(&storage_key, MAX_BLOB_UPLOAD_BYTES)
+        .await
+    {
         Ok(bytes) => bytes,
         Err(error) => {
             tracing::debug!(%error, %blob_ref, %storage_key, "profile avatar blob metadata missing and object is unavailable");
@@ -1707,7 +1711,7 @@ fn blob_content_disposition(blob: &BlobRecord, purpose: &str) -> String {
 /// no header, query parameter or `Content-Disposition` filename stands in
 /// for any of them.
 struct BlobUploadRequest {
-    content: Vec<u8>,
+    content: bytes::Bytes,
     /// The content part's own `Content-Type`, the multipart default for
     /// `media_type` (`media-and-blob.md` §2).
     content_part_media_type: Option<String>,
@@ -1790,7 +1794,7 @@ async fn read_blob_upload_request(
 
     let malformed =
         |_| BlobUploadBodyError::schema_violation("malformed multipart blob upload body");
-    let mut content: Option<(Vec<u8>, Option<String>)> = None;
+    let mut content: Option<(bytes::Bytes, Option<String>)> = None;
     let mut text = std::collections::BTreeMap::<&'static str, String>::new();
     while let Some(field) = multipart.next_field().await.map_err(malformed)? {
         let Some(name) = field.name().map(str::to_owned) else {
@@ -1810,7 +1814,7 @@ async fn read_blob_upload_request(
                 .and_then(|value| value.to_str().ok())
                 .and_then(sanitize_media_type);
             let bytes = field.bytes().await.map_err(malformed)?;
-            content = Some((bytes.to_vec(), part_media_type));
+            content = Some((bytes, part_media_type));
             continue;
         }
         let Some(key) = BLOB_UPLOAD_TEXT_FIELDS

@@ -1,10 +1,10 @@
 //! Signed join from a Device at another Station with its original projection.
 use coland_storage::EventCommitRequest;
-use coland_storage_postgres::PgPool;
 
 use super::ordinary_realm;
+use crate::PgPool;
 
-pub(super) async fn prepare_remote_member_join(
+pub async fn prepare_remote_member_join(
     home: &PgPool,
     destination: &arkret_wire::DidCoreId,
     join: &mut EventCommitRequest,
@@ -78,8 +78,8 @@ pub(super) async fn prepare_remote_member_join(
     join.realm_fanout_source = Some(submission);
 }
 
-pub(super) fn historical_claim_issuer_resolution()
--> arkret_models_identity::AuthenticatedServiceResolution {
+pub fn historical_claim_issuer_resolution() -> arkret_models_identity::AuthenticatedServiceResolution
+{
     use arkret_identity::{DidKeyResolver, DidResolver};
     use arkret_models_identity::{
         AuthenticatedServiceResolution, DidBindingEvidenceKind, DidBindingEvidenceReceipt,

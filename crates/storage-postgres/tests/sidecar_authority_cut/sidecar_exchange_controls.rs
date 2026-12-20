@@ -6,7 +6,8 @@ use arkret_wire::{
     ActorId, CurrentSelector, CurrentState, EncryptedPayloadScheme, EventKind, RealmId, ScopeRef,
     SemanticRef, StreamRef,
 };
-use coland_storage::{AuthorityCommitStore, MlsGroupCurrentStore};
+use coland_storage::MlsGroupCurrentStore;
+use coland_storage::authority_ports::*;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgPool};
 
 use super::{device_authorization_history, ordinary_realm, pcr_genesis};

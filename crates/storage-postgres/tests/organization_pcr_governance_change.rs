@@ -1,15 +1,12 @@
 //! Real native Org creation precedes each finite change. This is a trusted
 //! storage-port regression, not a peer authentication or native handoff claim.
 
-use coland_test_support::organization_origin;
-#[path = "support/sql_fault_matrix.rs"]
-mod sql_fault_matrix;
-
 use arkret_signatures::Ed25519DetachedJwsSigner;
 use arkret_wire::*;
-use coland_storage::AuthorityCommitStore as _;
+use coland_storage::authority_ports::*;
 use coland_storage_postgres::PgAuthorityCommitStore;
-use coland_test_support::organization_change;
+use coland_storage_postgres::test_fixtures::sql_fault_matrix;
+use coland_test_support::{organization_change, organization_origin};
 use diesel_async::RunQueryDsl as _;
 use jiff::SignedDuration;
 use organization_change::{author_change, native_create, prepare, votes};

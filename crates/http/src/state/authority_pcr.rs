@@ -25,7 +25,7 @@ pub(crate) async fn admit_forwarded(
         .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
     let event = &request.event_submission.event;
     let origin = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_for_realm(
             &event
                 .require_realm_id()
@@ -132,7 +132,7 @@ pub(crate) async fn submit_self(
 ) -> ServiceResult<Option<AuthoritySubmitResponseBody>> {
     let event = &request.event;
     let Some(origin) = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_for_realm(
             &event
                 .require_realm_id()
@@ -386,7 +386,7 @@ async fn submit_account_profile(
         )
         .await?;
     let (status, record) = match state
-        .persistence()
+        .actor_control()
         .admit_actor_profile(coland_storage::ActorProfileAdmissionWrite {
             commit: transaction,
             queued_at: now,
@@ -414,7 +414,7 @@ pub(crate) async fn submit_from_host(
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
     let event = &request.event;
     let origin = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_for_realm(
             &event
                 .require_realm_id()

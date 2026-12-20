@@ -78,6 +78,7 @@ enum CacheSlot {
 
 #[derive(Clone, Copy)]
 struct EffectRegistration {
+    admission: AdmissionPath,
     kind: &'static str,
     owner: EventEffectOwnership,
     scope: EventWireScope,
@@ -85,7 +86,22 @@ struct EffectRegistration {
     slot: CacheSlot,
 }
 
+#[derive(Clone, Copy)]
+enum AdmissionPath {
+    CommitCut,
+    OperationPolicy,
+}
+
 include!("effect_manifest.rs");
+
+/// Transaction-only admission skips in-process policy checks. Producers with
+/// extra protocol requirements still perform their own origin checks.
+pub fn decided_at_commit_cut(kind: &EventKind) -> bool {
+    assert_effect_dispatch_contract();
+    EFFECT_MANIFEST.iter().any(|entry| {
+        entry.kind == kind.as_str() && matches!(entry.admission, AdmissionPath::CommitCut)
+    })
+}
 
 fn validate_effect_manifest(entries: &[EffectRegistration]) -> Result<(), String> {
     let mut registered = std::collections::HashSet::new();

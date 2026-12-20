@@ -1047,34 +1047,37 @@ impl FederationDispatcher {
         if self.state.is_draining() {
             return Ok(());
         }
-        // This dispatcher has one send slot. Claim only when it is available,
-        // so earlier slow deliveries cannot consume another row's lease.
-        for _ in 0..POLL_BATCH_LIMIT {
-            if self.state.is_draining() {
-                break;
-            }
-            let mut rows = self
-                .state
-                .federation()
-                .claim_deliveries(ClaimFederationDeliveriesCommand {
-                    now: now_unix_secs(),
-                    limit: 1,
-                    lease_owner: self.worker_id.clone(),
-                    lease_token: Uuid::new_v4().to_string(),
-                    lease_duration_secs: LEASE_DURATION_SECS,
-                })
-                .await
-                .map_err(|e| e.to_string())?;
-            let Some(row) = rows.pop() else {
-                break;
-            };
-            if self.state.is_draining() {
-                self.release_unattempted_row(&row).await;
-                break;
-            }
-            self.deliver_one(row).await;
-        }
-        Ok(())
+        coland_services::jobs::run_claim_slots(
+            std::num::NonZeroUsize::new(4).unwrap(),
+            POLL_BATCH_LIMIT,
+            || async {
+                if self.state.is_draining() {
+                    return Ok(false);
+                }
+                let mut rows = self
+                    .state
+                    .federation()
+                    .claim_deliveries(ClaimFederationDeliveriesCommand {
+                        now: now_unix_secs(),
+                        limit: 1,
+                        lease_owner: self.worker_id.clone(),
+                        lease_token: Uuid::new_v4().to_string(),
+                        lease_duration_secs: LEASE_DURATION_SECS,
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let Some(row) = rows.pop() else {
+                    return Ok(false);
+                };
+                if self.state.is_draining() {
+                    self.release_unattempted_row(&row).await;
+                    return Ok(false);
+                }
+                self.deliver_one(row).await;
+                Ok(true)
+            },
+        )
+        .await
     }
 
     /// Return a claimed-but-unattempted row to pending immediately on drain so
@@ -1872,7 +1875,7 @@ impl FederationDispatcher {
             .ok_or_else(|| "account-status ack timestamp is out of range".to_owned())?;
         if let Some(transition) = self
             .state
-            .persistence()
+            .account_lifecycle()
             .acknowledge_account_status_propagation_destination(receipt, acknowledged_at)
             .await
             .map_err(|error| error.to_string())?
@@ -1985,7 +1988,7 @@ impl FederationDispatcher {
             } else {
                 let next_record = self
                     .state
-                    .persistence()
+                    .account_lifecycle()
                     .resolve_account_status_records(
                         submitted.account_authority_id.as_str(),
                         &submitted.account_id,
@@ -2001,7 +2004,7 @@ impl FederationDispatcher {
                     })?;
                 let _next_receipt = self
                     .state
-                    .persistence()
+                    .account_lifecycle()
                     .account_status_receipt(
                         submitted.account_authority_id.as_str(),
                         &submitted.account_id,
@@ -2043,7 +2046,7 @@ impl FederationDispatcher {
         }
         let predecessor = self
             .state
-            .persistence()
+            .account_lifecycle()
             .resolve_account_status_records(
                 submitted.account_authority_id.as_str(),
                 &submitted.account_id,
@@ -2057,7 +2060,7 @@ impl FederationDispatcher {
             .ok_or_else(|| "local account-status replica omits required predecessor".to_owned())?;
         let _receipt = self
             .state
-            .persistence()
+            .account_lifecycle()
             .account_status_receipt(
                 submitted.account_authority_id.as_str(),
                 &submitted.account_id,

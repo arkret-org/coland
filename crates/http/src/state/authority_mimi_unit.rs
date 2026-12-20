@@ -118,7 +118,7 @@ pub(crate) async fn commit_mimi_event(
             }
         } else {
             let authority = state
-                .persistence()
+                .device_credentials()
                 .applet_managed_event_producer(event, arkret_canonical::Timestamp::now())
                 .await?
                 .ok_or_else(|| denied("MIMI Realm Device has no current authority"))?;
@@ -204,7 +204,7 @@ async fn required_bundle(
 ) -> ServiceResult<arkret_wire::EndpointAuthBundleEntry> {
     match request.endpoint_auth_bundles.as_slice() {
         [] => state
-            .persistence()
+            .endpoint_authority()
             .endpoint_auth_bundle_by_id(id)
             .await
             .map_err(|_| {

@@ -1047,7 +1047,7 @@ async fn durable_revoke_event_ref(
     submitted_event_id: &EventId,
 ) -> Result<Option<CommittedEventRef>, AppError> {
     let Some(record) = state
-        .persistence()
+        .content_authority()
         .committed_event(submitted_event_id)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?
@@ -1131,7 +1131,7 @@ async fn build_revoke_plan(
         ))
         .map_err(|error| AppError::internal(format!("effective Realm id is invalid: {error}")))?;
         let agent_grant_view = state
-            .persistence()
+            .content_authority()
             .capability_grant_current_states(&scope_realm_id)
             .await
             .map_err(|error| {

@@ -42,7 +42,7 @@ pub(crate) async fn list_key_backups(
             let session = aa.authenticated_session(state, req).await?;
             let input = super::sidecar::writer(state, &session).await?;
             let (result, guard) = state
-                .persistence()
+                .private_backup()
                 .prepare_sidecar_backup(&input, &query.realm_id)
                 .await
                 .map_err(super::native::storage_error)?;
@@ -56,7 +56,7 @@ pub(crate) async fn list_key_backups(
             let session = aa.authenticated_session(state, req).await?;
             let input = super::sidecar::writer(state, &session).await?;
             let (result, guard) = state
-                .persistence()
+                .private_backup()
                 .prepare_sidecar_capture(&input, &query)
                 .await
                 .map_err(super::native::storage_error)?;

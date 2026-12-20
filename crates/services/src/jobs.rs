@@ -167,3 +167,37 @@ mod tests {
         );
     }
 }
+
+/// One lease per available slot. On a claim error, drain in-flight deliveries
+/// before returning the error so their completion tokens are not stranded.
+pub async fn run_claim_slots<F, Fut, E>(
+    slots: std::num::NonZeroUsize,
+    budget: usize,
+    mut run: F,
+) -> Result<(), E>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<bool, E>>,
+{
+    use futures_util::stream::{FuturesUnordered, StreamExt};
+    let mut remaining = budget;
+    let mut active = FuturesUnordered::new();
+    let mut result = Ok(());
+    loop {
+        while active.len() < slots.get() && remaining != 0 {
+            active.push(run());
+            remaining -= 1;
+        }
+        match active.next().await {
+            Some(Ok(true)) => {}
+            Some(Ok(false)) => remaining = 0,
+            Some(Err(error)) => {
+                remaining = 0;
+                if result.is_ok() {
+                    result = Err(error);
+                }
+            }
+            None => return result,
+        }
+    }
+}

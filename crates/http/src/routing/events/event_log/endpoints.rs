@@ -48,7 +48,7 @@ async fn get_committed_event(
     }
     if session.agent_session().is_some()
         && let Some(raw) = state
-            .persistence()
+            .content_authority()
             .committed_event(&event_id)
             .await
             .map_err(|e| AppError::internal(e.to_string()))?
@@ -102,7 +102,7 @@ async fn get_committed_event(
                 return Err(committed_event_read_error(error));
             };
             let Some(raw) = state
-                .persistence()
+                .content_authority()
                 .committed_event(&event_id)
                 .await
                 .map_err(|e| AppError::internal(e.to_string()))?
@@ -229,7 +229,7 @@ async fn principal_control_or_scoped_event(
         return Err(AppError::not_found("committed event not found"));
     }
     let committed = state
-        .persistence()
+        .content_authority()
         .committed_event(event_id)
         .await
         .map_err(|error| AppError::internal(format!("committed Event lookup failed: {error}")))?

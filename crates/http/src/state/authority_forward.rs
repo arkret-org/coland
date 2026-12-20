@@ -22,7 +22,7 @@ use arkret_models_collaboration::authority_commit::{
 };
 use arkret_models_identity::{AccountDeviceSignerEvidence, ForwardAccountDeviceSignerEvidence};
 use arkret_models_kernel::authority_commit::{
-    MlsGroupStateMaterial, PeerAuthorityForwardEventRequestBody,
+    PeerAuthorityForwardEventRequestBody,
     PeerAuthorityForwardMlsRequestBody, SelfAuthoritySubmitRequestBody,
 };
 use arkret_wire::{
@@ -47,12 +47,8 @@ fn temporarily_unavailable(detail: impl std::fmt::Display) -> ServiceError {
     ))
 }
 
-pub(super) fn wire_refusal(error: arkret_wire::WireError) -> ServiceError {
-    ServiceError::protocol(
-        error.error_code().unwrap_or(ErrorCode::SchemaViolation),
-        error,
-    )
-}
+use coland_services::forward_evidence::verify_mls_public_material;
+pub(super) use coland_services::forward_evidence::{verify_genesis_replay, wire_refusal};
 
 /// Governance Station check of one forwarded Account Device producer.
 ///
@@ -398,7 +394,7 @@ pub(crate) async fn admit_forwarded_event(
     super::authority_port::refuse_actor_private_event(&event.kind)?;
     if event.kind == arkret_wire::EventKind::RealmGovernanceStationChange
         && let Some(origin) = state
-            .persistence()
+            .principal_directory()
             .principal_resolution_for_realm(
                 &event
                     .require_realm_id()
@@ -418,7 +414,7 @@ pub(crate) async fn admit_forwarded_event(
     }
     if request.is_native_pcr_candidate()
         && state
-            .persistence()
+            .principal_directory()
             .principal_resolution_for_realm(
                 &event
                     .require_realm_id()
@@ -679,7 +675,7 @@ async fn prepare_directory_device_evidence(
         ));
     }
     let admission = state
-        .persistence()
+        .device_credentials()
         .pcr_device_admission(
             &producer.account_id,
             &producer.device_id,
@@ -754,9 +750,12 @@ async fn include_add_bundles(
             .iter()
             .any(|e| &e.endpoint_auth_bundle_id == id)
         {
-            request
-                .endpoint_auth_bundles
-                .push(state.persistence().endpoint_auth_bundle_by_id(id).await?);
+            request.endpoint_auth_bundles.push(
+                state
+                    .endpoint_authority()
+                    .endpoint_auth_bundle_by_id(id)
+                    .await?,
+            );
         }
     }
     request
@@ -801,7 +800,7 @@ async fn fresh_device_request_inner(
                 state.service_core_id(),
             );
             let entry = state
-                .persistence()
+                .endpoint_authority()
                 .endpoint_auth_bundle(
                     &controller,
                     &original.key_authorization_event.event_id,
@@ -853,7 +852,7 @@ async fn fresh_device_request_inner(
         );
     }
     let mut prepared = state
-        .persistence()
+        .content_authority()
         .prepare_forward_request(request, destination, grant_scope.as_ref())
         .await?
         .ok_or_else(|| temporarily_unavailable("locked origin source is unavailable"))?;
@@ -865,7 +864,10 @@ async fn fresh_device_request_inner(
         .endpoint_auth_bundle_id
         .as_ref()
         .ok_or_else(|| temporarily_unavailable("origin lacks an accepted user endpoint"))?;
-    let entry = state.persistence().endpoint_auth_bundle_by_id(id).await?;
+    let entry = state
+        .endpoint_authority()
+        .endpoint_auth_bundle_by_id(id)
+        .await?;
     prepared.device.event_authorization.forward_body_digest = match request {
         PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(v) => {
             v.endpoint_auth_bundles = vec![entry];
@@ -903,7 +905,10 @@ async fn fresh_device_request_inner(
         }
         _ => unreachable!("checked forward branch"),
     }
-    state.persistence().retain_forward_request(request).await?;
+    state
+        .device_credentials()
+        .retain_forward_request(request)
+        .await?;
     Ok(())
 }
 
@@ -923,7 +928,7 @@ pub(crate) async fn fresh_non_managed_device_evidence(
         ));
     }
     let admission = state
-        .persistence()
+        .device_credentials()
         .pcr_device_admission(
             &producer.account_id,
             &producer.device_id,
@@ -938,7 +943,7 @@ pub(crate) async fn fresh_non_managed_device_evidence(
         return Err(refusal);
     }
     let Some(forward_core) = state
-        .persistence()
+        .device_credentials()
         .prepare_non_managed_forward_current_signer_evidence(event, destination, body_digest)
         .await?
     else {
@@ -960,7 +965,7 @@ pub(crate) async fn fresh_non_managed_device_evidence(
     // Same original PCR lock re-prepares every immutable field and checks the
     // fresh projection before retaining the complete signed origin root.
     state
-        .persistence()
+        .device_credentials()
         .retain_forward_current_signer_evidence(event, &evidence, service_resolutions)
         .await?;
     Ok(Some(evidence))
@@ -1130,7 +1135,7 @@ pub(crate) async fn fresh_producer_agent_evidence(
         state.service_core_id(),
     );
     let entry = state
-        .persistence()
+        .endpoint_authority()
         .endpoint_auth_bundle(
             &controller,
             &original.key_authorization_event.event_id,
@@ -1170,67 +1175,6 @@ pub(crate) async fn fresh_producer_agent_evidence(
         .retain_agent_forward_evidence_at_same_cut(event, verified.evidence(), crate::wire::now())
         .await?;
     Ok(Some(verified.evidence().clone()))
-}
-
-/// The accepted signed refs commit to both exact byte strings.
-pub(super) fn verify_genesis_replay(
-    event: &Event,
-    material: Option<&MlsGroupStateMaterial>,
-) -> ServiceResult<()> {
-    if event.kind == arkret_wire::EventKind::MlsGenesis {
-        let material = material.ok_or_else(|| {
-            ServiceError::SchemaViolation("Genesis requires inline public material".into())
-        })?;
-        material.decode_for_event(event).map_err(|error| match error.error_code() {
-            Some(ErrorCode::DigestMismatch) => ServiceError::Conflict("duplicate_conflict: Genesis public material differs from the accepted original".into()),
-            _ => wire_refusal(error),
-        })?;
-    }
-    Ok(())
-}
-
-/// Verify the producer's inline publication before freezing the forward intent.
-fn verify_mls_public_material(
-    event: &Event,
-    material: &MlsGroupStateMaterial,
-) -> ServiceResult<()> {
-    let (info, tree) = material.decode_for_event(event).map_err(wire_refusal)?;
-    let binding = if event.kind == arkret_wire::EventKind::MlsGenesis {
-        event
-            .as_mls_genesis()
-            .map_err(wire_refusal)?
-            .governance_binding
-    } else {
-        event
-            .as_mls_commit()
-            .map_err(wire_refusal)?
-            .governance_binding()
-            .clone()
-    };
-    let group_id = event
-        .scope_ref
-        .canonical_mls_group_id()
-        .map_err(wire_refusal)?;
-    let public = arkret_mls::MlsPublicGroupTracker::from_external(
-        &info,
-        &tree,
-        group_id.as_str(),
-        binding.next_epoch(),
-    )
-    .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-    if binding.effective_scope() != &event.scope_ref
-        || public
-            .governance_binding()
-            .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?
-            != binding
-    {
-        return Err(ServiceError::SchemaViolation(
-            "signed and published MLS governance bindings differ".into(),
-        ));
-    }
-    public
-        .verify_publication(&info, &tree)
-        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))
 }
 
 /// A: forward one self-submitted Event to its current governance Station and
@@ -1580,7 +1524,7 @@ async fn forward_claim_sources(
             continue;
         }
         let source = state
-            .persistence()
+            .mls_admission()
             .claim_source_for_add(&welcome.keypackage_claim_ref)
             .await?
             .ok_or_else(|| {
@@ -1674,7 +1618,7 @@ pub(super) async fn forward_self_mls(
         .await?;
         Some(
             state
-                .persistence()
+                .device_credentials()
                 .freeze_human_recovery_forward(&submission, &public, &candidate)
                 .await?,
         )
@@ -2225,7 +2169,10 @@ async fn send_forward(
         validate_recovery_caller(state, session, event).await?;
         require_live_forward(state, event, Some((session, governance))).await?;
         if forwarded_device(&request).is_some() {
-            state.persistence().retain_forward_request(&request).await?;
+            state
+                .device_credentials()
+                .retain_forward_request(&request)
+                .await?;
         }
         let frozen = state
             .authority_commits()

@@ -308,15 +308,6 @@ pub struct AgentPairingReceipt {
     pub scope_custody_ref: Option<AgentScopeCustodyRef>,
     pub encrypted_scope_custody: Option<AgentScopeEncryptedEvidence>,
 }
-/// Station-private preparation only. Reading this material grants no current
-/// qualification; every operation rechecks the observed Accounts at its cut.
-#[derive(Clone)]
-pub struct ManagementReviewMaterial {
-    pub request: crate::management_review::ManagementReviewRequestBody,
-    pub outcome: crate::management_review::ManagementReviewResponseBody,
-    pub accounts: Vec<arkret_wire::AccountId>,
-}
-
 /// Process-only authenticated AA observations, never a caller wire proof or TTL.
 #[derive(Clone)]
 pub struct ManagementReviewCurrent {
@@ -341,45 +332,19 @@ impl std::fmt::Debug for ManagementReviewCurrent {
 
 #[async_trait]
 pub trait AgentStore: Send + Sync {
-    /// In-process business preparation bound to the exact native original.
-    /// This material is never exposed through the private lookup operation.
-    async fn management_review_event_material(
+    /// Resolve participants for the submitted candidate before current-account checks.
+    async fn management_approval_accounts(
         &self,
         event: &arkret_wire::Event,
-        caller: Option<&arkret_wire::ActorId>,
         signatures: &[arkret_wire::ApprovalSignature],
-    ) -> PersistenceResult<ManagementReviewMaterial>;
-    /// Confidential in-process material for the historical signature resolver.
-    async fn management_review_material(
+    ) -> PersistenceResult<Vec<arkret_wire::AccountId>>;
+    /// Match the authenticated actor and exact votes against a committed candidate.
+    async fn accepted_management_votes(
         &self,
-        caller: &arkret_wire::ActorId,
-        request_id: &str,
-        new_signatures: &[arkret_wire::ApprovalSignature],
-    ) -> PersistenceResult<ManagementReviewMaterial>;
-    /// Private management intent only: never commits its candidate Event.
-    async fn management_review_request(
-        &self,
-        caller: &arkret_wire::ActorId,
-        request: &crate::management_review::ManagementReviewRequestBody,
-        producer: Option<&crate::SelfProducerCommitGuard>,
-        current: &ManagementReviewCurrent,
-        at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<crate::management_review::ManagementReviewResponseBody>;
-    async fn management_review_status(
-        &self,
-        caller: &arkret_wire::ActorId,
-        request: &crate::management_review::ManagementReviewLookupRequestBody,
-        current: &ManagementReviewCurrent,
-        at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<crate::management_review::ManagementReviewResponseBody>;
-    async fn management_review_decide(
-        &self,
-        caller: &arkret_wire::ActorId,
-        request: &crate::management_review::ManagementReviewDecisionRequestBody,
-        methods: &[crate::ApprovalHistoricalMethod],
-        current: &ManagementReviewCurrent,
-        at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<crate::management_review::ManagementReviewResponseBody>;
+        event: &arkret_wire::Event,
+        signatures: &[arkret_wire::ApprovalSignature],
+        actor: &arkret_wire::ActorId,
+    ) -> PersistenceResult<bool>;
     async fn pairing_receipt(
         &self,
         event_id: &str,

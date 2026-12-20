@@ -1,7 +1,8 @@
 //! A real ordinary Realm cut drives Board/List placement; rejected writes
 //! leave both the Realm stream and the typed-pair current result unchanged.
 
-use coland_storage::{AuthorityCommitStore, ConflictCode, EventCommitUnitOfWork};
+use coland_storage::authority_ports::*;
+use coland_storage::{ConflictCode, EventCommitUnitOfWork};
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgPool};

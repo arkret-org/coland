@@ -97,7 +97,7 @@ pub(super) async fn put(
     // A fixed first-PUT receipt precedes all new publication gates. Its
     // original requester is nevertheless reauthenticated under the same lock.
     if let Some(reply) = state
-        .persistence()
+        .private_backup()
         .recover_native_backup_put(
             &backup,
             &device.authority,
@@ -125,7 +125,7 @@ pub(super) async fn put(
         .map_err(coland_storage::PersistenceError::database)
     };
     let reply = state
-        .persistence()
+        .private_backup()
         .put_native_backup(&backup, &context, &sign)
         .await
         .map_err(storage_error)?;
@@ -247,7 +247,7 @@ pub(super) async fn head(
     }
     let context = publication_context(state, device).await?;
     let (result, guard) = state
-        .persistence()
+        .private_backup()
         .native_backup_head(&context)
         .await
         .map_err(storage_error)?;
@@ -380,7 +380,7 @@ pub(super) async fn issue_unlock(
     let state = depot.get_typed::<AppState>().expect("state injected");
     let audience = super::unlock::unlock_audience(state)?;
     let result = state
-        .persistence()
+        .private_backup()
         .issue_native_backup_unlock(&reader, &id, &body, &audience, &state.service_core_id())
         .await
         .map_err(storage_error)?;
@@ -435,7 +435,7 @@ pub(super) async fn unlock(
     let reader = unlock_reader(depot, request, actor, scope, device_role).await?;
     let state = depot.get_typed::<AppState>().expect("state injected");
     let (result, guard) = state
-        .persistence()
+        .private_backup()
         .consume_native_backup_unlock(&reader, &proof)
         .await
         .map_err(storage_error)?;
@@ -460,7 +460,7 @@ pub(super) async fn inventory(
     let (mut reader, bundle) =
         manager_reader_with_bundle(state, request, query.realm_actor_id.clone()).await?;
     let commits = state
-        .persistence()
+        .private_backup()
         .native_backup_inventory_commits(&reader)
         .await
         .map_err(storage_error)?;
@@ -512,7 +512,7 @@ pub(super) async fn inventory(
         }
     }
     let manifest = state
-        .persistence()
+        .private_backup()
         .native_backup_inventory(&reader)
         .await
         .map_err(storage_error)?;
@@ -627,7 +627,7 @@ pub(super) async fn inventory(
             .map_err(unavailable)?;
     }
     let guard = state
-        .persistence()
+        .private_backup()
         .native_backup_inventory_delivery(&reader, &manifest)
         .await
         .map_err(storage_error)?;

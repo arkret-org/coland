@@ -21,9 +21,8 @@ use arkret_wire::{
     NonEmptyString, PcrGenesisUnit, ServiceKind, StreamCommitAuthorityRef, TrustDomainId,
     WebOrigin,
 };
-use coland_storage::{
-    AuthorityCommitStore, AuthorityCommitTransaction, CurrentRealmAuthority, PcrGenesisCommitUnit,
-};
+use coland_storage::authority_ports::*;
+use coland_storage::{AuthorityCommitTransaction, CurrentRealmAuthority, PcrGenesisCommitUnit};
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::test_fixtures::device_authorization_history as device_history_fixture;
 use coland_storage_postgres::{PgAccountDeviceSignerEvidenceArchive, PgAuthorityCommitStore};

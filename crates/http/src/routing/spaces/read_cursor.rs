@@ -55,7 +55,7 @@ pub(super) async fn submit_read_cursor(
         accepted_at: arkret_canonical::Timestamp::now(),
     };
     let outcome = state
-        .persistence()
+        .actor_control()
         .advance_read_cursor(&advance)
         .await
         .map_err(|error| crate::state::actor_private_refusal(error.into()))?;
@@ -195,7 +195,7 @@ pub(super) async fn get_read_cursors(
         &["realm_id"],
         || async {
             let markers = state
-                .persistence()
+                .actor_control()
                 .read_cursor_winners(owner, realm_id.as_ref())
                 .await
                 .map_err(|error| AppError::internal(error.to_string()))?;

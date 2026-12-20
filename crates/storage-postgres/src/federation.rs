@@ -361,12 +361,15 @@ impl FederationOutboxStore for PgFederationOutboxStore {
                       AND next_attempt_at <= $1 AND (state IN ('pending','pending_route')
                       OR (state='leased' AND COALESCE(lease_expires_at,0) <= $1))
                  ), claimed AS (
-                    SELECT id AS claim_id FROM federation_outbox
+                    SELECT id AS claim_id FROM federation_outbox candidate
                     WHERE next_attempt_at <= $1
                       AND (state IN ('pending','pending_route')
                            OR (state='leased' AND COALESCE(lease_expires_at,0) <= $1))
                       AND (endpoint <> '/_arkret/peer/account-status' OR id IN (SELECT id FROM due WHERE slot <= 256))
-                    ORDER BY next_attempt_at,id LIMIT $2 FOR UPDATE SKIP LOCKED
+                    ORDER BY EXISTS(
+                        SELECT 1 FROM federation_outbox busy WHERE busy.peer_id=candidate.peer_id
+                          AND busy.state='leased' AND busy.lease_expires_at>$1
+                    ),next_attempt_at,id LIMIT $2 FOR UPDATE OF candidate SKIP LOCKED
                  )
                  UPDATE federation_outbox AS outbox SET
                      leased_from_state=CASE WHEN outbox.state='leased' THEN outbox.leased_from_state ELSE outbox.state END,

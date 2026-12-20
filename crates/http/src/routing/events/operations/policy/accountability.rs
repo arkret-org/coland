@@ -45,7 +45,12 @@ pub(super) async fn validate_accountability_profile_policy(
             let update: arkret_models_kernel::events_payloads::actor_profile::ActorProfileUpdatePayload =
                 serde_json::from_value(operation.payload.clone())
                     .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION)?;
-            let subject = operation.context.sender.signing_principal_id().ok_or("capability_denied")?.clone();
+            let subject = operation
+                .context
+                .sender
+                .signing_principal_id()
+                .ok_or("capability_denied")?
+                .clone();
             let issuers = match update
                 .patch
                 .iter()
@@ -67,7 +72,7 @@ pub(super) async fn validate_accountability_profile_policy(
                         .as_account_id()
                         .ok_or(arkret_wire::ErrorCode::SCHEMA_VIOLATION)?;
                     state
-                        .persistence()
+                        .actor_control()
                         .current_actor_profile(account)
                         .await
                         .map_err(|_| arkret_wire::ErrorCode::TEMPORARILY_UNAVAILABLE)?
@@ -82,7 +87,7 @@ pub(super) async fn validate_accountability_profile_policy(
     let at = arkret_canonical::Timestamp::now();
     for issuer in &issuers {
         let verified = state
-            .persistence()
+            .actor_control()
             .accountability_verified_at(issuer, &subject, at)
             .await
             .map_err(|_| arkret_wire::ErrorCode::TEMPORARILY_UNAVAILABLE)?;

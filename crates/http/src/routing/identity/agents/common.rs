@@ -506,7 +506,7 @@ pub(super) async fn accepted_agent_projection(
     projection.avatar_blob_ref = None;
     let account = arkret_wire::AccountId::new(projection.agent_id.clone(), state.service_core_id());
     if let Some(result) = state
-        .persistence()
+        .actor_control()
         .current_actor_profile(&account)
         .await
         .map_err(|error| {
@@ -556,7 +556,7 @@ pub(super) async fn agent_controller_view_from_record(
     let realm_id = arkret_wire::RealmId::new(record.principal_control_realm_id.clone())
         .map_err(|error| AppError::internal(format!("persisted Agent PCR is invalid: {error}")))?;
     let control_commit_id = match state
-        .persistence()
+        .actor_control()
         .agent_control_commit_id(&realm_id)
         .await
         .map_err(|error| {

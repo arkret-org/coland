@@ -665,7 +665,7 @@ async fn signer_keys_query_resolves_frozen_human_and_rejects_unproven_foreign_co
 }
 
 async fn human_frozen_body() {
-    use coland_storage::AuthorityCommitStore as _;
+    use coland_storage::authority_ports::*;
     let (state, pool) = coland_test_support::app_state_with_pool(test_config());
     let fixture = historical_human::HumanFixture::new(&pool, state.service_did()).await;
     fixture.admit(&pool).await;

@@ -470,7 +470,7 @@ async fn target(
     effective_scope: &arkret_wire::ScopeRef,
 ) -> Result<Option<AppletManagedDeviceScopeGuard>, AppError> {
     let Some(authority) = state
-        .persistence()
+        .device_credentials()
         .applet_managed_device_authority(actor, device, arkret_canonical::Timestamp::now())
         .await
         .map_err(claim_error)?

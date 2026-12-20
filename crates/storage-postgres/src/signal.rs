@@ -97,8 +97,75 @@ struct SignalRelayExistsRow {
 const SIGNAL_RELAY_COLUMNS: &str = "realm_id, position, scope_ref, sender_actor_id, \
      sender_device_id, signal_class, envelope_digest, envelope, sent_at, expires_at";
 
+use arkret_models_collaboration::call_invitation::{
+    CallInvitationSendRequestBody, canonical_request_digest,
+};
+use coland_storage::InvitationLookup;
+
+#[derive(QueryableByName)]
+struct LiveInvitation {
+    #[diesel(sql_type = Jsonb)]
+    request: Value,
+}
+
 #[async_trait]
 impl SignalRelayStore for PgSignalRelayStore {
+    async fn retain_invitation(
+        &self,
+        request: &CallInvitationSendRequestBody,
+    ) -> PersistenceResult<bool> {
+        let mut conn = pg_conn(&self.pool)
+            .await
+            .map_err(PersistenceError::database)?;
+        let holder = request.invitation.holder_account_id.to_string();
+        let digest = canonical_request_digest(&request.invitation)
+            .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+        let payload = serde_json::to_value(request)
+            .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+        let signal = request.invitation.envelope_digest.clone();
+        let expires = request
+            .invitation
+            .expires_at
+            .min(request.envelope.expires_at);
+        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            // Serialize the bounded insertion only. Normal delivery reads do not take this lock.
+            sql_query("LOCK TABLE signal_invitation IN SHARE ROW EXCLUSIVE MODE")
+                .execute(&mut *conn).await?;
+            sql_query("DELETE FROM signal_invitation WHERE expires_at <= clock_timestamp()")
+                .execute(&mut *conn).await?;
+            sql_query("INSERT INTO signal_invitation (holder,envelope_digest,invitation_digest,expires_at,request)
+                       SELECT $1,$2,$3,$4,$5 WHERE $4 > clock_timestamp()
+                       AND (SELECT count(*) FROM signal_invitation) < 4096
+                       ON CONFLICT DO NOTHING")
+                .bind::<Text,_>(&holder).bind::<Text,_>(&signal).bind::<Text,_>(digest)
+                .bind::<Timestamptz,_>(expires).bind::<Jsonb,_>(&payload)
+                .execute(&mut *conn).await?;
+            let row = sql_query("SELECT request FROM signal_invitation
+                WHERE holder=$1 AND envelope_digest=$2 AND expires_at > clock_timestamp()")
+                .bind::<Text,_>(holder).bind::<Text,_>(signal)
+                .get_result::<LiveInvitation>(&mut *conn).await.optional()?;
+            Ok(row.is_some_and(|row| row.request == payload))
+        }).await.map_err(PgTransactionError::into_persistence)
+    }
+
+    async fn invitation(
+        &self,
+        holder: &arkret_wire::AccountId,
+        key: InvitationLookup<'_>,
+    ) -> PersistenceResult<Option<CallInvitationSendRequestBody>> {
+        let mut conn = pg_conn(&self.pool)
+            .await
+            .map_err(PersistenceError::database)?;
+        let (column, digest) = match key {
+            InvitationLookup::Signal(id) => ("envelope_digest", id),
+            InvitationLookup::Answer(id) => ("invitation_digest", id),
+        };
+        sql_query(format!("SELECT request FROM signal_invitation WHERE holder=$1 AND {column}=$2 AND expires_at > clock_timestamp()"))
+            .bind::<Text,_>(holder.to_string()).bind::<Text,_>(digest)
+            .get_result::<LiveInvitation>(&mut *conn).await.optional().map_err(PersistenceError::database)?
+            .map(|row| serde_json::from_value(row.request).map_err(|e| PersistenceError::SchemaViolation(e.to_string()))).transpose()
+    }
+
     async fn append(&self, record: SignalRelayRecord) -> PersistenceResult<bool> {
         let envelope = serde_json::to_value(&record.envelope).map_err(|error| {
             PersistenceError::Internal(format!("failed to encode signal envelope: {error}"))
@@ -185,6 +252,10 @@ impl SignalRelayStore for PgSignalRelayStore {
 
     async fn prune_expired(&self) -> PersistenceResult<usize> {
         let mut conn = crate::pg_db(&self.pool);
+        sql_query("DELETE FROM signal_invitation WHERE expires_at <= NOW()")
+            .execute(&mut conn)
+            .await
+            .map_err(PersistenceError::database)?;
         sql_query("DELETE FROM signal_relay WHERE expires_at <= NOW()")
             .execute(&mut conn)
             .await

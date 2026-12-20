@@ -36,13 +36,16 @@ pub(super) async fn read_agent_session_authority(
             "Agent session source belongs to another Station"
         ));
     }
-    let queries = state.persistence().home_content_queries(&request).await;
+    let queries = state
+        .content_authority()
+        .home_content_queries(&request)
+        .await;
     let outcome = match queries {
         Ok(Some(home)) => crate::state::foreign_content_ceiling(state, &request, &home)
             .await
             .map_err(AppError::internal)?,
         Ok(None) => state
-            .persistence()
+            .content_authority()
             .agent_session_authority(&request, arkret_canonical::Timestamp::now())
             .await
             .map_err(|e| AppError::internal(e.to_string()))?,

@@ -112,14 +112,6 @@ pub struct AppState {
     /// Only immutable, independently verified installation bindings are cached.
     /// Every delivery rechecks live authority and reader cuts in its handler.
     pub(crate) verified_roster_installations: Arc<Mutex<BTreeMap<String, std::time::Instant>>>,
-    pub(crate) call_invitations: Arc<
-        Mutex<
-            BTreeMap<
-                String,
-                arkret_models_collaboration::call_invitation::CallInvitationSendRequestBody,
-            >,
-        >,
-    >,
     contacts: ContactService,
     agent_pairings: AgentPairingService,
     account_authority_device_pairing: Arc<dyn AccountAuthorityDevicePairingPort>,
@@ -164,7 +156,7 @@ pub struct AppState {
     /// Deployment-local account registration policy. It uses the canonical
     /// account-operation DTO so the HTTP handler, audit payload, tests, and a
     /// future admin policy cell all speak the same wire vocabulary.
-    account_registration_policy: Arc<Mutex<AccountRegistrationPolicy>>,
+    account_registration_policy: AccountRegistrationPolicy,
     runtime_guards: RuntimeGuardService,
     /// Domain-separated root key for service-scoped push target pseudonyms.
     /// Per-epoch keys are derived from this root inside the push routing
@@ -644,43 +636,67 @@ mod test_construction {
             format!("sha256/{sha256}")
         }
 
-        async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<(), String> {
-            self.objects.lock().insert(key.to_owned(), bytes);
+        async fn put(
+            &self,
+            key: &str,
+            bytes: bytes::Bytes,
+        ) -> Result<(), coland_services::delivery::ObjectAccessError> {
+            self.objects.lock().insert(key.to_owned(), bytes.to_vec());
             Ok(())
         }
 
-        async fn put_file(&self, key: &str, file_path: &Path) -> Result<(), String> {
+        async fn put_file(
+            &self,
+            key: &str,
+            file_path: &Path,
+        ) -> Result<(), coland_services::delivery::ObjectAccessError> {
             self.put(
                 key,
-                std::fs::read(file_path).map_err(|error| error.to_string())?,
+                std::fs::read(file_path)
+                    .map_err(|_| coland_services::delivery::ObjectAccessError::Unavailable)?
+                    .into(),
             )
             .await
         }
 
-        async fn get(&self, key: &str) -> Result<Vec<u8>, String> {
-            self.objects
-                .lock()
-                .get(key)
-                .cloned()
-                .ok_or_else(|| format!("object not found: {key}"))
+        async fn read_bounded(
+            &self,
+            key: &str,
+            max_bytes: usize,
+        ) -> Result<Vec<u8>, coland_services::delivery::ObjectAccessError> {
+            use coland_services::delivery::ObjectAccessError;
+            let objects = self.objects.lock();
+            let bytes = objects.get(key).ok_or(ObjectAccessError::NotFound)?;
+            if bytes.len() > max_bytes {
+                return Err(ObjectAccessError::LimitExceeded);
+            }
+            Ok(bytes.clone())
         }
 
         async fn get_range_stream(
             &self,
             key: &str,
             range: Range<u64>,
-        ) -> Result<BoxStream<'static, Result<Bytes, String>>, String> {
-            let bytes = self.get(key).await?;
-            let start = usize::try_from(range.start).map_err(|error| error.to_string())?;
-            let end = usize::try_from(range.end).map_err(|error| error.to_string())?;
+        ) -> Result<
+            BoxStream<'static, Result<Bytes, coland_services::delivery::ObjectAccessError>>,
+            coland_services::delivery::ObjectAccessError,
+        > {
+            let bytes = self.read_bounded(key, usize::MAX).await?;
+            let start = usize::try_from(range.start)
+                .map_err(|_| coland_services::delivery::ObjectAccessError::InvalidRange)?;
+            let end = usize::try_from(range.end)
+                .map_err(|_| coland_services::delivery::ObjectAccessError::InvalidRange)?;
             let slice = bytes
-                .get(start..end.min(bytes.len()))
-                .ok_or_else(|| "object range is out of bounds".to_owned())?
+                .get(start..end)
+                .ok_or(coland_services::delivery::ObjectAccessError::InvalidRange)?
                 .to_vec();
             Ok(stream::once(async move { Ok(Bytes::from(slice)) }).boxed())
         }
 
-        async fn delete(&self, key: &str) -> Result<(), String> {
+        async fn delete(
+            &self,
+            key: &str,
+        ) -> Result<(), coland_services::delivery::ObjectAccessError> {
             self.objects.lock().remove(key);
             Ok(())
         }
@@ -793,6 +809,7 @@ impl AppState {
     ) -> Result<(Hash, arkret_wire::DidUrl), String> {
         let stored = self
             .persistence
+            .station_directory()
             .stored_service_identity()
             .await
             .map_err(|error| error.to_string())?
@@ -827,6 +844,7 @@ impl AppState {
         &self,
     ) -> Result<arkret_identity::service_identity::StoredDidCoreIdentity, String> {
         self.persistence
+            .station_directory()
             .stored_service_identity()
             .await
             .map_err(|error| error.to_string())?
@@ -1267,9 +1285,8 @@ impl AppState {
             projections,
             device_history_cache: Default::default(),
             verified_roster_installations: Default::default(),
-            call_invitations: Default::default(),
             realm_directory,
-            account_registration_policy: Arc::new(Mutex::new(AccountRegistrationPolicy::default())),
+            account_registration_policy: AccountRegistrationPolicy::default(),
             runtime_guards: RuntimeGuardService::default(),
             to_device_position_counter: Arc::new(AtomicI64::new(now.as_microsecond())),
             federation_peer_verifying_keys: Arc::new(ArcSwap::from_pointee(BTreeMap::new())),
@@ -1597,6 +1614,70 @@ impl AppState {
         &self.projections
     }
 
+    pub(crate) fn invite_requests(&self) -> coland_services::persistence::InviteRequests<'_> {
+        self.persistence.invite_requests()
+    }
+    pub(crate) fn endpoint_authority(&self) -> coland_services::persistence::EndpointAuthority<'_> {
+        self.persistence.endpoint_authority()
+    }
+    /// Resolve participants for the submitted candidate before current-account checks.
+    pub(crate) async fn management_approval_accounts(
+        &self,
+        event: &arkret_wire::Event,
+        signatures: &[arkret_wire::ApprovalSignature],
+    ) -> coland_storage::PersistenceResult<Vec<arkret_wire::AccountId>> {
+        self.persistence
+            .management_approval_accounts(event, signatures)
+            .await
+    }
+    /// Match the authenticated actor and exact votes against a committed candidate.
+    pub(crate) async fn accepted_management_votes(
+        &self,
+        event: &arkret_wire::Event,
+        signatures: &[arkret_wire::ApprovalSignature],
+        actor: &arkret_wire::ActorId,
+    ) -> coland_storage::PersistenceResult<bool> {
+        self.persistence
+            .accepted_management_votes(event, signatures, actor)
+            .await
+    }
+
+    pub(crate) fn consent_requests(&self) -> coland_services::persistence::ConsentRequests<'_> {
+        self.persistence.consent_requests()
+    }
+    pub(crate) fn mls_admission(&self) -> coland_services::persistence::MlsAdmission<'_> {
+        self.persistence.mls_admission()
+    }
+    pub(crate) fn private_backup(&self) -> coland_services::persistence::PrivateBackup<'_> {
+        self.persistence.private_backup()
+    }
+    pub(crate) fn push_handoffs(&self) -> coland_services::persistence::PushHandoffs<'_> {
+        self.persistence.push_handoffs()
+    }
+    pub(crate) fn request_receipts(&self) -> coland_services::persistence::RequestReceipts<'_> {
+        self.persistence.request_receipts()
+    }
+    pub(crate) fn device_credentials(&self) -> coland_services::persistence::DeviceCredentials<'_> {
+        self.persistence.device_credentials()
+    }
+    pub(crate) fn account_lifecycle(&self) -> coland_services::persistence::AccountLifecycle<'_> {
+        self.persistence.account_lifecycle()
+    }
+    pub(crate) fn principal_directory(
+        &self,
+    ) -> coland_services::persistence::PrincipalDirectory<'_> {
+        self.persistence.principal_directory()
+    }
+    pub(crate) fn station_directory(&self) -> coland_services::persistence::StationDirectory<'_> {
+        self.persistence.station_directory()
+    }
+    pub(crate) fn actor_control(&self) -> coland_services::persistence::ActorControl<'_> {
+        self.persistence.actor_control()
+    }
+    pub(crate) fn content_authority(&self) -> coland_services::persistence::ContentAuthority<'_> {
+        self.persistence.content_authority()
+    }
+
     pub(crate) fn persistence(&self) -> &PersistenceHandle {
         &self.persistence
     }
@@ -1742,8 +1823,8 @@ impl AppState {
         }
     }
 
-    pub fn account_registration_policy(&self) -> AccountRegistrationPolicy {
-        self.account_registration_policy.lock().clone()
+    pub(crate) fn account_registration_policy(&self) -> AccountRegistrationPolicy {
+        self.account_registration_policy.clone()
     }
 
     pub fn account_lifecycle_status(&self, account_id: &arkret_wire::AccountId) -> AccountStatus {
@@ -1863,7 +1944,7 @@ impl AppState {
     pub async fn test_object_by_sha256(&self, sha256: &str) -> Vec<u8> {
         let key = self.deliveries().object_key_for_sha256(sha256);
         self.deliveries()
-            .get_object(&key)
+            .read_object_bounded(&key, usize::MAX)
             .await
             .expect("the object this Station persisted is readable")
     }
@@ -1881,7 +1962,10 @@ impl AppState {
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub async fn test_put_object(&self, key: &str, bytes: Vec<u8>) -> Result<(), String> {
-        self.deliveries.put_object(key, bytes).await
+        self.deliveries
+            .put_object(key, bytes.into())
+            .await
+            .map_err(|e| e.to_string())
     }
 
     pub(crate) fn subscribe_event_notifications(

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use coland_http::config::ObjectStorageConfig;
-use coland_services::delivery::ObjectStoragePort;
+use coland_services::delivery::{ObjectAccessError, ObjectStoragePort};
 use futures_util::stream::BoxStream;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use object_store::aws::AmazonS3Builder;
@@ -19,17 +19,34 @@ use object_store::path::Path as ObjectPath;
 use object_store::{GetOptions, ObjectStore, ObjectStoreExt};
 use tokio::io::AsyncReadExt as _;
 
-#[derive(Debug, thiserror::Error)]
-pub enum ObjectStorageError {
-    #[error("invalid object key: {0}")]
-    InvalidKey(String),
-    #[error("object storage IO error: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("object storage error: {0}")]
-    Store(#[from] object_store::Error),
+fn storage_failure(error: object_store::Error) -> ObjectAccessError {
+    match error {
+        object_store::Error::NotFound { .. } => ObjectAccessError::NotFound,
+        _ => ObjectAccessError::Unavailable,
+    }
 }
 
-pub type ObjectStorageResult<T> = Result<T, ObjectStorageError>;
+async fn next_part(
+    file: &mut tokio::fs::File,
+    remaining: &mut u64,
+) -> Result<Bytes, ObjectAccessError> {
+    let n = (*remaining).min(MULTIPART_UPLOAD_CHUNK_BYTES as u64) as usize;
+    let mut bytes = vec![0; n];
+    file.read_exact(&mut bytes)
+        .await
+        .map_err(|_| ObjectAccessError::Unavailable)?;
+    *remaining -= n as u64;
+    if *remaining == 0
+        && file
+            .read(&mut [0])
+            .await
+            .map_err(|_| ObjectAccessError::Unavailable)?
+            != 0
+    {
+        return Err(ObjectAccessError::Corrupt);
+    }
+    Ok(bytes.into())
+}
 
 pub fn build_object_storage(
     config: &ObjectStorageConfig,
@@ -107,93 +124,118 @@ impl ObjectStoragePort for ObjectStoreStorage {
         }
     }
 
-    async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<(), String> {
-        async {
-            let path = object_path(key)?;
-            self.store.put(&path, bytes.into()).await?;
-            Ok(())
-        }
-        .await
-        .map_err(|error: ObjectStorageError| error.to_string())
+    async fn put(&self, key: &str, bytes: Bytes) -> Result<(), ObjectAccessError> {
+        self.store
+            .put(&object_path(key)?, bytes.into())
+            .await
+            .map_err(storage_failure)?;
+        Ok(())
     }
 
-    async fn put_file(&self, key: &str, file_path: &FsPath) -> Result<(), String> {
-        async {
-            let path = object_path(key)?;
-            let len = tokio::fs::metadata(file_path).await?.len();
-            if len <= MULTIPART_UPLOAD_CHUNK_BYTES as u64 {
-                let bytes = tokio::fs::read(file_path).await?;
-                self.store.put(&path, bytes.into()).await?;
-                return Ok(());
+    async fn put_file(&self, key: &str, file_path: &FsPath) -> Result<(), ObjectAccessError> {
+        let path = object_path(key)?;
+        let mut file = tokio::fs::File::open(file_path)
+            .await
+            .map_err(|_| ObjectAccessError::Unavailable)?;
+        let mut remaining = file
+            .metadata()
+            .await
+            .map_err(|_| ObjectAccessError::Unavailable)?
+            .len();
+        if remaining <= MULTIPART_UPLOAD_CHUNK_BYTES as u64 {
+            return self
+                .put(key, next_part(&mut file, &mut remaining).await?)
+                .await;
+        }
+        let mut upload = self
+            .store
+            .put_multipart(&path)
+            .await
+            .map_err(storage_failure)?;
+        let result = async {
+            while remaining > 0 {
+                let bytes = next_part(&mut file, &mut remaining).await?;
+                upload
+                    .put_part(bytes.into())
+                    .await
+                    .map_err(storage_failure)?;
             }
-
-            let mut file = tokio::fs::File::open(file_path).await?;
-            let mut upload = self.store.put_multipart(&path).await?;
-            let mut buffer = vec![0u8; MULTIPART_UPLOAD_CHUNK_BYTES];
-            loop {
-                let read = file.read(&mut buffer).await?;
-                if read == 0 {
-                    break;
-                }
-                if let Err(error) = upload.put_part(buffer[..read].to_vec().into()).await {
-                    let _ = upload.abort().await;
-                    return Err(ObjectStorageError::Store(error));
-                }
-            }
-            if let Err(error) = upload.complete().await {
-                let _ = upload.abort().await;
-                return Err(ObjectStorageError::Store(error));
-            }
+            upload.complete().await.map_err(storage_failure)?;
             Ok(())
         }
-        .await
-        .map_err(|error: ObjectStorageError| error.to_string())
+        .await;
+        if result.is_err() {
+            let _ = upload.abort().await;
+        }
+        result
     }
 
-    async fn get(&self, key: &str) -> Result<Vec<u8>, String> {
-        async {
-            let path = object_path(key)?;
-            Ok(self.store.get(&path).await?.bytes().await?.to_vec())
+    async fn read_bounded(
+        &self,
+        key: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, ObjectAccessError> {
+        let path = object_path(key)?;
+        let result = self.store.get(&path).await.map_err(|err| match err {
+            object_store::Error::NotFound { .. } => ObjectAccessError::NotFound,
+            _ => ObjectAccessError::Unavailable,
+        })?;
+        if result.meta.size > max_bytes as u64 {
+            return Err(ObjectAccessError::LimitExceeded);
         }
-        .await
-        .map_err(|error: ObjectStorageError| error.to_string())
+        let size = result.meta.size;
+        let mut body = result.into_stream();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = body
+            .try_next()
+            .await
+            .map_err(|_| ObjectAccessError::Unavailable)?
+        {
+            if chunk.len() > max_bytes.saturating_sub(bytes.len()) {
+                return Err(ObjectAccessError::LimitExceeded);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if bytes.len() as u64 != size {
+            return Err(ObjectAccessError::Corrupt);
+        }
+        Ok(bytes)
     }
 
     async fn get_range_stream(
         &self,
         key: &str,
         range: Range<u64>,
-    ) -> Result<BoxStream<'static, Result<Bytes, String>>, String> {
-        async {
-            let path = object_path(key)?;
-            let result = self
-                .store
-                .get_opts(&path, GetOptions::new().with_range(Some(range)))
-                .await?;
-            Ok(result
-                .into_stream()
-                .map_err(|error| ObjectStorageError::Store(error).to_string())
-                .boxed())
+    ) -> Result<BoxStream<'static, Result<Bytes, ObjectAccessError>>, ObjectAccessError> {
+        if range.is_empty() {
+            return Err(ObjectAccessError::InvalidRange);
         }
-        .await
-        .map_err(|error: ObjectStorageError| error.to_string())
+        let result = self
+            .store
+            .get_opts(
+                &object_path(key)?,
+                GetOptions::new().with_range(Some(range.clone())),
+            )
+            .await
+            .map_err(storage_failure)?;
+        if result.range != range {
+            return Err(ObjectAccessError::InvalidRange);
+        }
+        Ok(result.into_stream().map_err(storage_failure).boxed())
     }
 
-    async fn delete(&self, key: &str) -> Result<(), String> {
-        async {
-            let path = object_path(key)?;
-            self.store.delete(&path).await?;
-            Ok(())
-        }
-        .await
-        .map_err(|error: ObjectStorageError| error.to_string())
+    async fn delete(&self, key: &str) -> Result<(), ObjectAccessError> {
+        self.store
+            .delete(&object_path(key)?)
+            .await
+            .map_err(storage_failure)
     }
 }
 
-fn object_path(key: &str) -> ObjectStorageResult<ObjectPath> {
+fn object_path(key: &str) -> Result<ObjectPath, ObjectAccessError> {
     let key = key.trim();
     if key.is_empty() || key.starts_with('/') || key.contains('\\') || key.contains("..") {
-        return Err(ObjectStorageError::InvalidKey(key.to_owned()));
+        return Err(ObjectAccessError::InvalidKey);
     }
     Ok(ObjectPath::from(key))
 }
@@ -217,7 +259,7 @@ mod tests {
         );
 
         storage
-            .put(&key, b"hello-object-storage".to_vec())
+            .put(&key, Bytes::from_static(b"hello-object-storage"))
             .await
             .unwrap();
 
@@ -227,7 +269,7 @@ mod tests {
             "tenant-a/sha256/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         );
         assert_eq!(
-            storage.get(&key).await.unwrap(),
+            storage.read_bounded(&key, usize::MAX).await.unwrap(),
             b"hello-object-storage".to_vec()
         );
         let streamed = storage
@@ -243,7 +285,7 @@ mod tests {
         assert_eq!(streamed, b"object".to_vec());
 
         storage.delete(&key).await.unwrap();
-        assert!(storage.get(&key).await.is_err());
+        assert!(storage.read_bounded(&key, usize::MAX).await.is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 }

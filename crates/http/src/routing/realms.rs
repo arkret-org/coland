@@ -151,7 +151,7 @@ async fn read_links(
     allow: Option<&[String]>,
 ) -> Result<RealmLinkList, AppError> {
     state
-        .persistence()
+        .content_authority()
         .accepted_realm_links(realm, actor, &state.service_core_id(), direction, allow)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?

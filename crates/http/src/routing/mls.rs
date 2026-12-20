@@ -431,7 +431,7 @@ async fn peer_claim_finality(
         .service_verification_method("station-signing")
         .map_err(|e| AppError::internal(e.to_string()))?;
     let outcome = state
-        .persistence()
+        .mls_admission()
         .claim_finality(&proof, &state.service_core_id(), &method, &move |bytes| {
             key.sign(bytes).to_bytes()
         })
@@ -896,7 +896,7 @@ pub(crate) async fn load_mls_public_blob(
         Some(bytes) => bytes,
         None => state
             .deliveries()
-            .get_object(&blob.storage_key)
+            .read_object_bounded(&blob.storage_key, declared_size)
             .await
             .map_err(|_| AppError::not_found("MLS group-state material not found"))?,
     };
@@ -1730,7 +1730,7 @@ async fn query_claim_ledger(
         let source = arkret_wire::DidCoreId::new(&source_id)
             .map_err(|e| AppError::internal(e.to_string()))?;
         state
-            .persistence()
+            .mls_admission()
             .freeze_claim_closure(
                 &source_id,
                 body.claim_request_id.as_str(),
@@ -2468,7 +2468,7 @@ async fn prepare_peer_claim_outcome(
     let endpoint_auth_bundles = if let Some(owner) = claimed.owner_actor_id.as_account_id() {
         let attestation = &claims[0].claim_attestation;
         let bundle = state
-            .persistence()
+            .endpoint_authority()
             .endpoint_auth_bundle(
                 owner,
                 &attestation.authorization_event_ref,
@@ -3303,7 +3303,7 @@ pub(crate) async fn capture_relayed_keypackage_claim_outcome(
     .await
     .map_err(|_| "authenticated claim issuer history unavailable".to_owned())?;
     state
-        .persistence()
+        .mls_admission()
         .retain_outbound_claim_history(&outcome, &history)
         .await
         .map_err(|error| error.to_string())?;

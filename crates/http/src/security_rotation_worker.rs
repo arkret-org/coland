@@ -23,41 +23,57 @@ pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
     let interval =
         std::time::Duration::from_secs(state.config().security_rotation_worker_interval_seconds);
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(interval);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut drain = state.subscribe_connection_drain();
-        loop {
-            tokio::select! {
-                _ = ticker.tick() => {}
-                changed = drain.changed() => {
-                    if changed.is_err() || drain.borrow().is_some() {
-                        break;
-                    }
-                    continue;
+        tokio::join!(
+            run_sweep(&state, interval, Sweep::Rotation),
+            run_sweep(&state, interval, Sweep::Recovery),
+            run_sweep(&state, interval, Sweep::Revocations)
+        );
+    })
+}
+
+enum Sweep {
+    Rotation,
+    Recovery,
+    Revocations,
+}
+
+async fn run_sweep(state: &AppState, interval: std::time::Duration, sweep: Sweep) {
+    let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut drain = state.subscribe_connection_drain();
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {}
+            changed = drain.changed() => {
+                if changed.is_err() || drain.borrow().is_some() {
+                    break;
                 }
-            }
-            if state.is_draining() {
-                break;
-            }
-            crate::routing::identity::recovery::sweep_rotation_worker(&state).await;
-            if state.is_draining() {
-                break;
-            }
-            if let Err(error) = state
-                .security_transactions()
-                .prepare_content_recoveries(&state.service_core_id())
-                .await
-            {
-                tracing::warn!(%error, "content recovery inventory worker deferred");
-            }
-            if state.is_draining() {
-                break;
-            }
-            if let Err(error) = sweep_realm_device_revocations(&state).await {
-                tracing::warn!(%error, "Realm Device revoke worker deferred");
+                continue;
             }
         }
-    })
+        if state.is_draining() {
+            break;
+        }
+        match sweep {
+            Sweep::Rotation => {
+                crate::routing::identity::recovery::sweep_rotation_worker(state).await;
+            }
+            Sweep::Recovery => {
+                if let Err(error) = state
+                    .security_transactions()
+                    .prepare_content_recoveries(&state.service_core_id())
+                    .await
+                {
+                    tracing::warn!(%error, "content recovery inventory worker deferred");
+                }
+            }
+            Sweep::Revocations => {
+                if let Err(error) = sweep_realm_device_revocations(state).await {
+                    tracing::warn!(%error, "Realm Device revoke worker deferred");
+                }
+            }
+        }
+    }
 }
 
 pub async fn sweep_realm_device_revocations(

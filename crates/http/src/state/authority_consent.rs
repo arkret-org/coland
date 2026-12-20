@@ -86,7 +86,7 @@ pub(crate) async fn require_replay_holder(
     )
     .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
     let admission = state
-        .persistence()
+        .device_credentials()
         .pcr_device_admission(account, &device, arkret_canonical::Timestamp::now())
         .await?;
     if let Some(refusal) = ServiceError::device_admission_refusal(
@@ -176,7 +176,7 @@ pub(super) async fn commit(
     .map_err(|e| ServiceError::Internal(e.to_string()))?;
     let signing_key = state.station_signing_key();
     let outcome = state
-        .persistence()
+        .consent_requests()
         .admit_consent(ConsentAdmissionWrite {
             event: request.event.clone(),
             service_id: state.service_core_id(),

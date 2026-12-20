@@ -151,7 +151,7 @@ async fn read_organizations(
     actor: &arkret_wire::ActorId,
 ) -> Result<RealmOrganizationRelationshipList, AppError> {
     state
-        .persistence()
+        .content_authority()
         .accepted_realm_organization_read(realm_id, actor, arkret_canonical::Timestamp::now())
         .await
         .map_err(|error| AppError::internal(error.to_string()))?

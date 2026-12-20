@@ -51,6 +51,7 @@ async fn load_existing_runtime(
         .open(super::SERVICE_IDENTITY_KEYSTORE_APP)?
         .map(Arc::from);
     let stored = persistence
+        .station_directory()
         .stored_service_identity()
         .await?
         .context("operator command requires an existing accepted local Service identity")?;

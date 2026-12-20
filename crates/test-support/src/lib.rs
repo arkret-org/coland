@@ -688,40 +688,60 @@ impl ObjectStoragePort for MemoryObjectStorage {
         format!("sha256/{sha256}")
     }
 
-    async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<(), String> {
-        self.objects.lock().insert(key.to_owned(), bytes);
+    async fn put(
+        &self,
+        key: &str,
+        bytes: bytes::Bytes,
+    ) -> Result<(), coland_services::delivery::ObjectAccessError> {
+        self.objects.lock().insert(key.to_owned(), bytes.to_vec());
         Ok(())
     }
 
-    async fn put_file(&self, key: &str, file_path: &Path) -> Result<(), String> {
-        let bytes = std::fs::read(file_path).map_err(|error| error.to_string())?;
-        self.put(key, bytes).await
+    async fn put_file(
+        &self,
+        key: &str,
+        file_path: &Path,
+    ) -> Result<(), coland_services::delivery::ObjectAccessError> {
+        let bytes = std::fs::read(file_path)
+            .map_err(|_| coland_services::delivery::ObjectAccessError::Unavailable)?;
+        self.put(key, bytes.into()).await
     }
 
-    async fn get(&self, key: &str) -> Result<Vec<u8>, String> {
-        self.objects
-            .lock()
-            .get(key)
-            .cloned()
-            .ok_or_else(|| format!("object not found: {key}"))
+    async fn read_bounded(
+        &self,
+        key: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, coland_services::delivery::ObjectAccessError> {
+        use coland_services::delivery::ObjectAccessError;
+        let objects = self.objects.lock();
+        let bytes = objects.get(key).ok_or(ObjectAccessError::NotFound)?;
+        if bytes.len() > max_bytes {
+            return Err(ObjectAccessError::LimitExceeded);
+        }
+        Ok(bytes.clone())
     }
 
     async fn get_range_stream(
         &self,
         key: &str,
         range: Range<u64>,
-    ) -> Result<BoxStream<'static, Result<Bytes, String>>, String> {
-        let bytes = self.get(key).await?;
-        let start = usize::try_from(range.start).map_err(|error| error.to_string())?;
-        let end = usize::try_from(range.end).map_err(|error| error.to_string())?;
+    ) -> Result<
+        BoxStream<'static, Result<Bytes, coland_services::delivery::ObjectAccessError>>,
+        coland_services::delivery::ObjectAccessError,
+    > {
+        let bytes = self.read_bounded(key, usize::MAX).await?;
+        let start = usize::try_from(range.start)
+            .map_err(|_| coland_services::delivery::ObjectAccessError::InvalidRange)?;
+        let end = usize::try_from(range.end)
+            .map_err(|_| coland_services::delivery::ObjectAccessError::InvalidRange)?;
         let slice = bytes
-            .get(start..end.min(bytes.len()))
-            .ok_or_else(|| "object range is out of bounds".to_owned())?
+            .get(start..end)
+            .ok_or(coland_services::delivery::ObjectAccessError::InvalidRange)?
             .to_vec();
         Ok(stream::once(async move { Ok(Bytes::from(slice)) }).boxed())
     }
 
-    async fn delete(&self, key: &str) -> Result<(), String> {
+    async fn delete(&self, key: &str) -> Result<(), coland_services::delivery::ObjectAccessError> {
         self.objects.lock().remove(key);
         Ok(())
     }

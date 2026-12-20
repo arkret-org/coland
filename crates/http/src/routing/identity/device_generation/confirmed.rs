@@ -275,7 +275,7 @@ pub(crate) async fn load_confirmed_device_history(
         ));
     }
     let Some(genesis) = state
-        .persistence()
+        .principal_directory()
         .registered_principal_genesis(account)
         .await
         .map_err(unavailable)?

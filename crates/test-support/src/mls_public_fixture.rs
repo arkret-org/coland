@@ -18,10 +18,10 @@ use arkret_wire::{
     ActorId, BlobRef, CommittedEventFullView, DeviceId, EndpointId, EventId, EventKind,
     MlsGroupValue, RealmId, ScopeRef,
 };
+use coland_storage::authority_ports::*;
 use coland_storage::{
-    AuthorityCommitStore, EventCommitRequest, MlsConsumedProposalInstallation,
-    MlsGroupCurrentStore, MlsInstalledBase, MlsProposalLeafProvenance, MlsPublicBlob,
-    MlsStateInstallation,
+    EventCommitRequest, MlsConsumedProposalInstallation, MlsGroupCurrentStore, MlsInstalledBase,
+    MlsProposalLeafProvenance, MlsPublicBlob, MlsStateInstallation,
 };
 use coland_storage_postgres::{PgAuthorityCommitStore, PgMlsGroupCurrentStore, PgPool};
 
@@ -76,7 +76,7 @@ impl MlsFixture {
                 fact.key.authorization_ref.event_id.clone(),
             ),
         )]);
-        let creator_bundle = coland_storage::PersistenceStore::endpoint_auth_bundle_by_id(
+        let creator_bundle = coland_storage::EndpointAuthorityStore::endpoint_auth_bundle_by_id(
             &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
             &fact.endpoint_auth_bundle_id,
         )

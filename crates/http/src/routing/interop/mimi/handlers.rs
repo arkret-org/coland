@@ -939,7 +939,7 @@ async fn verify_mimi_consent_correlation(
         MimiConsentDecision::Revoke => "revoke",
     };
     if state
-        .persistence()
+        .consent_requests()
         .bind_mimi_consent_decision(
             body.consent_id.as_str(),
             decision,
@@ -1011,7 +1011,7 @@ async fn verify_mimi_consent_correlation(
         return Err(mimi_consent_correlation_unavailable());
     }
     state
-        .persistence()
+        .consent_requests()
         .bind_mimi_consent_decision(
             body.consent_id.as_str(),
             decision,
@@ -1589,7 +1589,7 @@ mod consent_proof_tests {
         );
         assert!(
             state
-                .persistence()
+                .consent_requests()
                 .consent_current(&fixture.history.account)
                 .await
                 .unwrap()
@@ -1696,7 +1696,7 @@ mod consent_proof_tests {
             .await
             .unwrap();
         let current = state
-            .persistence()
+            .consent_requests()
             .consent_current(&fixture.history.account)
             .await
             .unwrap();
@@ -1721,7 +1721,7 @@ mod consent_proof_tests {
         assert_eq!(recovery_footprint(&pool).await, before);
         assert!(
             !state
-                .persistence()
+                .consent_requests()
                 .bind_mimi_consent_decision(
                     video.consent_id.as_str(),
                     "accept",
@@ -1756,7 +1756,7 @@ mod consent_proof_tests {
             .await
             .unwrap();
         let current = state
-            .persistence()
+            .consent_requests()
             .consent_current(&fixture.history.account)
             .await
             .unwrap();
@@ -1998,7 +1998,7 @@ mod consent_proof_tests {
             .unwrap();
         assert_ne!(
             state
-                .persistence()
+                .device_credentials()
                 .pcr_device_admission(account, &fixture.history.founding_device_id, now())
                 .await
                 .unwrap(),
@@ -2055,7 +2055,7 @@ mod consent_proof_tests {
         .await;
         let footprint_before = recovery_footprint(&pool).await;
         let current_before: Vec<_> = state
-            .persistence()
+            .consent_requests()
             .consent_current(&fixture.history.account)
             .await
             .unwrap()
@@ -2144,7 +2144,7 @@ mod consent_proof_tests {
         );
         assert_eq!(
             state
-                .persistence()
+                .consent_requests()
                 .consent_current(&fixture.history.account)
                 .await
                 .unwrap()
@@ -2204,7 +2204,7 @@ mod consent_proof_tests {
         assert_eq!(changed_class.message, changed_service.message);
         assert!(
             !state
-                .persistence()
+                .consent_requests()
                 .bind_mimi_consent_decision(
                     request.consent_id.as_str(),
                     "accept",
@@ -2541,7 +2541,7 @@ mod consent_proof_tests {
             assert_eq!(conflict.code, ErrorCode::NotFound);
             assert_eq!(footprint(&pool).await, after);
             let current = state
-                .persistence()
+                .consent_requests()
                 .consent_current(&fixture.history.account)
                 .await
                 .unwrap();
@@ -2582,7 +2582,7 @@ mod consent_proof_tests {
             assert_eq!(original.commit, revoked.commit);
             assert_eq!(
                 state
-                    .persistence()
+                    .consent_requests()
                     .consent_current(&fixture.history.account)
                     .await
                     .unwrap()[0]

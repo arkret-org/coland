@@ -2,7 +2,8 @@
 //! The HTTP guarded-unit tests separately prove capability denial before
 //! entering this UoW; this suite exercises its PG cut, parent basis and CAS.
 
-use coland_storage::{AuthorityCommitStore, EventCommitUnitOfWork, EventProjectionStoreRegistry};
+use coland_storage::authority_ports::*;
+use coland_storage::{EventCommitUnitOfWork, EventProjectionStoreRegistry};
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgPool};

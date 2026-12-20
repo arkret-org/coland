@@ -116,7 +116,7 @@ pub(crate) async fn issue_current_account_device_signer_evidence(
         return Ok(None);
     };
     let reference = state
-        .persistence()
+        .device_credentials()
         .retain_current_account_device_signer_evidence(&evidence, &authorization_ref)
         .await?;
     Ok(Some((evidence, reference)))
@@ -194,7 +194,7 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
         ))
     })?;
     let bundle = state
-        .persistence()
+        .endpoint_authority()
         .endpoint_auth_bundle(
             account_id,
             &selector.authorization_ref.event_id,
@@ -338,7 +338,7 @@ async fn device_dictionary<'a>(
     let mut rows = Vec::new();
     for id in ids {
         let entry = state
-            .persistence()
+            .endpoint_authority()
             .endpoint_auth_bundle_by_id(id)
             .await
             .map_err(|_| AppError::not_found("endpoint authority unavailable"))?;
@@ -405,7 +405,7 @@ async fn verified_remote_device_projection(
         return None;
     }
     state
-        .persistence()
+        .endpoint_authority()
         .verify_and_store_remote_endpoint_bundle(
             entry,
             account_id,

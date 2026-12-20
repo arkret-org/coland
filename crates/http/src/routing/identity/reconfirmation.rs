@@ -78,7 +78,7 @@ async fn register(
     }
     reply(
         state
-            .persistence()
+            .endpoint_authority()
             .register_endpoint_reconfirmation(&candidate, arkret_canonical::Timestamp::now())
             .await,
     )
@@ -119,7 +119,7 @@ async fn exchange(
     verify_exchange(&body, now).map_err(|_| unknown())?;
     reply(
         state
-            .persistence()
+            .endpoint_authority()
             .endpoint_reconfirmation(
                 &body.account_id,
                 &body.endpoint_subject,

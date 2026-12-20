@@ -1,7 +1,8 @@
 //! `ak.strand.update` advances its target value at the accepted StreamCommit cut.
 //! Every rejected update leaves the Event, Commit and current value untouched.
 
-use coland_storage::{AuthorityCommitStore, EventCommitUnitOfWork};
+use coland_storage::EventCommitUnitOfWork;
+use coland_storage::authority_ports::*;
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::test_fixtures::ordinary_realm;
 use coland_storage_postgres::{PgEventCommitUnitOfWork, PgPool};

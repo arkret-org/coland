@@ -782,24 +782,43 @@ impl coland_services::delivery::ObjectStoragePort for NoopObjectStorage {
     fn object_key_for_sha256(&self, sha256: &str) -> String {
         format!("sha256/{sha256}")
     }
-    async fn put(&self, _key: &str, _bytes: Vec<u8>) -> Result<(), String> {
+    async fn put(
+        &self,
+        _key: &str,
+        _bytes: bytes::Bytes,
+    ) -> Result<(), coland_services::delivery::ObjectAccessError> {
         Ok(())
     }
-    async fn put_file(&self, _key: &str, _file_path: &Path) -> Result<(), String> {
+    async fn put_file(
+        &self,
+        _key: &str,
+        _file_path: &Path,
+    ) -> Result<(), coland_services::delivery::ObjectAccessError> {
         Ok(())
     }
-    async fn get(&self, _key: &str) -> Result<Vec<u8>, String> {
-        Err("noop".to_owned())
+    async fn read_bounded(
+        &self,
+        key: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, coland_services::delivery::ObjectAccessError> {
+        let _ = (key, max_bytes);
+        Err(coland_services::delivery::ObjectAccessError::Unavailable)
     }
+
     async fn get_range_stream(
         &self,
         _key: &str,
         _range: std::ops::Range<u64>,
-    ) -> Result<futures_util::stream::BoxStream<'static, Result<bytes::Bytes, String>>, String>
-    {
-        Err("noop".to_owned())
+    ) -> Result<
+        futures_util::stream::BoxStream<
+            'static,
+            Result<bytes::Bytes, coland_services::delivery::ObjectAccessError>,
+        >,
+        coland_services::delivery::ObjectAccessError,
+    > {
+        Err(coland_services::delivery::ObjectAccessError::Unavailable)
     }
-    async fn delete(&self, _key: &str) -> Result<(), String> {
+    async fn delete(&self, _key: &str) -> Result<(), coland_services::delivery::ObjectAccessError> {
         Ok(())
     }
 }

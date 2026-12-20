@@ -26,6 +26,7 @@
 pub(crate) use std::collections::{BTreeMap, BTreeSet};
 pub(crate) use std::time::Duration;
 
+#[cfg(test)]
 pub(crate) use arkret_canonical::Timestamp;
 pub(crate) use arkret_identifiers::RealmId;
 #[cfg(test)]

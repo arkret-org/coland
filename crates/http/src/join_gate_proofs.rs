@@ -43,7 +43,7 @@ pub(crate) async fn verify(
         return Ok(None);
     }
     let policy = state
-        .persistence()
+        .content_authority()
         .join_policy(&event_realm_id)
         .await?
         .ok_or_else(failed)?;

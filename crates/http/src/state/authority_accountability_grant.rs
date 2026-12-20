@@ -47,7 +47,7 @@ pub(super) async fn submit_self_accountability_grant(
         )
         .await?;
     let outcome = state
-        .persistence()
+        .actor_control()
         .admit_accountability_grant(AccountabilityGrantAdmissionWrite {
             commit: transaction,
             queued_at: committed_at,

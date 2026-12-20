@@ -385,6 +385,34 @@ impl Db {
         })
     }
 
+    /// Only the serving path may claim the staging volume. A conflicting
+    /// insert waits for the winner, then a fresh statement reads its binding.
+    pub async fn bind_tus_staging_volume(&self, volume_id: uuid::Uuid) -> anyhow::Result<()> {
+        use diesel_async::RunQueryDsl;
+        #[derive(diesel::QueryableByName)]
+        struct Binding {
+            #[diesel(sql_type = diesel::sql_types::Uuid)]
+            volume_id: uuid::Uuid,
+        }
+
+        let mut connection = self.pool.get().await?;
+        diesel::sql_query(
+            "INSERT INTO public.tus_staging_volume (volume_id) VALUES ($1) ON CONFLICT (singleton) DO NOTHING",
+        )
+        .bind::<diesel::sql_types::Uuid, _>(volume_id)
+        .execute(&mut *connection)
+        .await?;
+        let bound =
+            diesel::sql_query("SELECT volume_id FROM public.tus_staging_volume WHERE singleton")
+                .get_result::<Binding>(&mut *connection)
+                .await?;
+        anyhow::ensure!(
+            bound.volume_id == volume_id,
+            "COLAND_RESUMABLE_UPLOAD_DIR does not match the PostgreSQL staging volume binding; mount the shared Tus volume before starting this replica"
+        );
+        Ok(())
+    }
+
     pub fn mode(&self) -> &'static str {
         "postgres"
     }

@@ -1,11 +1,6 @@
 //! Real G native admission and H source transactions. The leased local Service
 //! binding and verified status replica inputs are trusted storage-port
 //! preconditions. This is not CLI/AA/HTTP/native execution credit.
-use coland_storage_postgres::test_fixtures::{device_authorization_history, pcr_genesis};
-use coland_test_support::organization_origin;
-#[path = "support/sql_fault_matrix.rs"]
-mod sql_fault_matrix;
-
 use arkret_models_kernel::account_status::{
     UnsignedAccountStatusReceipt, UnsignedAccountStatusRecord,
 };
@@ -16,9 +11,13 @@ use coland_storage::{
     PrincipalResolutionStore as _, SyncStoreRegistry as _,
 };
 use coland_storage_postgres::test_database::TestDatabase;
+use coland_storage_postgres::test_fixtures::{
+    device_authorization_history, pcr_genesis, sql_fault_matrix,
+};
 use coland_storage_postgres::{
     PgActorProfileStore, PgAuthorityCommitStore, PgPersistenceStore, PgPrincipalResolutionStore,
 };
+use coland_test_support::organization_origin;
 use diesel::OptionalExtension as _;
 use diesel_async::RunQueryDsl as _;
 use organization_origin::OrganizationFixture;

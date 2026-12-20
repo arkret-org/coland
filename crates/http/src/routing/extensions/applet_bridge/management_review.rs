@@ -1,14 +1,12 @@
 //! Receiver-derived original Event material for private Applet review.
-use coland_storage::management_review::ManagementReviewTarget;
 
 use crate::state::AppState;
 
 /// Resolver material for a real Device Event; no acceptance or current allow.
 pub(crate) async fn prepare_event_current(
     state: &AppState,
-    target: &ManagementReviewTarget,
+    event: &arkret_wire::Event,
 ) -> coland_services::ServiceResult<Option<Box<coland_storage::AppletEventReviewCurrent>>> {
-    let ManagementReviewTarget::Event { event } = target;
     let Some(_) = &event.applet_id else {
         return Ok(None);
     };

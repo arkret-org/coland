@@ -324,7 +324,7 @@ pub(crate) async fn canonical_event_read_row(
         false
     };
     let committed = state
-        .persistence()
+        .content_authority()
         .committed_event(&event.event_id)
         .await
         .map_err(|error| AppError::internal(format!("committed Event lookup failed: {error}")))?

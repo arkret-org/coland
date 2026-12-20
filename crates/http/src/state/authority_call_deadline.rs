@@ -22,6 +22,9 @@ pub fn spawn_call_deadline_worker(state: AppState) -> tokio::task::JoinHandle<()
             if state.is_draining() {
                 break;
             }
+            if let Err(error) = state.deliveries().prune_expired_signals().await {
+                tracing::warn!(%error, "Signal and invitation TTL sweep failed");
+            }
             match state
                 .authority_commits()
                 .due_capture_closures(&issuer, now)

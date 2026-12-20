@@ -137,7 +137,6 @@ const TABLES: &[(&str, &str)] = &[
         "applet_authoring_units",
         "EXISTS(SELECT 1 FROM jsonb_array_elements(t.committed_event_refs) r WHERE r#>>'{stream_ref,realm_id}'=$1)",
     ),
-    ("management_review_requests", "t.realm_id=$1"),
     ("event_approval_private_audit", "t.realm_id=$1"),
     (
         "capability_quota_counters",

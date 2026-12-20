@@ -131,7 +131,7 @@ pub(crate) async fn admit(
         None,
     )
     .await?;
-    crate::realm_actor_control::admit_creation(conn, event, commit, review.as_ref()).await?;
+    crate::realm_actor_control::admit_creation(conn, event, commit).await?;
     crate::approval_admission::validate_candidate(event, commit, prepared)?;
     crate::authority_commit::queue_event_in_connection(conn, event, commit.committed_at).await?;
     let result = crate::authority_commit::commit_realm_actor_creation_in_connection(

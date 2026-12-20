@@ -313,7 +313,8 @@ async fn admin_realm_item_value(
         created_by: realm_meta.as_ref().and_then(|meta| {
             serde_json::from_str::<arkret_wire::ActorId>(&meta.owner)
                 .ok()?
-                .signing_principal_id().cloned()
+                .signing_principal_id()
+                .cloned()
         }),
         history_access: realm_meta.as_ref().map(|meta| meta.history_access.clone()),
         is_encrypted: realm_meta
@@ -438,7 +439,7 @@ pub(super) async fn admin_invite_items(
     state: &AppState,
 ) -> Vec<coland_contracts::admin::invite_tokens::AdminInviteTokenItem> {
     state
-        .persistence()
+        .invite_requests()
         .invites_in_realm(None)
         .await
         .unwrap_or_default()
@@ -452,22 +453,24 @@ pub(super) fn admin_invite_item(
 ) -> Option<coland_contracts::admin::invite_tokens::AdminInviteTokenItem> {
     let inviter = invite.inviter.signing_principal_id()?.clone();
     let invitee = Some(invite.invitee_account_id.principal_id.clone());
-    Some(coland_contracts::admin::invite_tokens::AdminInviteTokenItem {
-        kind: "directed_invite".to_owned(),
-        id: invite.invite_id.to_string(),
-        invite_id: invite.invite_id.to_string(),
-        realm_id: invite.realm_id.to_string(),
-        inviter_id: inviter.clone(),
-        created_by: inviter,
-        invitee_id: invitee,
-        introduction_evidence_digest: Some(invite.introduction_evidence_digest.to_string()),
-        status: invite.state.as_str().to_owned(),
-        uses_allowed: 1,
-        uses_completed: u64::from(invite.state == arkret_wire::InviteState::Accepted),
-        uses_pending: u64::from(invite.state == arkret_wire::InviteState::Pending),
-        expires_at: Some(invite.expires_at),
-        created_at: invite.created_at,
-    })
+    Some(
+        coland_contracts::admin::invite_tokens::AdminInviteTokenItem {
+            kind: "directed_invite".to_owned(),
+            id: invite.invite_id.to_string(),
+            invite_id: invite.invite_id.to_string(),
+            realm_id: invite.realm_id.to_string(),
+            inviter_id: inviter.clone(),
+            created_by: inviter,
+            invitee_id: invitee,
+            introduction_evidence_digest: Some(invite.introduction_evidence_digest.to_string()),
+            status: invite.state.as_str().to_owned(),
+            uses_allowed: 1,
+            uses_completed: u64::from(invite.state == arkret_wire::InviteState::Accepted),
+            uses_pending: u64::from(invite.state == arkret_wire::InviteState::Pending),
+            expires_at: Some(invite.expires_at),
+            created_at: invite.created_at,
+        },
+    )
 }
 
 async fn admin_policy_items(state: &AppState) -> Vec<Value> {

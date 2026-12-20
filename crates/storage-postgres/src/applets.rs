@@ -198,26 +198,6 @@ impl AppletStore for PgAppletStore {
         }
     }
 
-    async fn configuration_review_account(
-        &self,
-        request: &coland_storage::management_review::ManagementReviewRequestBody,
-    ) -> PersistenceResult<Option<arkret_wire::AccountId>> {
-        let mut conn = pg_conn(&self.pool)
-            .await
-            .map_err(PersistenceError::database)?;
-        crate::applet_configuration::review_account(&mut conn, request).await
-    }
-
-    async fn configuration_review_id(
-        &self,
-        intent: &arkret_models_applet::AppletConfigurationExecutionIntent,
-    ) -> PersistenceResult<Option<arkret_wire::RequestId>> {
-        let mut conn = pg_conn(&self.pool)
-            .await
-            .map_err(PersistenceError::database)?;
-        crate::applet_configuration::review_id(&mut conn, intent).await
-    }
-
     async fn configuration_candidate_account(
         &self,
         event: &arkret_wire::Event,
@@ -390,6 +370,22 @@ impl AppletStore for PgAppletStore {
         .map_err(PgTransactionError::into_persistence)
     }
 
+    async fn claim_authoring_completions(
+        &self,
+        limit: u32,
+        token: &str,
+    ) -> PersistenceResult<Vec<coland_storage::AppletAuthoringCompletion>> {
+        let mut conn = pg_conn(&self.pool)
+            .await
+            .map_err(PersistenceError::database)?;
+        crate::applet_completion::pending(&mut conn, limit, Some(token)).await
+    }
+    async fn retry_authoring_completions(&self, token: &str) -> PersistenceResult<()> {
+        let mut conn = pg_conn(&self.pool)
+            .await
+            .map_err(PersistenceError::database)?;
+        crate::applet_completion::retry(&mut conn, token).await
+    }
     async fn pending_authoring_completions(
         &self,
         limit: u32,
@@ -397,7 +393,7 @@ impl AppletStore for PgAppletStore {
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
-        crate::applet_completion::pending(&mut conn, limit).await
+        crate::applet_completion::pending(&mut conn, limit, None).await
     }
     async fn acknowledge_authoring_completion(
         &self,

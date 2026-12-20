@@ -75,6 +75,7 @@ async fn explicit_public_base_migration_rolls_back_or_recovers_without_identity_
     );
     assert_eq!(
         persistence
+            .station_directory()
             .webvh_history(original.identity.did.as_str())
             .await
             .unwrap()
@@ -107,6 +108,7 @@ async fn explicit_public_base_migration_rolls_back_or_recovers_without_identity_
     );
     assert_eq!(
         persistence
+            .station_directory()
             .webvh_history(original.identity.did.as_str())
             .await
             .unwrap()
@@ -115,6 +117,7 @@ async fn explicit_public_base_migration_rolls_back_or_recovers_without_identity_
     );
     assert_eq!(
         persistence
+            .station_directory()
             .service_registration_receipts(&original.identity.service_id)
             .await
             .unwrap()
@@ -125,6 +128,7 @@ async fn explicit_public_base_migration_rolls_back_or_recovers_without_identity_
         ServiceRegistrationKey::new(ServiceKind::Station, backend.target.clone()).unwrap();
     assert!(
         persistence
+            .station_directory()
             .service_registration(&target_key)
             .await
             .unwrap()
@@ -161,6 +165,7 @@ async fn explicit_public_base_migration_rolls_back_or_recovers_without_identity_
     assert_ne!(accepted.identity.did, original.identity.did);
     assert_eq!(
         persistence
+            .station_directory()
             .webvh_history(original.identity.did.as_str())
             .await
             .unwrap()
@@ -169,6 +174,7 @@ async fn explicit_public_base_migration_rolls_back_or_recovers_without_identity_
     );
     assert_eq!(
         persistence
+            .station_directory()
             .service_registration(&target_key)
             .await
             .unwrap()
@@ -196,6 +202,7 @@ async fn explicit_public_base_migration_rolls_back_or_recovers_without_identity_
     assert_eq!(retry["status"], "already_current");
     assert_eq!(
         persistence
+            .station_directory()
             .webvh_history(original.identity.did.as_str())
             .await
             .unwrap()
@@ -238,6 +245,7 @@ async fn explicit_public_base_migration_rolls_back_or_recovers_without_identity_
     assert_eq!(restored, accepted);
     assert_eq!(
         empty_persistence
+            .station_directory()
             .service_registration(&target_key)
             .await
             .unwrap()
@@ -247,6 +255,7 @@ async fn explicit_public_base_migration_rolls_back_or_recovers_without_identity_
     );
     assert_eq!(
         empty_persistence
+            .station_directory()
             .service_registration_receipts(&accepted.identity.service_id)
             .await
             .unwrap()
@@ -262,6 +271,7 @@ async fn explicit_public_base_migration_rolls_back_or_recovers_without_identity_
     ));
     assert_eq!(
         persistence
+            .station_directory()
             .webvh_history(original.identity.did.as_str())
             .await
             .unwrap()
@@ -324,6 +334,7 @@ async fn explicit_endpoint_migration_preserves_independent_did_host() {
     );
     assert_ne!(updated.identity.version_id, original.identity.version_id);
     let entries = persistence
+        .station_directory()
         .webvh_history(updated.identity.did.as_str())
         .await
         .unwrap();
@@ -333,6 +344,7 @@ async fn explicit_endpoint_migration_preserves_independent_did_host() {
         entries[1].operation["state"]["id"]
     );
     let receipt_count = persistence
+        .station_directory()
         .service_registration_receipts(&updated.identity.service_id)
         .await
         .unwrap()

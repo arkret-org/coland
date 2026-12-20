@@ -11,9 +11,9 @@
 //! * The Realm authority row lock is the cut's dependency lock: a revocation committed while an
 //!   admission waits for that lock is observed by it.
 
+use coland_storage::authority_ports::*;
 use coland_storage::{
-    AuthorityCommitStore, AuthorityCommitTransaction, ConflictCode, EventCommitRequest,
-    EventCommitUnitOfWork,
+    AuthorityCommitTransaction, ConflictCode, EventCommitRequest, EventCommitUnitOfWork,
 };
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::test_fixtures::ordinary_realm;

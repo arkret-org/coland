@@ -384,7 +384,7 @@ pub(super) async fn typed_recovery_session_state(
         return Err(AppError::conflict("recovery session expired"));
     }
     let current_endpoint_auth_bundle = app
-        .persistence()
+        .endpoint_authority()
         .current_endpoint_auth_bundle(&transcript.account_id, record.created_at)
         .await
         .map_err(|_| AppError::conflict("accepted recovery history unavailable"))?;
@@ -451,7 +451,7 @@ async fn current_recovery_root_authority(
     proof_submission: bool,
 ) -> Result<(serde_json::Value, Vec<DidUrl>), AppError> {
     let authority = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_by_account_id(account_id)
         .await
         .map_err(|e| AppError::internal(format!("principal authority lookup failed: {e}")))?
@@ -506,7 +506,7 @@ async fn device_quorum_methods_at_policy_basis(
         return Ok(methods);
     };
     let authority = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_by_account_id(&active.account_id)
         .await
         .map_err(|e| AppError::internal(format!("principal authority lookup failed: {e}")))?
@@ -1023,7 +1023,7 @@ pub(super) async fn recovery_session_create(
         );
     }
     let authority_record = state
-        .persistence()
+        .principal_directory()
         .principal_resolution_by_account_id(&account_id)
         .await
         .map_err(|error| AppError::internal(format!("principal authority lookup failed: {error}")))?

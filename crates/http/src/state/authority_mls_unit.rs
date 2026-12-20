@@ -1099,7 +1099,7 @@ async fn verify_welcomes(
             received.next().cloned()
         } else {
             state
-                .persistence()
+                .mls_admission()
                 .claim_source_for_add(&welcome.keypackage_claim_ref)
                 .await?
         }
@@ -1466,7 +1466,7 @@ pub(super) async fn native_welcome_target(
         return Ok(None);
     }
     let Some(authority) = state
-        .persistence()
+        .device_credentials()
         .applet_managed_device_authority(
             &welcome.recipient_actor_id,
             device_id,

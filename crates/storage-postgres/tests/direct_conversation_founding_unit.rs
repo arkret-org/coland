@@ -17,9 +17,10 @@ use arkret_models_kernel::authority_commit::{
     DirectConversationFoundingUnitKind, DirectConversationFoundingUnitSubmission,
 };
 use arkret_wire::{AccountId, ActorId, DidCoreId, DidUrl, EventKind, Hash, RealmId};
+use coland_storage::authority_ports::*;
 use coland_storage::{
-    AuthorityCommitStore, AuthorityCommitTransaction, ConflictCode, ContactStore,
-    CurrentRealmAuthority, DirectConversationAdmissionCut, DirectConversationFoundingCommitOutcome,
+    AuthorityCommitTransaction, ConflictCode, ContactStore, CurrentRealmAuthority,
+    DirectConversationAdmissionCut, DirectConversationFoundingCommitOutcome,
     DirectConversationFoundingCommitUnit, EventCommitUnitOfWork, EventStore, PersistenceError,
     SelfProducerCommitGuard,
 };
@@ -2639,7 +2640,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
     )
     .unwrap()
     .with_endpoint_auth_bundle(
-        coland_storage::PersistenceStore::endpoint_auth_bundle(
+        coland_storage::EndpointAuthorityStore::endpoint_auth_bundle(
             &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
             &controller,
             &key_event.event_id,
@@ -3786,7 +3787,7 @@ async fn assert_direct_replica_governance_fixed(
     ).unwrap();
     let replica = coland_storage::CommittedReplica {
         endpoint_auth_bundle: Some(
-            coland_storage::PersistenceStore::endpoint_auth_bundle_by_id(
+            coland_storage::EndpointAuthorityStore::endpoint_auth_bundle_by_id(
                 &PgPersistenceStore::new(pair.pool.clone()),
                 transaction
                     .producer_signer_fact
@@ -3979,7 +3980,6 @@ async fn assert_direct_governance_fixed(
             "applet_authoring_previews",
             "applet_authoring_completions",
             "applet_authoring_units",
-            "management_review_requests",
             "event_approval_private_audit",
             "capability_quota_counters",
             "capability_quota_buckets",
@@ -4431,7 +4431,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
         )
         .unwrap()
         .with_endpoint_auth_bundle(
-            coland_storage::PersistenceStore::endpoint_auth_bundle(
+            coland_storage::EndpointAuthorityStore::endpoint_auth_bundle(
                 &coland_storage_postgres::PgPersistenceStore::new(pair.pool.clone()),
                 &pair.peer,
                 &pair.peer_guard.as_ref().unwrap().authorization_ref.event_id,
@@ -6414,7 +6414,7 @@ async fn direct_group_genesis(
     )
     .unwrap()
     .with_endpoint_auth_bundle(
-        coland_storage::PersistenceStore::endpoint_auth_bundle(
+        coland_storage::EndpointAuthorityStore::endpoint_auth_bundle(
             &coland_storage_postgres::PgPersistenceStore::new(pair.pool.clone()),
             &pair.founder,
             &device.authorization_ref.event_id,

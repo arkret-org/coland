@@ -226,7 +226,7 @@ fn page_query(actor: &ActorId, backup_kind: Option<&str>) -> KeyBackupListQuery 
 
 #[tokio::test]
 async fn confirmed_list_pointer_is_the_single_secret_storage_class() {
-    use coland_storage::AuthorityCommitStore as _;
+    use coland_storage::authority_ports::*;
     let fixture = Box::pin(native_backup_series::active_holder_fixture()).await;
     let pool = fixture.pool.clone();
     let account = fixture.controller.history.account.clone();

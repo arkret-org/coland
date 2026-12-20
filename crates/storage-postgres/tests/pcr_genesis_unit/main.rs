@@ -1,7 +1,7 @@
-use coland_storage_postgres::test_fixtures::device_authorization_history as device_history_fixture;
+use coland_storage_postgres::test_fixtures::{
+    device_authorization_history as device_history_fixture, sql_fault_matrix,
+};
 use coland_test_support::historical_control_source;
-#[path = "../support/sql_fault_matrix.rs"]
-mod sql_fault_matrix;
 #[path = "../support/mod.rs"]
 mod support;
 
@@ -28,12 +28,13 @@ use arkret_wire::{
     Hash, IdempotencyKey, PcrGenesisUnit, RealmId, StreamCommitAuthorityRef, StreamCommitId,
     TransactionId, TrustDomainId, WebOrigin,
 };
+use coland_storage::authority_ports::*;
 use coland_storage::{
-    AcceptedDeviceAuthorizationOutcome, AuthorityCommitStore, AuthorityCommitTransaction,
-    ConflictCode, CurrentRealmAuthority, DeviceRevocationStore, KeyBackupListPosition,
-    KeyBackupListQuery, KeyBackupStore, PcrGenesisCommitOutcome, PcrGenesisCommitUnit,
-    PersistenceError, RevokeCommandTerminalWrite, RevokeProposalCommitWrite,
-    SecurityTransactionRecord, SecurityTransactionStepOutcomeRecord, SecurityTransactionStore,
+    AcceptedDeviceAuthorizationOutcome, AuthorityCommitTransaction, ConflictCode,
+    CurrentRealmAuthority, DeviceRevocationStore, KeyBackupListPosition, KeyBackupListQuery,
+    KeyBackupStore, PcrGenesisCommitOutcome, PcrGenesisCommitUnit, PersistenceError,
+    RevokeCommandTerminalWrite, RevokeProposalCommitWrite, SecurityTransactionRecord,
+    SecurityTransactionStepOutcomeRecord, SecurityTransactionStore,
 };
 use coland_storage_postgres::{
     Db, PgAuthorityCommitStore, PgDeviceRevocationStore, PgKeyBackupStore, PgPool,
@@ -6654,7 +6655,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     };
     for (original, accepted) in [(&provision, &provision_commit), (&genesis, &genesis_commit)] {
         let selector = producer_selector(original, accepted);
-        let frozen = coland_storage::AuthorityCommitStore::historical_self_pcr_producer_signer_key(
+        let frozen = coland_storage::ProducerPort::historical_self_pcr_producer_signer_key(
             &historical_store,
             &original.require_realm_id().expect("Realm event"),
             &selector,
@@ -6677,7 +6678,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         foreign.station_id =
             arkret_wire::DidCoreId::new("ak:did_core:web:foreign-history.example").unwrap();
         assert!(
-            coland_storage::AuthorityCommitStore::historical_self_pcr_producer_signer_key(
+            coland_storage::ProducerPort::historical_self_pcr_producer_signer_key(
                 &historical_store,
                 &original.require_realm_id().expect("Realm event"),
                 &selector,
@@ -6700,7 +6701,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             committed_event_ref.stream_position += 1;
         }
         assert!(
-            coland_storage::AuthorityCommitStore::historical_self_pcr_producer_signer_key(
+            coland_storage::ProducerPort::historical_self_pcr_producer_signer_key(
                 &historical_store,
                 &original.require_realm_id().expect("Realm event"),
                 &wrong,
@@ -6735,7 +6736,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         .unwrap();
         drop(conn);
         assert!(
-            coland_storage::AuthorityCommitStore::historical_self_pcr_producer_signer_key(
+            coland_storage::ProducerPort::historical_self_pcr_producer_signer_key(
                 &historical_store,
                 &genesis.require_realm_id().expect("Realm event"),
                 &producer_selector(&genesis, &genesis_commit),
@@ -6750,7 +6751,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         diesel::sql_query("UPDATE producer_signer_keys SET self_admission_provenance=NULL,self_admission_account=NULL,self_admission_kind=NULL WHERE commit_id=$1").bind::<diesel::sql_types::Text,_>(genesis_commit.commit_id.as_str()).execute(&mut *conn).await.unwrap();
         drop(conn);
         assert!(
-            coland_storage::AuthorityCommitStore::historical_self_pcr_producer_signer_key(
+            coland_storage::ProducerPort::historical_self_pcr_producer_signer_key(
                 &historical_store,
                 &genesis.require_realm_id().expect("Realm event"),
                 &producer_selector(&genesis, &genesis_commit),
@@ -6856,7 +6857,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     );
     let first_commit = committed(admit(&first, &genesis_commit, Some([0x61; 32])).await);
     assert!(
-        coland_storage::AuthorityCommitStore::historical_self_pcr_producer_signer_key(
+        coland_storage::ProducerPort::historical_self_pcr_producer_signer_key(
             &historical_store,
             &agent_pcr,
             &producer_selector(&first, &first_commit),

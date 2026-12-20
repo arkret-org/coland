@@ -100,7 +100,7 @@ pub(super) async fn submit_self_agent_controller_event(
         agent_runtime_key_claim: request.agent_runtime_key_claim.as_deref().cloned(),
     };
     let outcome = state
-        .persistence()
+        .actor_control()
         .admit_agent_control_event_with_origin(write, origin_source)
         .await?;
     Ok(match outcome {

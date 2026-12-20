@@ -32,7 +32,8 @@ async fn pair_slot_fences_opposite_winners_within_the_same_trust_domain() {
 
 #[tokio::test]
 async fn first_canonical_forward_wins_and_altered_intent_cannot_overwrite_it() {
-    use coland_storage::{AuthorityCommitStore, DirectForwardKey};
+    use coland_storage::DirectForwardKey;
+    use coland_storage::authority_ports::*;
     use coland_storage_postgres::PgAuthorityCommitStore;
     let db = TestDatabase::lease().await;
     let store = PgAuthorityCommitStore { pool: db.pool() };

@@ -52,13 +52,6 @@ pub trait StreamCommitPort: Send + Sync {
         event_id: &arkret_wire::EventId,
     ) -> PersistenceResult<Option<CommittedEventRecord>>;
 
-    /// Attach a signed timeout to the exact previously accepted join at its governor.
-    async fn escrow_join_compensation(
-        &self,
-        submission: &arkret_wire::EventAdmissionSubmission,
-        local: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<arkret_wire::StreamCommit>;
-
     async fn compensation_activation(
         &self,
         realm: &arkret_wire::RealmId,

@@ -20,13 +20,30 @@ fn inconsistent() -> PersistenceError {
     )
 }
 
-/// The original membership and receipt are immutable. Escrow attaches only its
-/// private, author-signed claim coordinates, never a second Event or Commit.
-/// The signed coordinates do not establish claim issuance at another Station.
-/// A winning Add must independently prove its claim and the actual MLS leaf.
-pub(super) async fn escrow(
+impl crate::PgAuthorityCommitStore {
+    /// The issuer evidence is resolved by the Station itself. Persist it
+    /// alongside the authorization so a private handoff retains the original.
+    pub async fn escrow_join_compensation(
+        &self,
+        submission: &arkret_wire::EventAdmissionSubmission,
+        claim: &arkret_wire::KeyPackageClaimAttestation,
+        history: &arkret_models_identity::AuthenticatedServiceResolution,
+        local: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<arkret_wire::StreamCommit> {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async |conn| {
+            Box::pin(escrow(conn, submission, claim, history, local)).await
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
+}
+
+async fn escrow(
     conn: &mut AsyncPgConnection,
     submission: &arkret_wire::EventAdmissionSubmission,
+    claim: &arkret_wire::KeyPackageClaimAttestation,
+    history: &arkret_models_identity::AuthenticatedServiceResolution,
     local: &arkret_wire::DidCoreId,
 ) -> Result<arkret_wire::StreamCommit, PgTransactionError> {
     submission.validate().map_err(|_| inconsistent())?;
@@ -34,11 +51,11 @@ pub(super) async fn escrow(
         .mls_join_timeout_compensation
         .as_deref()
         .ok_or_else(inconsistent)?;
-    let reservation = &submission
+    let receipt = submission
         .mls_join_admission_receipt
         .as_deref()
-        .ok_or_else(inconsistent)?
-        .reservation;
+        .ok_or_else(inconsistent)?;
+    let reservation = &receipt.reservation;
     let mut original = submission.clone();
     original.mls_join_timeout_compensation = None;
     let digest = arkret_canonical::canonical_sha256(&original).map_err(invalid)?;
@@ -51,7 +68,7 @@ pub(super) async fn escrow(
         .ok_or_else(inconsistent)?;
     let row = sql_query(
         "SELECT jsonb_build_object('delegation',a.delegation,'commit',c.commit_json,
-            'won',a.winning_add IS NOT NULL,'current',m.current_commit_id) AS payload
+            'claim',a.claim_attestation,'won',a.winning_add IS NOT NULL,'current',m.current_commit_id) AS payload
          FROM mls_join_activations a
          JOIN stream_commits c ON c.commit_id=a.join_commit_id AND c.realm_id=a.realm_id
          JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
@@ -68,8 +85,9 @@ pub(super) async fn escrow(
     let commit: arkret_wire::StreamCommit =
         decode_json(row["commit"].clone(), "membership Commit")?;
     let value = serde_json::to_value(comp).map_err(invalid)?;
+    let proof = serde_json::to_value(claim).map_err(invalid)?;
     if !row["delegation"].is_null() {
-        if row["delegation"] != value {
+        if row["delegation"] != value || row["claim"] != proof {
             return Err(inconsistent().into());
         }
         return Ok(commit);
@@ -134,9 +152,9 @@ pub(super) async fn escrow(
     let vacant = (0..=occupied.len() as u64)
         .find(|i| !occupied.contains(i))
         .ok_or_else(inconsistent)?;
-    if comp.allocated_leaf_index != vacant {
-        return Err(inconsistent().into());
-    }
+    let index = u32::try_from(vacant).map_err(|_| inconsistent())?;
+    comp.verify_remove_proposal(index)
+        .map_err(|_| inconsistent())?;
     #[derive(QueryableByName)]
     struct Cut {
         #[diesel(sql_type=Timestamptz)]
@@ -148,18 +166,32 @@ pub(super) async fn escrow(
     let now = arkret_canonical::Timestamp::now().max(cut.committed_at);
     arkret_identity::mls_join_delegation::verify_mls_join_delegation_author(submission, &key, now)
         .map_err(|_| inconsistent())?;
-    if now >= comp.expires_at {
+    let issuer = &reservation
+        .target
+        .actor_id
+        .as_account_id()
+        .ok_or_else(inconsistent)?
+        .station_id;
+    if claim.claimed_at < commit.committed_at {
         return Err(inconsistent().into());
     }
+    comp.verify_post_join_claim(receipt, &commit.commit_id, claim, now)
+        .map_err(|_| inconsistent())?;
+    arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation(
+        claim, issuer, history,
+    )
+    .map_err(|_| inconsistent())?;
     crate::realm_management_archive::require_unfrozen(conn, realm).await?;
     let updated = sql_query(
-        "UPDATE mls_join_activations SET delegation=$3,delegation_id=$4
+        "UPDATE mls_join_activations SET delegation=$3,delegation_id=$4,claim_attestation=$5,claim_issuer_resolution=$6
         WHERE realm_id=$1 AND join_commit_id=$2 AND delegation IS NULL AND winning_add IS NULL",
     )
     .bind::<Text, _>(realm.as_str())
     .bind::<Text, _>(join.as_str())
     .bind::<Jsonb, _>(value)
     .bind::<Text, _>(arkret_canonical::canonical_sha256(comp).map_err(invalid)?)
+    .bind::<Jsonb,_>(proof)
+    .bind::<Jsonb,_>(serde_json::to_value(history).map_err(invalid)?)
     .execute(&mut *conn)
     .await?;
     if updated != 1 {

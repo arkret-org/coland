@@ -913,17 +913,39 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
                 .authority_commits()
                 .realm_actor_recovery_replay(event, &digest, &state.service_core_id())
                 .await?
+                .map(
+                    |commit| arkret_wire::AuthoritySubmitResponseBody::Accepted {
+                        status: arkret_wire::AuthorityCommitStatus::Duplicate,
+                        commit,
+                    },
+                )
         } else {
-            state
+            let replay = state
                 .authority_commits()
                 .realm_actor_creation_replay(event, &digest, &state.service_core_id())
-                .await?
-        };
-        let outcome = if let Some(commit) = replay {
-            arkret_wire::AuthoritySubmitResponseBody::Accepted {
-                status: arkret_wire::AuthorityCommitStatus::Duplicate,
-                commit,
+                .await;
+            if let Err(error) = &replay
+                && error.conflict_code() == Some(coland_storage::ConflictCode::SignatureInvalid)
+                && let Some(votes) = &submission.approval_signatures
+            {
+                crate::approval_admission::check_changed_creation_votes(state, submission, votes)
+                    .await?;
             }
+            let replay = replay?;
+            if replay.is_none() {
+                let candidate: arkret_models_applet::RealmActorCreatePayload =
+                    serde_json::from_value(serde_json::json!(event.payload))
+                        .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+                if arkret_canonical::Timestamp::now() >= candidate.expires_at {
+                    return Err(ServiceError::Conflict(
+                        "failed_precondition: Realm actor candidate expired".into(),
+                    ));
+                }
+            }
+            replay
+        };
+        let outcome = if let Some(outcome) = replay {
+            outcome
         } else {
             let current =
                 crate::routing::extensions::applet_bridge::prepare_event_current(state, event)

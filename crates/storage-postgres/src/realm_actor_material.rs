@@ -23,6 +23,24 @@ fn decode<T: serde::de::DeserializeOwned>(value: Value) -> PersistenceResult<T> 
     serde_json::from_value(value).map_err(unavailable)
 }
 
+pub(crate) async fn has_creation_receipt(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    actor: &arkret_wire::ActorId,
+    digest: &arkret_wire::Hash,
+) -> PersistenceResult<bool> {
+    let realm = event
+        .require_realm_id()
+        .map_err(PersistenceError::wire_validation)?;
+    let row = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM realm_actor_operation_outcomes
+        WHERE realm_id=$1 AND actor_id=$2 AND request_digest=$3 AND event_id=$4 AND requester_actor_id=$5)) AS value")
+        .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(json!(actor))
+        .bind::<Text,_>(digest.as_str()).bind::<Text,_>(event.event_id.as_str())
+        .bind::<Jsonb,_>(json!(event.actor_id))
+        .get_result::<Row>(conn).await.map_err(PersistenceError::database)?;
+    Ok(row.value == true)
+}
+
 pub(crate) async fn retain_outcome(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,

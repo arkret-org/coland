@@ -319,6 +319,20 @@ async fn govern(
         .configuration_intent(&governor, applet, &actor, &request.intent, &current)
         .await
         .map_err(service_error)?;
+    // Historical answers need current disclosure authority, not a live installation.
+    if let Some(intent) = original.as_ref() {
+        let outcome = state
+            .event_queries()
+            .applet_configuration(&governor, intent, request.command, &current, ingress)
+            .await
+            .map_err(service_error)?;
+        if matches!(
+            outcome.admission_status,
+            Admission::Accepted | Admission::Denied
+        ) {
+            return Ok(outcome);
+        }
+    }
     let record = super::record::applet_record(
         state,
         applet.as_str(),
@@ -327,6 +341,7 @@ async fn govern(
     )
     .await?
     .ok_or_else(|| AppError::not_found("Applet installation absent"))?;
+    let is_new = original.is_none();
     let intent = if let Some(original) = original {
         original
     } else {
@@ -354,16 +369,18 @@ async fn govern(
             selection: request.intent.selection.clone(),
         }
     };
-    let outcome = state
-        .event_queries()
-        .applet_configuration(&governor, &intent, request.command, &current, ingress)
-        .await
-        .map_err(service_error)?;
-    if matches!(
-        outcome.admission_status,
-        Admission::Accepted | Admission::Denied
-    ) {
-        return Ok(outcome);
+    if is_new {
+        let outcome = state
+            .event_queries()
+            .applet_configuration(&governor, &intent, request.command, &current, ingress)
+            .await
+            .map_err(service_error)?;
+        if matches!(
+            outcome.admission_status,
+            Admission::Accepted | Admission::Denied
+        ) {
+            return Ok(outcome);
+        }
     }
     if !record
         .package
@@ -464,49 +481,50 @@ async fn govern(
     // Admission occurs after the Applet has authored its native identity.
     // The earlier transport issuance time cannot predate the creation Commit.
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    let submission = arkret_wire::EventAdmissionSubmission {
-        request_attestation: None,
-        recovery_policy_approval: None,
-        mls_group_state_material: None,
-        mls_join_admission_receipt: None,
-        mls_join_timeout_compensation: None,
-        event: event.clone(),
-        approval_signatures: request.approval_signatures.clone(),
-        agent_runtime_key_claim: None,
-    };
-    let prepared = crate::approval_admission::prepare_event_approvals(state, &submission, at)
-        .await
-        .map_err(service_error)?;
-    let producer = super::prepare_event_current(state, event)
-        .await
-        .map_err(service_error)?
-        .ok_or_else(|| unavailable("current Service authority absent"))?;
-    let digest = arkret_wire::Hash::new(
-        arkret_canonical::canonical_sha256(
-            &arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-                submission,
-            ),
+    let candidate: arkret_models_applet::RealmActorCreatePayload =
+        serde_json::from_value(serde_json::json!(event.payload)).map_err(unavailable)?;
+    let admission = async {
+        let mut submission = arkret_wire::EventAdmissionSubmission::new(event.clone());
+        submission.approval_signatures = request.approval_signatures.clone();
+        let prepared =
+            crate::approval_admission::prepare_event_approvals(state, &submission, at).await?;
+        let producer = super::prepare_event_current(state, event)
+            .await?
+            .ok_or_else(|| {
+                coland_services::ServiceError::Conflict(
+                    "revision_unavailable: current Service authority absent".into(),
+                )
+            })?;
+        let digest = arkret_wire::Hash::new(
+            arkret_canonical::canonical_sha256(
+                &arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+                    submission,
+                ),
+            )
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
         )
-        .map_err(unavailable)?,
-    )
-    .map_err(unavailable)?;
-    let admission = state
-        .authority_commits()
-        .admit_realm_actor_creation(
-            event,
-            &coland_storage::AppletEventProducerGuard {
-                capture_host: None,
-                service_did_document: producer.service_did_document,
-            },
-            &governor,
-            method,
-            state.station_signing_key().as_ref(),
-            at,
-            prepared.as_ref(),
-            &digest,
-        )
-        .await;
-    if let Err(error) = admission {
+        .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?;
+        state
+            .authority_commits()
+            .admit_realm_actor_creation(
+                event,
+                &coland_storage::AppletEventProducerGuard {
+                    capture_host: None,
+                    service_did_document: producer.service_did_document,
+                },
+                &governor,
+                method,
+                state.station_signing_key().as_ref(),
+                at,
+                prepared.as_ref(),
+                &digest,
+            )
+            .await
+    }
+    .await;
+    if let Err(error) = admission
+        && arkret_canonical::Timestamp::now() < candidate.expires_at
+    {
         // A candidate can be returned for client-side collection. Never collect
         // votes on the Station or hide a rejected submission of signed votes.
         if request.approval_signatures.is_none()
@@ -527,6 +545,7 @@ async fn govern(
             &Ingress {
                 request: ConfigurationRequest {
                     command: Command::Recover,
+                    approval_signatures: None,
                     ..request.clone()
                 },
                 ..ingress.clone()

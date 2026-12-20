@@ -56,7 +56,7 @@ pub(crate) fn creation(event: &Event) -> PersistenceResult<Option<RealmActorCrea
             != (ScopeRef::RealmControl {
                 realm_id: actor.realm_id.clone(),
             })
-        || candidate.expires_at > event.created_at + jiff::SignedDuration::from_mins(5)
+        || candidate.control_signature.created_at > event.created_at
         || event.actor_id != ActorId::service(candidate.service_id.clone())
         || event.applet_id.as_ref() != Some(&candidate.applet_id)
         || event.authorization_ref.as_deref() != Some(candidate.creation_authorization_ref.as_str())
@@ -314,6 +314,31 @@ pub(crate) async fn recovery_service_fact(
     Ok(fact)
 }
 
+pub(crate) async fn require_free_creation_key(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    candidate: &RealmActorCreatePayload,
+) -> PersistenceResult<()> {
+    let realm = event
+        .require_realm_id()
+        .map_err(PersistenceError::wire_validation)?;
+    let conflict = sql_query("SELECT to_jsonb(EXISTS(
+        SELECT 1 FROM realm_actor_creations WHERE realm_id=$1 AND (actor_id=$2 OR (applet_id=$3 AND request_id=$4))
+        UNION ALL SELECT 1 FROM applet_configurations WHERE realm_id=$1 AND applet_id=$3
+          AND candidate->'payload'->>'request_id'=$4 AND candidate <> $5
+    )) AS value")
+        .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(json!(candidate.actor_id))
+        .bind::<Text,_>(candidate.applet_id.as_str()).bind::<Text,_>(candidate.request_id.as_str())
+        .bind::<Jsonb,_>(json!(event))
+        .get_result::<JsonRow>(conn).await.map_err(PersistenceError::database)?;
+    if conflict.value == true {
+        return Err(PersistenceError::Conflict(
+            "duplicate_conflict: Realm actor identity or candidate key occupied".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Runs under the Realm authority lock before any accepting write.
 pub(crate) async fn admit_creation(
     conn: &mut AsyncPgConnection,
@@ -326,19 +351,7 @@ pub(crate) async fn admit_creation(
     let Some(candidate) = creation(event)? else {
         return Ok(());
     };
-    // The parent Realm lock serializes the empty-stream case and all uniqueness keys.
-    let occupied = sql_query("SELECT to_jsonb(applet_id=$3 AND request_id=$4) AS value FROM realm_actor_creations c WHERE realm_id=$1 AND (actor_id=$2 OR (applet_id=$3 AND request_id=$4)) ORDER BY (applet_id=$3 AND request_id=$4) DESC LIMIT 1")
-        .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(json!(candidate.actor_id))
-        .bind::<Text,_>(candidate.applet_id.as_str()).bind::<Text,_>(candidate.request_id.as_str())
-        .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    if let Some(row) = occupied {
-        if row.value == true {
-            return Err(PersistenceError::Conflict(
-                "duplicate_conflict: Realm actor request is bound to another candidate".into(),
-            ));
-        }
-        return Err(denied("Realm actor identity is already occupied"));
-    }
+    require_free_creation_key(conn, event, &candidate).await?;
     if commit.committed_at >= candidate.expires_at {
         return Err(denied("Realm actor candidate expired before acceptance"));
     }
@@ -348,7 +361,7 @@ pub(crate) async fn admit_creation(
         candidate.control_signature.created_at,
     )
     .await?;
-    arkret_identity::verify_realm_actor_creation_identity(&candidate, commit.committed_at)
+    arkret_identity::verify_realm_actor_initial_resolution(&candidate, commit.committed_at)
         .map_err(denied)?;
     let genesis = sql_query("SELECT e.envelope->'payload'->'object' AS value FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.kind='ak.realm.create' AND e.state='committed' ORDER BY c.stream_position LIMIT 1")
         .bind::<Text,_>(event_realm_id.as_str()).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?

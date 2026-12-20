@@ -30,7 +30,7 @@ impl AuthorityCommitApplication {
         event: &Event,
         digest: &arkret_wire::Hash,
         governor: &arkret_wire::DidCoreId,
-    ) -> ServiceResult<Option<arkret_wire::StreamCommit>> {
+    ) -> ServiceResult<Option<arkret_wire::AuthoritySubmitResponseBody>> {
         Ok(self
             .store()
             .realm_actor_creation_replay(event, digest, governor)
@@ -55,15 +55,12 @@ impl AuthorityCommitApplication {
         event
             .validate_for_submit_structural()
             .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
-        if let Some(commit) = self
+        if let Some(outcome) = self
             .store()
             .realm_actor_creation_replay(event, digest, local_service_id)
             .await?
         {
-            return Ok(arkret_wire::AuthoritySubmitResponseBody::Accepted {
-                status: arkret_wire::AuthorityCommitStatus::Duplicate,
-                commit,
-            });
+            return Ok(outcome);
         }
         let fact = self
             .store()

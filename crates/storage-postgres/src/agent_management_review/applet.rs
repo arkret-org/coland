@@ -375,7 +375,7 @@ pub(super) async fn pins(
     .await?;
     cut.require_open_lifecycle(event)?;
     if let Some(candidate) = crate::realm_actor_control::creation(event)? {
-        arkret_identity::verify_realm_actor_creation_identity(&candidate, at).map_err(invalid)?;
+        arkret_identity::verify_realm_actor_initial_resolution(&candidate, at).map_err(invalid)?;
     }
     let signer = crate::managed_message_actor::prepare_applet_producer_in_connection(
         conn,

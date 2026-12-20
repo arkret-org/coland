@@ -26,7 +26,7 @@ pub trait ActorControlPort: Send + Sync {
         event: &arkret_wire::Event,
         digest: &arkret_wire::Hash,
         governor: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>>;
+    ) -> PersistenceResult<Option<arkret_wire::AuthoritySubmitResponseBody>>;
 
     async fn admit_realm_actor_creation(
         &self,

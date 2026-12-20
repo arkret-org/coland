@@ -205,3 +205,45 @@ pub(crate) async fn prepare_approval_methods(
     }
     Ok(methods)
 }
+
+/// A different carrier is never a receipt. Verify evidence without observing
+/// current grants or reserving any nonce, even when its inner Event is known.
+pub(crate) async fn check_changed_creation_votes(
+    state: &AppState,
+    submission: &arkret_wire::EventAdmissionSubmission,
+    votes: &[arkret_wire::ApprovalSignature],
+) -> ServiceResult<()> {
+    submission
+        .validate()
+        .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    let operation = arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1;
+    for method in prepare_approval_methods(state, votes, at).await? {
+        let vote = &method.signature;
+        if let Some(control) = method.native_control.as_ref() {
+            arkret_identity::principal_control::verify_native_control_event_approval(
+                control,
+                vote,
+                &submission.event,
+                operation,
+                vote.input.action,
+                at,
+            )
+            .map_err(|e| ServiceError::Conflict(format!("signature_invalid: {e}")))?;
+        } else {
+            let key = arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+                bytes: method.public_key.to_vec(),
+            };
+            arkret_signatures::approval_signature::verify_event_approval_signature(
+                vote,
+                &submission.event,
+                operation,
+                vote.input.action,
+                at,
+                &key,
+            )
+            .map_err(|e| ServiceError::Conflict(format!("signature_invalid: {e}")))?;
+        }
+    }
+    Ok(())
+}

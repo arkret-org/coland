@@ -1010,6 +1010,44 @@ pub(crate) async fn submit_applet_event(
     event: Event,
     service_did_document: arkret_identity::W3cDidDocument,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
+    if event.kind == arkret_wire::EventKind::RealmActorCreate {
+        // Edge items carry only the signed Event. Share the bare confirmation
+        // identity with self/events and never bypass the private creation unit.
+        let submission = EventAdmissionSubmission::new(event.clone());
+        submission
+            .validate()
+            .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+        let body = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+            submission,
+        );
+        let digest = arkret_wire::Hash::new(
+            arkret_canonical::canonical_sha256(&body)
+                .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?,
+        )
+        .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+        let method = arkret_wire::DidUrl::new(
+            crate::routing::federation::federation_service_signature_key_id(
+                state.service_did().as_str(),
+            ),
+        )
+        .map_err(|error| ServiceError::Internal(error.to_string()))?;
+        return state
+            .authority_commits()
+            .admit_realm_actor_creation(
+                &event,
+                &coland_storage::AppletEventProducerGuard {
+                    capture_host: None,
+                    service_did_document,
+                },
+                &state.service_core_id(),
+                method,
+                state.station_signing_key().as_ref(),
+                arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
+                None,
+                &digest,
+            )
+            .await;
+    }
     if event.kind == arkret_wire::EventKind::KeyBackupActiveSeries {
         let producer = coland_storage::AppletEventProducerGuard {
             capture_host: None,

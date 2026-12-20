@@ -35,7 +35,7 @@ impl ActorControlPort for PgAuthorityCommitStore {
         event: &arkret_wire::Event,
         digest: &arkret_wire::Hash,
         governor: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>> {
+    ) -> PersistenceResult<Option<arkret_wire::AuthoritySubmitResponseBody>> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
             crate::realm_actor_creation::replay(conn, event, digest, governor).await
@@ -57,7 +57,11 @@ impl ActorControlPort for PgAuthorityCommitStore {
             crate::realm_actor_creation::admit(conn, transaction, producer, prepared, digest).await
         })
         .await
-        .map_err(PgTransactionError::into_persistence)
+        .map_err(PgTransactionError::into_persistence)?
+        // Commit the terminal configuration before reporting expiry to direct callers.
+        .ok_or_else(|| {
+            PersistenceError::Conflict("failed_precondition: Realm actor candidate expired".into())
+        })
     }
 
     async fn realm_actor_recovery_replay(

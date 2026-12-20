@@ -184,6 +184,18 @@ async fn require_with_source(
             ),
             None => None,
         };
+        let GrantApprovalSource::Event { event, .. } = source;
+        if let Some(limit) = timeout
+            && let Some(candidate) = crate::realm_actor_control::creation(event)?
+            && candidate
+                .expires_at
+                .duration_since(candidate.control_signature.created_at)
+                > limit
+        {
+            return Err(PersistenceError::Conflict(
+                "failed_precondition: candidate exceeds approval timeout".into(),
+            ));
+        }
         let roster = constraint
             .approval_principal_ids
             .iter()

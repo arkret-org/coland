@@ -368,17 +368,15 @@ pub(crate) async fn command(
     }
     gate(conn, governor, intent, false, current).await?;
     let existing = read(conn, intent).await?;
-    if existing.is_none()
-        || (command == Command::Configure
-            && existing.as_ref().is_some_and(|outcome| {
-                matches!(
-                    outcome.admission_status,
-                    Admission::NotStarted | Admission::Pending
-                )
-            }))
+    if let Some(terminal) = existing.as_ref()
+        && matches!(
+            terminal.admission_status,
+            Admission::Accepted | Admission::Denied | Admission::Cancelled
+        )
     {
-        gate(conn, governor, intent, true, current).await?;
+        return Ok(terminal.clone());
     }
+    let is_new = existing.is_none();
     let mut outcome = existing.unwrap_or(Outcome {
         request_id: intent.request_id.clone(),
         intent_digest: intent.digest().map_err(invalid)?,
@@ -394,6 +392,15 @@ pub(crate) async fn command(
         .and_then(|body| body.create_event.as_deref())
     {
         outcome.admission_status = candidate_admission(conn, intent, event).await?;
+    }
+    if is_new
+        || (command == Command::Configure
+            && matches!(
+                outcome.admission_status,
+                Admission::NotStarted | Admission::Pending
+            ))
+    {
+        gate(conn, governor, intent, true, current).await?;
     }
     if command == Command::Cancel
         && matches!(
@@ -459,7 +466,9 @@ pub(crate) async fn source(
                 })
             }))
     {
-        return Err(invalid("configuration terminal source result changed"));
+        return Err(PersistenceError::Conflict(
+            "duplicate_conflict: configuration terminal source result changed".into(),
+        ));
     }
     if let Some(event) = source.create_event.as_deref() {
         let original = sql_query("SELECT intent,outcome,candidate FROM applet_configurations WHERE realm_id=$1 AND request_id=$2 FOR UPDATE")
@@ -470,7 +479,9 @@ pub(crate) async fn source(
             .as_ref()
             .is_some_and(|frozen| frozen != &serde_json::json!(event))
         {
-            return Err(invalid("configuration source changed the frozen candidate"));
+            return Err(PersistenceError::Conflict(
+                "duplicate_conflict: configuration source changed the frozen candidate".into(),
+            ));
         }
     }
     outcome.source_response_body = Some(source.clone());
@@ -560,7 +571,9 @@ pub(crate) async fn require_candidate(
             return Err(invalid("configuration candidate was cancelled or denied"));
         }
         if candidate.as_ref() != Some(event) {
-            return Err(invalid("configuration candidate bytes differ"));
+            return Err(PersistenceError::Conflict(
+                "duplicate_conflict: configuration candidate bytes differ".into(),
+            ));
         }
         let current = prepared
             .and_then(|prepared| prepared.management_current.as_ref())
@@ -661,6 +674,27 @@ async fn by_candidate(
         ))
     })
     .transpose()
+}
+
+pub(crate) async fn deny_expired(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+) -> PersistenceResult<()> {
+    if let Some((intent, mut outcome, candidate)) = by_candidate(conn, &event.event_id).await? {
+        if candidate.as_ref() != Some(event) {
+            return Err(PersistenceError::Conflict(
+                "duplicate_conflict: frozen creation differs".into(),
+            ));
+        }
+        if matches!(
+            outcome.admission_status,
+            Admission::Pending | Admission::NotStarted
+        ) {
+            outcome.admission_status = Admission::Denied;
+            write(conn, &intent, &outcome, None).await?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn accepted(conn: &mut AsyncPgConnection, event: &Event) -> PersistenceResult<()> {

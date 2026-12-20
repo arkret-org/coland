@@ -1,5 +1,5 @@
 //! Private Service-authored creation, without member replication or Account projections.
-use arkret_wire::{AuthorityCommitStatus, AuthoritySubmitResponseBody, Event, StreamCommit};
+use arkret_wire::{AuthorityCommitStatus, AuthoritySubmitResponseBody, Event};
 use coland_storage::{
     AppletEventProducerGuard, AuthorityCommitTransaction, EventApprovalCommit, PersistenceError,
 };
@@ -19,7 +19,7 @@ pub(crate) async fn replay(
     event: &Event,
     digest: &arkret_wire::Hash,
     governor: &arkret_wire::DidCoreId,
-) -> Result<Option<StreamCommit>, PgTransactionError> {
+) -> Result<Option<AuthoritySubmitResponseBody>, PgTransactionError> {
     event.validate_for_submit_structural().map_err(invalid)?;
     let candidate = crate::realm_actor_control::creation(event)?
         .ok_or_else(|| invalid("Service creation replay requires its original candidate"))?;
@@ -35,6 +35,7 @@ pub(crate) async fn replay(
         crate::committed_disclosure::accepted_full_event_in_connection(conn, &event.event_id)
             .await?
     else {
+        crate::realm_actor_control::require_free_creation_key(conn, event, &candidate).await?;
         return Ok(None);
     };
     if original.event != *event {
@@ -53,20 +54,30 @@ pub(crate) async fn replay(
     {
         return Err(invalid("creation signing original is unavailable"));
     }
-    let outcome = AuthoritySubmitResponseBody::Accepted {
-        status: AuthorityCommitStatus::Committed,
-        commit: original.commit.clone(),
-    };
-    crate::realm_actor_material::retain_outcome(
-        conn,
-        event,
-        &candidate.actor_id,
-        digest,
-        &outcome,
-        original.commit.committed_at,
-    )
-    .await?;
-    Ok(Some(original.commit))
+    // Only the first transaction records a digest. A bare Service confirmation
+    // may recover the Commit but can never claim a new request_status entry.
+    let exact =
+        crate::realm_actor_material::has_creation_receipt(conn, event, &candidate.actor_id, digest)
+            .await?;
+    if !exact {
+        let bare = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+            arkret_wire::EventAdmissionSubmission::new(event.clone()),
+        );
+        if arkret_canonical::canonical_sha256(&bare).map_err(invalid)? != digest.as_str() {
+            return Err(PersistenceError::Conflict(
+                "signature_invalid: submission differs from the accepted approval envelope".into(),
+            )
+            .into());
+        }
+    }
+    Ok(Some(AuthoritySubmitResponseBody::Accepted {
+        status: if exact {
+            AuthorityCommitStatus::Committed
+        } else {
+            AuthorityCommitStatus::Duplicate
+        },
+        commit: original.commit,
+    }))
 }
 
 pub(crate) async fn admit(
@@ -75,7 +86,7 @@ pub(crate) async fn admit(
     producer: &AppletEventProducerGuard,
     prepared: Option<&EventApprovalCommit>,
     digest: &arkret_wire::Hash,
-) -> Result<AuthoritySubmitResponseBody, PgTransactionError> {
+) -> Result<Option<AuthoritySubmitResponseBody>, PgTransactionError> {
     let event = &transaction.event;
     let commit = &transaction.commit;
     let candidate = crate::realm_actor_control::creation(event)?
@@ -95,7 +106,7 @@ pub(crate) async fn admit(
             .map_err(coland_storage::PersistenceError::wire_validation)?,
     )
     .await?;
-    if let Some(commit) = replay(
+    if let Some(outcome) = replay(
         conn,
         event,
         digest,
@@ -103,10 +114,13 @@ pub(crate) async fn admit(
     )
     .await?
     {
-        return Ok(AuthoritySubmitResponseBody::Accepted {
-            status: AuthorityCommitStatus::Duplicate,
-            commit,
-        });
+        return Ok(Some(outcome));
+    }
+    if commit.committed_at >= candidate.expires_at
+        || arkret_canonical::Timestamp::now() >= candidate.expires_at
+    {
+        crate::applet_configuration::deny_expired(conn, event).await?;
+        return Ok(None);
     }
     let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
         conn,
@@ -188,7 +202,7 @@ pub(crate) async fn admit(
         &transaction.expected_authority.service_id,
     )
     .await?;
-    Ok(outcome)
+    Ok(Some(outcome))
 }
 
 /// Retain the same authority lock across current managers and membership originals.

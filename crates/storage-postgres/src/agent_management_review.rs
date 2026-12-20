@@ -995,8 +995,13 @@ pub(crate) async fn require_approved_in_connection(
             .any(|(_, r)| window as u64 > r.max_age_ms)
         || *expires_at <= at
         || *issued_at > at
-        || crate::realm_actor_control::creation(event)?
-            .is_some_and(|creation| creation.expires_at != *expires_at)
+        || crate::realm_actor_control::creation(event)?.map_or(
+            *issued_at != event.created_at,
+            |creation| {
+                creation.expires_at != *expires_at
+                    || creation.control_signature.created_at != *issued_at
+            },
+        )
     {
         return Err(refused(
             "signature_invalid",

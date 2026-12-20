@@ -190,6 +190,7 @@ async fn prepare_delivery_scope_custody(
     use std::sync::Arc;
 
     use arkret_models_collaboration::agent_scope::AgentRequestedScopeDisclosure;
+    use base64::Engine as _;
     use coland_storage::legacy_agent_pairing::AgentKeyPairRequestBody;
     use coland_storage::{AgentStore as _, IdentityStoreRegistry as _};
     use diesel::sql_types::{Jsonb, Text};
@@ -210,7 +211,7 @@ async fn prepare_delivery_scope_custody(
         ),
         (
             "COLAND_KEYSTORE_MASTER_KEY".to_owned(),
-            arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
+            base64::engine::general_purpose::STANDARD.encode(rand::random::<[u8; 32]>()),
         ),
     ]);
     let key_store_config = coland_http::config::KeyStoreConfig::from_values(&values).unwrap();

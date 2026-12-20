@@ -1917,6 +1917,7 @@ enum AgentScenario {
     Consume,
     History,
     Resume,
+    Rejoin,
 }
 
 async fn consumed_sidecar_agent_scenario(
@@ -2110,15 +2111,21 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         let head = fixture_future(|| confirm_welcome_audience(
             &pool, &head, &cut, &principal.history.founding_device_id, &base.genesis_event_ref,
         )).await;
-        let (head, cut, base, solo_note) = if matches!(scenario, AgentScenario::Resume) {
-            let (head, note) = fixture_future(|| project_resume::resume_with_agent(
+        // The second admission starts from the actual accepted Add and the
+        // same Agent runtime. Its original signed receipt stays in storage.
+        let (mut head, mut cut, mut base) = (head, cut, base);
+        let mut prior_add = None;
+        loop {
+        let solo_note = if matches!(scenario, AgentScenario::Resume) || prior_add.is_some() {
+            let (resumed, note) = fixture_future(|| project_resume::resume_with_agent(
                 &pool, &principal, &head, &cut, &base, &mut group, &mut tracker,
             )).await;
-            let cut = read(&pool, realm_id, &sidecar, controller).await.unwrap().unwrap();
-            let base = groups.current(&scope).await.unwrap().unwrap().value;
-            (head, cut, base, Some(note))
+            head = resumed;
+            cut = read(&pool, realm_id, &sidecar, controller).await.unwrap().unwrap();
+            base = groups.current(&scope).await.unwrap().unwrap().value;
+            Some(note)
         } else {
-            (head, cut, base, None)
+            None
         };
         let actor = ActorId::account(agent.clone());
         let method = arkret_wire::DidUrl::new(format!("{agent_did}#runtime-1")).unwrap();
@@ -2215,7 +2222,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         ))
         .unwrap();
         let request_id =
-            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([39; 32])).unwrap();
+            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([if prior_add.is_some() { 40 } else { 39 }; 32])).unwrap();
         let (claim_outcome, ledger) = Box::pin(claim_owned_welcome_package(
             &packages, &historical_station, &principal, &agent, &key_event, &method, &package,
             &scope, &request_id, &claim_id, now,
@@ -2640,7 +2647,46 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             status().await.unwrap().unwrap().1,
             vec![agent.principal_id.clone()]
         );
+        if matches!(scenario, AgentScenario::Rejoin) && prior_add.is_none() {
+            fixture_future(|| membership_provenance::assert_accepted_agent_source_after_consume(
+                &pool, &principal, &agent, &request.authority_commit, &sidecar, &group, &recipient_group,
+            )).await;
+            assert!(matches!(
+                store.committed_event_for_member(
+                    &accepted.event.event_id, &ActorId::account(agent.clone()), &controller.station_id,
+                ).await.unwrap(),
+                coland_storage::MemberCommittedEventRead::Read(_)
+            ));
+            prior_add = Some(accepted.event.event_id.clone());
+            head = request.authority_commit;
+            base = groups.current(&scope).await.unwrap().unwrap().value;
+            continue;
+        }
         let mut conn = pool.get().await.unwrap();
+        if matches!(scenario, AgentScenario::Rejoin) {
+            // Model an incomplete local projection without changing either signed Add.
+            #[derive(diesel::QueryableByName)]
+            struct SavedClaim {
+                #[diesel(sql_type = Jsonb)]
+                payload: serde_json::Value,
+            }
+            let saved = diesel::sql_query(
+                "DELETE FROM mls_roster_add_claims AS a WHERE claim_id=$1 RETURNING to_jsonb(a) AS payload",
+            )
+            .bind::<Text, _>(consume.claim_id.as_str())
+            .get_result::<SavedClaim>(&mut conn)
+            .await
+            .unwrap();
+            drop(conn);
+            let observed = status().await;
+            conn = pool.get().await.unwrap();
+            diesel::sql_query(
+                "INSERT INTO mls_roster_add_claims SELECT * FROM jsonb_populate_record(NULL::mls_roster_add_claims, $1)",
+            )
+            .bind::<Jsonb, _>(saved.payload)
+            .execute(&mut conn).await.unwrap();
+            assert!(matches!(observed, Err(coland_storage::PersistenceError::SchemaViolation(_))));
+        }
         for (label, mutation) in [
             (
                 "owner Station",
@@ -2727,8 +2773,8 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             status().await.unwrap().unwrap().1,
             vec![agent.principal_id.clone()]
         );
-        if let Some(note) = solo_note {
-            // A current Agent may read from its Add, never the preceding private epoch.
+        for note in solo_note.into_iter().chain(prior_add) {
+            // Neither the private epoch nor an earlier admission is in the new interval.
             assert!(matches!(
                 store.committed_event_for_member(
                     &note, &ActorId::account(agent.clone()), &controller.station_id,
@@ -2748,7 +2794,8 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             &agent.principal_id,
         )
         .await;
-        Some((request, group, recipient_group))
+        break Some((request, group, recipient_group));
+        }
     })
         .await;
     let Some((request, mut group, mut recipient_group)) = completed else {
@@ -2766,7 +2813,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         )
     })
     .await;
-    if matches!(scenario, AgentScenario::History | AgentScenario::Resume) {
+    if !matches!(scenario, AgentScenario::Consume) {
         let endpoint = coland_storage::AgentEndpointGuard {
             pcr_realm_id: genesis.event.require_realm_id().expect("Realm fixture"),
             agent_id: agent.principal_id.clone(),

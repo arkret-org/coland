@@ -554,7 +554,12 @@ async fn rotate(
 ) -> AuthorityCommitTransaction {
     let scope = group.scope().clone();
     let actor = ActorId::account(controller.clone());
-    let accepted_bindings = group.verified_leaf_bindings().unwrap();
+    let mut accepted_bindings = group.verified_leaf_bindings().unwrap();
+    let removed: Vec<_> = accepted_bindings
+        .iter()
+        .filter(|b| b.actor_id != actor)
+        .map(|b| b.actor_id.clone())
+        .collect();
     let blob = |bytes: &[u8]| {
         arkret_wire::BlobRef::new(format!(
             "ak:blob:{}",
@@ -571,9 +576,18 @@ async fn rotate(
         authority.digest().unwrap(),
     )
     .unwrap();
-    let envelope = group
-        .self_update_commit_with_governance_binding(&update_binding)
-        .unwrap();
+    let envelope = if removed.is_empty() {
+        group
+            .self_update_commit_with_governance_binding(&update_binding)
+            .unwrap()
+    } else {
+        assert_eq!(authority.mode, SidecarAudienceMode::Solo);
+        accepted_bindings.retain(|b| b.actor_id == actor);
+        group
+            .remove_members_by_actor_with_governance_binding(&removed, &update_binding)
+            .unwrap()
+            .commit
+    };
     let (commit_info, commit_tree) = group
         .pending_public_group_state_bytes(&envelope, &update_binding)
         .unwrap();
@@ -585,6 +599,15 @@ async fn rotate(
         panic!("a real pending controller Update is required")
     };
     assert_eq!(tracker.ratchet_tree_bytes().unwrap(), commit_tree);
+    assert_eq!(tracker.leaves().unwrap().len(), 1);
+    assert_eq!(tracker.leaves().unwrap()[0].actor_id, actor);
+    assert_eq!(
+        consumed_proposals
+            .iter()
+            .filter(|p| p.proposal_type == 3)
+            .count(),
+        removed.len()
+    );
     let payload = coland_test_support::mls_content::commit_payload(
         group,
         base.current_mls_commit_event_ref.clone(),
@@ -730,6 +753,14 @@ async fn project_resume_requires_fresh_agent_generation_add_and_signed_consume()
     .await;
 }
 
+#[tokio::test]
+async fn project_resume_excludes_previous_add_and_receipt_after_remove_and_rejoin() {
+    fixture_step(fixture_future(|| {
+        consumed_sidecar_agent_scenario(None, AgentScenario::Rejoin)
+    }))
+    .await;
+}
+
 pub(super) async fn resume_with_agent(
     pool: &PgPool,
     principal: &pcr_genesis::PcrGenesisFixture,
@@ -776,6 +807,12 @@ pub(super) async fn resume_with_agent(
     let initial = view().await;
     assert_eq!(cut.desired_agents.len(), 1);
     let revision = initial.audience_state.audience_revision;
+    let previous_add = head.event.kind == EventKind::MlsCommit;
+    if previous_add {
+        assert_eq!(head.event.event_id, base.current_mls_commit_event_ref);
+        assert_eq!(tracker.leaves().unwrap().len(), 2);
+        assert!(!initial.audience_state.confirmation_pending);
+    }
     let begin = request(
         head,
         EventKind::SidecarSoloBegin,
@@ -791,6 +828,19 @@ pub(super) async fn resume_with_agent(
         SidecarAudienceMode::Solo
     );
     assert!(pending.participant_authority.desired_agents.is_none());
+    if previous_add {
+        assert!(matches!(
+            store
+                .committed_event_for_member(
+                    &head.event.event_id,
+                    &ActorId::account(cut.desired_agents[0].agent_account_id.clone()),
+                    &controller.station_id
+                )
+                .await
+                .unwrap(),
+            coland_storage::MemberCommittedEventRead::NotVisible
+        ));
+    }
     assert!(pending.project_resume_candidate.is_none());
     let update = fixture_future(|| {
         rotate(

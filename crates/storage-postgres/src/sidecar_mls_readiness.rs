@@ -215,7 +215,6 @@ async fn leaf_origin_in_connection(
     candidate: Option<&coland_storage::AuthorityCommitTransaction>,
 ) -> coland_storage::PersistenceResult<Option<(EndpointId, EventId)>> {
     use coland_storage::PersistenceError;
-    use diesel::sql_types::{BigInt, Jsonb};
     if let Some(candidate) = candidate {
         if candidate.event.kind == arkret_wire::EventKind::MlsGenesis {
             let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
@@ -286,36 +285,9 @@ async fn leaf_origin_in_connection(
             return Ok(None);
         }
     }
-    #[derive(QueryableByName)]
-    struct Origin {
-        #[diesel(sql_type = Jsonb)]
-        claim_attestation: serde_json::Value,
-        #[diesel(sql_type = Jsonb)]
-        claim_issuer_resolution: serde_json::Value,
-    }
-    let scope_key = crate::mls_group_current_states::scope_key(&current.effective_scope)?;
-    let origin = diesel::sql_query("SELECT a.claim_attestation, a.claim_issuer_resolution FROM mls_consumed_proposal_provenance p \
-        JOIN mls_roster_add_claims a ON a.scope_key=p.scope_key AND a.commit_event_ref=p.commit_event_ref AND a.consumed_proposal_ordinal=p.consumed_proposal_ordinal \
-        JOIN canonical_events e ON e.envelope->>'event_id'=p.commit_event_ref AND e.state='committed' \
-        JOIN stream_commits c ON c.event_pk=e.pk AND c.stream_position=p.commit_stream_position \
-        WHERE p.scope_key=$1 AND p.proposal_type=1 AND p.epoch<=$2 AND p.target_after_leaf_index=$3 \
-        ORDER BY p.commit_stream_position DESC,p.consumed_proposal_ordinal DESC LIMIT 1")
-        .bind::<Text,_>(&scope_key).bind::<BigInt,_>(i64::try_from(current.epoch).map_err(PersistenceError::database)?)
-        .bind::<BigInt,_>(i64::from(leaf.leaf_index)).get_result::<Origin>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    if let Some(origin) = origin {
-        let a: arkret_wire::KeyPackageClaimAttestation =
-            serde_json::from_value(origin.claim_attestation).map_err(PersistenceError::database)?;
-        let resolution = serde_json::from_value(origin.claim_issuer_resolution)
-            .map_err(PersistenceError::database)?;
-        let Some(issuer) = leaf.actor_id.fixed_route_service_id() else {
-            return Ok(None);
-        };
-        arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation(
-            &a,
-            issuer,
-            &resolution,
-        )
-        .map_err(PersistenceError::database)?;
+    if let Some(a) =
+        accepted_add_origin(conn, &current.effective_scope, current.epoch, leaf).await?
+    {
         return Ok((a.intended_scope == current.effective_scope
             && a.actor_id == leaf.actor_id
             && a.leaf_signature_key_base64url == leaf.signature_key)
@@ -342,6 +314,69 @@ async fn leaf_origin_in_connection(
             payload.creator_leaf_authority.endpoint,
             payload.creator_leaf_authority.authorization_event_ref,
         )))
+}
+
+/// A reused leaf index belongs to the most recent accepted Add. Select the
+/// origin before considering consumption, including when its Welcome is pending.
+async fn accepted_add_origin(
+    conn: &mut crate::AsyncPgConnection,
+    scope: &ScopeRef,
+    epoch: u64,
+    leaf: &arkret_mls::MlsPublicEndpointLeaf,
+) -> coland_storage::PersistenceResult<Option<arkret_wire::KeyPackageClaimAttestation>> {
+    use coland_storage::PersistenceError;
+    use diesel::sql_types::{BigInt, Nullable};
+    #[derive(QueryableByName)]
+    struct Origin {
+        #[diesel(sql_type = Nullable<Text>)]
+        claim_id: Option<String>,
+        #[diesel(sql_type = Nullable<Jsonb>)]
+        claim_attestation: Option<serde_json::Value>,
+        #[diesel(sql_type = Nullable<Jsonb>)]
+        claim_issuer_resolution: Option<serde_json::Value>,
+    }
+    let scope_key = crate::mls_group_current_states::scope_key(scope)?;
+    // A missing claim on the latest Add must not select an earlier occupant.
+    let origin = diesel::sql_query(
+        "SELECT a.claim_id, a.claim_attestation, a.claim_issuer_resolution
+         FROM mls_consumed_proposal_provenance p
+         JOIN canonical_events e ON e.envelope->>'event_id'=p.commit_event_ref AND e.state='committed'
+         JOIN stream_commits c ON c.event_pk=e.pk AND c.stream_position=p.commit_stream_position
+         LEFT JOIN mls_roster_add_claims a ON a.scope_key=p.scope_key
+             AND a.commit_event_ref=p.commit_event_ref
+             AND a.consumed_proposal_ordinal=p.consumed_proposal_ordinal
+         WHERE p.scope_key=$1 AND p.proposal_type=1 AND p.epoch<=$2 AND p.target_after_leaf_index=$3
+         ORDER BY p.commit_stream_position DESC,p.consumed_proposal_ordinal DESC LIMIT 1",
+    )
+    .bind::<Text,_>(&scope_key).bind::<BigInt,_>(i64::try_from(epoch).map_err(PersistenceError::database)?)
+    .bind::<BigInt,_>(i64::from(leaf.leaf_index)).get_result::<Origin>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    if let Some(origin) = origin {
+        let invalid = || {
+            PersistenceError::SchemaViolation(
+                "Current MLS Add requires its own claim evidence".to_owned(),
+            )
+        };
+        let a: arkret_wire::KeyPackageClaimAttestation =
+            serde_json::from_value(origin.claim_attestation.ok_or_else(invalid)?)
+                .map_err(PersistenceError::database)?;
+        if origin.claim_id.as_deref() != Some(a.claim_id.as_str()) {
+            return Err(invalid());
+        }
+        let resolution =
+            serde_json::from_value(origin.claim_issuer_resolution.ok_or_else(invalid)?)
+                .map_err(PersistenceError::database)?;
+        let Some(issuer) = leaf.actor_id.fixed_route_service_id() else {
+            return Ok(None);
+        };
+        arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation(
+            &a,
+            issuer,
+            &resolution,
+        )
+        .map_err(PersistenceError::database)?;
+        return Ok(Some(a));
+    }
+    Ok(None)
 }
 
 pub(crate) async fn controller_device_ready_in_connection(
@@ -507,9 +542,21 @@ pub(crate) async fn consumed_endpoint_in_connection(
     .map_err(PersistenceError::database)?;
     // An old consume receipt does not make a removed or replaced leaf ready.
     // The caller supplies the key from its accepted current authorization.
-    if !leaves
+    let Some(leaf) = leaves
         .iter()
-        .any(|leaf| leaf.actor_id == *actor && leaf.signature_key == *signature_key)
+        .find(|leaf| leaf.actor_id == *actor && leaf.signature_key == *signature_key)
+    else {
+        return Ok(false);
+    };
+    let Some(origin) = accepted_add_origin(conn, scope, current_epoch, leaf).await? else {
+        return Ok(false);
+    };
+    if origin.intended_scope != *scope
+        || origin.mls_group_id != group
+        || origin.actor_id != *actor
+        || origin.leaf_signature_key_base64url != *signature_key
+        || origin.endpoint != *endpoint
+        || origin.authorization_event_ref != *authorization_ref
     {
         return Ok(false);
     }
@@ -545,7 +592,7 @@ pub(crate) async fn consumed_endpoint_in_connection(
         JOIN canonical_events e ON e.envelope->>'event_id'=w.commit_event_ref AND e.state='committed' \
         JOIN stream_commits c ON c.event_pk=e.pk \
         JOIN mls_group_current_states g ON g.scope_key=w.scope_key \
-        WHERE k.actor_id=$1 AND a.principal_id=$9 AND a.station_id=$3 AND w.scope_key=$2 AND w.recipient_station_id=$3 \
+        WHERE w.claim_id=$10 AND k.actor_id=$1 AND a.principal_id=$9 AND a.station_id=$3 AND w.scope_key=$2 AND w.recipient_station_id=$3 \
         AND p.state='consumed' AND b.consume_receipt=p.consume_receipt AND b.consume_issuer_resolution IS NOT NULL \
         AND b.welcome_digest=w.delivery_digest AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$4) \
         AND c.stream_position<=g.current_stream_position \
@@ -556,6 +603,7 @@ pub(crate) async fn consumed_endpoint_in_connection(
         .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(&scope_key).bind::<Text,_>(account.station_id.as_str())
         .bind::<Text,_>(scope.require_realm_id().map_err(PersistenceError::wire_validation)?.as_str())
         .bind::<Text,_>(device).bind::<Text,_>(method).bind::<Binary,_>(token.to_vec()).bind::<Text,_>(group.as_str()).bind::<Text,_>(owner_account.principal_id.as_str())
+        .bind::<Text,_>(origin.claim_id.as_str())
         .load::<Evidence>(&mut *conn).await.map_err(PersistenceError::database)?;
     for evidence in evidence {
         let delivery: MlsWelcomeDelivery =

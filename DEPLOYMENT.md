@@ -193,6 +193,8 @@ and rollout-only switches that should be managed deliberately.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
+| `COLAND_HIGH_SECURITY_ORGANIZATION` | `false` | Set to `true` for a high-security organization; disables MLS Last-Resort even if explicitly requested. Do not use `false` to override a high-security deployment requirement. |
+| `COLAND_MLS_LAST_RESORT_ENABLED` | `false` | Optional standard-deployment opt-in. Effective only outside a sovereign enclave and a high-security organization; both flags accept literal `true` or `false`. Keep disabled in those profiles. |
 | `COLAND_ADMIN_PRINCIPAL_IDS` | empty | Comma-separated typed principal ID allowlist (`ak:did_core:…`) for production admin APIs. An empty value closes the admin API outside development mode; browser sessions additionally require the internal Account Authority channel. |
 | `COLAND_ADMIN_PAGE_LIMIT` | `100` | Default admin API page size. |
 | `COLAND_ADMIN_MAX_PAGE_LIMIT` | `1000` | Maximum admin API page size; must be at least the default. |

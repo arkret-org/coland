@@ -139,20 +139,15 @@ fn main() -> anyhow::Result<()> {
         .install_default()
         .map_err(|_| anyhow::anyhow!("a different rustls CryptoProvider was already installed"))?;
 
-    if raw_args
-        .get(1)
-        .is_some_and(|command| command == "organization-pcr")
-    {
-        // Loading the accepted runtime and its proof graph can exceed a platform's main-thread
-        // stack.
-        return std::thread::Builder::new()
-            .name("organization-pcr".to_owned())
-            .stack_size(8 * 1024 * 1024)
-            .spawn(move || run_with_runtime(raw_args))?
-            .join()
-            .map_err(|_| anyhow::anyhow!("Organization PCR command panicked"))?;
-    }
-    run_with_runtime(raw_args)
+    // Server bootstrap and administrative commands both load the accepted
+    // identity and its proof graph. Run the runtime driver on a bounded stack
+    // independent of the platform's main-thread reservation.
+    std::thread::Builder::new()
+        .name("coland-runtime".to_owned())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || run_with_runtime(raw_args))?
+        .join()
+        .map_err(|_| anyhow::anyhow!("Coland runtime panicked"))?
 }
 
 fn run_with_runtime(raw_args: Vec<String>) -> anyhow::Result<()> {

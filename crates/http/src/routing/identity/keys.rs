@@ -447,7 +447,7 @@ async fn keys_query(
         .clone();
     let mut local = Vec::new();
     let mut remote = BTreeMap::<arkret_wire::DidCoreId, Vec<_>>::new();
-    for selector in body.device_keys {
+    for selector in body.device_key_selectors {
         if selector.account_id.station_id == state.service_core_id() {
             local.push(selector);
         } else {
@@ -573,7 +573,7 @@ async fn keys_query(
                 requester_actor_id: None,
                 purpose: arkret_models_crypto::PeerKeysQueryPurpose::E2eeMessageEncryption,
                 relationship_basis,
-                device_keys: selectors.clone(),
+                device_key_selectors: selectors.clone(),
                 owner_transfer_acceptance: None,
             };
             match proxy_peer_keys_query(state, &peer_request, &destination).await {
@@ -797,7 +797,7 @@ pub(crate) async fn realm_mls_device_projection(
         relationship_basis: arkret_models_crypto::PeerKeysRelationshipBasis::RealmMembership {
             realm_id: realm.realm_id.clone(),
         },
-        device_keys: vec![arkret_models_crypto::QueryAccountDeviceSelector {
+        device_key_selectors: vec![arkret_models_crypto::QueryAccountDeviceSelector {
             account_id: account.clone(),
             device_ids: vec![device.clone()],
         }],
@@ -895,7 +895,7 @@ pub(crate) async fn current_device_projection_for_signer(
         relationship_basis: arkret_models_crypto::PeerKeysRelationshipBasis::RealmMembership {
             realm_id: realm.clone(),
         },
-        device_keys: vec![arkret_models_crypto::QueryAccountDeviceSelector {
+        device_key_selectors: vec![arkret_models_crypto::QueryAccountDeviceSelector {
             account_id: account.clone(),
             device_ids: vec![device.clone()],
         }],
@@ -962,7 +962,7 @@ async fn peer_keys_query(
         arkret_canonical::canonical_sha256(&("requester", &source_service_id, &requester))
             .map_err(|error| AppError::internal(error.to_string()))?,
     ];
-    for selector in &body.device_keys {
+    for selector in &body.device_key_selectors {
         rate_keys.push(
             arkret_canonical::canonical_sha256(&(
                 "target",
@@ -1020,7 +1020,7 @@ async fn peer_keys_query(
     }
     let mut device_keys = Vec::new();
     let mut device_generations = Vec::new();
-    for selector in &body.device_keys {
+    for selector in &body.device_key_selectors {
         let target = arkret_wire::ActorId::account(selector.account_id.clone());
         if !peer_keys_relationship_authorized(state, &body, &requester, &target).await? {
             continue;

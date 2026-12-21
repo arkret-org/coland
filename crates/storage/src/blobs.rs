@@ -50,7 +50,30 @@ pub trait BlobStore: Send + Sync {
         blob: BlobRecord,
         account_limit: u64,
         scope_limit: u64,
+        creation: Option<(&str, &str)>,
     ) -> PersistenceResult<BlobRecord>;
+    async fn confirm_resumable_upload(
+        &self,
+        id: &str,
+        actor: &str,
+        identity: &str,
+    ) -> PersistenceResult<()>;
+    async fn reserve_resumable_upload(
+        &self,
+        id: &str,
+        actor: &str,
+        realm: Option<&str>,
+        bytes: u64,
+        expires: arkret_canonical::Timestamp,
+        account_limit: u64,
+        scope_limit: u64,
+    ) -> PersistenceResult<()>;
+    async fn release_resumable_upload(
+        &self,
+        id: &str,
+        actor: &str,
+        unpublished: bool,
+    ) -> PersistenceResult<()>;
     async fn complete_resumable_blob_upload(
         &self,
         upload_id: &str,

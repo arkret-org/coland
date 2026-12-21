@@ -1,10 +1,8 @@
 //! Private source lookup and admission at the current governor.
 use arkret_models_kernel::authority_commit::{
-    AggregateAcceptanceStatus, AuthorityForwardBranch, CompensationExecutorSignerFact,
-    CompensationStationSigner, HistoricalProducerSignerFact,
+    AggregateAcceptanceStatus, CompensationStationSigner, HistoricalProducerSignerFact,
     MembershipCompensationAcceptanceOutcome, MembershipCompensationOpening,
     MembershipCompensationSignerFact, MembershipCompensationUnitSubmission,
-    PeerAuthorityForwardCompensationRequestBody, authority_forward_body_digest,
 };
 use arkret_wire::{ActorId, CommittedEventFullView, StreamCommitId};
 use coland_storage::{
@@ -113,102 +111,53 @@ pub(super) async fn accepted(
         .transpose()
 }
 
-async fn executor(
-    conn: &mut AsyncPgConnection,
+fn executor(
     unit: &MembershipCompensationUnitSubmission,
     source: &MembershipCompensationExecutorSource,
     local: &arkret_wire::DidCoreId,
     at: arkret_canonical::Timestamp,
-) -> PersistenceResult<CompensationExecutorSignerFact> {
+) -> PersistenceResult<CompensationStationSigner> {
+    let MembershipCompensationExecutorSource::Station(history) = source;
     let event = &unit.event_submission.event;
     let executor_actor = event.executed_by.as_ref().ok_or_else(inconsistent)?;
     let proof = event.producer_proof.as_ref().ok_or_else(inconsistent)?;
-    match source {
-        MembershipCompensationExecutorSource::Station(history) => {
-            let ActorId::Service {
-                service_id: executor_service_id,
-            } = executor_actor
-            else {
-                return Err(inconsistent());
-            };
-            if executor_service_id != local || history.service_kind != "station" {
-                return Err(inconsistent());
-            }
-            let document = arkret_identity::authenticated_service_document_at(
-                history,
-                executor_service_id,
-                proof.created_at,
-            )
-            .map_err(invalid)?;
-            arkret_identity::validate_verification_method_relationship(
-                &document,
-                &proof.verification_method,
-                &document.id,
-                arkret_identity::DidVerificationRelationship::AssertionMethod,
-            )
-            .map_err(invalid)?;
-            let key = arkret_identity::public_key_material_from_document(
-                &document,
-                &proof.verification_method,
-            )
+    let ActorId::Service {
+        service_id: executor_service_id,
+    } = executor_actor
+    else {
+        return Err(inconsistent());
+    };
+    if executor_service_id != local || history.service_kind != "station" {
+        return Err(inconsistent());
+    }
+    let document = arkret_identity::authenticated_service_document_at(
+        history,
+        executor_service_id,
+        proof.created_at,
+    )
+    .map_err(invalid)?;
+    arkret_identity::validate_verification_method_relationship(
+        &document,
+        &proof.verification_method,
+        &document.id,
+        arkret_identity::DidVerificationRelationship::AssertionMethod,
+    )
+    .map_err(invalid)?;
+    let key =
+        arkret_identity::public_key_material_from_document(&document, &proof.verification_method)
             .map_err(invalid)?
             .ed25519_bytes()
             .map_err(invalid)?;
-            Ok(CompensationExecutorSignerFact::Station(
-                CompensationStationSigner {
-                    event_id: event.event_id.clone(),
-                    actor: executor_actor.clone(),
-                    verification_method: proof.verification_method.clone(),
-                    public_key_base64url: arkret_wire::Base64UrlString::new(
-                        arkret_canonical::base64url_encode(key),
-                    )
-                    .map_err(invalid)?,
-                    accepted_at: at,
-                },
-            ))
-        }
-        MembershipCompensationExecutorSource::LocalDevice(guard) => {
-            let f = crate::producer_signer_keys::prepare_account_device_source_in_connection(
-                conn, event, at, guard,
-            )
-            .await?;
-            let executor_service_id = executor_actor
-                .as_account_id()
-                .map(|account| &account.station_id)
-                .ok_or_else(inconsistent)?;
-            if &guard.station_id != local || executor_service_id != local {
-                return Err(inconsistent());
-            }
-            Ok(CompensationExecutorSignerFact::AccountDevice(f))
-        }
-        MembershipCompensationExecutorSource::ForwardedDevice(
-            device,
-            resolutions,
-            bundles,
-            empty_sources_present,
-            session_anchor_at,
-        ) => {
-            let executor_service_id = executor_actor
-                .as_account_id()
-                .map(|account| &account.station_id)
-                .ok_or_else(inconsistent)?;
-            let digest =
-                authority_forward_body_digest(&PeerAuthorityForwardCompensationRequestBody {
-                    session_anchor_at: *session_anchor_at,
-                    endpoint_auth_bundles: bundles.clone(),
-                    branch: AuthorityForwardBranch::AuthorityForward,
-                    atomic_submission: unit.clone(),
-                    content_backup_sources: empty_sources_present.then(Vec::new),
-                    producer_device_evidence: None,
-                    service_resolutions: resolutions.clone(),
-                })
-                .map_err(invalid)?;
-            let f = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-                (device, resolutions, bundles),event,executor_service_id,local,&digest,event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.digest_suite_code().digest_suite(),at,
-            ).map_err(invalid)?;
-            Ok(CompensationExecutorSignerFact::AccountDevice(f.into_fact()))
-        }
-    }
+    Ok(CompensationStationSigner {
+        event_id: event.event_id.clone(),
+        actor: executor_actor.clone(),
+        verification_method: proof.verification_method.clone(),
+        public_key_base64url: arkret_wire::Base64UrlString::new(
+            arkret_canonical::base64url_encode(key),
+        )
+        .map_err(invalid)?,
+        accepted_at: at,
+    })
 }
 
 pub(super) async fn commit(
@@ -315,7 +264,6 @@ pub(super) async fn commit(
         || comp.checked_at < reservation.expires_at
         || comp.checked_at > at
         || comp.governance_generation != authority.generation
-        || !matches!(source, MembershipCompensationExecutorSource::Station(_))
         || event.executed_by.as_ref() != Some(&ActorId::service(local.clone()))
         || event
             .producer_proof
@@ -392,14 +340,8 @@ pub(super) async fn commit(
     let fact =
         HistoricalProducerSignerFact::MembershipCompensation(MembershipCompensationSignerFact {
             compensation_basis_digest: opening.basis_digest().map_err(invalid)?,
-            executor_signer_fact: executor(conn, unit, source, local, at).await?,
+            executor_signer_fact: executor(unit, source, local, at)?,
         });
-    if let MembershipCompensationExecutorSource::ForwardedDevice(_, _, bundles, ..) = source {
-        arkret_wire::validate_endpoint_auth_dictionary(bundles, fact.user_bundle_id())
-            .map_err(invalid)?;
-        crate::endpoint_authority::verify_replica_endpoint(conn, Some(&fact), bundles.first(), at)
-            .await?;
-    }
     let commit = sign(&authority, Some(&head), &fact, at)?;
     let full = CommittedEventFullView {
         event: event.clone(),

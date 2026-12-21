@@ -184,7 +184,7 @@ fn validate_candidate_with_operation_digest<'a>(
                 "approval operation has no registered Event carrier",
             ));
         }
-        let key = historical_key(method, crypt_code)?;
+        let key = historical_key(method, crypt_code, prepared.committed_at)?;
         match signature.input.approval_target {
             arkret_wire::ApprovalTarget::Event { .. } => {
                 if let Some(control) = method.native_control.as_ref() {
@@ -267,8 +267,41 @@ fn validate_candidate_with_operation_digest<'a>(
 fn historical_key(
     method: &coland_storage::ApprovalHistoricalMethod,
     crypt_code: &str,
+    accepted_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<arkret_signatures::PublicKeyMaterial> {
     let signature = &method.signature;
+    if signature.input.approver_did.method() == "webvh"
+        && matches!(
+            signature.input.approval_context,
+            arkret_wire::ApprovalContext::Grant { .. }
+                | arkret_wire::ApprovalContext::RealmGovernance {}
+                | arkret_wire::ApprovalContext::ListWip { .. }
+        )
+    {
+        let basis = method
+            .control_history
+            .as_ref()
+            .and_then(|history| history.get("acceptance"))
+            .ok_or_else(|| error(crypt_code, "approval acceptance evidence missing"))?;
+        if basis["accepted_at"]
+            != serde_json::json!(arkret_canonical::format_timestamp_canonical(accepted_at))
+            || basis["did"] != serde_json::json!(signature.input.approver_did)
+            || basis["method"] != serde_json::json!(signature.proof.verification_method)
+        {
+            return Err(error(crypt_code, "approval acceptance evidence mismatch"));
+        }
+        if let Some(control) = method.native_control.as_ref() {
+            let keys: Vec<String> = serde_json::from_value(basis["update_keys"].clone())
+                .map_err(|e| error(crypt_code, e))?;
+            let current = arkret_identity::principal_control::native_identity_control_key_from_verified_selection(
+                &signature.input.approver_did,control.principal(),&keys,&signature.proof.verification_method,
+                arkret_identity::principal_control::DirectIdentityControlPurpose::ApprovalSignature,
+            ).map_err(|e|error(crypt_code,e))?;
+            if current.public_key() != &method.public_key {
+                return Err(error(crypt_code, "approval control changed at acceptance"));
+            }
+        }
+    }
     let did =
         arkret_identity::verification_method_did(signature.proof.verification_method.as_str())
             .map_err(|e| error("schema_violation", e))?;

@@ -114,6 +114,12 @@ pub trait MediaPort: Send + Sync {
         _request: NativeMessageReplyPreparation<'_>,
     ) -> PersistenceResult<Box<dyn AccountContentDeliveryGuard>>;
 
+    async fn due_call_departures(
+        &self,
+        _issuer: &arkret_wire::DidCoreId,
+        _now: Timestamp,
+    ) -> PersistenceResult<Vec<CallDeparture>>;
+
     async fn due_call_deadlines(
         &self,
         _issuer: &arkret_wire::DidCoreId,

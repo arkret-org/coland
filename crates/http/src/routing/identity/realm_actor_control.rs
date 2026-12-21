@@ -112,7 +112,7 @@ pub(crate) async fn verify(
     if input.label != "sig1" || input.key_id != carrier.verification_method.as_str() {
         return Err(refused("keyid is not the exact accepted control method"));
     }
-    let key = ed25519_dalek::VerifyingKey::from_bytes(&carrier.public_key).map_err(refused)?;
+    let key = arkret_signatures::native_ed25519_key(&carrier.public_key).map_err(refused)?;
     let verified = http_signature::verify_signed_http_request(
         req,
         &crate::routing::federation::signature_target_uri(req, state),

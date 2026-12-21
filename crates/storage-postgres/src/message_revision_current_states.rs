@@ -204,7 +204,7 @@ fn supported_plain_text_revision(payload: &Value) -> bool {
     object.keys().all(|key| {
         matches!(
             key.as_str(),
-            "message_id" | "content" | "track_name" | "reason"
+            "message_id" | "creation_context" | "content" | "track_name" | "reason"
         )
     }) && object
         .get("track_name")
@@ -834,6 +834,7 @@ async fn commit_message_revise_current_state_in_connection_inner(
                 matches!(
                     key.as_str(),
                     "message_id"
+                        | "creation_context"
                         | "track_name"
                         | "reason"
                         | "encrypted_content"
@@ -854,6 +855,14 @@ async fn commit_message_revise_current_state_in_connection_inner(
     let target = locked_message_target(conn, &event_realm_id, &typed.message_id).await?;
     if target.scope_ref != event.scope_ref {
         return Err(PersistenceError::NotFound("message not found".to_owned()));
+    }
+    if typed.creation_context.strand_id != target.strand_id
+        || typed.creation_context.created_by != target.author
+        || typed.creation_context.created_at != target.created_at
+    {
+        return Err(PersistenceError::SchemaViolation(
+            "revision creation_context differs from the committed creation".into(),
+        ));
     }
     crate::scope_access::ensure_scope_member(
         conn,

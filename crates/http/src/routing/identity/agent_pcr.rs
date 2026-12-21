@@ -61,7 +61,7 @@ pub(crate) fn verify_owned_agent_birth_anchor_assertion(
     requested_scope_digest: &Hash,
 ) -> Result<(), AppError> {
     use arkret_event_draft::EventPayloadExt as _;
-    use ed25519_dalek::{Signature, VerifyingKey};
+    use ed25519_dalek::Signature;
 
     if genesis_event.kind != arkret_wire::EventKind::RealmCreate {
         return Err(schema_error(
@@ -141,7 +141,7 @@ pub(crate) fn verify_owned_agent_birth_anchor_assertion(
         .ok_or_else(|| schema_error("owned Agent DID is not did:key"))?;
     let pubkey_bytes = arkret_canonical::decode_ed25519_multibase(multibase)
         .map_err(|error| schema_error(format!("invalid did:key birth key: {error}")))?;
-    let verifying_key = VerifyingKey::from_bytes(&pubkey_bytes)
+    let verifying_key = arkret_signatures::native_ed25519_key(&pubkey_bytes)
         .map_err(|error| schema_error(format!("invalid Ed25519 birth key: {error}")))?;
     let sig_vec =
         arkret_canonical::base64url_decode(assertion.signature.as_str()).map_err(|error| {

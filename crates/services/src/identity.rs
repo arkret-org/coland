@@ -111,6 +111,12 @@ pub enum AccountDataCasOutcome {
 
 #[async_trait]
 pub trait AccountDataPort: Send + Sync {
+    async fn dismiss_entry(
+        &self,
+        actor: &arkret_wire::ActorId,
+        body: &arkret_models_identity::StationCasEntryDismissRequestBody,
+        key: &str,
+    ) -> crate::ServiceResult<Option<crate::identity::AccountDataState>>;
     async fn entry(
         &self,
         actor_id: &str,
@@ -360,6 +366,14 @@ impl ConsentService {
 }
 
 impl AccountDataService {
+    pub async fn dismiss_entry(
+        &self,
+        actor: &arkret_wire::ActorId,
+        body: &arkret_models_identity::StationCasEntryDismissRequestBody,
+        key: &str,
+    ) -> crate::ServiceResult<Option<crate::identity::AccountDataState>> {
+        self.account_data.dismiss_entry(actor, body, key).await
+    }
     pub fn new(account_data: Arc<dyn AccountDataPort>) -> Self {
         Self { account_data }
     }

@@ -34,6 +34,32 @@ fn describe_keeps_authority_paths_and_advertises_a_valid_origin() {
                         auth["methods"][0]["issuer_uri"],
                         "https://station.example/auth/"
                     );
+                    for prefix in ["self", "gate/account"] {
+                        let url = format!(
+                            "http://server/_arkret/{prefix}/endpoint-reconfirmations/exchange"
+                        );
+                        let response = TestClient::post(url)
+                            .json(&serde_json::json!({}))
+                            .send(&app)
+                            .await;
+                        assert_eq!(
+                            response.status_code,
+                            Some(salvo::http::StatusCode::NOT_FOUND)
+                        );
+                    }
+                    let invalid = TestClient::post(
+                        "http://server/_arkret/gate/station/endpoint-reconfirmations/exchange",
+                    )
+                    .json(&serde_json::json!({}))
+                    .send(&app)
+                    .await;
+                    assert!(matches!(
+                        invalid.status_code,
+                        Some(
+                            salvo::http::StatusCode::BAD_REQUEST
+                                | salvo::http::StatusCode::UNPROCESSABLE_ENTITY
+                        )
+                    ));
                 });
         })
         .unwrap()

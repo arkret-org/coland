@@ -126,11 +126,10 @@ async fn sign_package(state: &AppState, package: &mut ErasureReceiptPackage) {
     package.receipt.proofs.push(ErasureReceiptProof {
         verification_method: method,
 
-        signature: arkret_signatures::jws::sign_jws_ed25519(
-            &package.receipt.canonical_proof_input().unwrap(),
+        signature: arkret_signatures::sign_native_ed25519(
             state.station_signing_key().as_ref(),
-        )
-        .unwrap(),
+            &package.receipt.canonical_proof_input().unwrap(),
+        ),
     });
     package.validate_bindings().unwrap();
 }

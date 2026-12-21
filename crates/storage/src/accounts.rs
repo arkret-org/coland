@@ -78,6 +78,13 @@ pub enum ActorPrivateAccountDataOutcome {
 /// (actor remarks), §3.7 (Realm remarks).
 #[async_trait]
 pub trait AccountDataStore: Send + Sync {
+    /// A stale existing entry returns the entire locked CAS row.
+    async fn dismiss_entry(
+        &self,
+        actor: &arkret_wire::ActorId,
+        body: &arkret_models_identity::StationCasEntryDismissRequestBody,
+        key: &str,
+    ) -> PersistenceResult<Option<AccountDataRecord>>;
     async fn get(
         &self,
         actor: &str,

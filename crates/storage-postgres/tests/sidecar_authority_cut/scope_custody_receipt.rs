@@ -278,25 +278,15 @@ fn completion(
     };
     let method = arkret_wire::DidUrl::new(format!("{}#authority", fixture.station.did)).unwrap();
     let key = ed25519_dalek::SigningKey::from_bytes(&[83; 32]);
-    let header =
-        arkret_canonical::canonical_json_bytes(&serde_json::json!({"alg":"Ed25519","kid":method}))
-            .unwrap();
-    let protected = arkret_canonical::base64url_encode(header);
-    let input = format!(
-        "{protected}.{}",
-        arkret_canonical::base64url_encode(receipt.canonical_proof_input().unwrap())
-    );
-    let signature = key.sign(input.as_bytes());
+    let payload = receipt.canonical_proof_input().unwrap();
+    let signature = key.sign(&payload);
     key.verifying_key()
-        .verify_strict(input.as_bytes(), &signature)
+        .verify_strict(&payload, &signature)
         .unwrap();
     receipt.proofs.push(ErasureReceiptProof {
         verification_method: method,
 
-        signature: format!(
-            "{protected}..{}",
-            arkret_canonical::base64url_encode(signature.to_bytes())
-        ),
+        signature: arkret_canonical::base64url_encode(signature.to_bytes()),
     });
     let package = ErasureReceiptPackage { receipt };
     package

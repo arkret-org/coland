@@ -304,14 +304,6 @@ impl DirectConversationReplicaCut {
 /// cut, so it must be synchronous and must not read other state.
 pub enum MembershipCompensationExecutorSource {
     Station(Box<arkret_models_identity::AuthenticatedServiceResolution>),
-    ForwardedDevice(
-        Box<arkret_models_identity::ForwardAccountDeviceSignerEvidence>,
-        Vec<arkret_models_identity::AuthenticatedServiceResolution>,
-        Vec<arkret_wire::EndpointAuthBundleEntry>,
-        bool,
-        Option<arkret_canonical::Timestamp>,
-    ),
-    LocalDevice(crate::DeviceRevocationGateSelector),
 }
 
 pub type SidecarAudienceSigner<'a> = &'a (
@@ -621,6 +613,13 @@ impl PartialEq for CaptureClosure {
             && self.generation == other.generation
             && matches!((serde_json::to_value(&self.body),serde_json::to_value(&other.body)),(Ok(a),Ok(b)) if a==b)
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallDeparture {
+    pub basis: CallDeadline,
+    pub actor: arkret_wire::ActorId,
+    pub endpoint: arkret_wire::EndpointId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2148,6 +2147,7 @@ pub trait AccountContentDeliveryGuard: Send {
         _record: &crate::BlobRecord,
         _max_actor_bytes: u64,
         _max_realm_bytes: u64,
+        _creation: Option<(&str, &str)>,
     ) -> PersistenceResult<crate::BlobRecord> {
         Err(crate::PersistenceError::Conflict(
             "native Blob upload admission is unavailable".into(),

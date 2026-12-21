@@ -46,6 +46,29 @@ pub(crate) async fn read(
         if join.stream_ref != stream {
             continue;
         }
+        let StreamRef::Realm { realm_id } = &stream else {
+            continue;
+        };
+        let private = crate::sidecar_authority_cut::private_id(conn, &stream.scope_ref()).await?;
+        let project = if let Some(sidecar) = private {
+            Some(crate::sidecar_authority_cut::source_project(conn, &sidecar).await?)
+        } else {
+            None
+        };
+        let service = arkret_wire::DidCoreId::new(issuer).map_err(PersistenceError::database)?;
+        if Box::pin(super::departure::lost(
+            conn,
+            realm_id,
+            project.as_ref(),
+            &service,
+            &participant,
+            &join,
+            now,
+        ))
+        .await?
+        {
+            continue;
+        }
         let leg = Leg {
             issuer,
             actor,

@@ -2002,22 +2002,15 @@ fn disclose_proved_rows(
     let realm_stream = StreamRef::Realm {
         realm_id: material.realm_id.clone(),
     };
+    // Private history is independently signed by the owner's station.
+    // A visible private floor never adds a stream to project disclosure.
     material
         .visible_stream_heads
-        .retain(|head| match &head.stream_ref {
-            StreamRef::Realm { realm_id } => {
-                realm_id == &material.realm_id
-                    || facts.sidecar_floors.contains_key(realm_id)
-                    || facts.sidecar_public_floors.contains_key(realm_id)
-            }
-            _ => false,
-        });
-    if !material
-        .visible_stream_heads
-        .iter()
-        .any(|head| head.stream_ref == realm_stream)
-    {
-        return Err(rejected("the disclosed cut has no Realm stream head"));
+        .retain(|head| head.stream_ref == realm_stream);
+    if material.visible_stream_heads.len() != 1 {
+        return Err(rejected(
+            "the disclosed cut needs exactly one Realm stream head",
+        ));
     }
     let strands = material
         .current_state_entries
@@ -2244,20 +2237,7 @@ fn disclose_proved_rows(
             selector, value, ..
         } => {
             let source_stream_ref = row_stream(selector);
-            let visible_stream = match &source_stream_ref {
-                StreamRef::Realm { realm_id } => {
-                    realm_id == &material.realm_id
-                        || facts.sidecar_floors.contains_key(realm_id)
-                        || matches!(selector, CurrentSelector::MlsGroup {
-                                scope_ref: arkret_wire::ScopeRef::Realm {
-                                    realm_id: scope_realm,
-                                }
-                            } if scope_realm == realm_id
-                                && facts.sidecar_public_floors.contains_key(realm_id))
-                }
-                _ => false,
-            };
-            visible_stream
+            source_stream_ref == realm_stream
                 && match selector {
                     CurrentSelector::MimiRoomBinding { mimi_room_uri } => {
                         match mimi_binding_scopes.get(mimi_room_uri) {
@@ -2959,22 +2939,10 @@ fn disclose_proved_rows(
             } if redacted.contains(target_ref.as_str()) || (!visible_messages.contains(target_ref) && !facts.readable_targets.contains(target_ref))
         )
     });
-    let mut stream_floors = vec![StreamHistoryFloor {
+    let stream_floors = vec![StreamHistoryFloor {
         stream_ref: realm_stream,
         oldest_position: realm_floor.oldest_position,
     }];
-    stream_floors.extend(
-        facts
-            .sidecar_floors
-            .iter()
-            .chain(&facts.sidecar_public_floors)
-            .map(|(sidecar_id, floor)| StreamHistoryFloor {
-                stream_ref: StreamRef::Realm {
-                    realm_id: sidecar_id.clone(),
-                },
-                oldest_position: floor.oldest_position,
-            }),
-    );
     material.retention_and_history_floor = arkret_wire::RetentionAndHistoryFloor {
         history_access,
         stream_floors,
@@ -4071,7 +4039,11 @@ mod tests {
         let private_stream = StreamRef::Realm {
             realm_id: RealmId::from_event_id(&event_id(0x55)),
         };
-        let (founder, mut material, facts) = fixture();
+        let (founder, mut material, mut facts) = fixture();
+        facts.sidecar_floors.insert(
+            private_stream.require_realm_id().unwrap().clone(),
+            facts.caller_floor.clone().unwrap(),
+        );
         material.visible_stream_heads.push(CommitStreamHead {
             stream_ref: private_stream.clone(),
             stream_position: 0,

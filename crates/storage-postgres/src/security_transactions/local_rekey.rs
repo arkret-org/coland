@@ -384,6 +384,23 @@ pub(crate) async fn accept_signed(
         superseded_endpoints,
     )
     .await?;
+    if step == "external" {
+        let remaining = next
+            .iter()
+            .filter(|leaf| {
+                excluded.iter().any(|old| {
+                    leaf.actor_id == old.actor_id
+                        && leaf.signature_key.as_str() == old.signature_key_base64url
+                })
+            })
+            .count();
+        crate::mls_group_current_states::capacity::reserve(
+            event,
+            state,
+            Some(&group),
+            remaining as u64,
+        )?;
+    }
     if step == "remove" {
         // The replacement author can remove only this actor's exact old
         // leaves. Other actors' obligations belong to the member repair path.

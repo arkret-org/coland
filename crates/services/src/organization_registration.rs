@@ -10,7 +10,7 @@ use arkret_models_identity::{
     OrganizationRegistrationRevokeRequestBody, OrganizationRegistrationStatus,
     OrganizationRegistrationValidationError, next_organization_registration_generation,
 };
-use arkret_signatures::{Ed25519DetachedJwsVerifier, PublicKeyMaterial};
+use arkret_signatures::PublicKeyMaterial;
 use arkret_wire::{Did, DidCoreId, DidUrl, Hash, PayloadProof, ProofContextId, TrustDomainId};
 use coland_storage::{
     OrganizationRegistrationCurrent, OrganizationRegistrationEnsureCommit,
@@ -72,7 +72,7 @@ pub trait OrganizationRegistrationReceiptSigner: Send + Sync {
     /// concrete verification method, so the identifier is a typed DID URL and
     /// a DID without a verification-method fragment cannot be handed in.
     fn verification_method(&self) -> &DidUrl;
-    fn sign_detached_jws(&self, signing_bytes: &[u8]) -> Result<String, String>;
+    fn sign_raw_base64url(&self, signing_bytes: &[u8]) -> Result<String, String>;
 }
 
 #[async_trait::async_trait]
@@ -894,11 +894,7 @@ fn verify_control_proof_inner(
             log_head_digest,
             item,
         )?;
-        let detached_jws = item
-            .effective_detached_jws()
-            .map_err(|error| control_proof_error(proof.proof_kind, error.to_string()))?;
-        Ed25519DetachedJwsVerifier::new()
-            .verify_detached_jws(&detached_jws, &transcript, &material)
+        arkret_signatures::verify_ed25519_detached_jws_payload_proof(item, &transcript, &material)
             .map_err(|error| control_proof_error(proof.proof_kind, error.to_string()))?;
     }
 
@@ -1231,8 +1227,8 @@ fn sign_outcome(
             domain: None,
             audience: None,
             proof_purpose: None,
-            signature: None,
-            jws: Some("pending".to_owned()),
+            signature: Some("A".repeat(86)),
+            jws: None,
         },
     };
     receipt.registration_receipt_id = receipt
@@ -1246,11 +1242,13 @@ fn sign_outcome(
     let signing_bytes = receipt
         .proof_signing_bytes()
         .map_err(|error| internal(error.to_string()))?;
-    let jws = signer.sign_detached_jws(&signing_bytes).map_err(internal)?;
+    let raw_signature = signer
+        .sign_raw_base64url(&signing_bytes)
+        .map_err(internal)?;
     receipt.proof = receipt
         .proof
         .unsigned()
-        .finalize(jws)
+        .finalize(raw_signature)
         .map_err(|error| internal(error.to_string()))?;
     receipt
         .validate()
@@ -1439,8 +1437,8 @@ mod tests {
             &self.verification_method
         }
 
-        fn sign_detached_jws(&self, signing_bytes: &[u8]) -> Result<String, String> {
-            Ok(self.signer.sign_detached_jws(signing_bytes))
+        fn sign_raw_base64url(&self, signing_bytes: &[u8]) -> Result<String, String> {
+            Ok(self.signer.sign_raw_base64url(signing_bytes))
         }
     }
 
@@ -1580,8 +1578,8 @@ mod tests {
                 domain: None,
                 audience: None,
                 proof_purpose: None,
-                signature: None,
-                jws: Some("pending".to_owned()),
+                signature: Some("A".repeat(86)),
+                jws: None,
             };
             let bytes = control_transcript_bytes(
                 &challenge.challenge_id,
@@ -1595,8 +1593,8 @@ mod tests {
             .unwrap();
             proof.payload_digest =
                 Some(Hash::new(arkret_canonical::sha256_digest(&bytes)).unwrap());
-            let jws = signer.sign_detached_jws(&bytes);
-            let proof = proof.unsigned().finalize(jws).unwrap();
+            let raw_signature = signer.sign_raw_base64url(&bytes);
+            let proof = proof.unsigned().finalize(raw_signature).unwrap();
             proofs.push(proof);
         }
         OrganizationControlProof {

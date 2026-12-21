@@ -191,7 +191,7 @@ pub(crate) async fn verify(
             "keyid is not the exact accepted Device fingerprint URL",
         ));
     }
-    let key = ed25519_dalek::VerifyingKey::from_bytes(&authority.public_key).map_err(refused)?;
+    let key = arkret_signatures::native_ed25519_key(&authority.public_key).map_err(refused)?;
     let verified = http_signature::verify_signed_http_request(
         req,
         &crate::routing::federation::signature_target_uri(req, state),

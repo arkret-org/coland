@@ -172,6 +172,11 @@ pub(crate) async fn read(
             if consumed >= 100 {
                 break;
             }
+            // A removal needs its immediate predecessor. Never coalesce two
+            // changes to one station register across that revision boundary.
+            if !baseline && name == "station_cas" && by_key.contains_key(&row.item_key) {
+                break;
+            }
             let mut payload = row.payload.clone();
             let mut bytes = arkret_canonical::canonical_json_bytes(&payload)
                 .map_err(|error| error.to_string())?
@@ -255,7 +260,7 @@ pub(crate) async fn read(
                     let revision = payload["revision"].as_u64().ok_or("CAS revision absent")?;
                     let updated_at = serde_json::from_value(payload["updated_at"].clone())
                         .map_err(|error| error.to_string())?;
-                    if deleted {
+                    if deleted || (!baseline && payload.get("dismiss_entry_key").is_some()) {
                         cas.removals.push(StationCasAccountDataRemoval {
                             account_data_key: key.to_owned(),
                             dismiss_entry_key: payload

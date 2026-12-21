@@ -7,6 +7,7 @@ pub(super) async fn commit_upload(
     record: &coland_storage::BlobRecord,
     max_actor_bytes: u64,
     max_realm_bytes: u64,
+    creation: Option<(&str, &str)>,
 ) -> PersistenceResult<coland_storage::BlobRecord> {
     let [proof] = guard.proofs.as_slice() else {
         return Err(refused("native upload has no unique original proof"));
@@ -44,6 +45,7 @@ pub(super) async fn commit_upload(
         .execute(guard.held.connection())
         .await
         .map_err(PersistenceError::database)?;
+    crate::blobs::bind_creation(guard.held.connection(), creation).await?;
     let existing =
         crate::blobs::blob_for_delivery_in_connection(guard.held.connection(), reference).await?;
     let retained = if let Some(existing) = existing {
@@ -84,10 +86,11 @@ pub(super) async fn commit_upload(
             #[diesel(sql_type = diesel::sql_types::BigInt)]
             realm_bytes: i64,
         }
-        let usage = sql_query("SELECT COALESCE(SUM(GREATEST(size_bytes,0)) FILTER (WHERE uploaded_by=$1),0)::bigint AS actor_bytes, (
+        let usage = sql_query("SELECT (COALESCE(SUM(GREATEST(size_bytes,0)) FILTER (WHERE uploaded_by=$1),0)+(SELECT COALESCE(sum(reserved_bytes),0) FROM resumable_blob_reservations WHERE actor_id=$1 AND expires_at>clock_timestamp()))::bigint AS actor_bytes, (
             COALESCE(SUM(GREATEST(size_bytes,0)) FILTER (WHERE realm_id=$2 AND storage_backend<>'capture'),0)
             + COALESCE((SELECT SUM(charged_bytes) FROM capture_blob_commits WHERE artifact#>>'{scope_ref,realm_id}'=$2),0)
-            + COALESCE((SELECT SUM(reserved_bytes) FROM capture_blob_attempts WHERE scope_ref->>'realm_id'=$2 AND expires_at>clock_timestamp()),0)
+            + (SELECT COALESCE(sum(reserved_bytes),0) FROM resumable_blob_reservations WHERE realm_id=$2 AND expires_at>clock_timestamp())
+        + COALESCE((SELECT SUM(reserved_bytes) FROM capture_blob_attempts WHERE scope_ref->>'realm_id'=$2 AND expires_at>clock_timestamp()),0)
             )::bigint AS realm_bytes FROM blobs")
             .bind::<Text,_>(&record.uploaded_by)
             .bind::<Text,_>(record.realm_id().expect("held Realm upload"))
@@ -119,6 +122,7 @@ pub(super) async fn commit_upload(
             "native upload authority expired before metadata commit",
         ));
     }
+    crate::blobs::retain_creation(guard.held.connection(), creation, reference, &retained).await?;
     guard.held.commit().await?;
     Ok(retained)
 }

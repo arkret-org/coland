@@ -157,21 +157,10 @@ impl coland_storage::EndpointAuthorityStore for FaultInjectingStore {
     }
     async fn endpoint_reconfirmation(
         &self,
-        account: &arkret_wire::AccountId,
-        subject: &arkret_wire::EndpointSubject,
-        candidate_digest: Option<&arkret_wire::Hash>,
-        candidate_pop_signature: Option<&arkret_wire::Base64UrlString>,
-        at: arkret_canonical::Timestamp,
+        request: &arkret_wire::EndpointReconfirmationExchangeRequestBody,
+        key: &str,
     ) -> coland_storage::PersistenceResult<coland_storage::EndpointReconfirmation> {
-        self.inner
-            .endpoint_reconfirmation(
-                account,
-                subject,
-                candidate_digest,
-                candidate_pop_signature,
-                at,
-            )
-            .await
+        self.inner.endpoint_reconfirmation(request, key).await
     }
     async fn current_endpoint_auth_bundle(
         &self,

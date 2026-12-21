@@ -10,7 +10,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
-use ed25519_dalek::{Signature, Verifier as _};
+use ed25519_dalek::Signature;
 use salvo::extract::{JsonBody, PathParam, QueryParam};
 use salvo::prelude::*;
 use serde_json::{Value, json};

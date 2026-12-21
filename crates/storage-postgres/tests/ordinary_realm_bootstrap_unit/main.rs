@@ -6041,9 +6041,13 @@ fn assert_message_write_refused<'a>(
     })
 }
 
-fn plain_revision(message_id: &arkret_wire::MessageId, body: &str) -> serde_json::Value {
+fn plain_revision(
+    original: &EventCommitRequest,
+    message_id: &arkret_wire::MessageId,
+    body: &str,
+) -> serde_json::Value {
     serde_json::json!({
-        "message_id": message_id,
+        "message_id": message_id,"creation_context":{"created_by":original.authority_commit.event.actor_id,"created_at":arkret_canonical::format_timestamp_canonical(original.authority_commit.event.created_at),"strand_id":original.authority_commit.event.payload["strand_id"]},
         "content": {"kind": "ak.content.text", "body": body, "format": "plain"}
     })
 }
@@ -6118,7 +6122,7 @@ async fn historical_snapshot_rechecks_original_rows_after_updates_and_withdrawal
         &profile,
         &creator,
         arkret_wire::EventKind::MessageRevise,
-        plain_revision(&message_id, "updated content"),
+        plain_revision(&fixture.created, &message_id, "updated content"),
     );
     let revised = source_if_human(&pool, revised).await;
     uow.commit_event(revised.clone()).await.unwrap();
@@ -6392,7 +6396,7 @@ fn assert_message_revision_carriers<'a>(
             created,
             &creator,
             arkret_wire::EventKind::MessageRevise,
-            plain_revision(&message_id, "hello, edited"),
+            plain_revision(created, &message_id, "hello, edited"),
         );
         let revised = source_if_human(pool, revised).await;
         uow.commit_event(revised.clone()).await.unwrap();
@@ -6402,7 +6406,7 @@ fn assert_message_revision_carriers<'a>(
             vec![(
                 message_id.to_string(),
                 revised.authority_commit.commit.commit_id.to_string(),
-                plain_revision(&message_id, "hello, edited"),
+                plain_revision(created, &message_id, "hello, edited"),
             )]
         );
         let snapshot = store
@@ -6419,7 +6423,7 @@ fn assert_message_revision_carriers<'a>(
                 ..
             } if found == &message_id
                 && revision.commit_id == revised.authority_commit.commit.commit_id
-                && value == &plain_revision(&message_id, "hello, edited")
+                && value == &plain_revision(created, &message_id, "hello, edited")
         )));
 
         // A revise built on the create's head cannot commit on it once the
@@ -6428,7 +6432,7 @@ fn assert_message_revision_carriers<'a>(
             created,
             &creator,
             arkret_wire::EventKind::MessageRevise,
-            plain_revision(&message_id, "stale edit"),
+            plain_revision(created, &message_id, "stale edit"),
         );
         let stale = source_if_human(pool, stale).await;
         assert_message_write_refused(
@@ -6441,13 +6445,16 @@ fn assert_message_revision_carriers<'a>(
         .await;
 
         // Unsupported mentions and metadata remain outside the revision carrier.
-        let mut mentioned = plain_revision(&message_id, "@bob");
+        let mut mentioned = plain_revision(created, &message_id, "@bob");
         mentioned["content"]["mentions"] =
             serde_json::json!([{"target_id": "ak:did_core:web:bob.example"}]);
+        let mut forged = plain_revision(created, &message_id, "forged creation time");
+        forged["creation_context"]["created_at"] = serde_json::json!("1970-01-01T00:00:00.000Z");
         for payload in [
+            forged,
             mentioned,
             serde_json::json!({
-                "message_id": message_id,
+                "message_id": message_id,"creation_context":{"created_by":created.authority_commit.event.actor_id,"created_at":arkret_canonical::format_timestamp_canonical(created.authority_commit.event.created_at),"strand_id":created.authority_commit.event.payload["strand_id"]},
                 "content": {"kind": "ak.content.text", "body": "meta", "format": "plain"},
                 "metadata": {"title": "x"}
             }),
@@ -6465,7 +6472,7 @@ fn assert_message_revision_carriers<'a>(
         }
 
         let markdown_payload = serde_json::json!({
-            "message_id": message_id,
+            "message_id": message_id,"creation_context":{"created_by":created.authority_commit.event.actor_id,"created_at":arkret_canonical::format_timestamp_canonical(created.authority_commit.event.created_at),"strand_id":created.authority_commit.event.payload["strand_id"]},
             "content": {"kind": "ak.content.text", "body": "**edited**", "format": "markdown"}
         });
         let revised = realm_event_request_as(
@@ -6516,7 +6523,7 @@ fn assert_message_revision_editor_grants<'a>(
                 &membership_head,
                 actor,
                 arkret_wire::EventKind::MessageRevise,
-                plain_revision(&message_id, "not yours"),
+                plain_revision(&fixture.created, &message_id, "not yours"),
             );
             let foreign = source_if_human(pool, foreign).await;
             assert_message_write_refused(
@@ -6546,7 +6553,7 @@ fn assert_message_revision_editor_grants<'a>(
             &own,
             &member,
             arkret_wire::EventKind::MessageRevise,
-            plain_revision(&message_id, "own is not others"),
+            plain_revision(&fixture.created, &message_id, "own is not others"),
         );
         let foreign = source_if_human(pool, foreign).await;
         assert_message_write_refused(
@@ -6573,7 +6580,7 @@ fn assert_message_revision_editor_grants<'a>(
             &broad,
             &member,
             arkret_wire::EventKind::MessageRevise,
-            plain_revision(&message_id, "moderated"),
+            plain_revision(&fixture.created, &message_id, "moderated"),
         );
         let moderated = source_if_human(pool, moderated).await;
         uow.commit_event(moderated.clone()).await.unwrap();
@@ -6582,7 +6589,7 @@ fn assert_message_revision_editor_grants<'a>(
             vec![(
                 message_id.to_string(),
                 moderated.authority_commit.commit.commit_id.to_string(),
-                plain_revision(&message_id, "moderated"),
+                plain_revision(&fixture.created, &message_id, "moderated"),
             )]
         );
 
@@ -6659,7 +6666,7 @@ fn assert_message_revision_window_and_redaction<'a>(
             &authored,
             &author,
             arkret_wire::EventKind::MessageRevise,
-            plain_revision(&authored_id, "member final"),
+            plain_revision(&authored, &authored_id, "member final"),
         );
         let own_edit = source_if_human(pool, own_edit).await;
         uow.commit_event(own_edit.clone()).await.unwrap();
@@ -6667,7 +6674,7 @@ fn assert_message_revision_window_and_redaction<'a>(
             &own_edit,
             &author,
             arkret_wire::EventKind::MessageRevise,
-            plain_revision(&authored_id, "member too late"),
+            plain_revision(&authored, &authored_id, "member too late"),
         );
         let mut late_edit = source_if_human(pool, late_edit).await;
         // The window closes 15 minutes after creation plus the registered
@@ -6695,7 +6702,7 @@ fn assert_message_revision_window_and_redaction<'a>(
             &redaction,
             &creator,
             arkret_wire::EventKind::MessageRevise,
-            plain_revision(&message_id, "too late"),
+            plain_revision(created, &message_id, "too late"),
         );
         let after_redaction = source_if_human(pool, after_redaction).await;
         assert_message_write_refused(
@@ -6775,7 +6782,7 @@ async fn message_redact_writes_object_redaction_and_withholds_on_scan() {
         &kept,
         &creator,
         arkret_wire::EventKind::MessageRevise,
-        plain_revision(&retracted_id, "retracted, edited"),
+        plain_revision(&retracted, &retracted_id, "retracted, edited"),
     );
     uow.commit_event(revised.clone()).await.unwrap();
     let before = store

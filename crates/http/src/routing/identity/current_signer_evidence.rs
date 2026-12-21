@@ -536,8 +536,7 @@ fn matches_signer_endpoint(
     let raw = match row {
         SignerKeyResolution::CurrentDeviceResolved { key, .. } => &key.public_key_base64url,
         SignerKeyResolution::CurrentResolved { key, .. }
-        | SignerKeyResolution::HistoricalResolved { key, .. }
-        | SignerKeyResolution::CompensationDeviceResolved { key, .. } => &key.public_key_base64url,
+        | SignerKeyResolution::HistoricalResolved { key, .. } => &key.public_key_base64url,
         _ => return false,
     };
     if let Some(device) = selector.device_id() {

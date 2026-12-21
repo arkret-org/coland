@@ -187,7 +187,7 @@ pub(crate) async fn successor_evidence(
                 _ => return Err(missing()),
             },
         },
-        device_keys: vec![arkret_models_crypto::QueryAccountDeviceSelector {
+        device_key_selectors: vec![arkret_models_crypto::QueryAccountDeviceSelector {
             account_id: account.clone(),
             device_ids: vec![device.clone()],
         }],

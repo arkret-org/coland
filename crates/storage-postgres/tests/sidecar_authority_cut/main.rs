@@ -3305,7 +3305,7 @@ async fn native_public_reply_unreserved_guard_uses_exact_accepted_source() {
             EventKind::MessageRevise, fixture.source.event.scope_ref.clone(),
             arkret_wire::ActorId::account(fixture.original.founder.clone()),
             serde_json::json!({"message_id":arkret_wire::MessageId::from_event_id(&fixture.source.event.event_id),
-                "content":{"kind":"ak.content.text","body":"Current accepted replacement","format":"plain"}}),
+                "creation_context":{"created_by":fixture.source.event.actor_id,"created_at":arkret_canonical::format_timestamp_canonical(fixture.source.event.created_at),"strand_id":fixture.source.event.payload["strand_id"]},"content":{"kind":"ak.content.text","body":"Current accepted replacement","format":"plain"}}),
         )).await;
         fixture_commit_step(&fixture.original.pool, revised).await.unwrap();
         // The original accepted Create and issuer material are unchanged;

@@ -269,3 +269,60 @@ async fn quarantine_dedup_keeps_station_accounts_distinct_without_changing_princ
     assert_eq!(count(&pool, "ledger").await, 1);
     assert_eq!(count(&pool, "changes").await, 2);
 }
+
+#[tokio::test]
+async fn holder_dismissal_checks_the_register_and_publishes_once() {
+    let (_database, pool, holder) = holder_fixture().await;
+    let requester = account("consent-request-dismiss");
+    let queue = PgConsentRequestQuarantineStore { pool: pool.clone() };
+    let ConsentRequestQuarantineOutcome::Queued(row) = queue
+        .admit(input(&holder, &requester, ConsentRequestScope::VideoCall))
+        .await
+        .unwrap()
+    else {
+        panic!("missing pending review")
+    };
+    let cell: HolderQuarantine = serde_json::from_value(row.payload).unwrap();
+    let dismiss =
+        |revision| arkret_models_identity::StationCasEntryDismissRequestBody::HolderQuarantine {
+            dismiss_entry_key: cell.quarantine_entries[0].entry_digest.clone(),
+            expected_entry_revision: revision,
+        };
+    let actor = arkret_wire::ActorId::account(holder);
+    let store = PgAccountDataStore { pool: pool.clone() };
+    let stale = store
+        .dismiss_entry(&actor, &dismiss(0), "stale")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stale.revision, 1);
+    assert_eq!(count(&pool, "changes").await, 1);
+    for key in ["first", "first", "already-absent"] {
+        assert!(
+            store
+                .dismiss_entry(&actor, &dismiss(1), key)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert!(
+        store
+            .dismiss_entry(&actor, &dismiss(2), "first")
+            .await
+            .is_err()
+    );
+    let row = store
+        .get(
+            &actor.to_string(),
+            AccountDataKey::ACCOUNT_HOLDER_QUARANTINE,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.revision, 2);
+    let cell: HolderQuarantine = serde_json::from_value(row.payload).unwrap();
+    assert!(cell.quarantine_entries.is_empty());
+    assert_eq!(count(&pool, "changes").await, 2);
+    assert_eq!(count(&pool, "ledger").await, 1);
+}

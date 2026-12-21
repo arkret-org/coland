@@ -291,8 +291,17 @@ impl AccountContentDeliveryGuard for NativeDeliveryGuard {
         record: &coland_storage::BlobRecord,
         max_actor_bytes: u64,
         max_realm_bytes: u64,
+        creation: Option<(&str, &str)>,
     ) -> PersistenceResult<coland_storage::BlobRecord> {
-        blobs::commit_upload(self, reference, record, max_actor_bytes, max_realm_bytes).await
+        blobs::commit_upload(
+            self,
+            reference,
+            record,
+            max_actor_bytes,
+            max_realm_bytes,
+            creation,
+        )
+        .await
     }
     fn permits_handoff(&self) -> bool {
         let at = arkret_canonical::Timestamp::now();

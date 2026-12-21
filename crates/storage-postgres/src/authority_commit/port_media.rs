@@ -2,6 +2,16 @@ use super::*;
 
 #[async_trait]
 impl MediaPort for PgAuthorityCommitStore {
+    async fn due_call_departures(
+        &self,
+        issuer: &arkret_wire::DidCoreId,
+        now: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<Vec<coland_storage::CallDeparture>> {
+        let mut conn = pg_conn(&self.pool).await?;
+        crate::call_state_current_states::departure::due_call_departures(&mut conn, issuer, now)
+            .await
+    }
+
     async fn due_call_deadlines(
         &self,
         issuer: &arkret_wire::DidCoreId,

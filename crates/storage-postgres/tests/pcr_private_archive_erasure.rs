@@ -291,27 +291,15 @@ fn completion(
         proofs: vec![],
     };
     let payload = receipt.canonical_proof_input().unwrap();
-    let header = arkret_canonical::canonical_json_bytes(&serde_json::json!({
-        "alg":"Ed25519","kid":method,
-    }))
-    .unwrap();
-    let protected = arkret_canonical::base64url_encode(&header);
-    let signing_input = format!(
-        "{protected}.{}",
-        arkret_canonical::base64url_encode(&payload)
-    );
-    let signature = signing_key.sign(signing_input.as_bytes());
+    let signature = signing_key.sign(&payload);
     signing_key
         .verifying_key()
-        .verify_strict(signing_input.as_bytes(), &signature)
+        .verify_strict(&payload, &signature)
         .unwrap();
     receipt.proofs.push(ErasureReceiptProof {
         verification_method: method.clone(),
 
-        signature: format!(
-            "{protected}..{}",
-            arkret_canonical::base64url_encode(signature.to_bytes())
-        ),
+        signature: arkret_canonical::base64url_encode(signature.to_bytes()),
     });
     let package = ErasureReceiptPackage { receipt };
     package

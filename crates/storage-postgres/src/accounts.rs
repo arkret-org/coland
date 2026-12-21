@@ -463,6 +463,24 @@ pub struct PgAccountDataStore {
 }
 #[async_trait]
 impl AccountDataStore for PgAccountDataStore {
+    async fn dismiss_entry(
+        &self,
+        actor: &arkret_wire::ActorId,
+        body: &arkret_models_identity::StationCasEntryDismissRequestBody,
+        key: &str,
+    ) -> PersistenceResult<Option<AccountDataRecord>> {
+        let mut conn = pg_conn(&self.pool)
+            .await
+            .map_err(PersistenceError::database)?;
+        conn.transaction::<_, crate::PgTransactionError, _>(async move |conn| {
+            dismiss_in_connection(conn, actor, body, key)
+                .await
+                .map_err(Into::into)
+        })
+        .await
+        .map_err(crate::PgTransactionError::into_persistence)
+    }
+
     async fn get(
         &self,
         actor: &str,
@@ -872,6 +890,147 @@ impl From<AccountDataStorageRow> for AccountDataRecord {
             payload: row.payload,
             tombstone: row.tombstone,
             updated_at: row.updated_at,
+        }
+    }
+}
+
+async fn dismiss_in_connection(
+    conn: &mut diesel_async::AsyncPgConnection,
+    actor: &arkret_wire::ActorId,
+    body: &arkret_models_identity::StationCasEntryDismissRequestBody,
+    key: &str,
+) -> PersistenceResult<Option<AccountDataRecord>> {
+    let account = actor
+        .as_account_id()
+        .ok_or_else(|| PersistenceError::SchemaViolation("human holder required".into()))?;
+    let home = crate::human_account_identity::human_realm_in_connection(conn, account).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &home).await?;
+    crate::pcr_private_authority::require_active_account_owner(conn, account).await?;
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    let record = coland_storage::IdempotencyRecord {
+        authenticated_actor: actor.clone(),
+        operation_id: arkret_wire::ServiceOperationId::SELF_ACCOUNT_DATA_ENTRY_COMMAND_DISMISS_V1
+            .into(),
+        idempotency_key: key.to_owned(),
+        request_hash: arkret_canonical::canonical_sha256(body)
+            .map_err(PersistenceError::database)?,
+        response_status: 204,
+        response_body: Value::Null,
+        created_at: at,
+        expires_at: at + jiff::SignedDuration::from_hours(24),
+    };
+    if let Some(original) = crate::idempotency::preparation_record(conn, &record).await? {
+        if original.request_hash != record.request_hash || original.response_status != 204 {
+            return Err(PersistenceError::Conflict(
+                "duplicate_conflict: dismissal request changed".into(),
+            ));
+        }
+        return Ok(None);
+    }
+    let row = sql_query(
+        "SELECT actor_id AS actor, account_data_key,revision,payload,tombstone,updated_at
+        FROM account_datas WHERE actor_id=$1 AND account_data_key=$2 AND NOT tombstone
+        AND account_data_source_current(actor_id,account_data_key) FOR UPDATE",
+    )
+    .bind::<Text, _>(actor.to_string())
+    .bind::<Text, _>(body.account_data_key())
+    .get_result::<AccountDataStorageRow>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?;
+    if let Some(row) = row {
+        let mut current = AccountDataRecord::from(row);
+        if let Some(next) = dismissed_payload(account, &current.payload, body, at)? {
+            if current.revision != body.expected_entry_revision() {
+                return Ok(Some(current));
+            }
+            let old = current.revision;
+            current.revision = old.checked_add(1).ok_or_else(|| {
+                PersistenceError::Conflict("failed_precondition: revision overflow".into())
+            })?;
+            current.payload = next;
+            current.updated_at = at;
+            if !matches!(
+                compare_account_data_in_transaction(conn, &current, old, None).await?,
+                AccountDataCasResult::Applied(_)
+            ) {
+                return Err(PersistenceError::Internal(
+                    "locked station register changed".into(),
+                ));
+            }
+            // The trigger created one version. Keep its full baseline value,
+            // and annotate that same version for an incremental removal.
+            let removal = serde_json::to_value(body).map_err(PersistenceError::database)?;
+            let published = sql_query(
+                "UPDATE account_global_versions SET payload=payload||$3
+              WHERE actor_key=$1 AND channel='station_cas' AND item_key=$2
+                AND valid_until IS NULL AND payload->>'revision'=$4",
+            )
+            .bind::<Text, _>(&current.actor)
+            .bind::<Text, _>(&current.account_data_key)
+            .bind::<Jsonb, _>(removal)
+            .bind::<Text, _>(current.revision.to_string())
+            .execute(&mut *conn)
+            .await
+            .map_err(PersistenceError::database)?;
+            if published != 1 {
+                return Err(PersistenceError::Internal(
+                    "station dismissal version missing".into(),
+                ));
+            }
+        }
+    }
+    crate::idempotency::record_exact_idempotency_in_connection(conn, &record).await?;
+    Ok(None)
+}
+
+fn dismissed_payload(
+    holder: &arkret_wire::AccountId,
+    payload: &Value,
+    body: &arkret_models_identity::StationCasEntryDismissRequestBody,
+    at: arkret_canonical::Timestamp,
+) -> PersistenceResult<Option<Value>> {
+    use arkret_models_identity::StationCasEntryDismissRequestBody as Dismiss;
+    match body {
+        Dismiss::HolderQuarantine {
+            dismiss_entry_key, ..
+        } => {
+            let mut value: arkret_models_kernel::governance::holder_quarantine::HolderQuarantine =
+                serde_json::from_value(payload.clone()).map_err(PersistenceError::database)?;
+            value
+                .validate_holder(holder)
+                .map_err(PersistenceError::database)?;
+            let Some(index) = value
+                .quarantine_entries
+                .iter()
+                .position(|e| &e.entry_digest == dismiss_entry_key)
+            else {
+                return Ok(None);
+            };
+            value.quarantine_entries.remove(index);
+            value.updated_at = at;
+            serde_json::to_value(value)
+                .map(Some)
+                .map_err(PersistenceError::database)
+        }
+        Dismiss::InviteDelivery {
+            dismiss_entry_key, ..
+        } => {
+            let mut value: arkret_models_kernel::governance::invite_addressing::InviteDelivery =
+                serde_json::from_value(payload.clone()).map_err(PersistenceError::database)?;
+            value.validate().map_err(PersistenceError::database)?;
+            let Some(index) = value
+                .delivery_entries
+                .iter()
+                .position(|e| &e.invite_id == dismiss_entry_key)
+            else {
+                return Ok(None);
+            };
+            value.delivery_entries.remove(index);
+            value.updated_at = at;
+            serde_json::to_value(value)
+                .map(Some)
+                .map_err(PersistenceError::database)
         }
     }
 }

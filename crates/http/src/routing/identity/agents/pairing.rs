@@ -1135,7 +1135,7 @@ fn verify_runtime_key_proof_of_possession(
         .map_err(|error| {
             AppError::param_invalid(format!("proof_of_possession invalid: {error}"))
         })?;
-    let verifying_key = ed25519_dalek::VerifyingKey::from_bytes(&public_key_bytes)
+    let verifying_key = arkret_signatures::native_ed25519_key(&public_key_bytes)
         .map_err(|error| AppError::param_invalid(format!("public_key invalid: {error}")))?;
     let signature_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(proof_of_possession.signature.as_bytes())

@@ -1643,7 +1643,7 @@ async fn completed_recovery_device_is_admitted_without_inventory_projection() {
     ];
     device_ids.sort();
     let request = KeysQueryRequestBody {
-        device_keys: vec![QueryAccountDeviceSelector {
+        device_key_selectors: vec![QueryAccountDeviceSelector {
             account_id: account.clone(),
             device_ids,
         }],

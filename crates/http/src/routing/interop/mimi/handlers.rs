@@ -616,7 +616,7 @@ async fn verify_mimi_operation_proof(
             verification_method = %proof.verification_method,
             "MIMI operation proof verification failed"
         );
-        AppError::param_invalid(format!("{label} proof JWS verification failed"))
+        AppError::param_invalid(format!("{label} proof signature verification failed"))
             .with_reason_code(arkret_wire::ReasonCode::PROOF_INVALID)
     })
 }
@@ -1309,8 +1309,8 @@ mod consent_proof_tests {
                 domain: Some(state.config().trust_domain.to_string()),
                 audience: Some(Audience::Single(state.service_id().to_owned())),
                 proof_purpose: None,
-                signature: None,
-                jws: Some(String::new()),
+                signature: Some("A".repeat(86)),
+                jws: None,
             },
             reason: None,
             expires_at: None,
@@ -2648,8 +2648,8 @@ mod consent_proof_tests {
             domain: Some(state.config().trust_domain.to_string()),
             audience: Some(Audience::Single(state.service_id().to_owned())),
             proof_purpose: None,
-            signature: None,
-            jws: Some(String::new()),
+            signature: Some("A".repeat(86)),
+            jws: None,
         }
     }
 

@@ -37,7 +37,7 @@ fn verify_recovery_device_possession(
     let signature_bytes = URL_SAFE_NO_PAD
         .decode(payload.requesting_device_signature.as_str())
         .map_err(|error| crate::app_error!(SchemaViolation, error.to_string()))?;
-    let key = ed25519_dalek::VerifyingKey::from_bytes(&public_key)
+    let key = arkret_signatures::native_ed25519_key(&public_key)
         .map_err(|error| crate::app_error!(SchemaViolation, error.to_string()))?;
     let signature = ed25519_dalek::Signature::from_slice(&signature_bytes)
         .map_err(|error| crate::app_error!(SchemaViolation, error.to_string()))?;
@@ -1478,7 +1478,7 @@ async fn verify_device_quorum_recovery_proof(
             .map_err(|_| recovery_signature_error("quorum signature is not canonical base64url"))?;
         let decoded = Signature::from_slice(&raw)
             .map_err(|_| recovery_signature_error("quorum signature must contain 64 bytes"))?;
-        key.verify(&bytes, &decoded)
+        key.verify_strict(&bytes, &decoded)
             .map_err(|_| recovery_signature_error("quorum signature is invalid"))?;
     }
     if seen.len() < *min_device_count as usize {
@@ -1525,10 +1525,11 @@ async fn verify_did_root_proof(
         .map_err(|_| recovery_signature_error("proof.signature is not canonical base64url"))?;
     let signature = Signature::from_slice(&raw)
         .map_err(|_| recovery_signature_error("proof.signature must be 64 Ed25519 bytes"))?;
-    key.verify(&transcript_bytes, &signature).map_err(|_| {
-        crate::metrics::record_digest_mismatch("recovery_proof_digest");
-        recovery_signature_error("did-root recovery proof signature verification failed")
-    })
+    key.verify_strict(&transcript_bytes, &signature)
+        .map_err(|_| {
+            crate::metrics::record_digest_mismatch("recovery_proof_digest");
+            recovery_signature_error("did-root recovery proof signature verification failed")
+        })
 }
 
 async fn verify_trusted_recovery_service_proof(
@@ -1588,7 +1589,7 @@ async fn verify_trusted_recovery_service_proof(
     let signature = Signature::from_slice(&raw)
         .map_err(|_| recovery_signature_error("proof.signature must be 64 Ed25519 bytes"))?;
     service_key
-        .verify(&transcript_bytes, &signature)
+        .verify_strict(&transcript_bytes, &signature)
         .map_err(|_| {
             crate::metrics::record_digest_mismatch("recovery_proof_digest");
             recovery_signature_error("trusted recovery service proof signature verification failed")
@@ -1659,7 +1660,7 @@ fn verify_recovery_unlock_proof(
     let signature = Signature::from_slice(&raw)
         .map_err(|_| recovery_signature_error("proof.signature must be 64 Ed25519 bytes"))?;
     recovery_key
-        .verify(&transcript_bytes, &signature)
+        .verify_strict(&transcript_bytes, &signature)
         .map_err(|_| {
             crate::metrics::record_digest_mismatch("recovery_proof_digest");
             recovery_signature_error("recovery_unlock proof signature verification failed")

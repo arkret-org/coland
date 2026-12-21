@@ -178,9 +178,62 @@ fn validate_private_account_data_content(
     .map_err(|error| AppError::param_invalid(error.message()))
 }
 
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.account_data.entry.command.dismiss",
+        tags("account_data")
+    )
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
+#[tracing::instrument(skip_all, fields(op = "ak.self.account_data.entry.command.dismiss.v1"))]
+async fn dismiss_entry(
+    aa: AuthArgs,
+    depot: &mut Depot,
+    req: &mut Request,
+    res: &mut Response,
+) -> Result<(), AppError> {
+    use arkret_models_identity::session_credential::SessionGrantCredentialClass;
+    let state = depot.get_typed::<AppState>().expect("state injected");
+    let session = aa.authenticated_session(state, req).await?;
+    if session
+        .session_grant
+        .as_ref()
+        .is_none_or(|grant| grant.credential_class != SessionGrantCredentialClass::Standard)
+        || session_is_agent_context(state, &session).await?
+    {
+        return Err(AppError::capability_denied(
+            "dismissal requires the human holder",
+        ));
+    }
+    let actor = super::session_actor::validated_session_actor(state, &session).await?;
+    let key = crate::routing::authority_commit::single_idempotency_key::<String>(req)
+        .map_err(AppError::schema_violation)?
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| AppError::schema_violation("missing Idempotency-Key"))?;
+    let body = req
+        .parse_json::<arkret_models_identity::StationCasEntryDismissRequestBody>()
+        .await
+        .map_err(|error| AppError::schema_violation(error.to_string()))?;
+    if let Some(current) = state
+        .account_data()
+        .dismiss_entry(&actor, &body, &key)
+        .await
+        .map_err(crate::state::actor_private_refusal)?
+    {
+        return Err(account_data_cas_conflict(
+            body.account_data_key(),
+            Some(&current),
+        ));
+    }
+    res.status_code(StatusCode::NO_CONTENT);
+    Ok(())
+}
+
 pub(super) fn router() -> Router {
     Router::with_path("account-data")
         .get(list_account_data)
+        .push(Router::with_path("entries/dismiss").post(dismiss_entry))
         .push(Router::with_path("{account_data_key}").get(get_account_data))
 }
 
@@ -249,7 +302,7 @@ fn account_data_cas_conflict(
 ) -> AppError {
     let error = crate::app_error!(
         CasConflict,
-        "expected_server_revision does not match current account data revision",
+        "expected_entry_revision does not match current account data revision",
     );
     with_account_data_revision_extensions(error, account_data_key, current)
 }

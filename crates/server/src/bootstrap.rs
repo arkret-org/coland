@@ -2379,8 +2379,8 @@ fn sign_registration_receipt(
             domain: None,
             audience: None,
             proof_purpose: None,
-            signature: None,
-            jws: Some("placeholder".to_owned()),
+            signature: Some("A".repeat(86)),
+            jws: None,
         },
     };
     receipt.registration_receipt_id = receipt.expected_registration_receipt_id()?;
@@ -3947,7 +3947,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let mut forged_bundle = valid_bundle.clone();
-        let signature = forged_bundle.receipt_chains[0].proof.jws.as_mut().unwrap();
+        let signature = forged_bundle.receipt_chains[0].proof.signature.as_mut().unwrap();
         let replacement = if signature.ends_with('1') { '2' } else { '1' };
         signature.pop();
         signature.push(replacement);
@@ -4013,13 +4013,13 @@ mod tests {
             .identity
             .registration_receipt
             .proof
-            .jws
+            .signature
             .clone()
             .unwrap();
         let replacement = if jws.ends_with('1') { '2' } else { '1' };
         jws.pop();
         jws.push(replacement);
-        forged.identity.registration_receipt.proof.jws = Some(jws);
+        forged.identity.registration_receipt.proof.signature = Some(jws);
         forged.receipt_chains[0] = forged.identity.registration_receipt.clone();
         bundle_backend.store(&forged).unwrap();
 

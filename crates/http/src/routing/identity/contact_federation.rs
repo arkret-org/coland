@@ -188,7 +188,7 @@ pub(crate) async fn cache_contact_assertion_signatures(
                     "Contact assertion key is invalid: {error}"
                 ))
             })?;
-        let key = ed25519_dalek::VerifyingKey::from_bytes(&bytes).map_err(|error| {
+        let key = arkret_signatures::native_ed25519_key(&bytes).map_err(|error| {
             super::super::events::peer::schema_violation(format!(
                 "Contact assertion key is invalid: {error}"
             ))
@@ -576,7 +576,7 @@ pub(crate) async fn cache_assertion_at(
         })?;
     let bytes =
         canonical::decode_ed25519_multibase(&method.public_key_multibase).map_err(contact_error)?;
-    let key = ed25519_dalek::VerifyingKey::from_bytes(&bytes).map_err(contact_error)?;
+    let key = arkret_signatures::native_ed25519_key(&bytes).map_err(contact_error)?;
     if !state.install_historical_contact_assertion_key(
         signature.verification_method.as_str(),
         at,

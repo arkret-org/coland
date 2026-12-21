@@ -15,9 +15,10 @@ use crate::routing::system::extract::AuthArgs;
 use crate::state::AppState;
 
 pub(crate) fn self_router() -> Router {
-    Router::with_path("endpoint-reconfirmations")
-        .push(Router::with_path("register").post(register))
-        .push(Router::with_path("exchange").post(exchange))
+    Router::with_path("endpoint-reconfirmations").push(Router::with_path("register").post(register))
+}
+pub(crate) fn gate_router() -> Router {
+    Router::with_path("gate/station/endpoint-reconfirmations/exchange").post(exchange)
 }
 fn unknown() -> AppError {
     AppError::not_found("no matching survivor record")
@@ -92,7 +93,7 @@ async fn register(
 #[handler]
 #[tracing::instrument(
     skip_all,
-    fields(op = "ak.self.endpoint_reconfirmation.command.exchange.v1")
+    fields(op = "ak.gate.station.endpoint_reconfirmation.command.exchange.v1")
 )]
 async fn exchange(
     body: JsonBody<Exchange>,
@@ -117,7 +118,15 @@ async fn exchange(
         ));
     }
     let body = body.into_inner();
-    check_key(req, &body)?;
+    let mut keys = req.headers().get_all("idempotency-key").iter();
+    let key = keys
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| AppError::param_invalid("missing Idempotency-Key"))?;
+    if keys.next().is_some() || req.uri().query().is_some() {
+        return Err(AppError::param_invalid("ambiguous exchange request"));
+    }
     let now = arkret_canonical::Timestamp::now();
     if body.account_id.station_id.as_str() != state.service_id() {
         return Err(unknown());
@@ -126,13 +135,7 @@ async fn exchange(
     reply(
         state
             .endpoint_authority()
-            .endpoint_reconfirmation(
-                &body.account_id,
-                &body.endpoint_subject,
-                body.candidate_digest.as_ref(),
-                body.candidate_pop_signature.as_ref(),
-                now,
-            )
+            .endpoint_reconfirmation(&body, key)
             .await,
     )
 }

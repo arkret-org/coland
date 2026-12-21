@@ -150,8 +150,29 @@ pub(crate) async fn prepare_approval_methods(
         let method = signature.proof.verification_method.as_str();
         let did = arkret_identity::verification_method_did(method)
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-        // Accepted-at evidence uses the signing-time authenticated DID history,
-        // never current PCR devices or the target Event producer proof.
+        let dual = matches!(
+            signature.input.approval_context,
+            arkret_wire::ApprovalContext::Grant { .. }
+                | arkret_wire::ApprovalContext::RealmGovernance {}
+                | arkret_wire::ApprovalContext::ListWip { .. }
+        );
+        if dual && signature.input.approver_did.method() == "webvh" {
+            crate::jws_verify::enforce_high_risk_did_freshness(
+                state,
+                &signature.input.approver_did,
+            )
+            .await
+            .map_err(|_| {
+                ServiceError::Conflict(format!("{crypt_code}: approval history is stale"))
+            })?;
+        }
+        let mismatch = || {
+            ServiceError::Conflict(format!(
+                "{crypt_code}: approval method no longer authorized"
+            ))
+        };
+        let mut acceptance = serde_json::json!({"accepted_at":arkret_canonical::format_timestamp_canonical(at),
+            "did":signature.input.approver_did,"method":signature.proof.verification_method});
         let (public_key, native_control, control_history) = if signature.input.approver_did.method()
             == "webvh"
             && did.method() == "key"
@@ -172,7 +193,19 @@ pub(crate) async fn prepare_approval_methods(
                     "{crypt_code}: native approval control is unavailable"
                 ))
             })?;
-            let history = serde_json::json!({"did":selected.did,"version_id":selected.version_id,
+            if dual {
+                let (current, snapshot) = crate::principal_control::resolve_native_identity_control(
+                    state, &signature.input.approver_did, &principal, &signature.proof.verification_method, at,
+                    arkret_identity::principal_control::DirectIdentityControlPurpose::ApprovalSignature
+                ).await.map_err(|_|mismatch())?;
+                if current.public_key() != key.public_key() {
+                    return Err(mismatch());
+                }
+                acceptance["version_id"] = serde_json::json!(snapshot.version_id);
+                acceptance["log_head_digest"] = serde_json::json!(snapshot.log_head_digest);
+                acceptance["update_keys"] = serde_json::json!(snapshot.update_keys);
+            }
+            let history = serde_json::json!({"acceptance":dual.then_some(acceptance),"did":selected.did,"version_id":selected.version_id,
                 "log_head_digest":selected.log_head_digest,"update_keys":selected.update_keys,
                 "verified_at":arkret_canonical::format_timestamp_canonical(signature.input.approved_at)});
             (*key.public_key(), Some(key), Some(history))
@@ -194,7 +227,48 @@ pub(crate) async fn prepare_approval_methods(
                 ))
             })?
             .to_bytes();
-            (public_key, None, None)
+            if dual {
+                let current = crate::jws_verify::resolve_ed25519_pubkey_at(state, method, at)
+                    .await
+                    .map_err(|_| mismatch())?;
+                if did.method() == "webvh" {
+                    let bytes =
+                        arkret_signatures::approval_signature::approval_signature_signing_bytes(
+                            signature,
+                        )
+                        .map_err(|_| mismatch())?;
+                    for (label, cut) in
+                        [("signing", signature.input.approved_at), ("receiving", at)]
+                    {
+                        let pinned = state
+                            .dids()
+                            .resolve_webvh_state_at(&did, cut)
+                            .await
+                            .map_err(|_| mismatch())?;
+                        let doc = crate::jws_verify::decode_pinned_did_document(&pinned.document)
+                            .map_err(|_| mismatch())?;
+                        arkret_identity::verify_native_with_document_relationship(
+                            &bytes,
+                            &signature.proof.signature,
+                            &signature.proof.verification_method,
+                            &did,
+                            &doc,
+                            arkret_identity::DidVerificationRelationship::AssertionMethod,
+                        )
+                        .map_err(|_| mismatch())?;
+                        acceptance[label] = serde_json::json!({"version_id":pinned.version_id,
+                            "log_head_digest":pinned.log_head_digest,"document":pinned.document});
+                    }
+                }
+                if current.to_bytes() != public_key {
+                    return Err(mismatch());
+                }
+            }
+            (
+                public_key,
+                None,
+                dual.then(|| serde_json::json!({"acceptance":acceptance})),
+            )
         };
         methods.push(ApprovalHistoricalMethod {
             signature: signature.clone(),

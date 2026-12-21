@@ -958,7 +958,7 @@ async fn resolve_did_root_verifying_key(
                     "did_root verification_method does not match current WebVH root key: {error}"
                 )
             })?;
-            return VerifyingKey::from_bytes(control.public_key()).map_err(|error| {
+            return arkret_signatures::native_ed25519_key(control.public_key()).map_err(|error| {
                 crate::app_error!(
                     FailedPrecondition,
                     "did_root WebVH control key is invalid: {error}"

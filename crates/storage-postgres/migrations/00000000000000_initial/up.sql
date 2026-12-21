@@ -925,6 +925,21 @@ CREATE INDEX blobs_sha256_idx ON public.blobs USING btree (sha256);
 
 CREATE INDEX blobs_space_created_idx ON public.blobs USING btree (realm_id, created_at);
 
+CREATE TABLE blob_creation_keys (
+    key_hash TEXT PRIMARY KEY,
+    outcome JSONB,
+    intent TEXT NOT NULL
+);
+
+CREATE TABLE resumable_blob_reservations (
+    upload_id text PRIMARY KEY,
+    actor_id text NOT NULL,
+    realm_id text,
+    reserved_bytes bigint NOT NULL CHECK (reserved_bytes >= 0),
+    expires_at timestamptz NOT NULL
+);
+CREATE INDEX resumable_blob_reservations_expiry ON resumable_blob_reservations(expires_at);
+
 CREATE TABLE resumable_blob_completions (
     upload_id text PRIMARY KEY CHECK (upload_id ~ '^[A-Za-z0-9_-]{1,64}$'),
     actor_id text NOT NULL,
@@ -6134,6 +6149,18 @@ CREATE TABLE endpoint_remote_bundles (
     observed_at timestamptz NOT NULL
 );
 CREATE INDEX endpoint_remote_account_idx ON endpoint_remote_bundles(account_key,revision DESC);
+
+CREATE TABLE endpoint_reconfirmation_replays (
+    account_key text NOT NULL,
+    subject_digest text NOT NULL,
+    nonce text NOT NULL,
+    key_digest text NOT NULL,
+    request_digest text NOT NULL,
+    response jsonb NOT NULL,
+    expires_at timestamptz NOT NULL,
+    PRIMARY KEY (account_key,subject_digest,nonce),
+    UNIQUE (account_key,subject_digest,key_digest)
+);
 
 CREATE TABLE endpoint_reconfirmations (
     account_key text NOT NULL,

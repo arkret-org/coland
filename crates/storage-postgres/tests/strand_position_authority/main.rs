@@ -21,6 +21,7 @@ fn approval_account_label(seed: u8) -> String {
 }
 
 fn native_approval_method(
+    accepted_at: arkret_canonical::Timestamp,
     signature: arkret_wire::ApprovalSignature,
     seed: u8,
     station: &arkret_wire::DidCoreId,
@@ -52,6 +53,12 @@ fn native_approval_method(
     coland_storage::ApprovalHistoricalMethod {
         public_key: *control.public_key(),
         control_history: Some(json!({
+            "acceptance":{
+                "accepted_at":arkret_canonical::format_timestamp_canonical(accepted_at),
+                "did":selected.did, "method": signature.proof.verification_method,
+                "update_keys":selected.update_keys, "version_id":selected.version_id,
+                "log_head_digest":selected.log_head_digest
+            },
             "did":selected.did,"version_id":selected.version_id,"log_head_digest":selected.log_head_digest,
             "update_keys":selected.update_keys,
             "verified_at":arkret_canonical::format_timestamp_canonical(signature.input.approved_at),

@@ -173,7 +173,7 @@ fn message_revision_pending_replays_after_original_event() {
         arkret_wire::EventKind::MessageRevise,
         REALM,
         serde_json::json!({
-            "message_id": MESSAGE,
+            "creation_context":{"strand_id":"ak:strand:ATw_yJRaz2EEXAz-44u3FE2jGCVrpM3MQQZhKmxheDqW","created_by":{"kind":"account","account_id":{"principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:alice.example"}},"created_at":"2026-01-01T00:00:00.000Z"},"message_id": MESSAGE,
             "content": { "kind": "ak.content.text", "body": "revised" }
         }),
     );

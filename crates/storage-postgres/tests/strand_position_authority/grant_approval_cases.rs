@@ -83,7 +83,12 @@ fn proofs_for_action(
                 )
                 .unwrap(),
             );
-            native_approval_method(signature, *seed, station)
+            native_approval_method(
+                request.authority_commit.commit.committed_at,
+                signature,
+                *seed,
+                station,
+            )
         })
         .collect();
     coland_storage::EventApprovalCommit {
@@ -124,8 +129,12 @@ fn signed_age(
             )
             .unwrap(),
         );
-        *method =
-            native_approval_method(method.signature.clone(), seed, &ordinary_realm::station());
+        *method = native_approval_method(
+            proof.committed_at,
+            method.signature.clone(),
+            seed,
+            &ordinary_realm::station(),
+        );
     }
     proof
 }
@@ -654,6 +663,7 @@ async fn message_redact_approval_consumes_both_layers_and_exact_retry() {
 }
 
 fn ordinary_command_payload(
+    original: &arkret_wire::Event,
     kind: arkret_wire::EventKind,
     message: &arkret_wire::MessageId,
     realm: &arkret_wire::RealmId,
@@ -662,7 +672,7 @@ fn ordinary_command_payload(
     match kind {
         arkret_wire::EventKind::ReactionAdd => json!({"target_ref":message,"key":"+1"}),
         arkret_wire::EventKind::MessageRevise => {
-            json!({"message_id":message,"content":{"kind":"ak.content.text","body":"approved edit","format":"plain"}})
+            json!({"creation_context":{"created_by":original.actor_id,"created_at":arkret_canonical::format_timestamp_canonical(original.created_at),"strand_id":original.payload["strand_id"]},"message_id":message,"content":{"kind":"ak.content.text","body":"approved edit","format":"plain"}})
         }
         arkret_wire::EventKind::MessageRedact => json!({"message_id":message}),
         arkret_wire::EventKind::RealmDefaultStrandSet => {
@@ -709,6 +719,7 @@ async fn ordinary_writer_approval_transaction(
     uow.commit_event(message.clone()).await.unwrap();
     let message_id =
         arkret_wire::MessageId::from_event_id(&message.authority_commit.event.event_id);
+    let original = message.authority_commit.event.clone();
     let mut head = message.authority_commit;
     let realm = head.event.require_realm_id().expect("Realm fixture");
     let actor = head.event.actor_id.clone();
@@ -765,7 +776,13 @@ async fn ordinary_writer_approval_transaction(
             &head,
             kind.clone(),
             &founder(),
-            ordinary_command_payload(kind.clone(), &message_id, &realm, &setup.opened.strand_id),
+            ordinary_command_payload(
+                &original,
+                kind.clone(),
+                &message_id,
+                &realm,
+                &setup.opened.strand_id,
+            ),
             at,
         ),
     ))
@@ -805,6 +822,7 @@ async fn ordinary_writer_approval_transaction(
         let absent = arkret_wire::MessageId::from_event_id(&head.event.event_id);
 
         let mut bad_payload = ordinary_command_payload(
+            &original,
             kind.clone(),
             &absent,
             &realm,
@@ -855,7 +873,13 @@ async fn ordinary_writer_approval_transaction(
                 kind.clone()
             },
             &founder(),
-            ordinary_command_payload(kind.clone(), &message_id, &realm, &setup.opened.strand_id),
+            ordinary_command_payload(
+                &original,
+                kind.clone(),
+                &message_id,
+                &realm,
+                &setup.opened.strand_id,
+            ),
             at + jiff::SignedDuration::from_secs(1),
         ),
     ))

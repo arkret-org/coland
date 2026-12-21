@@ -63,7 +63,7 @@ fn builtin_operation_conformance_vectors_cover_registry() {
         OperationVector {
             name: "message revise",
             kind: arkret_wire::EventKind::MessageRevise,
-            payload: json!({"message_id": "ak:message:ASVxAZxIUYM__aicHMtZdYI9scFpXAK99QLzn2_HB7oR", "content": {"kind": "ak.content.text", "body": "edited"}}),
+            payload: json!({"creation_context":{"strand_id":"ak:strand:ATw_yJRaz2EEXAz-44u3FE2jGCVrpM3MQQZhKmxheDqW","created_by":{"kind":"account","account_id":{"principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:alice.example"}},"created_at":"2026-01-01T00:00:00.000Z"},"message_id": "ak:message:ASVxAZxIUYM__aicHMtZdYI9scFpXAK99QLzn2_HB7oR", "content": {"kind": "ak.content.text", "body": "edited"}}),
             valid: true,
         },
         OperationVector {
@@ -399,11 +399,10 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                     }
                 },
                 "proof": {
-                    "kind": "detached_jws",
                     "verification_method": "did:web:applet.example#server-key-1",
                     "payload_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
                     "created_at": "2026-05-20T00:00:00.000Z",
-                    "jws": "AAAA..BBBB"
+                    "signature": "A".repeat(86)
                 },
                 "created_at": "2026-05-20T00:00:00.000Z",
             }),
@@ -460,11 +459,10 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                     }
                 },
                 "proof": {
-                    "kind": "detached_jws",
                     "verification_method": "did:web:applet.example#server-key-1",
                     "payload_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
                     "created_at": "2026-05-20T00:00:00.000Z",
-                    "jws": "AAAA..BBBB"
+                    "signature": "A".repeat(86)
                 },
                 "created_at": "2026-05-20T00:00:00.000Z",
             }),

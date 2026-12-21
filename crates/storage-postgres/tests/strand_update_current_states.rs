@@ -139,7 +139,7 @@ async fn disabled_discussion_refuses_message_without_a_commit() {
         (
             arkret_wire::EventKind::MessageRevise,
             json!({
-                "message_id":message_id,"content":{"kind":"ak.content.text","body":"edit","format":"plain"}
+                "creation_context":{"created_by":first.authority_commit.event.actor_id,"created_at":arkret_canonical::format_timestamp_canonical(first.authority_commit.event.created_at),"strand_id":first.authority_commit.event.payload["strand_id"]},"message_id":message_id,"content":{"kind":"ak.content.text","body":"edit","format":"plain"}
             }),
         ),
         (

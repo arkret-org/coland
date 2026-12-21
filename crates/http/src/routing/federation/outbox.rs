@@ -771,7 +771,7 @@ fn is_authority_forward(
         request,
         PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(_)
             | PeerAuthoritySubmitRequestBody::AuthorityForwardMls(_)
-            | PeerAuthoritySubmitRequestBody::AuthorityForwardCompensation(_)
+            | PeerAuthoritySubmitRequestBody::AuthorityForwardDirectConversation(_)
     )
 }
 

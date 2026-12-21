@@ -10,6 +10,7 @@ use horme::{OptionalExtension, RunQueryDsl};
 pub(crate) mod capture;
 pub(crate) use capture::capture_blob_access;
 pub(crate) mod deadline;
+pub(crate) mod departure;
 pub(crate) mod lease;
 pub(crate) mod private;
 pub(crate) mod scope;
@@ -1382,11 +1383,9 @@ async fn commit_state(
                 {
                     return Err(conflict("Call roster limit exceeded"));
                 }
-                if participant
-                    .participant_binding
-                    .as_ref()
-                    .is_some_and(|b| b.expires_at <= commit.committed_at)
-                {
+                if participant.participant_binding.as_ref().is_some_and(|b| {
+                    b.expires_at <= event.created_at || b.expires_at <= commit.committed_at
+                }) {
                     return Err(conflict("participant_binding_invalid"));
                 }
                 let sfu = focus.is_some_and(|f| {
@@ -1406,7 +1405,7 @@ async fn commit_state(
                         .as_ref()
                         .ok_or_else(|| conflict("media service current is missing"))?
                         .service_id;
-                    if verified.is_none_or(|v| !v.binds(event, service))
+                    if verified.is_none_or(|v| !v.binds(event, service, commit.committed_at))
                         || participant.focus_id.as_deref()
                             != focus.and_then(|f| f.session_focus.as_ref().map(|v| v.as_str()))
                     {
@@ -1462,17 +1461,22 @@ async fn commit_state(
                 endpoint,
                 expected_commit_id,
             } => {
-                let producer = event
-                    .account_device_producer()
-                    .map_err(PersistenceError::database)?
-                    .ok_or_else(|| invalid("Call leave requires the authenticated leg device"))?;
-                if event.actor_id != *actor_id
-                    || actor_id.as_account_id() != Some(&producer.account_id)
-                    || endpoint
-                        != &(arkret_wire::EndpointId::Device {
-                            device_id: producer.device_id.clone(),
-                        })
-                {
+                let matches_endpoint = match endpoint {
+                    arkret_wire::EndpointId::Device { device_id } => event
+                        .account_device_producer()
+                        .map_err(PersistenceError::database)?
+                        .is_some_and(|producer| {
+                            actor_id.as_account_id() == Some(&producer.account_id)
+                                && &producer.device_id == device_id
+                        }),
+                    arkret_wire::EndpointId::AgentRuntime {
+                        verification_method,
+                    } => event
+                        .producer_proof
+                        .as_ref()
+                        .is_some_and(|proof| &proof.verification_method == verification_method),
+                };
+                if event.actor_id != *actor_id || event.executed_by.is_some() || !matches_endpoint {
                     return Err(conflict(
                         "Call leave producer differs from the accepted leg",
                     ));
@@ -1905,6 +1909,19 @@ pub(crate) async fn release_in_connection(
         } else {
             None
         };
+        if Box::pin(departure::lost(
+            conn,
+            &request_realm_id,
+            None,
+            issuer,
+            participant,
+            joined,
+            arkret_canonical::Timestamp::now(),
+        ))
+        .await?
+        {
+            return Ok(false);
+        }
         let original = livekit_join.or(original.as_ref()).unwrap_or(joined);
         if original.stream_ref != joined.stream_ref
             || *original

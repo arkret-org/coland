@@ -54,7 +54,12 @@ fn vote(
         event_id: event.event_id.clone(),
         event_digest: digest,
         committed_at: request.authority_commit.commit.committed_at,
-        methods: vec![native_approval_method(signature, 43, station)],
+        methods: vec![native_approval_method(
+            request.authority_commit.commit.committed_at,
+            signature,
+            43,
+            station,
+        )],
     }
 }
 

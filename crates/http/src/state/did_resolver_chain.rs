@@ -999,9 +999,9 @@ mod tests {
         let pinned_document = crate::jws_verify::decode_pinned_did_document(&pinned.document)
             .expect("pinned document decodes");
         assert!(
-            crate::jws_verify::verify_jws_with_pinned_document(
+            crate::jws_verify::verify_native_with_pinned_document(
                 payload,
-                &signature.jws,
+                &signature.signature,
                 &verification_method,
                 did.as_str(),
                 &current_document,
@@ -1010,9 +1010,9 @@ mod tests {
             "test signature must be valid under the current key"
         );
         assert!(
-            crate::jws_verify::verify_jws_with_pinned_document(
+            crate::jws_verify::verify_native_with_pinned_document(
                 payload,
-                &signature.jws,
+                &signature.signature,
                 &verification_method,
                 did.as_str(),
                 &pinned_document,

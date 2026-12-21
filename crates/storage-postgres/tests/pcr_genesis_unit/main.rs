@@ -4868,11 +4868,10 @@ fn accountability_grant_event(
     let unsigned = grant.proof.unsigned_with_digest(payload_digest);
     grant.proof = unsigned
         .finalize(
-            arkret_signatures::sign_ed25519_detached_jws(
+            arkret_signatures::sign_native_ed25519(
                 &SigningKey::from_bytes(&proof_seed),
                 &grant.canonical_proof_binding_bytes().unwrap(),
-            )
-            .unwrap(),
+            ),
         )
         .unwrap();
     device_history_fixture::sign_event(

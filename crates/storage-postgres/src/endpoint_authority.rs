@@ -15,8 +15,8 @@ use arkret_wire::{
     RecoveryMethod, ResolutionMethodHistoryEvidence, WireError,
 };
 use coland_storage::{PersistenceError, PersistenceResult};
-use diesel::sql_query;
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
+use diesel::{OptionalExtension, sql_query};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde::{Deserialize, Serialize};
 
@@ -201,6 +201,65 @@ mod tests {
                 .generation_entries
                 .len(),
             2
+        );
+        let lookup = arkret_signatures::reconfirmation::sign_exchange(
+            fixture.account.clone(),
+            subject.clone(),
+            arkret_canonical::normalize_timestamp_canonical(third),
+            arkret_canonical::base64url_encode([18; 32]),
+            None,
+            &[82; 32],
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let original = exchange(
+                &pool,
+                &fixture.account,
+                &subject,
+                None,
+                None,
+                Some((&lookup, "original-key")),
+                || third,
+            )
+            .await
+            .unwrap();
+            assert_eq!(original.candidate_digest, pending.candidate_digest);
+            assert!(original.candidate_pop_signature.is_none());
+        }
+        assert!(
+            exchange(
+                &pool,
+                &fixture.account,
+                &subject,
+                None,
+                None,
+                Some((&lookup, "changed-key")),
+                || third
+            )
+            .await
+            .is_err()
+        );
+        let changed_nonce = arkret_signatures::reconfirmation::sign_exchange(
+            fixture.account.clone(),
+            subject.clone(),
+            lookup.issued_at,
+            arkret_canonical::base64url_encode([19; 32]),
+            None,
+            &[82; 32],
+        )
+        .unwrap();
+        assert!(
+            exchange(
+                &pool,
+                &fixture.account,
+                &subject,
+                None,
+                None,
+                Some((&changed_nonce, "original-key")),
+                || third
+            )
+            .await
+            .is_err()
         );
         let signature = sign_endpoint_input(&proposal.signing_input().unwrap(), &[82; 32]).unwrap();
         let forged = sign_endpoint_input(&proposal.signing_input().unwrap(), &[83; 32]).unwrap();
@@ -1494,10 +1553,7 @@ pub(crate) async fn verify_replica_endpoint(
     bundle: Option<&EndpointAuthBundleEntry>,
     at: Timestamp,
 ) -> Result<(), crate::PgTransactionError> {
-    use arkret_models_kernel::authority_commit::{
-        CompensationExecutorSignerFact, HistoricalProducerSignerFact as Fact,
-        MembershipCompensationSignerFact,
-    };
+    use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
     let Some((fact, id)) = fact.and_then(|f| Some((f, f.user_bundle_id()?))) else {
         if bundle.is_some() {
             return Err(invalid("unrelated replica endpoint evidence").into());
@@ -1535,11 +1591,7 @@ pub(crate) async fn verify_replica_endpoint(
     let authorization =
         match (fact, &subject) {
             (
-                Fact::AccountDevice(f)
-                | Fact::MembershipCompensation(MembershipCompensationSignerFact {
-                    executor_signer_fact: CompensationExecutorSignerFact::AccountDevice(f),
-                    ..
-                }),
+                Fact::AccountDevice(f),
                 EndpointSubject::HumanDevice {
                     device_id,
                     signing_key,
@@ -1717,10 +1769,33 @@ pub(crate) async fn register_reconfirmation(
         &candidate.endpoint_subject,
         Some((issuer_device_id, candidate)),
         None,
-        at,
+        None,
+        || at,
     )
     .await
 }
+pub(crate) async fn reconfirmation_request(
+    pool: &PgPool,
+    request: &arkret_wire::EndpointReconfirmationExchangeRequestBody,
+    key: &str,
+) -> PersistenceResult<EndpointReconfirmation> {
+    let signed = request
+        .candidate_digest
+        .as_ref()
+        .zip(request.candidate_pop_signature.as_ref());
+    exchange(
+        pool,
+        &request.account_id,
+        &request.endpoint_subject,
+        None,
+        signed,
+        Some((request, key)),
+        Timestamp::now,
+    )
+    .await
+}
+
+#[cfg(test)]
 pub(crate) async fn reconfirmation(
     pool: &PgPool,
     account: &AccountId,
@@ -1734,7 +1809,7 @@ pub(crate) async fn reconfirmation(
         (None, None) => None,
         _ => return Err(invalid("incomplete candidate confirmation")),
     };
-    exchange(pool, account, subject, None, signed, at).await
+    exchange(pool, account, subject, None, signed, None, || at).await
 }
 
 const FREEZE_EXCHANGE: &str = "
@@ -1767,11 +1842,16 @@ async fn exchange(
     subject: &EndpointSubject,
     proposal: Option<(&DeviceId, &WireCandidate)>,
     signed: Option<(&Hash, &Base64UrlString)>,
-    at: Timestamp,
+    replay: Option<(
+        &arkret_wire::EndpointReconfirmationExchangeRequestBody,
+        &str,
+    )>,
+    clock: impl Fn() -> Timestamp + Send + Sync,
 ) -> PersistenceResult<EndpointReconfirmation> {
     use crate::{AsyncConnection, PgTransactionError};
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_, PgTransactionError, _>(async |conn| {
+        let at = clock();
         let (_, ledger) = snapshot(conn, account, at, true)
             .await?
             .ok_or_else(|| invalid("missing current generation"))?;
@@ -1896,6 +1976,44 @@ async fn exchange(
             at,
         )
         .map_err(invalid)?;
+        if let Some((request, key)) = replay {
+            // The current survivor and approval were checked under the same ledger lock.
+            let now = clock();
+            arkret_signatures::reconfirmation::verify_exchange(request, now).map_err(invalid)?;
+            let request_digest = arkret_canonical::canonical_sha256(request).map_err(invalid)?;
+            let key_digest = arkret_canonical::canonical_sha256(&key).map_err(invalid)?;
+            sql_query("DELETE FROM endpoint_reconfirmation_replays WHERE account_key=$1 AND expires_at < $2")
+                .bind::<Text,_>(&account_key).bind::<Timestamptz,_>(now).execute(conn).await?;
+            let original = EndpointReconfirmationResponseBody {
+                candidate: candidate.clone(), candidate_digest: digest.clone(),
+                current_endpoint_auth_bundle: ledger.root.clone(), candidate_pop_signature: pop.clone(),
+            };
+            #[derive(diesel::QueryableByName)]
+            struct Replay { #[diesel(sql_type=Jsonb)] response: serde_json::Value }
+            let stored = sql_query("INSERT INTO endpoint_reconfirmation_replays
+                (account_key,subject_digest,nonce,key_digest,request_digest,response,expires_at)
+                VALUES ($1,$2,$3,$4,$5,$6,$7::timestamptz + interval '60 seconds')
+                ON CONFLICT DO NOTHING RETURNING response")
+                .bind::<Text,_>(&account_key).bind::<Text,_>(&subject_digest)
+                .bind::<Text,_>(&request.nonce).bind::<Text,_>(&key_digest)
+                .bind::<Text,_>(&request_digest).bind::<Jsonb,_>(serde_json::to_value(&original).map_err(invalid)?)
+                .bind::<Timestamptz,_>(request.issued_at).get_result::<Replay>(conn).await.optional()?;
+            let stored = match stored {
+                Some(r) => r,
+                None => sql_query("SELECT response FROM endpoint_reconfirmation_replays
+                    WHERE account_key=$1 AND subject_digest=$2 AND nonce=$3 AND key_digest=$4 AND request_digest=$5")
+                    .bind::<Text,_>(&account_key).bind::<Text,_>(&subject_digest)
+                    .bind::<Text,_>(&request.nonce).bind::<Text,_>(&key_digest)
+                    .bind::<Text,_>(&request_digest).get_result::<Replay>(conn).await.optional()?
+                    .ok_or_else(|| invalid("conflicting reconfirmation replay"))?,
+            };
+            let prior: EndpointReconfirmationResponseBody = serde_json::from_value(stored.response).map_err(invalid)?;
+            if prior.candidate != original.candidate || prior.current_endpoint_auth_bundle != original.current_endpoint_auth_bundle {
+                return Err(invalid("reconfirmation approval changed").into());
+            }
+            verify_response_binding(&prior, now).map_err(invalid)?;
+            pop = prior.candidate_pop_signature;
+        }
         Ok(EndpointReconfirmation {
             candidate,
             candidate_digest: digest,

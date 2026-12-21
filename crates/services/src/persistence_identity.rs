@@ -238,6 +238,19 @@ fn persistence_account_profile(
 
 #[async_trait::async_trait]
 impl crate::identity::AccountDataPort for PersistenceAccountData {
+    async fn dismiss_entry(
+        &self,
+        actor: &arkret_wire::ActorId,
+        body: &arkret_models_identity::StationCasEntryDismissRequestBody,
+        key: &str,
+    ) -> crate::ServiceResult<Option<crate::identity::AccountDataState>> {
+        Ok(self
+            .0
+            .account_data()
+            .dismiss_entry(actor, body, key)
+            .await?
+            .map(application_account_data))
+    }
     async fn entry(
         &self,
         actor_id: &str,

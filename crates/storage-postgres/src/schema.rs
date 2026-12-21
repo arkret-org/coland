@@ -966,6 +966,18 @@ diesel::table! {
 }
 
 diesel::table! {
+    endpoint_reconfirmation_replays (account_key, subject_digest, nonce) {
+        account_key -> Text,
+        subject_digest -> Text,
+        nonce -> Text,
+        key_digest -> Text,
+        request_digest -> Text,
+        response -> Jsonb,
+        expires_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     endpoint_reconfirmations (account_key, generation, subject_digest) {
         account_key -> Text,
         generation -> Int8,
@@ -1437,6 +1449,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     push_hard_logout_journal,
     endpoint_authority_history,
     endpoint_authority_bundles,
+    endpoint_reconfirmation_replays,
     endpoint_reconfirmations,
     endpoint_remote_bundles,
     push_registration_handoff_intents,

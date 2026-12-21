@@ -235,6 +235,7 @@ async fn check_quota(conn: &mut AsyncPgConnection, i: &CaptureIntent<'_>) -> Per
     let used=sql_query("SELECT (
         COALESCE((SELECT SUM(size_bytes) FROM blobs WHERE realm_id=($1::jsonb->>'realm_id') AND storage_backend<>'capture'),0)
         + COALESCE((SELECT SUM(charged_bytes) FROM capture_blob_commits WHERE artifact->'scope_ref'=$1),0)
+        + (SELECT COALESCE(sum(reserved_bytes),0) FROM resumable_blob_reservations WHERE realm_id=($1::jsonb->>'realm_id') AND expires_at>clock_timestamp())
         + COALESCE((SELECT SUM(reserved_bytes) FROM capture_blob_attempts WHERE scope_ref=$1 AND start_event_id<>$2 AND expires_at>clock_timestamp()),0))::bigint AS used")
         .bind::<Jsonb,_>(json!(scope)).bind::<Text,_>(start.as_str()).get_result::<Count>(conn).await.map_err(PersistenceError::database)?.used;
     if used.checked_add(size as i64).is_none_or(|n| n > i.quota) {

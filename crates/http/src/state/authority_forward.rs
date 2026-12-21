@@ -1153,7 +1153,7 @@ pub(crate) async fn fresh_producer_agent_evidence(
             message: "Agent Origin differs from producer Account Station".into(),
         }));
     }
-    use arkret_models_identity::agent_signer_evidence::AgentDetachedJws;
+    use arkret_models_identity::agent_signer_evidence::AgentAttestationProof;
     use arkret_models_identity::{
         AgentAuthorityStateAttestation, AgentAuthorityStateEvidence, AgentProducerEvidence,
     };
@@ -1183,18 +1183,17 @@ pub(crate) async fn fresh_producer_agent_evidence(
         state_digest: state_digest.clone(),
         issued_at,
         expires_at: issued_at + jiff::SignedDuration::from_secs(300),
-        proof: AgentDetachedJws {
-            jws: arkret_wire::NonEmptyString::new("pending").map_err(temporarily_unavailable)?,
+        proof: AgentAttestationProof {
+            signature: arkret_wire::NonEmptyString::new("A".repeat(86))
+                .map_err(temporarily_unavailable)?,
         },
     };
-    attestation.proof.jws = arkret_wire::NonEmptyString::new(
-        arkret_signatures::sign_ed25519_detached_jws(
+    attestation.proof.signature =
+        arkret_wire::NonEmptyString::new(arkret_signatures::sign_native_ed25519(
             state.station_signing_key().as_ref(),
             &attestation.signing_bytes().map_err(wire_refusal)?,
-        )
-        .map_err(|_| temporarily_unavailable("Agent state signing failed"))?,
-    )
-    .map_err(temporarily_unavailable)?;
+        ))
+        .map_err(temporarily_unavailable)?;
     let jwk =
         arkret_signatures::jwk::JsonWebKey::ed25519(original.authorization.public_key.key.clone());
     let signer = arkret_models_identity::authenticated_signer_resolution_evidence::build_agent_signer_evidence(
@@ -2272,6 +2271,13 @@ async fn send_forward(
     let result = async {
         validate_recovery_caller(state, session, event).await?;
         require_live_forward(state, event, Some((session, governance))).await?;
+        let (candidate, _) = forward_http_body(&request)?;
+        if candidate.len() as u64 > arkret_mls::MlsSubmissionBytes::LIMITS.peer_json {
+            return Err(ServiceError::protocol(
+                ErrorCode::PayloadTooLarge,
+                "complete peer submission exceeds JSON limit",
+            ));
+        }
         if forwarded_device(&request).is_some() {
             state
                 .device_credentials()

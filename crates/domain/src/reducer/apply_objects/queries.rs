@@ -25,6 +25,9 @@ impl ProjectionState {
         // Classify by canonical typed id, not by kind prefix: `ak:event:x` is
         // not an Event id, so it must not take the Event-keyed branch.
         if arkret_identifiers::MessageId::new(target_ref).is_ok() {
+            if let Some(source) = self.message_revisions.get(target_ref) {
+                return self.messages.get(source.event_id.as_str());
+            }
             return self
                 .messages
                 .values()
@@ -102,7 +105,13 @@ impl ProjectionState {
     fn superseded_message_ids(&self) -> std::collections::BTreeSet<&str> {
         self.messages
             .values()
-            .filter_map(|message| message.revision_of.as_deref())
+            .filter_map(
+                |message| match self.message_revisions.get(&message.message_id) {
+                    Some(current) => (message.event_id != current.event_id.as_str())
+                        .then_some(message.event_id.as_str()),
+                    None => message.revision_of.as_deref(),
+                },
+            )
             .collect()
     }
 

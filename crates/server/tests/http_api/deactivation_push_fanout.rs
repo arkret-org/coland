@@ -379,13 +379,11 @@ impl ReceiptGateway {
                         .clone();
                     let mut response = outcome;
                     if mode == 2 {
-                        let wrong_jws = arkret_signatures::sign_ed25519_detached_jws(
-                            &SigningKey::from_bytes(&[91; 32]),
-                            &response.receipt.proof_binding_bytes().unwrap(),
-                        )
-                        .unwrap();
-                        let (_, bare) = wrong_jws.split_once("..").unwrap();
-                        response.receipt.proof.signature = Some(bare.to_owned());
+                        response.receipt.proof.signature =
+                            Some(arkret_signatures::sign_native_ed25519(
+                                &SigningKey::from_bytes(&[91; 32]),
+                                &response.receipt.proof_binding_bytes().unwrap(),
+                            ));
                         response.receipt.proof.jws = None;
                     }
                     (
@@ -448,11 +446,10 @@ fn gateway_receipt(
         },
     };
     receipt.proof.payload_digest = Some(receipt.expected_payload_digest().unwrap());
-    let detached =
-        arkret_signatures::sign_ed25519_detached_jws(key, &receipt.proof_binding_bytes().unwrap())
-            .unwrap();
-    let (_, bare) = detached.split_once("..").unwrap();
-    receipt.proof.signature = Some(bare.to_owned());
+    receipt.proof.signature = Some(arkret_signatures::sign_native_ed25519(
+        key,
+        &receipt.proof_binding_bytes().unwrap(),
+    ));
     receipt.proof.jws = None;
     arkret_signatures::push_registration_receipt::verify_push_registration_installation_receipt(
         &receipt,

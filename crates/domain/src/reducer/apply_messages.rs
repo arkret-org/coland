@@ -93,7 +93,7 @@ impl ProjectionState {
             content,
             encrypted,
             operation_id: operation.operation_id.to_string(),
-            created_at: now,
+            created_at: operation.created_at,
             revision_of: None,
             redacted_at: None,
         };
@@ -277,6 +277,79 @@ impl ProjectionState {
         ProjectionEffect::Ignored
     }
 
+    fn apply_accepted_revision(
+        &mut self,
+        operation: &Operation,
+        target: &str,
+        source: &arkret_wire::CommittedEventRef,
+    ) -> ProjectionEffect {
+        use arkret_models_collaboration::events_payloads::message::MessageRevisePayload;
+        let reject = || ProjectionEffect::Rejected {
+            reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
+        };
+        let Ok(payload) = serde_json::from_value::<MessageRevisePayload>(operation.payload.clone())
+        else {
+            return reject();
+        };
+        let Ok(realm) = operation.require_realm_id() else {
+            return reject();
+        };
+        if source.event_id != operation.context.event_id
+            || source.event_id != operation.context.accepted_event_id
+            || source.stream_ref.scope_ref() != operation.context.accepted_scope_ref
+            || payload.message_id.as_str() != target
+        {
+            return reject();
+        }
+        if let Some(prior) = self.message_revisions.get(target) {
+            if prior.stream_ref != source.stream_ref
+                || (prior.stream_position == source.stream_position && prior != source)
+            {
+                return reject();
+            }
+            if prior.stream_position >= source.stream_position {
+                return ProjectionEffect::Ignored;
+            }
+        }
+        let context = payload.creation_context;
+        let original_id = payload.message_id.event_id().to_string();
+        if let Some(previous) = self.message_by_target_ref(target)
+            && (previous.thread_id != context.strand_id.as_str()
+                || previous.sender != context.created_by.to_string()
+                || previous.created_at != context.created_at
+                || previous.realm_id != realm.as_str()
+                || self.redaction_cell_for_message(previous).is_some())
+        {
+            return reject();
+        }
+        if self.redaction_cells.contains_key(target)
+            || self.redaction_cells.contains_key(&original_id)
+        {
+            return reject();
+        }
+        let revision = MessageState {
+            event_id: source.event_id.to_string(),
+            message_id: target.to_owned(),
+            realm_id: realm.to_string(),
+            thread_id: context.strand_id.to_string(),
+            sender: context.created_by.to_string(),
+            content: message_content_from_payload(&operation.payload),
+            encrypted: operation.payload.get("encrypted_content").is_some(),
+            operation_id: operation.operation_id.to_string(),
+            created_at: context.created_at,
+            revision_of: Some(original_id.clone()),
+            redacted_at: None,
+        };
+        self.message_revisions
+            .insert(target.to_owned(), source.clone());
+        self.messages
+            .insert(revision.event_id.clone(), revision.clone());
+        ProjectionEffect::MessageRevised {
+            original_id,
+            revision,
+        }
+    }
+
     pub(crate) fn apply_message_revise(
         &mut self,
         operation: &Operation,
@@ -287,6 +360,9 @@ impl ProjectionState {
             .get("message_id")
             .and_then(|v| v.as_str())
             .unwrap_or_default();
+        if let Some(source) = operation.context.committed_ref.as_ref() {
+            return self.apply_accepted_revision(operation, target_ref, source);
+        }
         let original_id = self
             .message_by_target_ref(target_ref)
             .map(|message| message.event_id.clone());
@@ -303,7 +379,7 @@ impl ProjectionState {
             let mut revised = original.clone();
             revised.event_id = new_event_id.clone();
             revised.revision_of = Some(original_id.clone());
-            revised.created_at = now;
+
             revised.operation_id = operation.operation_id.to_string();
             if let Some(content) = operation.payload.get("content") {
                 revised.content = content.clone();

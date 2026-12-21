@@ -515,19 +515,13 @@ impl coland_storage::EndpointAuthorityStore for PgPersistenceStore {
     }
     async fn endpoint_reconfirmation(
         &self,
-        account: &arkret_wire::AccountId,
-        subject: &arkret_wire::EndpointSubject,
-        candidate_digest: Option<&arkret_wire::Hash>,
-        candidate_pop_signature: Option<&arkret_wire::Base64UrlString>,
-        at: arkret_canonical::Timestamp,
+        request: &arkret_wire::EndpointReconfirmationExchangeRequestBody,
+        key: &str,
     ) -> coland_storage::PersistenceResult<coland_storage::EndpointReconfirmation> {
-        crate::endpoint_authority::reconfirmation(
+        crate::endpoint_authority::reconfirmation_request(
             &self.authority_commits.pool,
-            account,
-            subject,
-            candidate_digest,
-            candidate_pop_signature,
-            at,
+            request,
+            key,
         )
         .await
     }

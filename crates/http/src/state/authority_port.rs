@@ -310,25 +310,6 @@ impl AuthorityProtocolPort for AppState {
         .await
     }
 
-    async fn submit_peer_forward_compensation(
-        &self,
-        peer: &AuthenticatedPeerContext,
-        request: arkret_models_kernel::authority_commit::PeerAuthorityForwardCompensationRequestBody,
-    ) -> ServiceResult<
-        arkret_models_kernel::authority_commit::MembershipCompensationAcceptanceOutcome,
-    > {
-        super::authority_compensation::peer(self, peer, request).await
-    }
-
-    async fn submit_self_membership_compensation(
-        &self,
-        session: &SessionIdentityState,
-        request: arkret_models_kernel::authority_commit::MembershipCompensationUnitSubmission,
-    ) -> ServiceResult<
-        arkret_models_kernel::authority_commit::MembershipCompensationAcceptanceOutcome,
-    > {
-        super::authority_compensation::submit_self(self, session, request).await
-    }
     async fn submit_peer_membership_compensation(
         &self,
         peer: &AuthenticatedPeerContext,
@@ -588,10 +569,11 @@ impl AuthorityProtocolPort for AppState {
             &request.event_submission.event,
             request.session_anchor_at,
         )
-        .scope(async {
+        // Keep the forwarded transaction out of the task-local scope's poll frame.
+        .scope(crate::boxed_future(|| async {
             super::authority_forward::admit_forwarded_event(self, peer, request, crate::wire::now())
                 .await
-        })
+        }))
         .await
     }
 

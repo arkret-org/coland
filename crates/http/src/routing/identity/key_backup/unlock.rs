@@ -110,7 +110,7 @@ fn verify_key_backup_auth_data_signature(
         .map_err(|_| key_backup_untrusted_signature())?;
     let signature = Signature::from_slice(&raw).map_err(|_| key_backup_untrusted_signature())?;
     verifying_key
-        .verify(&canonical, &signature)
+        .verify_strict(&canonical, &signature)
         .map_err(|_| key_backup_untrusted_signature())
 }
 
@@ -368,7 +368,7 @@ pub(super) async fn verify_key_backup_unlock_proof(
     let bytes = typed
         .signing_payload_bytes()
         .map_err(|error| schema_error(error.to_string()))?;
-    key.verify(&bytes, &signature)
+    key.verify_strict(&bytes, &signature)
         .map_err(|_| AppError::capability_denied("unlock signature verification failed"))
 }
 
@@ -555,7 +555,7 @@ pub(super) fn backup_revision_stale(detail: &str) -> AppError {
 
 #[cfg(test)]
 mod tests {
-    use ed25519_dalek::{Signer as _, SigningKey, Verifier as _};
+    use ed25519_dalek::{Signer as _, SigningKey};
 
     use super::{
         enforce_unlock_signer_admission, key_backup_envelope_method_matches_actor_device,
@@ -570,7 +570,7 @@ mod tests {
         let signature = published.sign(transcript);
         published
             .verifying_key()
-            .verify(transcript, &signature)
+            .verify_strict(transcript, &signature)
             .unwrap();
 
         let published_error = enforce_unlock_signer_admission(

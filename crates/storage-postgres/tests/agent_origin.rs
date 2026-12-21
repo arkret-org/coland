@@ -751,7 +751,7 @@ fn complete_carrier(
     at: arkret_canonical::Timestamp,
 ) -> arkret_models_identity::AgentProducerEvidence {
     use arkret_models_identity::agent_signer_evidence::{
-        AgentDetachedJws, ControllerAccountGateAttestation,
+        AgentAttestationProof, ControllerAccountGateAttestation,
     };
     use arkret_models_identity::{
         AccountBindingReceipt, AgentAuthorityStateAttestation, AgentAuthorityStateEvidence,
@@ -812,7 +812,7 @@ fn complete_carrier(
         "basis":basis,"basis_digest":basis_digest,"authority_id":f.station,
         "verification_method":f.method,"issued_at":arkret_canonical::format_timestamp_canonical(at),
         "expires_at":arkret_canonical::format_timestamp_canonical(at+SignedDuration::from_secs(120)),
-        "proof":{"kind":"detached_jws","jws":"pending"}
+        "proof":{"signature":"A".repeat(86)}
     }))
     .unwrap();
     arkret_signatures::agent_evidence::sign_controller_account_gate_attestation(
@@ -826,16 +826,12 @@ fn complete_carrier(
         state_digest: digest.clone(),
         issued_at: at,
         expires_at: at + SignedDuration::from_secs(120),
-        proof: AgentDetachedJws {
-            jws: arkret_wire::NonEmptyString::new("pending").unwrap(),
+        proof: AgentAttestationProof {
+            signature: arkret_wire::NonEmptyString::new("A".repeat(86)).unwrap(),
         },
     };
-    attestation.proof.jws = arkret_wire::NonEmptyString::new(
-        arkret_signatures::sign_ed25519_detached_jws(
-            &f.issuer,
-            &attestation.signing_bytes().unwrap(),
-        )
-        .unwrap(),
+    attestation.proof.signature = arkret_wire::NonEmptyString::new(
+        arkret_signatures::sign_native_ed25519(&f.issuer, &attestation.signing_bytes().unwrap()),
     )
     .unwrap();
     let jwk =
@@ -885,17 +881,15 @@ async fn agent_origin_complete_retained_carrier_replay_and_bad_gate_have_no_auth
     )
     .unwrap();
     let mut wrong = evidence.clone();
-    wrong.controller_account_gate_attestation.proof.jws = arkret_wire::NonEmptyString::new(
-        arkret_signatures::sign_ed25519_detached_jws(
+    wrong.controller_account_gate_attestation.proof.signature =
+        arkret_wire::NonEmptyString::new(arkret_signatures::sign_native_ed25519(
             &SigningKey::from_bytes(&[0x42; 32]),
             &wrong
                 .controller_account_gate_attestation
                 .signing_bytes()
                 .unwrap(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
+        ))
+        .unwrap();
     assert!(
         store
             .retain_agent_forward_evidence_at_same_cut(&event, &wrong, at)

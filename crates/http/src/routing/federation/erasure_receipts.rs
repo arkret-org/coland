@@ -95,20 +95,19 @@ async fn submit(
         .map_err(|error| {
             AppError::param_invalid(error).with_reason_code("erasure_receipt_authority_invalid")
         })?;
-        arkret_signatures::Ed25519DetachedJwsVerifier::new()
-            .verify_detached_jws(
-                &proof.signature,
-                &proof_input,
-                &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
-                    bytes: proof_key.to_bytes().to_vec(),
-                },
-            )
-            .map_err(|reason| {
-                AppError::param_invalid(format!(
-                    "erasure receipt proof verification failed: {reason}"
-                ))
-                .with_reason_code("erasure_receipt_proof_invalid")
-            })?;
+        arkret_signatures::verify_ed25519_raw_transcript_signature(
+            &proof_input,
+            &proof.signature,
+            &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+                bytes: proof_key.to_bytes().to_vec(),
+            },
+        )
+        .map_err(|reason| {
+            AppError::param_invalid(format!(
+                "erasure receipt proof verification failed: {reason}"
+            ))
+            .with_reason_code("erasure_receipt_proof_invalid")
+        })?;
         issuer_signed |= crate::jws_verify::validate_verification_method_controller(
             body.receipt.issuer_id.as_str(),
             proof.verification_method.as_str(),

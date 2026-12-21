@@ -196,7 +196,7 @@ pub(super) async fn issue_receipt(
         relationship_basis: arkret_models_crypto::PeerKeysRelationshipBasis::MlsJoinReservation {
             reservation: Box::new(r.clone()),
         },
-        device_keys: vec![arkret_models_crypto::QueryAccountDeviceSelector {
+        device_key_selectors: vec![arkret_models_crypto::QueryAccountDeviceSelector {
             account_id: target.clone(),
             device_ids: vec![device_id.clone()],
         }],

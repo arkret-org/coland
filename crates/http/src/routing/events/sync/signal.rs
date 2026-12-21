@@ -995,12 +995,14 @@ fn validate_signal_outer<'a>(
             "Signal requires an account-backed ordinary or Agent sender",
         ));
     }
-    if let Some(signature) = &envelope.proof.signature {
-        if !arkret_canonical::base64url_decode(signature).is_ok_and(|b| b.len() == 64) {
-            return Err(signal_proof_invalid("invalid Ed25519 signature encoding"));
-        }
-    } else if envelope.proof.jws.is_none() {
-        return Err(signal_proof_invalid("missing signal producer proof"));
+    if envelope.proof.jws.is_some()
+        || !envelope
+            .proof
+            .signature
+            .as_deref()
+            .is_some_and(arkret_wire::is_raw_ed25519_signature)
+    {
+        return Err(signal_proof_invalid("invalid Ed25519 signature encoding"));
     }
     if envelope.expires_at <= arkret_canonical::Timestamp::now() {
         return Err(signal_invalid("signal envelope is already expired"));

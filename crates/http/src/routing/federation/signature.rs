@@ -422,7 +422,7 @@ async fn verifying_key_and_current_state_for_service_id(
                         closed_peer_submit,
                     )
                 })?;
-        let key = VerifyingKey::from_bytes(&bytes).map_err(|error| {
+        let key = arkret_signatures::native_ed25519_key(&bytes).map_err(|error| {
             current_peer_key_error(
                 format!("local assertion key is invalid: {error}"),
                 closed_peer_submit,
@@ -505,13 +505,7 @@ pub(in crate::routing) fn signature_target_uri(req: &Request, state: &AppState) 
 }
 
 pub(in crate::routing) fn signature_authority(req: &Request, state: &AppState) -> String {
-    // Behind a deployment gateway the upstream `Host` may be rewritten to the
-    // internal origin, so prefer the client-visible `X-Forwarded-Host` (first
-    // hop) the gateway records — matching how the peer / client signed the
-    // `@authority` (and the DPoP `htu`, see `auth_grant_dpop::request_authority`).
-    // Falls back to the request authority / `Host` / configured public origin for
-    // a same-origin deployment with no proxy in front.
-    forwarded_host_authority(req)
+    public_base_url_authority(state)
         .or_else(|| {
             req.uri()
                 .authority()
@@ -520,22 +514,10 @@ pub(in crate::routing) fn signature_authority(req: &Request, state: &AppState) -
         .or_else(|| {
             req.headers()
                 .get("host")
-                .and_then(|value| value.to_str().ok())
+                .and_then(|v| v.to_str().ok())
                 .map(ToOwned::to_owned)
         })
-        .or_else(|| public_base_url_authority(state))
         .unwrap_or_else(|| "server".to_owned())
-}
-
-/// Client-visible authority from `X-Forwarded-Host` (first hop), set by the
-/// deployment gateway when it rewrites the upstream `Host`. Absent / empty →
-/// `None` so the caller falls back to the request authority / `Host`.
-fn forwarded_host_authority(req: &Request) -> Option<String> {
-    req.headers()
-        .get("x-forwarded-host")
-        .and_then(|value| value.to_str().ok())
-        .map(|value| value.split(',').next().unwrap_or(value).trim().to_owned())
-        .filter(|value| !value.is_empty())
 }
 
 fn signature_target_scheme(public_base_url: &str, request_scheme: Option<&str>) -> String {

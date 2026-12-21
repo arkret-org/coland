@@ -35,6 +35,9 @@ fn actor(station: &str) -> ActorId {
 
 fn metadata(actor: &ActorId) -> StagedUpload {
     StagedUpload {
+        creation_digest: String::new(),
+        initial_offset: 0,
+        location: String::new(),
         upload_id: "same-resource-id".into(),
         declared_size_bytes: 5,
         offset_bytes: 4,

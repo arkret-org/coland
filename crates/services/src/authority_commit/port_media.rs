@@ -63,6 +63,14 @@ impl AuthorityCommitApplication {
         Ok(self.store().claim_livekit_stops(governor).await?)
     }
 
+    pub async fn due_call_departures(
+        &self,
+        issuer: &arkret_wire::DidCoreId,
+        now: Timestamp,
+    ) -> ServiceResult<Vec<coland_storage::CallDeparture>> {
+        Ok(self.store().due_call_departures(issuer, now).await?)
+    }
+
     pub async fn due_call_deadlines(
         &self,
         issuer: &arkret_wire::DidCoreId,

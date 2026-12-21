@@ -22,7 +22,9 @@ use crate::hlc::ServerHlc;
 /// In-memory projection state produced by the reducer.
 #[derive(Clone, Debug, Default)]
 pub struct ProjectionState {
-    /// Messages keyed by event_id. LWW by created_at.
+    /// Accepted carrier per Message, ordered by its own stream, never by edit time.
+    pub message_revisions: BTreeMap<String, arkret_wire::CommittedEventRef>,
+    /// Historical carriers keyed by event_id.
     pub messages: BTreeMap<String, MessageState>,
     /// Display cache of active entries, keyed by the target Message Event.
     /// Accepted source facts come from the durable native current projection.

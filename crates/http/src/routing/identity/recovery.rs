@@ -40,7 +40,7 @@ use coland_services::identity::{
     RecoveryPolicyState, SecurityTransactionRecord, SessionIdentityState as SessionRecord,
 };
 use coland_storage::RecoverySessionLifecycle as SessionState;
-use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 use salvo::extract::{JsonBody, PathParam, QueryParam};
 use salvo::http::StatusCode;
 use salvo::prelude::*;

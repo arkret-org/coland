@@ -39,6 +39,20 @@ pub fn spawn_call_deadline_worker(state: AppState) -> tokio::task::JoinHandle<()
                 }
                 Err(error) => tracing::debug!(%error,"Capture closure sources unavailable"),
             }
+            match state
+                .authority_commits()
+                .due_call_departures(&issuer, now)
+                .await
+            {
+                Ok(legs) => {
+                    for leg in legs {
+                        if let Err(error) = Box::pin(submit_departure(&state, leg)).await {
+                            tracing::debug!(%error,"Call departure superseded or no longer admissible");
+                        }
+                    }
+                }
+                Err(error) => tracing::debug!(%error,"Call departure evidence unavailable"),
+            }
             let deadlines = match state
                 .authority_commits()
                 .due_call_deadlines(&issuer, now)
@@ -57,6 +71,39 @@ pub fn spawn_call_deadline_worker(state: AppState) -> tokio::task::JoinHandle<()
             }
         }
     })
+}
+
+async fn submit_departure(
+    state: &AppState,
+    leg: coland_storage::CallDeparture,
+) -> ServiceResult<()> {
+    let basis = leg.basis;
+    let body = CallStatePayload {
+        call_id: basis.call_id.clone(),
+        roster_delta: Some(
+            arkret_models_collaboration::events_payloads::call::CallRosterDelta::Leave {
+                actor_id: leg.actor,
+                endpoint: leg.endpoint,
+                expected_commit_id: basis
+                    .roster_commit
+                    .clone()
+                    .ok_or_else(|| schema("missing roster commit"))?,
+            },
+        ),
+        state_transition: None,
+        focus: None,
+        recording_transition: None,
+        transcript_transition: None,
+        moderation_delta: None,
+    };
+    let (event, method, public_key) = sign(state, &basis.stream_ref, &body)?;
+    let guard = SelfProducerCommitGuard::CallDeadline(Box::new(CallDeadlineProducer {
+        basis,
+        issuer_id: state.service_core_id(),
+        method: method.clone(),
+        public_key,
+    }));
+    submit_signed(state, event, guard, method).await
 }
 
 async fn submit(state: &AppState, basis: CallDeadline) -> ServiceResult<()> {

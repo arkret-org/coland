@@ -1090,6 +1090,12 @@ fn parse_peer_event_submission(
     key: Option<arkret_wire::UuidV7>,
 ) -> Result<PeerAuthoritySubmitRequestBody, AppError> {
     use arkret_models_collaboration::authority_commit::PeerAuthoritySubmitHttpBody;
+    if !crate::routing::authority_commit::submission_fits(body) {
+        return Err(crate::app_error!(
+            PayloadTooLarge,
+            "peer submission exceeds its JSON or HTTP limit"
+        ));
+    }
     let parsed =
         serde_json::from_slice::<PeerAuthoritySubmitHttpBody>(body).map_err(|error| match error
             .classify()
@@ -1099,9 +1105,13 @@ fn parse_peer_event_submission(
             }
             _ => AppError::json_invalid("invalid ak.peer.events.command.submit.v1 JSON body"),
         })?;
-    parsed
-        .into_submission(key)
-        .map_err(|e| schema_violation(e.to_string()))
+    parsed.into_submission(key).map_err(|e| {
+        if e.error_code() == Some(arkret_wire::ErrorCode::PayloadTooLarge) {
+            crate::app_error!(PayloadTooLarge, e.to_string())
+        } else {
+            schema_violation(e.to_string())
+        }
+    })
 }
 
 #[cfg(test)]
@@ -2465,17 +2475,7 @@ mod account_status_refresh_http_pg_tests {
     async fn refresh_wrong_authority_signature_refuses_without_replica_mutation() {
         let mut fixture = Fixture::new().await;
         let mut first = fixture.signed_record(None);
-        let (prefix, _) = first
-            .proof
-            .jws
-            .as_deref()
-            .unwrap()
-            .rsplit_once('.')
-            .unwrap();
-        first.proof.jws = Some(format!(
-            "{prefix}.{}",
-            arkret_canonical::base64url_encode([0u8; 64])
-        ));
+        first.proof.signature = Some(arkret_canonical::base64url_encode([0u8; 64]));
         first.validate_shape().unwrap();
         let server = fixture.server(vec![(1, fixture.answer(vec![first], false), None)]);
         assert!(

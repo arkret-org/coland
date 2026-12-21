@@ -101,10 +101,11 @@ pub(crate) async fn verify(
                 .proof_binding_object(signature)
                 .map_err(|_| failed())?;
             let bytes = arkret_canonical::canonical_json_bytes(&binding).map_err(|_| failed())?;
-            let detached_jws = signature.effective_detached_jws().map_err(|_| failed())?;
-            crate::jws_verify::verify_did_controlled_jws_async(
+            signature.validate_production().map_err(|_| failed())?;
+            let raw = signature.signature.as_deref().ok_or_else(failed)?;
+            crate::jws_verify::verify_did_controlled_native_async(
                 &bytes,
-                &detached_jws,
+                raw,
                 method,
                 did.as_str(),
                 state,

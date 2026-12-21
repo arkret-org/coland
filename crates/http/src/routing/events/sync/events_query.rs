@@ -33,7 +33,7 @@ pub(crate) fn subscribe_subject(req: &Request, session: Option<&SessionIdentityS
             session.actor,
             session.human_device_id().unwrap_or(&session.token_hash)
         ),
-        None => format!("remote:{}", req.remote_addr()),
+        None => format!("remote:{}", crate::ratelimit::rate_limit_peer_key(req)),
     }
 }
 

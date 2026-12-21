@@ -9,7 +9,7 @@ use arkret_models_collaboration::sync_frames::account_subscribe::{
     AccountSubscribeFrame, AccountSubscribeFrameKind,
 };
 use arkret_models_collaboration::sync_frames::committed_event_subscribe::{
-    CommittedEventSubscribeFrame, CommittedEventSubscribeFrameKind,
+    CommittedEventStreamTrace, CommittedEventSubscribeFrame, CommittedEventSubscribeFrameKind,
 };
 use arkret_models_collaboration::sync_frames::websocket::*;
 use arkret_signatures::websocket_auth::{
@@ -1007,6 +1007,16 @@ fn start_channel(
                         })
                         .boxed()
                 };
+            let mut event_trace = match &parameters {
+                WebSocketOpenParameters::Events(p) => {
+                    Some(CommittedEventStreamTrace::for_selection(
+                        p.catchup.unwrap_or(false),
+                        p.after.clone(),
+                        p.stream_refs.clone().unwrap_or_default(),
+                    ))
+                }
+                _ => None,
+            };
             loop {
                 let permit = match tokio::time::timeout(
                     Duration::from_secs(3),
@@ -1061,11 +1071,22 @@ fn start_channel(
                         WebSocketOpenParameters::Events(p) => serde_json::from_slice::<
                             CommittedEventSubscribeFrame,
                         >(&bytes)
-                        .map(|frame| {
+                        .and_then(|frame| {
+                            // Reject on the originating channel before publishing a cursor or
+                            // queueing bytes.
+                            event_trace
+                                .as_mut()
+                                .expect("events channel")
+                                .push(&frame)
+                                .map_err(|_| {
+                                    <serde_json::Error as serde::de::Error>::custom(
+                                        "events channel trace rejected",
+                                    )
+                                })?;
                             if let Some(cursor) = frame.cursor.as_ref() {
                                 p.after = Some(cursor.clone());
                             }
-                            events_frame(&id, frame)
+                            Ok(events_frame(&id, frame))
                         }),
                         WebSocketOpenParameters::Signal(_) => unreachable!(),
                     }

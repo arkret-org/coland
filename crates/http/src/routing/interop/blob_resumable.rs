@@ -43,7 +43,7 @@ use tokio::io::AsyncReadExt as _;
 
 use super::blob::{
     MAX_BLOB_ACCOUNT_BYTES, MAX_BLOB_REALM_BYTES, MAX_BLOB_UPLOAD_BYTES,
-    blob_content_digest_matches, blob_scope_allowed, blob_upload_response_body, enforce_blob_quota,
+    blob_content_digest_matches, blob_scope_allowed, blob_upload_response_body,
     is_valid_blob_upload_content_digest, parse_blob_scope, parse_blob_storage_encryption,
     validate_existing_blob_classification,
 };
@@ -100,6 +100,9 @@ pub(super) fn router() -> Router {
 #[serde(deny_unknown_fields)]
 struct StagedUpload {
     upload_id: String,
+    creation_digest: String,
+    initial_offset: u64,
+    location: String,
     declared_size_bytes: u64,
     offset_bytes: u64,
     /// Decoded `Upload-Metadata` key/value pairs from creation time.
@@ -432,12 +435,10 @@ async fn tus_options(res: &mut Response) {
 fn validate_upload_metadata(
     metadata: &HashMap<String, Option<String>>,
 ) -> Result<(), &'static str> {
-    if metadata.keys().any(|key| {
-        !matches!(
-            key.as_str(),
-            "encryption" | "scope_ref" | "content_digest" | "size_bytes"
-        )
-    }) {
+    if metadata
+        .keys()
+        .any(|key| !matches!(key.as_str(), "encryption" | "scope_ref" | "content_digest"))
+    {
         return Err("unknown or private Upload-Metadata member");
     }
     let encryption = metadata
@@ -461,14 +462,6 @@ fn validate_upload_metadata(
             "content_digest" if !is_valid_blob_upload_content_digest(value) => {
                 return Err("invalid Upload-Metadata content_digest");
             }
-            "size_bytes"
-                if value
-                    .parse::<u64>()
-                    .ok()
-                    .is_none_or(|size| size.to_string() != value) =>
-            {
-                return Err("invalid Upload-Metadata size_bytes");
-            }
             _ => (),
         }
     }
@@ -486,6 +479,18 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         return;
     }
     set_tus_header(res);
+    if [H_UPLOAD_LENGTH, H_UPLOAD_METADATA, "content-type"]
+        .iter()
+        .any(|name| req.headers().get_all(*name).iter().count() > 1)
+    {
+        render_error(
+            res,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "schema_violation",
+            "ambiguous creation headers",
+        );
+        return;
+    }
     if req.headers().get(H_UPLOAD_DEFER_LENGTH).is_some() {
         // creation-defer-length is not advertised in TUS_EXTENSIONS.
         render_error(
@@ -510,7 +515,7 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         );
         return;
     };
-    if declared_size as usize > MAX_BLOB_UPLOAD_BYTES {
+    if declared_size > MAX_BLOB_UPLOAD_BYTES as u64 {
         res.headers_mut().insert(
             H_TUS_MAX_SIZE,
             HeaderValue::from_str(&MAX_BLOB_UPLOAD_BYTES.to_string()).expect("numeric header"),
@@ -561,42 +566,84 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         );
         return;
     }
-    if upload_metadata
-        .get("size_bytes")
-        .and_then(Option::as_deref)
-        .is_some_and(|value| value.parse::<u64>().ok() != Some(declared_size))
-    {
-        render_error(
-            res,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "schema_violation",
-            "Upload-Metadata size_bytes disagrees with Upload-Length",
-        );
-        return;
-    }
     let scope_ref = upload_metadata
         .get("scope_ref")
         .and_then(Option::as_deref)
         .map(|value| parse_blob_scope(value, true).expect("validated upload scope"));
-    if let Err(message) = enforce_blob_quota(
-        state,
-        session.actor.as_str(),
-        scope_ref.as_ref(),
-        declared_size as usize,
-    )
-    .await
-    {
-        render_error(res, StatusCode::FORBIDDEN, "blob_quota_exceeded", message);
+    let Some(key) = super::blob::creation_key(req, res) else {
         return;
-    }
-    let upload_id = uuid::Uuid::new_v4().simple().to_string();
+    };
+    let Some((creator, mut owner)) = request_owner(state, &session, req, res).await else {
+        return;
+    };
+    let actor = session.actor.as_str();
+    let upload_id = hex::encode(Sha256::digest(format!("{actor}\0{key}")));
+    let selected = upload_id.clone();
+    let prior = match owner_io(&mut owner, move |dir| read_meta(dir, &selected)).await {
+        Ok(meta) => meta,
+        Err(error) => {
+            render_owner_io(res, error);
+            return;
+        }
+    };
     let created_at = arkret_canonical::format_timestamp_canonical(now());
-    let expires_at = arkret_canonical::format_timestamp_canonical(
-        arkret_canonical::Timestamp::now()
-            + jiff::SignedDuration::from_secs(
-                state.config().resumable_upload_incomplete_ttl_seconds as i64,
-            ),
-    );
+    let expires = arkret_canonical::Timestamp::now()
+        + jiff::SignedDuration::from_secs(
+            state.config().resumable_upload_incomplete_ttl_seconds as i64,
+        );
+    let mut expires_at = arkret_canonical::format_timestamp_canonical(expires);
+    if let Some(meta) = prior.as_ref() {
+        if is_expired(meta) || meta.created_by != creator {
+            render_error(
+                res,
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "upload unavailable",
+            );
+            return;
+        }
+    } else {
+        let realm = scope_ref
+            .as_ref()
+            .and_then(arkret_wire::ScopeRef::as_realm_scope)
+            .map(|id| id.as_str());
+        if let Err(error) = state
+            .deliveries()
+            .reserve_resumable_upload(
+                &upload_id,
+                actor,
+                realm,
+                declared_size,
+                expires,
+                MAX_BLOB_ACCOUNT_BYTES as u64,
+                MAX_BLOB_REALM_BYTES as u64,
+            )
+            .await
+        {
+            match error {
+                coland_services::ServiceError::Conflict(detail)
+                    if detail == "duplicate_conflict" =>
+                {
+                    render_error(
+                        res,
+                        StatusCode::CONFLICT,
+                        "duplicate_conflict",
+                        "upload intent changed",
+                    )
+                }
+                coland_services::ServiceError::Conflict(detail) => {
+                    render_error(res, StatusCode::FORBIDDEN, "blob_quota_exceeded", &detail)
+                }
+                _ => render_error(
+                    res,
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "temporarily_unavailable",
+                    "upload reservation unavailable",
+                ),
+            }
+            return;
+        }
+    }
     // creation-with-upload: an offset+octet-stream body on POST carries
     // the first chunk in the same request.
     let mut initial_bytes: Vec<u8> = Vec::new();
@@ -610,6 +657,12 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         match req.payload().await {
             Ok(bytes) => initial_bytes = bytes.to_vec(),
             Err(_) => {
+                if prior.is_none() {
+                    let _ = state
+                        .deliveries()
+                        .release_resumable_upload(&upload_id, actor, true)
+                        .await;
+                }
                 render_error(
                     res,
                     StatusCode::BAD_REQUEST,
@@ -620,6 +673,12 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             }
         }
         if initial_bytes.len() as u64 > declared_size {
+            if prior.is_none() {
+                let _ = state
+                    .deliveries()
+                    .release_resumable_upload(&upload_id, actor, true)
+                    .await;
+            }
             render_error(
                 res,
                 StatusCode::PAYLOAD_TOO_LARGE,
@@ -629,10 +688,44 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             return;
         }
     }
-    let Some((creator, mut owner)) = request_owner(state, &session, req, res).await else {
-        return;
-    };
+    let mut metadata = serde_json::json!({
+        "encryption":parse_blob_storage_encryption(upload_metadata["encryption"].as_deref().expect("validated encryption")).expect("validated encryption")
+    });
+    if let Some(scope) = scope_ref.as_ref() {
+        metadata["scope_ref"] = serde_json::json!(scope);
+    }
+    if let Some(Some(digest)) = upload_metadata.get("content_digest") {
+        metadata["content_digest"] = serde_json::json!(digest);
+    }
+    let intent = serde_json::json!({
+        "upload_length":declared_size,"metadata":metadata,"first_chunk_present":has_creation_body,
+        "first_chunk_size_bytes":initial_bytes.len(),"first_chunk_sha256":hex::encode(Sha256::digest(&initial_bytes))
+    });
+    let creation_digest = hex::encode(Sha256::digest(
+        arkret_canonical::canonical_json_bytes(&intent).expect("validated upload intent"),
+    ));
+    let replay = prior.is_some();
+    let mut location = format!(
+        "{}/_arkret/self/blob/resumable/{upload_id}",
+        state.config().public_base_url.trim_end_matches('/')
+    );
+    if let Some(meta) = prior {
+        if meta.creation_digest != creation_digest {
+            render_error(
+                res,
+                StatusCode::CONFLICT,
+                "duplicate_conflict",
+                "upload intent changed",
+            );
+            return;
+        }
+        location = meta.location;
+        expires_at = meta.expires_at;
+    }
     let mut meta = StagedUpload {
+        creation_digest,
+        initial_offset: initial_bytes.len() as u64,
+        location: location.clone(),
         upload_id: upload_id.clone(),
         declared_size_bytes: declared_size,
         offset_bytes: 0,
@@ -644,19 +737,32 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
 
     meta.offset_bytes = initial_bytes.len() as u64;
     let stored = meta.clone();
-    if let Err(error) = owner_io(&mut owner, move |dir| {
-        create_staged(dir, &stored, &initial_bytes)
-    })
-    .await
+    if !replay
+        && let Err(error) = owner_io(&mut owner, move |dir| {
+            let result = create_staged(dir, &stored, &initial_bytes);
+            if result.is_err() {
+                remove_staged(dir, &stored.upload_id)?;
+            }
+            result
+        })
+        .await
     {
+        let _ = state
+            .deliveries()
+            .release_resumable_upload(&upload_id, actor, true)
+            .await;
         render_owner_io(res, error);
         return;
     }
+    if !confirm_upload(state, &meta, actor, res).await {
+        return;
+    }
+    if meta.offset_bytes == declared_size
+        && !complete_resumable_upload(state, &session, &upload_id, &meta, &mut owner, res).await
+    {
+        return;
+    }
 
-    // Relative Location — clients resolve it against the request URL. The
-    // absolute base is already known from
-    // `describe.transport_bindings[kind="tus"].base_url`.
-    let location = format!("/_arkret/self/blob/resumable/{upload_id}");
     let headers = res.headers_mut();
     headers.insert(
         "location",
@@ -702,6 +808,40 @@ async fn metadata_allowed(
     )
     .await
     .unwrap_or(false)
+}
+
+async fn confirm_upload(
+    state: &AppState,
+    meta: &StagedUpload,
+    actor: &str,
+    res: &mut Response,
+) -> bool {
+    let identity = serde_json::json!({"branch":"tus","intent":meta.creation_digest,"location":meta.location,"offset":meta.initial_offset});
+    match state
+        .deliveries()
+        .confirm_resumable_upload(&meta.upload_id, actor, &identity.to_string())
+        .await
+    {
+        Ok(()) => true,
+        Err(coland_services::ServiceError::Conflict(_)) => {
+            render_error(
+                res,
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "upload unavailable",
+            );
+            false
+        }
+        Err(_) => {
+            render_error(
+                res,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
+                "upload ledger unavailable",
+            );
+            false
+        }
+    }
 }
 
 async fn load_gated(
@@ -752,6 +892,9 @@ async fn load_gated(
         not_found(res);
         return None;
     }
+    if !confirm_upload(state, &meta, session.actor.as_str(), res).await {
+        return None;
+    }
     Some(meta)
 }
 
@@ -795,13 +938,9 @@ async fn tus_head(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         }
         meta.declared_size_bytes
     } else {
-        if meta.offset_bytes == meta.declared_size_bytes {
-            render_error(
-                res,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "temporarily_unavailable",
-                "upload completion unavailable",
-            );
+        if meta.offset_bytes == meta.declared_size_bytes
+            && !complete_resumable_upload(state, &session, &id, &meta, &mut owner, res).await
+        {
             return;
         }
         meta.offset_bytes
@@ -1023,6 +1162,20 @@ async fn tus_delete(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         render_owner_io(res, error);
         return;
     }
+    if state
+        .deliveries()
+        .release_resumable_upload(&id, session.actor.as_str(), false)
+        .await
+        .is_err()
+    {
+        render_error(
+            res,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "temporarily_unavailable",
+            "reservation release failed",
+        );
+        return;
+    }
     res.status_code(StatusCode::NO_CONTENT);
 }
 
@@ -1182,6 +1335,16 @@ async fn complete_resumable_upload(
         },
     };
     if !digest_matches {
+        let selected = id.to_owned();
+        if owner_io(owner, move |dir| remove_staged(dir, &selected))
+            .await
+            .is_ok()
+        {
+            let _ = state
+                .deliveries()
+                .release_resumable_upload(id, actor, false)
+                .await;
+        }
         crate::metrics::record_digest_mismatch("blob_resumable_patch");
         render_error(
             res,
@@ -1517,7 +1680,9 @@ mod tests {
             parse_upload_metadata("encryption bnVsbA==,size_bytes NA==").expect("valid metadata");
         assert_eq!(parsed.get("encryption"), Some(&Some("null".to_owned())));
         assert_eq!(parsed.get("size_bytes"), Some(&Some("4".to_owned())));
-        validate_upload_metadata(&parsed).expect("public metadata is valid");
+        assert!(validate_upload_metadata(&parsed).is_err());
+        validate_upload_metadata(&parse_upload_metadata("encryption bnVsbA==").unwrap())
+            .expect("public metadata is valid");
     }
 
     #[test]

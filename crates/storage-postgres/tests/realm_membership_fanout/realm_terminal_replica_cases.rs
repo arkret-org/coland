@@ -270,12 +270,11 @@ fn signed_terminal_receipt(terminal: &AuthorityCommitTransaction) -> serde_json:
     };
     let bytes = receipt.canonical_proof_input().unwrap();
     let key = ed25519_dalek::SigningKey::from_bytes(&[83; 32]);
-    let signature = arkret_signatures::jws::sign_jws_ed25519(&bytes, &key).unwrap();
+    let signature = arkret_signatures::sign_native_ed25519(&key, &bytes);
     let public = arkret_signatures::PublicKeyMaterial::Ed25519Raw {
         bytes: key.verifying_key().to_bytes().to_vec(),
     };
-    arkret_signatures::Ed25519DetachedJwsVerifier::new()
-        .verify_detached_jws(&signature, &bytes, &public)
+    arkret_signatures::verify_ed25519_raw_transcript_signature(&bytes, &signature, &public)
         .unwrap();
     receipt.proofs.push(ErasureReceiptProof {
         verification_method: arkret_wire::DidUrl::new(

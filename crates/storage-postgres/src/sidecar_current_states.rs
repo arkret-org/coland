@@ -556,6 +556,20 @@ pub(crate) async fn ensure(
         .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await?.present {
         return Ok(None);
     }
+    // The controller PCR lock above also serializes creates on unrelated
+    // projects. Count live rows under the full local AccountId. A tombstone
+    // stays unique and is no longer counted, including on terminal replay.
+    let full=sql_query("SELECT COALESCE(COUNT(*) >= NULLIF(current_setting('coland.max_sidecars_per_account',true),'')::bigint,false) AS present
+        FROM sidecar_current_states WHERE controller_account_id=$1 AND value->>'state' IS DISTINCT FROM 'tombstoned'")
+        .bind::<Jsonb,_>(json!(owner))
+        .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await?.present;
+    if full {
+        return Err(conflict(
+            ConflictCode::FailedPrecondition,
+            "private Sidecar account capacity reached",
+        )
+        .into());
+    }
     if source == home {
         return Err(denied("Sidecar source must be a project").into());
     }

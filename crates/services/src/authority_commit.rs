@@ -1577,16 +1577,6 @@ pub trait AuthorityProtocolPort: Send + Sync {
         ))
     }
 
-    async fn submit_self_membership_compensation(
-        &self,
-        _session: &crate::identity::SessionIdentityState,
-        _request: MembershipCompensationUnitSubmission,
-    ) -> ServiceResult<MembershipCompensationAcceptanceOutcome> {
-        Err(crate::ServiceError::internal(
-            "membership compensation is not connected to the authority transaction path",
-        ))
-    }
-
     /// Closed self-endpoint dispatcher. It validates both sides at the service
     /// boundary so a handler cannot return the response branch for a different
     /// request or degrade an aggregate into a partial ordinary outcome.
@@ -1621,13 +1611,6 @@ pub trait AuthorityProtocolPort: Send + Sync {
             SelfAuthoritySubmitRequestBody::DirectConversationFounding(value) => {
                 SelfAuthoritySubmitResponseBody::DirectConversationFounding(
                     self.submit_self_direct_conversation_founding(session, value)
-                        .await?,
-                )
-            }
-
-            SelfAuthoritySubmitRequestBody::MembershipCompensation(value) => {
-                SelfAuthoritySubmitResponseBody::MembershipCompensation(
-                    self.submit_self_membership_compensation(session, value)
                         .await?,
                 )
             }
@@ -1697,12 +1680,6 @@ pub trait AuthorityProtocolPort: Send + Sync {
         arkret_models_kernel::authority_commit::DirectConversationFoundingAcceptanceOutcome,
     >;
 
-    async fn submit_peer_forward_compensation(
-        &self,
-        peer: &AuthenticatedPeerContext,
-        request: arkret_models_kernel::authority_commit::PeerAuthorityForwardCompensationRequestBody,
-    ) -> ServiceResult<MembershipCompensationAcceptanceOutcome>;
-
     async fn submit_peer_membership_compensation(
         &self,
         _peer: &AuthenticatedPeerContext,
@@ -1757,13 +1734,6 @@ pub trait AuthorityProtocolPort: Send + Sync {
                 PeerAuthoritySubmitResponseBody::AuthorityForward(PeerAuthorityForwardResponseBody {
                     branch: AuthorityForwardBranch::AuthorityForward,
                     response_body: arkret_models_kernel::authority_commit::ForwardedAuthorityResponseBody::DirectConversationFounding(Box::new(outcome)),
-                })
-            }
-            PeerAuthoritySubmitRequestBody::AuthorityForwardCompensation(value) => {
-                let outcome = self.submit_peer_forward_compensation(peer, value).await?;
-                PeerAuthoritySubmitResponseBody::AuthorityForward(PeerAuthorityForwardResponseBody {
-                    branch: AuthorityForwardBranch::AuthorityForward,
-                    response_body: arkret_models_kernel::authority_commit::ForwardedAuthorityResponseBody::MembershipCompensation(outcome),
                 })
             }
             PeerAuthoritySubmitRequestBody::CommittedReplication(value) => {

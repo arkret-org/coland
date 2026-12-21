@@ -141,8 +141,10 @@ impl TrustedPushGatewayRegistry {
                 &configured.receipt_public_key_multibase,
             )
             .map_err(|error| TrustedPushGatewayError::InvalidReceiptKey(error.to_string()))?;
-            let receipt_verifying_key = VerifyingKey::from_bytes(&receipt_key_bytes)
-                .map_err(|error| TrustedPushGatewayError::InvalidReceiptKey(error.to_string()))?;
+            let receipt_verifying_key = arkret_signatures::native_ed25519_key(&receipt_key_bytes)
+                .map_err(|error| {
+                TrustedPushGatewayError::InvalidReceiptKey(error.to_string())
+            })?;
 
             if by_origin.contains_key(&configured.canonical_origin) {
                 return Err(TrustedPushGatewayError::DuplicateOrigin(

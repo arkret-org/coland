@@ -1,3 +1,5 @@
+DROP TABLE IF EXISTS blob_creation_keys;
+DROP TABLE IF EXISTS resumable_blob_reservations;
 DROP TABLE IF EXISTS public.tus_staging_volume;
 DROP TABLE IF EXISTS mls_roster_frozen_manifests;
 DROP TABLE IF EXISTS mls_roster_leaf_origins;
@@ -111,6 +113,7 @@ DROP TABLE IF EXISTS actor_profile_result_versions;
 DROP TABLE IF EXISTS actor_profile_current_states;
 DROP TABLE IF EXISTS key_backup_active_series_current_states;
 DROP TABLE IF EXISTS pcr_device_revocation_proposals;
+DROP TABLE IF EXISTS endpoint_reconfirmation_replays;
 DROP TABLE IF EXISTS endpoint_reconfirmations;
 DROP TABLE IF EXISTS endpoint_remote_bundles;
 DROP TABLE IF EXISTS endpoint_authority_bundles;

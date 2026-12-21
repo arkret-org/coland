@@ -4,7 +4,7 @@ use arkret_identifiers::EventId;
 use arkret_models_crypto::DeviceStatus;
 use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 use coland_services::identity::{DeviceIdentity, FindDeviceQuery, RecoveryPolicyState};
-use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 
 use crate::state::AppState;
 
@@ -384,7 +384,8 @@ pub(crate) fn decode_ed25519_key(material: &str, key_format: &str) -> Result<Ver
         .as_slice()
         .try_into()
         .map_err(|_| "Ed25519 public key must be 32 bytes".to_owned())?;
-    VerifyingKey::from_bytes(&bytes).map_err(|error| format!("invalid Ed25519 public key: {error}"))
+    arkret_signatures::native_ed25519_key(&bytes)
+        .map_err(|error| format!("invalid Ed25519 public key: {error}"))
 }
 
 pub(crate) fn ed25519_verify(key: &VerifyingKey, message: &[u8], signature_b64: &str) -> bool {
@@ -394,7 +395,8 @@ pub(crate) fn ed25519_verify(key: &VerifyingKey, message: &[u8], signature_b64: 
     let Ok(signature) = Signature::from_slice(&raw) else {
         return false;
     };
-    key.verify(message, &signature).is_ok()
+    arkret_signatures::native_ed25519_key(key.as_bytes())
+        .is_ok_and(|key| key.verify_strict(message, &signature).is_ok())
 }
 
 #[cfg(test)]

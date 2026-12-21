@@ -154,11 +154,52 @@ impl crate::delivery::BlobPort for PersistenceBlobs {
         blob: crate::delivery::BlobState,
         account_limit: u64,
         scope_limit: u64,
+        creation: Option<(&str, &str)>,
     ) -> crate::ServiceResult<crate::delivery::BlobState> {
         Ok(self
             .0
             .blobs()
-            .commit_blob_upload(reference, blob, account_limit, scope_limit)
+            .commit_blob_upload(reference, blob, account_limit, scope_limit, creation)
+            .await?)
+    }
+    async fn confirm_resumable_upload(
+        &self,
+        id: &str,
+        actor: &str,
+        identity: &str,
+    ) -> crate::ServiceResult<()> {
+        Ok(self
+            .0
+            .blobs()
+            .confirm_resumable_upload(id, actor, identity)
+            .await?)
+    }
+    async fn reserve_resumable_upload(
+        &self,
+        id: &str,
+        actor: &str,
+        realm: Option<&str>,
+        bytes: u64,
+        expires: arkret_canonical::Timestamp,
+        account_limit: u64,
+        scope_limit: u64,
+    ) -> crate::ServiceResult<()> {
+        Ok(self
+            .0
+            .blobs()
+            .reserve_resumable_upload(id, actor, realm, bytes, expires, account_limit, scope_limit)
+            .await?)
+    }
+    async fn release_resumable_upload(
+        &self,
+        id: &str,
+        actor: &str,
+        unpublished: bool,
+    ) -> crate::ServiceResult<()> {
+        Ok(self
+            .0
+            .blobs()
+            .release_resumable_upload(id, actor, unpublished)
             .await?)
     }
     async fn complete_resumable_blob_upload(

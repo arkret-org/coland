@@ -217,6 +217,9 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         };
         Some(session)
     };
+    let Some(key) = creation_key(req, res) else {
+        return;
+    };
     let upload = match read_blob_upload_request(req).await {
         Ok(upload) => upload,
         Err(error) => {
@@ -339,6 +342,19 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         .as_deref()
         .and_then(|filename| sanitize_blob_filename_value(filename).ok());
     let sha256 = sha256_hex(&bytes);
+    let key_hash = sha256_hex(format!("{actor}\0{key}").as_bytes());
+    let mut intent = serde_json::json!({"media_type":media_type,"encryption":upload.encryption,"size_bytes":size,"content":{"size_bytes":size,"sha256":sha256}});
+    if let Some(value) = &upload.filename {
+        intent["filename"] = serde_json::json!(value);
+    }
+    if let Some(value) = &upload.content_digest {
+        intent["content_digest"] = serde_json::json!(value);
+    }
+    if let Some(value) = &scope_ref {
+        intent["scope_ref"] = serde_json::json!(value);
+    }
+    let digest = arkret_canonical::canonical_sha256(&intent).expect("validated blob metadata");
+    let creation = Some((key_hash.as_str(), digest.as_str()));
     let blob_ref = format!("ak:blob:sha256:{sha256}");
     if !validate_existing_blob_classification(
         state,
@@ -400,10 +416,22 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 &record,
                 MAX_BLOB_ACCOUNT_BYTES as u64,
                 MAX_BLOB_REALM_BYTES as u64,
+                creation,
             )
             .await
         {
             Ok(retained) => retained,
+            Err(coland_storage::PersistenceError::Conflict(detail))
+                if detail == "duplicate_conflict" =>
+            {
+                render_error(
+                    res,
+                    StatusCode::CONFLICT,
+                    "duplicate_conflict",
+                    "upload intent changed",
+                );
+                return;
+            }
             Err(coland_storage::PersistenceError::Conflict(reason))
                 if reason == "blob_quota_exceeded" =>
             {
@@ -460,10 +488,20 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             record,
             MAX_BLOB_ACCOUNT_BYTES as u64,
             MAX_BLOB_REALM_BYTES as u64,
+            creation,
         )
         .await
     {
         Ok(retained) => retained,
+        Err(coland_services::ServiceError::Conflict(detail)) if detail == "duplicate_conflict" => {
+            render_error(
+                res,
+                StatusCode::CONFLICT,
+                "duplicate_conflict",
+                "upload intent changed",
+            );
+            return;
+        }
         Err(coland_services::ServiceError::Conflict(detail))
             if detail.starts_with("blob_quota_exceeded:") =>
         {
@@ -1354,6 +1392,7 @@ async fn try_recover_profile_avatar_blob(
             record,
             MAX_BLOB_ACCOUNT_BYTES as u64,
             MAX_BLOB_REALM_BYTES as u64,
+            None,
         )
         .await
     {
@@ -1808,11 +1847,26 @@ async fn read_blob_upload_request(
                     "multipart content part must appear exactly once",
                 ));
             }
-            let part_media_type = field
+            let mut types = field
                 .headers()
-                .get(salvo::http::header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .and_then(sanitize_media_type);
+                .get_all(salvo::http::header::CONTENT_TYPE)
+                .iter();
+            let part_media_type = types
+                .next()
+                .map(|v| {
+                    v.to_str()
+                        .ok()
+                        .and_then(sanitize_media_type)
+                        .ok_or_else(|| {
+                            BlobUploadBodyError::schema_violation("invalid content MIME")
+                        })
+                })
+                .transpose()?;
+            if types.next().is_some() {
+                return Err(BlobUploadBodyError::schema_violation(
+                    "duplicate content MIME",
+                ));
+            }
             let bytes = field.bytes().await.map_err(malformed)?;
             content = Some((bytes, part_media_type));
             continue;
@@ -2091,38 +2145,6 @@ fn sanitize_blob_filename_value(value: &str) -> Result<String, &'static str> {
         return Err("filename must contain at least one safe character");
     }
     Ok(sanitized)
-}
-
-pub(super) async fn enforce_blob_quota(
-    state: &AppState,
-    actor: &str,
-    scope_ref: Option<&arkret_wire::ScopeRef>,
-    size: usize,
-) -> Result<(), &'static str> {
-    let blobs = state
-        .deliveries()
-        .blobs()
-        .await
-        .map_err(|_| "blob store unavailable")?;
-    let actor_bytes: usize = blobs
-        .iter()
-        .filter(|blob| blob.uploaded_by == actor)
-        .map(|blob| blob.size_bytes.max(0) as usize)
-        .sum();
-    if actor_bytes.saturating_add(size) > MAX_BLOB_ACCOUNT_BYTES {
-        return Err("account blob quota exceeded");
-    }
-    if let Some(scope_ref) = scope_ref {
-        let realm_bytes: usize = blobs
-            .iter()
-            .filter(|blob| blob.scope_ref.as_ref() == Some(scope_ref))
-            .map(|blob| blob.size_bytes.max(0) as usize)
-            .sum();
-        if realm_bytes.saturating_add(size) > MAX_BLOB_REALM_BYTES {
-            return Err("realm blob quota exceeded");
-        }
-    }
-    Ok(())
 }
 
 /// What a download declares when it declares nothing.
@@ -3098,4 +3120,24 @@ mod tests {
         );
         assert_eq!(infer_profile_avatar_media_type(b"<svg></svg>"), None);
     }
+}
+
+pub(super) fn creation_key(req: &Request, res: &mut Response) -> Option<String> {
+    let mut keys = req.headers().get_all("idempotency-key").iter();
+    if let Some(key) = keys
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        && keys.next().is_none()
+    {
+        return Some(key.to_owned());
+    }
+    render_error(
+        res,
+        StatusCode::BAD_REQUEST,
+        "param_invalid",
+        "one Idempotency-Key required",
+    );
+    None
 }

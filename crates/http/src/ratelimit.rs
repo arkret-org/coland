@@ -319,16 +319,53 @@ impl RateLimiterMiddleware {
     }
 }
 
-/// The client address to attribute a request to, or `None` when
-/// `X-Forwarded-For` is not trusted.
-///
-/// This is the only implementation. It takes the **rightmost parseable IP** in
-/// the chain — the entry this deployment's own proxy appended. Leftmost
-/// entries are supplied by the caller and are therefore forgeable, which
-/// matters wherever the result is used as a rate-limit key or recorded as
-/// request provenance.
+pub struct IngressHeaders(pub Vec<std::net::IpAddr>);
+
+fn peer_ip(req: &Request) -> Option<std::net::IpAddr> {
+    req.remote_addr()
+        .as_ipv4()
+        .map(|a| std::net::IpAddr::V4(*a.ip()))
+        .or_else(|| {
+            req.remote_addr()
+                .as_ipv6()
+                .map(|a| std::net::IpAddr::V6(*a.ip()).to_canonical())
+        })
+}
+
+#[async_trait]
+impl Handler for IngressHeaders {
+    async fn handle(
+        &self,
+        req: &mut Request,
+        depot: &mut Depot,
+        res: &mut Response,
+        ctrl: &mut FlowCtrl,
+    ) {
+        let trusted = peer_ip(req).is_some_and(|ip| self.0.contains(&ip));
+        let keys = req
+            .headers()
+            .keys()
+            .filter(|key| {
+                let name = key.as_str();
+                if trusted && matches!(name, "x-forwarded-proto" | "x-forwarded-for") {
+                    return false;
+                }
+                matches!(name, "forwarded" | "x-real-ip") || name.starts_with("x-forwarded-")
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for key in keys {
+            req.headers_mut().remove(key);
+        }
+        ctrl.call_next(req, depot, res).await;
+    }
+}
+
 pub(crate) fn trusted_forwarded_client(req: &Request) -> Option<String> {
     if !crate::security::forwarded_for_trusted() {
+        return None;
+    }
+    if req.headers().get_all("x-forwarded-for").iter().count() != 1 {
         return None;
     }
     let header = req
@@ -342,12 +379,15 @@ fn rightmost_forwarded_ip(header: &str) -> Option<std::net::IpAddr> {
     header
         .split(',')
         .map(str::trim)
-        .rev()
-        .find_map(|part| part.parse::<std::net::IpAddr>().ok())
+        .next_back()
+        .and_then(|part| part.parse::<std::net::IpAddr>().ok())
+        .map(|ip| ip.to_canonical())
 }
 
-fn rate_limit_peer_key(req: &Request) -> String {
-    trusted_forwarded_client(req).unwrap_or_else(|| req.remote_addr().to_string())
+pub(crate) fn rate_limit_peer_key(req: &Request) -> String {
+    trusted_forwarded_client(req)
+        .or_else(|| peer_ip(req).map(|ip| ip.to_string()))
+        .unwrap_or_else(|| "unknown".into())
 }
 
 #[async_trait]
@@ -378,7 +418,11 @@ impl Handler for RateLimiterMiddleware {
         // surface for the same peer, and a low ceiling on /auth/* makes
         // credential-stuffing prohibitively slow.
         let class = EndpointClass::classify(req.uri().path());
-        let key = format!("{}:{}", rate_limit_peer_key(req), class.label());
+        let path = req.uri().path();
+        let expensive = path.starts_with("/_arkret/gate/")
+            || path.ends_with("/realm-authority-bundles/resolve");
+        let peer = rate_limit_peer_key(req);
+        let key = format!("{}:{}", peer, class.label());
         // Live ceilings/window from the runtime overlay (hot-swappable via the
         // admin settings endpoint). `affix_state::inject(state)` runs before
         // this hoop, so `AppState` is always in the depot; the fallback to the
@@ -391,10 +435,27 @@ impl Handler for RateLimiterMiddleware {
             .unwrap_or_else(|| self.limiter.config.clone());
         let ceiling = effective.ceiling_for(class);
 
-        if let Err(retry_after) =
-            self.limiter
-                .check_with_ceiling_window(&key, ceiling, effective.window)
-        {
+        static ADMISSION: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
+        let permit = expensive.then(|| ADMISSION.try_acquire());
+        let decision = self
+            .limiter
+            .check_with_ceiling_window(&key, ceiling, effective.window)
+            .and_then(|()| {
+                if expensive {
+                    if matches!(permit, Some(Err(_))) {
+                        return Err(Duration::from_secs(1));
+                    }
+                    for bucket in [format!("op:{path}:{peer}"), format!("station:{path}")] {
+                        self.limiter.check_with_ceiling_window(
+                            &bucket,
+                            ceiling,
+                            effective.window,
+                        )?;
+                    }
+                }
+                Ok(())
+            });
+        if let Err(retry_after) = decision {
             let retry_after_ms = retry_after
                 .as_nanos()
                 .div_ceil(1_000_000)
@@ -505,7 +566,8 @@ mod tests {
     }
 
     #[test]
-    fn forwarded_chain_uses_rightmost_valid_ip() {
+    fn forwarded_chain_uses_only_final_hop() {
+        assert_eq!(rightmost_forwarded_ip("203.0.113.7, invalid"), None);
         assert_eq!(
             rightmost_forwarded_ip("198.51.100.1, invalid, 203.0.113.7"),
             Some("203.0.113.7".parse().unwrap())

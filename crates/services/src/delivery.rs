@@ -126,7 +126,30 @@ pub trait BlobPort: Send + Sync {
         blob: BlobState,
         account_limit: u64,
         scope_limit: u64,
+        creation: Option<(&str, &str)>,
     ) -> ServiceResult<BlobState>;
+    async fn confirm_resumable_upload(
+        &self,
+        id: &str,
+        actor: &str,
+        identity: &str,
+    ) -> ServiceResult<()>;
+    async fn reserve_resumable_upload(
+        &self,
+        id: &str,
+        actor: &str,
+        realm: Option<&str>,
+        bytes: u64,
+        expires: arkret_canonical::Timestamp,
+        account_limit: u64,
+        scope_limit: u64,
+    ) -> ServiceResult<()>;
+    async fn release_resumable_upload(
+        &self,
+        id: &str,
+        actor: &str,
+        unpublished: bool,
+    ) -> ServiceResult<()>;
     async fn complete_resumable_blob_upload(
         &self,
         upload_id: &str,
@@ -577,10 +600,47 @@ impl DeliveryService {
         blob: BlobState,
         account_limit: u64,
         scope_limit: u64,
+        creation: Option<(&str, &str)>,
     ) -> ServiceResult<BlobState> {
         self.blobs
-            .commit_blob_upload(reference, blob, account_limit, scope_limit)
+            .commit_blob_upload(reference, blob, account_limit, scope_limit, creation)
             .await
+    }
+    pub async fn confirm_resumable_upload(
+        &self,
+        id: &str,
+        actor: &str,
+        identity: &str,
+    ) -> ServiceResult<()> {
+        self.blobs
+            .confirm_resumable_upload(id, actor, identity)
+            .await
+    }
+    pub async fn reserve_resumable_upload(
+        &self,
+        id: &str,
+        actor: &str,
+        realm: Option<&str>,
+        bytes: u64,
+        expires: arkret_canonical::Timestamp,
+        account_limit: u64,
+        scope_limit: u64,
+    ) -> ServiceResult<()> {
+        Ok(self
+            .blobs
+            .reserve_resumable_upload(id, actor, realm, bytes, expires, account_limit, scope_limit)
+            .await?)
+    }
+    pub async fn release_resumable_upload(
+        &self,
+        id: &str,
+        actor: &str,
+        unpublished: bool,
+    ) -> ServiceResult<()> {
+        Ok(self
+            .blobs
+            .release_resumable_upload(id, actor, unpublished)
+            .await?)
     }
     pub async fn complete_resumable_blob_upload(
         &self,
@@ -700,8 +760,38 @@ mod tests {
             _blob: BlobState,
             _account_limit: u64,
             _scope_limit: u64,
+            _creation: Option<(&str, &str)>,
         ) -> ServiceResult<BlobState> {
             unreachable!("delivery fixture does not use blob storage")
+        }
+        async fn confirm_resumable_upload(
+            &self,
+            id: &str,
+            actor: &str,
+            identity: &str,
+        ) -> ServiceResult<()> {
+            let _ = (id, actor, identity);
+            unreachable!()
+        }
+        async fn reserve_resumable_upload(
+            &self,
+            _id: &str,
+            _actor: &str,
+            _realm: Option<&str>,
+            _bytes: u64,
+            _expires: arkret_canonical::Timestamp,
+            _account_limit: u64,
+            _scope_limit: u64,
+        ) -> ServiceResult<()> {
+            unreachable!()
+        }
+        async fn release_resumable_upload(
+            &self,
+            _id: &str,
+            _actor: &str,
+            _unpublished: bool,
+        ) -> ServiceResult<()> {
+            unreachable!()
         }
         async fn complete_resumable_blob_upload(
             &self,

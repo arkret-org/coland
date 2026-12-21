@@ -60,8 +60,8 @@ impl OrganizationRegistrationReceiptSigner for CurrentReceiptSigner {
         &self.verification_method
     }
 
-    fn sign_detached_jws(&self, signing_bytes: &[u8]) -> Result<String, String> {
-        Ok(self.signer.sign_detached_jws(signing_bytes))
+    fn sign_raw_base64url(&self, signing_bytes: &[u8]) -> Result<String, String> {
+        Ok(self.signer.sign_raw_base64url(signing_bytes))
     }
 }
 

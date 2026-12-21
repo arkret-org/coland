@@ -313,7 +313,7 @@ impl coland_services::organization_registration::OrganizationRegistrationReceipt
     fn verification_method(&self) -> &arkret_wire::DidUrl {
         &self.method
     }
-    fn sign_detached_jws(&self, bytes: &[u8]) -> Result<String, String> {
-        Ok(self.key.sign_detached_jws(bytes))
+    fn sign_raw_base64url(&self, bytes: &[u8]) -> Result<String, String> {
+        Ok(self.key.sign_raw_base64url(bytes))
     }
 }

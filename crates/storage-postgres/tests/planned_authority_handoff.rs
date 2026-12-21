@@ -307,6 +307,55 @@ async fn call_empty_deadline_scenario() {
     let now = joined.authority_commit.commit.committed_at;
     let later = now + jiff::SignedDuration::from_mins(10);
     let issuer = &account.station_id;
+    // Silence leaves the roster intact. A confirmed deactivation selects exactly
+    // the original leg and roster revision. A recovered account invalidates it.
+    {
+        use diesel::sql_types::Text;
+        use diesel_async::RunQueryDsl as _;
+        assert!(
+            store
+                .due_call_departures(issuer, later)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let mut conn = pool.get().await.unwrap();
+        diesel::sql_query("INSERT INTO accounts(principal_id,station_id,disabled_at)
+            VALUES($1,$2,now()) ON CONFLICT(station_id,principal_id) DO UPDATE SET disabled_at=now()")
+            .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(issuer.as_str())
+            .execute(&mut conn).await.unwrap();
+        drop(conn);
+        let departures = store.due_call_departures(issuer, later).await.unwrap();
+        assert_eq!(departures.len(), 1);
+        let departure = &departures[0];
+        assert_eq!(departure.actor, actor);
+        assert_eq!(departure.endpoint, endpoint);
+        assert_eq!(
+            departure.basis.source_commit,
+            joined.authority_commit.commit.commit_id
+        );
+        assert_eq!(
+            departure.basis.roster_commit.as_ref(),
+            Some(&joined.authority_commit.commit.commit_id)
+        );
+        let mut conn = pool.get().await.unwrap();
+        diesel::sql_query(
+            "UPDATE accounts SET disabled_at=NULL WHERE principal_id=$1 AND station_id=$2",
+        )
+        .bind::<Text, _>(account.principal_id.as_str())
+        .bind::<Text, _>(issuer.as_str())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        drop(conn);
+        assert!(
+            store
+                .due_call_departures(issuer, later)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
     assert!(
         store
             .due_call_deadlines(issuer, later)

@@ -348,7 +348,7 @@ fn message_revise_creates_chain() {
         arkret_wire::EventKind::MessageRevise,
         "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb",
         serde_json::json!({
-            "message_id": "ak:message:AR8FzptqPhujyMqtDIr2CTaKC301-QQGktovEDdHy_6R",
+            "creation_context":{"strand_id":"ak:strand:ATw_yJRaz2EEXAz-44u3FE2jGCVrpM3MQQZhKmxheDqW","created_by":{"kind":"account","account_id":{"principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:alice.example"}},"created_at":"2026-01-01T00:00:00.000Z"},"message_id": "ak:message:AR8FzptqPhujyMqtDIr2CTaKC301-QQGktovEDdHy_6R",
             "content": {"kind": "ak.content.text", "body": "revised"}
         }),
     );
@@ -395,7 +395,7 @@ fn message_revise_resolves_schema_message_id_and_preserves_event_id() {
             "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb",
             serde_json::json!({
                 "event_id": revision_event_id,
-                "message_id": message_id,
+                "creation_context":{"strand_id":"ak:strand:ATw_yJRaz2EEXAz-44u3FE2jGCVrpM3MQQZhKmxheDqW","created_by":{"kind":"account","account_id":{"principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:alice.example"}},"created_at":"2026-01-01T00:00:00.000Z"},"message_id": message_id,
                 "content": {"kind": "ak.content.text", "body": "revised"}
             }),
         ),
@@ -493,7 +493,7 @@ fn redaction_by_message_id_hides_latest_revision() {
             "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb",
             serde_json::json!({
                 "event_id": revision_event_id,
-                "message_id": message_id,
+                "creation_context":{"strand_id":"ak:strand:ATw_yJRaz2EEXAz-44u3FE2jGCVrpM3MQQZhKmxheDqW","created_by":{"kind":"account","account_id":{"principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:alice.example"}},"created_at":"2026-01-01T00:00:00.000Z"},"message_id": message_id,
                 "content": {"kind": "ak.content.text", "body": "revised"}
             }),
         ),
@@ -578,4 +578,41 @@ fn moderator_reaction_removal_binds_full_actor_and_exact_active_add() {
         ProjectionEffect::ReactionChanged { active: false, .. }
     ));
     assert_eq!(state.reactions_for_event(target).len(), 1);
+}
+
+#[test]
+fn accepted_revision_above_floor_materializes_without_hidden_body() {
+    let mut state = ProjectionState::new();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
+    let realm = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
+    let target = "ak:message:AR8FzptqPhujyMqtDIr2CTaKC301-QQGktovEDdHy_6R";
+    let revision = |position, body: &str| {
+        let op = make_operation(
+            arkret_wire::EventKind::MessageRevise,
+            realm,
+            serde_json::json!({"creation_context":{"strand_id":"ak:strand:ATw_yJRaz2EEXAz-44u3FE2jGCVrpM3MQQZhKmxheDqW","created_by":{"kind":"account","account_id":{"principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:alice.example"}},"created_at":"2026-01-01T00:00:00.000Z"},"message_id":target,"content":{"kind":"ak.content.text","format":"plain","body":body}}),
+        );
+        let mut source = accepted_reaction(arkret_wire::EventKind::ReactionAdd, position)
+            .context
+            .committed_ref
+            .unwrap();
+        source.event_id = op.context.event_id.clone();
+        op.with_committed_ref(source).unwrap()
+    };
+    let latest = revision(8, "visible");
+    assert!(matches!(
+        state.apply(&latest, &hlc),
+        ProjectionEffect::MessageRevised { .. }
+    ));
+    state.apply(&revision(7, "older"), &hlc);
+    let rows = state.messages_for_realm(realm);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].content["body"], "visible");
+    assert_eq!(
+        rows[0].created_at,
+        "2026-01-01T00:00:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap()
+    );
+    assert!(state.pending_replay.is_empty());
 }

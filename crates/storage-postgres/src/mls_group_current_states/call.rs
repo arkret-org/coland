@@ -407,6 +407,7 @@ async fn install(
     }
     let key = scope_key(scope)?;
     let current = locked_group(conn, &key).await?;
+    super::capacity::reserve(event, installation, current.as_ref(), 0)?;
     let next = match event.kind {
         EventKind::MlsGenesis => {
             let payload = event.as_mls_genesis().map_err(binding_mismatch)?;

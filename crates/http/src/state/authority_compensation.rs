@@ -1,11 +1,8 @@
 //! First admission of the designated executor's one-use membership reduction.
 use arkret_models_kernel::authority_commit::{
     MembershipCompensationAcceptanceOutcome, MembershipCompensationUnitSubmission,
-    PeerAuthorityForwardCompensationRequestBody,
 };
 use arkret_wire::{ActorId, DidUrl, ErrorCode};
-use coland_services::authority_commit::AuthenticatedPeerContext;
-use coland_services::identity::SessionIdentityState;
 use coland_services::{ServiceError, ServiceResult};
 use coland_storage::MembershipCompensationExecutorSource;
 
@@ -137,24 +134,6 @@ async fn accept(
             &operation,
         )
         .await
-}
-
-pub(super) async fn peer(
-    _state: &AppState,
-    _peer: &AuthenticatedPeerContext,
-    _request: PeerAuthorityForwardCompensationRequestBody,
-) -> ServiceResult<MembershipCompensationAcceptanceOutcome> {
-    Err(invalid(
-        "only the governor's local timeout transaction may execute a reserved leave",
-    ))
-}
-
-pub(super) async fn submit_self(
-    _state: &AppState,
-    _session: &SessionIdentityState,
-    _unit: MembershipCompensationUnitSubmission,
-) -> ServiceResult<MembershipCompensationAcceptanceOutcome> {
-    Err(invalid("members cannot submit a reserved timeout"))
 }
 
 pub fn spawn_join_timeout_worker(state: AppState) -> tokio::task::JoinHandle<()> {

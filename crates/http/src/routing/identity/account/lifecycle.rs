@@ -9,9 +9,6 @@ use arkret_models_kernel::governance::erasure::{
     ErasedClass, ErasureAttemptOutcome, ErasureReceipt, ErasureReceiptPackage, ErasureReceiptProof,
     ErasureScope, ErasureStorageBoundary, ErasureSubject, ErasureSubjectKind,
 };
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ed25519_dalek::Signer as _;
 
 use super::*;
 
@@ -628,7 +625,7 @@ fn build_erasure_receipt_package(
                 ))
             },
         )?;
-    let signature = erasure_receipt_proof_signature(state, &proof_payload, &verification_method)?;
+    let signature = arkret_signatures::sign_native_ed25519(state.station_signing_key().as_ref(), &proof_payload);
     receipt.proofs.push(ErasureReceiptProof {
         verification_method,
         signature,
@@ -658,25 +655,6 @@ async fn persist_account_lifecycle_record(
             .await
             .map_err(|error| AppError::internal(error.to_string()))
     }
-}
-
-fn erasure_receipt_proof_signature(
-    state: &AppState,
-    payload: &[u8],
-    verification_method: &str,
-) -> Result<String, AppError> {
-    let protected = json!({
-        "alg": "Ed25519",
-        "kid": verification_method,
-    });
-    let protected = arkret_canonical::canonical_json_bytes(&protected)
-        .map_err(|error| AppError::internal(format!("erasure proof header: {error}")))?;
-    let protected_b64 = URL_SAFE_NO_PAD.encode(protected);
-    let payload_b64 = URL_SAFE_NO_PAD.encode(payload);
-    let signing_input = format!("{protected_b64}.{payload_b64}");
-    let signature = state.station_signing_key().sign(signing_input.as_bytes());
-    let signature_b64 = URL_SAFE_NO_PAD.encode(signature.to_bytes());
-    Ok(format!("{protected_b64}..{signature_b64}"))
 }
 
 #[cfg(test)]

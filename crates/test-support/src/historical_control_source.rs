@@ -174,8 +174,8 @@ impl HistoricalControlStation {
                 domain: None,
                 audience: None,
                 proof_purpose: None,
-                signature: None,
-                jws: Some("eyJhbGciOiJFZDI1NTE5In0..c2ln".to_owned()),
+                signature: Some("A".repeat(86)),
+                jws: None,
             },
         };
         receipt.registration_receipt_id = receipt.expected_registration_receipt_id().unwrap();

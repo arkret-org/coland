@@ -19,7 +19,7 @@ use arkret_identity::{DidResolver as _, W3cDidDocument};
 use coland_services::identity::{
     DID_DOCUMENT_HIGH_RISK_TTL_SECS, DidDocumentFreshness, evaluate_did_document_freshness,
 };
-use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
+use ed25519_dalek::VerifyingKey;
 use serde_json::Value;
 
 use crate::routing::identity::webvh_validation::{
@@ -68,9 +68,9 @@ pub fn verify_did_controlled_jws(
 ///
 /// This resolves the DID document through coland's async resolver service
 /// before delegating shape and signature verification to the SDK verifier.
-pub async fn verify_did_controlled_jws_async(
+pub async fn verify_did_controlled_native_async(
     canonical_bytes: &[u8],
-    jws: &str,
+    signature: &str,
     verification_method: &str,
     issuer: &str,
     state: &AppState,
@@ -84,7 +84,13 @@ pub async fn verify_did_controlled_jws_async(
         verification_method,
         Some(&state.config().trust_domain),
     )?;
-    verify_jws_with_pinned_document(canonical_bytes, jws, verification_method, issuer, &document)
+    verify_native_with_pinned_document(
+        canonical_bytes,
+        signature,
+        verification_method,
+        issuer,
+        &document,
+    )
 }
 
 pub fn verify_ed25519_signature_with_public_key(
@@ -95,15 +101,43 @@ pub fn verify_ed25519_signature_with_public_key(
     if payload.is_empty() {
         return Err("empty signed payload".to_owned());
     }
-    let signature_bytes = arkret_canonical::base64url_decode(signature_b64url)
-        .map_err(|error| format!("signature is not unpadded base64url: {error}"))?;
-    let signature = Signature::from_slice(&signature_bytes)
-        .map_err(|_| "Ed25519 signature must be 64 bytes".to_owned())?;
-    let verifying_key = VerifyingKey::from_bytes(public_key)
-        .map_err(|_| "Ed25519 public key is invalid".to_owned())?;
-    verifying_key
-        .verify(payload, &signature)
-        .map_err(|_| "Ed25519 signature verification failed".to_owned())
+    arkret_signatures::verify_ed25519_raw_transcript_signature(
+        payload,
+        signature_b64url,
+        &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+            bytes: public_key.to_vec(),
+        },
+    )
+    .map_err(|error| error.to_string())
+}
+
+pub fn verify_native_with_pinned_document(
+    canonical_bytes: &[u8],
+    signature: &str,
+    verification_method: &str,
+    issuer: &str,
+    document: &W3cDidDocument,
+) -> Result<(), String> {
+    validate_verification_method_controller(issuer, verification_method)?;
+    let authority = arkret_identity::verification_method_did(verification_method)
+        .map_err(|error| error.to_string())?;
+    let method = arkret_wire::DidUrl::new(verification_method.to_owned())
+        .map_err(|error| error.to_string())?;
+    enforce_selected_document_admission(document, verification_method, None)?;
+    let outcome = arkret_identity::verify_native_with_document_relationship(
+        canonical_bytes,
+        signature,
+        &method,
+        &authority,
+        document,
+        arkret_identity::DidVerificationRelationship::AssertionMethod,
+    )
+    .map_err(|error| error.to_string());
+    crate::metrics::record_signature_verify(
+        crate::metrics::SIGNATURE_SCHEME_PINNED_DOCUMENT,
+        outcome.is_ok(),
+    );
+    outcome
 }
 
 fn document_for_verification_sync(
@@ -509,7 +543,7 @@ pub(crate) async fn resolve_principal_authorized_device_key_with_account_authori
                 "principal verification method key is invalid: {error}"
             ))
         })?;
-    VerifyingKey::from_bytes(&public_key).map_err(|error| {
+    arkret_signatures::native_ed25519_key(&public_key).map_err(|error| {
         PrincipalAuthorizedJwsError::Verification(format!(
             "principal verification method key is invalid: {error}"
         ))

@@ -15,6 +15,7 @@
 //! groups need their own scope membership basis and stay closed.
 
 pub(crate) mod call;
+pub(crate) mod capacity;
 mod departures;
 mod leaf_replacement;
 
@@ -210,6 +211,7 @@ pub(crate) async fn install_sidecar_genesis(
             "private MLS activation differs from its Realm creation",
         ));
     }
+    capacity::reserve(event, installation, None, 0)?;
     let next = MlsGroupValue {
         effective_scope: event.scope_ref.clone(),
         genesis_event_ref: event.event_id.clone(),
@@ -264,7 +266,11 @@ pub(crate) async fn install_sidecar_commit(
     )
     .await?;
     let key = scope_key(&event.scope_ref)?;
-    let prior = locked_group(conn, &key).await?.ok_or_else(fail)?.value;
+    let old = locked_group(conn, &key).await?.ok_or_else(fail)?;
+    if payload.recovery_binding().is_none() {
+        capacity::reserve(event, installation, Some(&old), 0)?;
+    }
+    let prior = old.value;
     if event.actor_id.as_account_id() != Some(&sidecar.controller_account_id)
         || installation.recovery_source.is_some() != payload.recovery_binding().is_some()
         || installation.effective_scope != event.scope_ref
@@ -619,6 +625,9 @@ async fn install_authorized_mls_group(
         installation,
     )
     .await?;
+    if installation.recovery_source.is_none() {
+        capacity::reserve(event, installation, current.as_ref(), 0)?;
+    }
     let next = match event.kind {
         EventKind::MlsGenesis => {
             if current.is_some() {

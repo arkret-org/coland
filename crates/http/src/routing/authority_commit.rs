@@ -148,7 +148,11 @@ async fn parse_exact_closed_body<T: serde::de::DeserializeOwned>(
         Ok(body) => body.to_vec(),
         Err(error) => {
             crate::error::render_error_code(
-                ErrorCode::JsonInvalid,
+                if matches!(error, salvo::http::ParseError::PayloadTooLarge) {
+                    ErrorCode::PayloadTooLarge
+                } else {
+                    ErrorCode::JsonInvalid
+                },
                 res,
                 &format!("unable to read request body: {error}"),
             );
@@ -187,6 +191,16 @@ pub(super) fn single_idempotency_key<T: serde::de::DeserializeOwned>(
         .map_err(|e| format!("invalid Idempotency-Key: {e}"))
 }
 
+pub(crate) fn submission_fits(bytes: &[u8]) -> bool {
+    let limits = arkret_mls::MlsSubmissionBytes::LIMITS;
+    (bytes.len() as u64) <= limits.self_content
+        && ((bytes.len() as u64) <= limits.self_json
+            || serde_json::from_slice::<serde_json::Value>(bytes)
+                .ok()
+                .and_then(|v| arkret_canonical::canonical_json_bytes(&v).ok())
+                .is_some_and(|j| j.len() as u64 <= limits.self_json))
+}
+
 async fn parse_self_submission(
     req: &mut Request,
     res: &mut Response,
@@ -195,6 +209,14 @@ async fn parse_self_submission(
         arkret_models_kernel::authority_commit::SelfAuthoritySubmitHttpBody,
     >(req, res)
     .await?;
+    if !submission_fits(&bytes) {
+        crate::error::render_error_code(
+            ErrorCode::PayloadTooLarge,
+            res,
+            "authority submission exceeds its JSON or HTTP limit",
+        );
+        return None;
+    }
     let key = match single_idempotency_key(req) {
         Ok(key) => key,
         Err(error) => {
@@ -790,7 +812,6 @@ pub(crate) async fn submit_self(req: &mut Request, depot: &Depot, res: &mut Resp
             SelfAuthoritySubmitRequestBody::MlsCommit(_) => "mls",
             SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(_) => "realm_bootstrap",
             SelfAuthoritySubmitRequestBody::DirectConversationFounding(_) => "direct_founding",
-            SelfAuthoritySubmitRequestBody::MembershipCompensation(_) => "membership_compensation",
         };
         let actor_class = if session.agent_session().is_some() {
             "agent"

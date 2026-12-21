@@ -27,7 +27,7 @@ fn accepted_device_has_retained_signed_projection() {
         )
         .await;
         let request = KeysQueryRequestBody {
-            device_keys: vec![QueryAccountDeviceSelector {
+            device_key_selectors: vec![QueryAccountDeviceSelector {
                 account_id: account.clone(),
                 device_ids: vec![device.clone()],
             }],
@@ -78,7 +78,7 @@ fn accepted_device_has_retained_signed_projection() {
         let hidden: Value = TestClient::post("http://server/_arkret/self/keys/lookup")
             .add_header("authorization", format!("Bearer {token}"), true)
             .json(&KeysQueryRequestBody {
-                device_keys: vec![QueryAccountDeviceSelector {
+                device_key_selectors: vec![QueryAccountDeviceSelector {
                     account_id: unrelated,
                     device_ids: vec![device.clone()],
                 }],

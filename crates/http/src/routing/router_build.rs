@@ -187,6 +187,9 @@ pub fn router_with_rate_limiter_and_request_size_config(
         && state.jobs().storage_mode() == "postgres"
         && state.config().public_base_url.starts_with("https://");
     let router = Router::new()
+        .hoop(coland_http::ratelimit::IngressHeaders(
+            state.config().tls_termination_proxy_ips.clone(),
+        ))
         .hoop(crate::metrics::MetricsMiddleware)
         // scalability-constraints.md 2.1.8 orders the Content-Encoding rejection (step 3)
         // ahead of every body read: an encoded body must fail 415 on the coding,
@@ -205,9 +208,9 @@ pub fn router_with_rate_limiter_and_request_size_config(
         // Step 5: after the 16 MiB transport precheck, apply the independent
         // 8 MiB JCS-canonical operation-body bound to valid JSON.
         .hoop(affix_state::inject(state))
-        .hoop(coland_http::canonical_body::CanonicalJsonBodyLimitMiddleware)
         .hoop(affix_state::inject(error_exposure))
-        .hoop(rate_limit_middleware);
+        .hoop(rate_limit_middleware)
+        .hoop(coland_http::canonical_body::CanonicalJsonBodyLimitMiddleware);
     let router = mount_application_routes(router, conformance_harness_enabled, capture_upload);
     let registered_routes =
         collect_registered_routes(&router).expect("production routing tree walks");
@@ -338,6 +341,7 @@ fn arkret_protocol_router(conformance_harness_enabled: bool, capture_upload: boo
         // root/identity/*, self/account*, self/keys*, gate/account/*, etc.
         // (`identity::router()` declares its own trust segments.)
         .push(identity::router())
+        .push(identity::reconfirmation::gate_router())
         // `self` — the principal's own authenticated session surface.
         .push(
             Router::with_path("self")

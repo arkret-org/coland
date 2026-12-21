@@ -70,7 +70,7 @@ pub(crate) async fn verify_self_event_producer_key(
     SelfProducerCommitGuard,
     arkret_signatures::PublicKeyMaterial,
 )> {
-    verify_self_event_producer_key_inner(state, session, event, false, false).await
+    verify_self_event_producer_key_inner(state, session, event, false).await
 }
 
 /// Ordinary shared Events may name an independently authenticated Agent as
@@ -83,23 +83,7 @@ pub(crate) async fn verify_self_event_submission_producer_key(
     SelfProducerCommitGuard,
     arkret_signatures::PublicKeyMaterial,
 )> {
-    verify_self_event_producer_key_inner(state, session, event, true, false).await
-}
-
-pub(super) async fn verify_compensation_executor(
-    state: &AppState,
-    session: &SessionIdentityState,
-    event: &Event,
-) -> ServiceResult<(
-    SelfProducerCommitGuard,
-    arkret_signatures::PublicKeyMaterial,
-)> {
-    if !arkret_models_kernel::authority_commit::uses_compensation_delegation(event)
-        || session.agent_session().is_some()
-    {
-        return Err(rejected("invalid Account Device compensation execution"));
-    }
-    verify_self_event_producer_key_inner(state, session, event, false, true).await
+    verify_self_event_producer_key_inner(state, session, event, true).await
 }
 
 async fn verify_self_event_producer_key_inner(
@@ -107,7 +91,6 @@ async fn verify_self_event_producer_key_inner(
     session: &SessionIdentityState,
     event: &Event,
     allow_delegated_submission: bool,
-    compensation: bool,
 ) -> ServiceResult<(
     SelfProducerCommitGuard,
     arkret_signatures::PublicKeyMaterial,
@@ -129,8 +112,13 @@ async fn verify_self_event_producer_key_inner(
         super::authority_mls_unit::verify_agent_pcr_genesis_controller(state, event, &actor)
             .await?;
     }
+    if arkret_models_kernel::authority_commit::uses_compensation_delegation(event) {
+        return Err(ServiceError::SchemaViolation(
+            "join timeout is an internal governance operation".into(),
+        ));
+    }
     if event.actual_signer() != &actor
-        || (event.executed_by.is_some() && !delegated_agent && !controller_genesis && !compensation)
+        || (event.executed_by.is_some() && !delegated_agent && !controller_genesis)
     {
         return Err(ServiceError::protocol(
             arkret_wire::ErrorCode::CapabilityDenied,

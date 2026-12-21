@@ -186,6 +186,12 @@ pub(crate) async fn commit(
     )
     .map_err(PersistenceError::database)?;
     payload.validate().map_err(invalid)?;
+    if matches!(payload.roster_delta, Some(CallRosterDelta::Leave { .. })) {
+        return Box::pin(super::departure::commit_leave(
+            conn, event, commit, source, &payload,
+        ))
+        .await;
+    }
     let Some(transition) = payload.state_transition.as_ref() else {
         return Err(invalid(
             "Call deadline requires an explicit lifecycle delta",

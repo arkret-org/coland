@@ -1134,7 +1134,7 @@ async fn serve_controller_gate_stub(
     aa_key: SigningKey,
 ) {
     use arkret_models_identity::agent_signer_evidence::{
-        AgentDetachedJws, ControllerAccountEligibility, ControllerAccountGateAttestation,
+        AgentAttestationProof, ControllerAccountEligibility, ControllerAccountGateAttestation,
         ControllerAccountGateAttestationIssueResponseBody, ControllerAccountGateBasis,
         ControllerAccountGateIssuanceInput, ControllerAccountStatus,
     };
@@ -1211,8 +1211,8 @@ async fn serve_controller_gate_stub(
             verification_method: DidUrl::new(format!("{station_did}#account-authority")).unwrap(),
             issued_at,
             expires_at: issued_at + SignedDuration::from_mins(5),
-            proof: AgentDetachedJws {
-                jws: NonEmptyString::new("pending".to_owned()).unwrap(),
+            proof: AgentAttestationProof {
+                signature: NonEmptyString::new("A".repeat(86)).unwrap(),
             },
         };
         gate.basis_digest = gate.expected_basis_digest().unwrap();

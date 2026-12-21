@@ -1214,7 +1214,7 @@ fn spawn_federation_peer_discovery(state: AppState) -> tokio::task::JoinHandle<(
                             match arkret_canonical::decode_ed25519_multibase(public_key_multibase)
                                 .map_err(|error| error.to_string())
                                 .and_then(|raw| {
-                                    ed25519_dalek::VerifyingKey::from_bytes(&raw)
+                                    arkret_signatures::native_ed25519_key(&raw)
                                         .map_err(|error| error.to_string())
                                 }) {
                                 Ok(key) => key,
@@ -1234,7 +1234,7 @@ fn spawn_federation_peer_discovery(state: AppState) -> tokio::task::JoinHandle<(
                             )
                             .map_err(|error| error.to_string())
                             .and_then(|raw| {
-                                ed25519_dalek::VerifyingKey::from_bytes(&raw)
+                                arkret_signatures::native_ed25519_key(&raw)
                                     .map_err(|error| error.to_string())
                             }) {
                                 Ok(key) => key,

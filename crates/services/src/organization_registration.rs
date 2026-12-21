@@ -2337,7 +2337,7 @@ mod tests {
         let case_named = |name: &str| {
             cases
                 .iter()
-                .find(|case| case["name"].as_str() == Some(name))
+                .find(|case| case["case_id"].as_str() == Some(name))
                 .unwrap_or_else(|| panic!("missing fixture case {name}"))
         };
         let long_challenge: OrganizationRegistrationChallenge = serde_json::from_value(
@@ -2440,7 +2440,7 @@ mod tests {
         );
 
         for case in cases {
-            let name = case["name"].as_str().unwrap();
+            let name = case["case_id"].as_str().unwrap();
             assert_eq!(
                 fixture_schema_case_is_valid(case),
                 case["expect_valid"].as_bool().unwrap(),

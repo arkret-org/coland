@@ -166,7 +166,7 @@ mod tests {
             .unwrap()
             .iter()
             .find(|case| {
-                case["name"] == "local_and_remote_claim_share_closed_authorization_carrier"
+                case["case_id"] == "local_and_remote_claim_share_closed_authorization_carrier"
             })
             .unwrap()["instance"]
             .clone();

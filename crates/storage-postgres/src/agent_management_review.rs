@@ -660,9 +660,11 @@ pub(crate) async fn approval_accounts(
             .bind::<Text, _>(realm.as_str())
             .bind::<Text, _>(expected_commit_id.as_str())
             .load::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        // The current projection was read successfully. A vote bound to a
+        // different Commit cannot satisfy the current approval requirement.
         let row = rows.pop().ok_or_else(|| {
             refused(
-                "revision_unavailable",
+                "approval_required",
                 "approval Policy is no longer current",
             )
         })?;

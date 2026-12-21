@@ -648,6 +648,52 @@ fn validate_external_stored_identity(
     Ok(())
 }
 
+/// Pin the assertion key from the final, verified Station document, including
+/// when discovery was needed on first provisioning or after a provider retry.
+pub(crate) async fn bind_introspection_key(
+    config: &mut AppConfig,
+    bootstrap: &ServiceIdentityBootstrap,
+) -> anyhow::Result<()> {
+    if config.account_authority_url.is_none() {
+        return Ok(());
+    }
+    let stored = bootstrap
+        .persistence
+        .station_directory()
+        .stored_service_identity()
+        .await
+        .map_err(|error| anyhow::anyhow!("reading Station assertion key failed: {error}"))?
+        .ok_or_else(|| anyhow::anyhow!("missing Station document for Account Authority"))?;
+    let serving = bootstrap
+        .state
+        .identity()
+        .ok_or_else(|| anyhow::anyhow!("missing serving identity"))?;
+    anyhow::ensure!(
+        stored.identity.did == serving.did && stored.identity.version_id == serving.version_id,
+        "Station identity changed during Account Authority binding"
+    );
+    let method_id = format!(
+        "{}#{ACCOUNT_AUTHORITY_ASSERTION_METHOD_FRAGMENT}",
+        serving.did
+    );
+    let key = stored
+        .did_document
+        .verification_method
+        .iter()
+        .find(|method| method.id == method_id)
+        .map(|method| method.public_key_multibase.clone());
+    validate_external_account_authority_authorization(
+        config,
+        &stored,
+        config
+            .account_authority_public_key_multibase
+            .as_deref()
+            .or(key.as_deref()),
+    )?;
+    config.account_authority_public_key_multibase = key;
+    Ok(())
+}
+
 fn validate_external_account_authority_authorization(
     config: &AppConfig,
     stored: &StoredDidCoreIdentity,

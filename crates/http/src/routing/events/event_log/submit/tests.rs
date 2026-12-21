@@ -307,10 +307,7 @@ mod received_at_stamp_tests {
 
     fn operation_for_kind(kind: impl AsRef<str>, suffix: u32) -> Operation {
         arkret_event_draft::test_support::raw_projected_operation(
-            OperationId::new(format!(
-                "ak:operation:01904100-0000-7000-8000-{suffix:012x}"
-            ))
-            .unwrap(),
+            LocalOperationId::new(format!("01904100-0000-7000-8000-{suffix:012x}")).unwrap(),
             RealmId::new("ak:realm:Abeq9pC3fxOERl1X0ivHa5cJCBy41KfYu5LKvGfPFq5K".to_owned())
                 .unwrap(),
             kind.as_ref(),

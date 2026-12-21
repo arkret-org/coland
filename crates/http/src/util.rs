@@ -88,34 +88,51 @@ pub fn query_param_all(req: &Request, key: &str) -> Vec<String> {
         .collect()
 }
 
+/// A proxy must never turn several credentials or proofs into a valid
+/// first value. Neither compact JWTs nor our access tokens contain commas.
+pub(crate) fn single_auth_header<'a>(req: &'a Request, name: &str) -> Option<&'a str> {
+    let mut values = req.headers().get_all(name).iter();
+    let value = values.next()?.to_str().ok()?;
+    (values.next().is_none() && !value.is_empty() && !value.contains(',')).then_some(value)
+}
+
 /// Extract the `Bearer ...` token from the `Authorization` header.
 pub fn bearer_token(req: &Request) -> Option<&str> {
-    req.headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| {
-            arkret_server::authorization_credential(
-                value,
-                arkret_server::AuthorizationScheme::Bearer,
-            )
-        })
+    single_auth_header(req, header::AUTHORIZATION.as_str()).and_then(|value| {
+        arkret_server::authorization_credential(value, arkret_server::AuthorizationScheme::Bearer)
+    })
 }
 
 /// Extract an RFC 9449 DPoP-bound access token from `Authorization`.
 /// Bearer and DPoP are deliberately separate parsers so a caller cannot
 /// silently reinterpret a token presented with the wrong scheme.
 pub fn dpop_token(req: &Request) -> Option<&str> {
-    req.headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| {
-            arkret_server::authorization_credential(value, arkret_server::AuthorizationScheme::Dpop)
-        })
+    single_auth_header(req, header::AUTHORIZATION.as_str()).and_then(|value| {
+        arkret_server::authorization_credential(value, arkret_server::AuthorizationScheme::Dpop)
+    })
 }
 
 #[cfg(test)]
 mod authorization_scheme_tests {
     use super::*;
+
+    #[test]
+    fn ambiguous_authorization_never_selects_a_credential() {
+        let mut request = Request::default();
+        for value in ["Bearer one,DPoP two", "DPoP one,two"] {
+            request
+                .headers_mut()
+                .insert(header::AUTHORIZATION, value.parse().unwrap());
+            assert!(dpop_token(&request).is_none() && bearer_token(&request).is_none());
+        }
+        request
+            .headers_mut()
+            .insert(header::AUTHORIZATION, "DPoP one".parse().unwrap());
+        request
+            .headers_mut()
+            .append(header::AUTHORIZATION, "Bearer two".parse().unwrap());
+        assert!(dpop_token(&request).is_none() && bearer_token(&request).is_none());
+    }
 
     #[test]
     fn bearer_and_dpop_schemes_are_not_interchangeable() {

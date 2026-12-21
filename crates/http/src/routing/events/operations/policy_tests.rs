@@ -49,10 +49,8 @@ fn op(
         .as_object_mut()
         .and_then(|payload| payload.remove("sender"));
     let mut operation = arkret_event_draft::test_support::raw_projected_operation(
-        arkret_identifiers::OperationId::new(format!(
-            "ak:operation:01904100-0000-7000-8000-{seed}"
-        ))
-        .unwrap(),
+        arkret_identifiers::LocalOperationId::new(format!("01904100-0000-7000-8000-{seed}"))
+            .unwrap(),
         realm_id,
         kind.as_ref(),
         payload,

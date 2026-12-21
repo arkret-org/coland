@@ -36,8 +36,7 @@ async fn hydration_does_not_overwrite_a_concurrent_realm_projection() {
             }
             let event: arkret_wire::Event = serde_json::from_value(record.envelope.clone()).ok()?;
             arkret_event_draft::ProjectedEventOperation::from_accepted_event(
-                arkret_wire::OperationId::new(format!("ak:operation:{}", uuid::Uuid::now_v7()))
-                    .ok()?,
+                arkret_wire::LocalOperationId::new(uuid::Uuid::now_v7().to_string()).ok()?,
                 arkret_wire::OperationKind::Create,
                 None,
                 &event,

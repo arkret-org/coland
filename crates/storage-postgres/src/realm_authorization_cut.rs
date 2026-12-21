@@ -2175,6 +2175,8 @@ impl RealmAuthorizationCut {
             return Ok(());
         }
         let (content_target, mut facts) = self.event_operation(event);
+        facts.session_anchor_at =
+            coland_storage::session_budget::ReadBudget::for_actor(&self.actor);
         facts.write_fields = None;
         // A patch Event's author/time is not the target object's creator/time.
         // Until that accepted target is resolved, preserve unknown facts.
@@ -2665,6 +2667,7 @@ impl RealmAuthorizationCut {
         // The caller proves accepted_realm_reader on the same held cut.
         let target = WireResourceSelector::realm(self.realm_id.clone());
         let facts = OperationFacts {
+            session_anchor_at: coland_storage::session_budget::ReadBudget::for_actor(&self.actor),
             realm_controller: self
                 .root
                 .as_ref()
@@ -4042,9 +4045,8 @@ impl RealmAuthorizationCut {
             let (target, _) = self.event_operation(event);
             facts.sessionless_operation = Some((self.actor.clone(), action, target));
         }
-        facts.session_budget =
-            coland_storage::session_budget::SessionBudgetAdmission::for_event(event)
-                .and_then(|binding| binding.observation);
+        facts.session_anchor_at =
+            coland_storage::session_budget::SessionBudgetAdmission::for_event(event);
         if event.kind == EventKind::StrandUpdate
             && self.grants.values().any(|grant| grant.constraints.iter().any(|rule|
                 rule.condition.as_ref().is_some_and(|condition| condition.kind

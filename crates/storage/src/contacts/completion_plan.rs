@@ -23,7 +23,7 @@ impl ContactCompletionIntent {
             trust_domain_id: payload.trust_domain_id,
             holder: self.plan.holder.clone(),
             peer: payload.peer,
-            version: *version,
+            revision: *version,
             predecessor_event_ref: predecessor_event_ref.clone(),
             initial_contact_round_id: payload.initial_contact_round_id,
             request_event_ref: self.plan.event.event_id.clone(),
@@ -139,7 +139,7 @@ impl ContactCompletionIntent {
                     current_proof,
                     payload.peer,
                     payload.contact_round_id.clone(),
-                    payload.version,
+                    payload.revision,
                     payload.predecessor_event_ref,
                     payload.granted_to_peer_scopes,
                     false,
@@ -184,7 +184,7 @@ impl ContactCompletionIntent {
                     current_proof,
                     payload.peer,
                     payload.contact_round_id,
-                    payload.version,
+                    payload.revision,
                     Some(payload.predecessor_event_ref),
                     payload.granted_to_peer_scopes,
                     false,
@@ -207,7 +207,7 @@ impl ContactCompletionIntent {
                     current_proof,
                     payload.peer,
                     payload.contact_round_id,
-                    payload.version,
+                    payload.revision,
                     Some(payload.predecessor_event_ref),
                     Vec::new(),
                     true,
@@ -226,7 +226,7 @@ impl ContactCompletionIntent {
             && (lineage.issuer != self.plan.holder
                 || lineage.peer != peer
                 || lineage.contact_round_id.as_ref() != Some(&round)
-                || lineage.version != version
+                || lineage.revision != version
                 || lineage.predecessor_event_ref != predecessor
                 || lineage.event_ref != event.event_id
                 || lineage.producer_signer != self.producer_signer
@@ -279,7 +279,7 @@ impl ContactCompletionIntent {
             .plan
             .event
             .payload
-            .get("version")
+            .get("revision")
             .and_then(serde_json::Value::as_u64)
             .ok_or_else(|| invalid("Contact operation version missing"))?;
         let predecessor = self
@@ -335,7 +335,7 @@ impl ContactCompletionIntent {
         } = &self.plan.action
         {
             if absence.request_slot_owner != owner
-                || absence.version != version
+                || absence.revision != version
                 || absence.predecessor_event_ref != predecessor
                 || absence.request_event_ref != request_receipt.core.request_event_ref
                 || absence.observed_at != self.accepted_at()?

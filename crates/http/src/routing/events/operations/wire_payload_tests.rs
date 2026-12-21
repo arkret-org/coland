@@ -13,8 +13,7 @@ const TEST_STATION: &str = "ak:did_core:web:coland.example";
 
 fn wire_operation(kind: arkret_wire::EventKind, payload: Value) -> Operation {
     arkret_event_draft::test_support::raw_projected_operation(
-        arkret_identifiers::OperationId::new(format!("ak:operation:{}", uuid::Uuid::now_v7()))
-            .unwrap(),
+        arkret_identifiers::LocalOperationId::new(uuid::Uuid::now_v7().to_string()).unwrap(),
         arkret_identifiers::RealmId::new(TEST_REALM.to_owned()).unwrap(),
         kind.as_str(),
         payload,

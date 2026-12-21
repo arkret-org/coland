@@ -67,7 +67,7 @@ fn request_event(holder: &ContactPeer, peer: &ContactPeer, realm_id: &RealmId) -
         },
         holder.contact_actor_id(),
         json!({
-            "trust_domain_id":"ak:trust_domain:contact.test","version":1,
+            "trust_domain_id":"ak:trust_domain:contact.test","revision":1,
             "peer": peer,
             "granted_to_peer_scopes": ["direct_message"],
             "introduction_evidence_digest": hash('e'),
@@ -194,10 +194,7 @@ fn fixture(remote: bool) -> Fixture {
     .unwrap();
     let mut intent = ContactCompletionDraft {
         event: event.clone(),
-        operation_id: arkret_wire::ProtocolOperationId::new(
-            "ak:operation:org.arkret.coland.contact.commit.v1",
-        )
-        .unwrap(),
+        operation_id: arkret_wire::ServiceOperationId::SelfContactCommandRequestV1,
         holder: holder.clone(),
         action: ContactCompletionAction::Request {
             version: 1,
@@ -541,9 +538,7 @@ async fn different_completion_after_terminal_still_conflicts() {
         if let ContactCompletionResult::Accepted { outcome } = &mut invalid_result.result
             && let ContactCompletionEvidence::Request { operation_id, .. } = outcome.as_mut()
         {
-            *operation_id =
-                arkret_wire::ProtocolOperationId::new("ak:operation:ak.self.contact.other")
-                    .unwrap();
+            *operation_id = arkret_wire::ServiceOperationId::SelfContactCommandRejectV1;
         }
         // A different staged plan for the same Event, alone and with its own signing.
         let mut replanned = fixture.clone();
@@ -692,7 +687,7 @@ async fn request_current_and_exact_delivery_freeze_in_the_same_completion() {
         None,
         core.issuer_id.clone(),
         core.request_event_ref.clone(),
-        core.version,
+        core.revision,
         vec![],
         None,
         core.accepted_at,

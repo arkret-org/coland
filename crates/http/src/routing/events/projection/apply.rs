@@ -26,7 +26,7 @@ pub(crate) fn accepted_member_state_reducer_operation(operation: &Operation) -> 
 }
 
 mod tests {
-    use arkret_identifiers::{OperationId, RealmId};
+    use arkret_identifiers::{LocalOperationId, RealmId};
     use serde_json::json;
 
     use super::*;
@@ -34,7 +34,7 @@ mod tests {
     #[test]
     fn member_state_receiver_time_stays_outside_closed_payload() {
         let mut operation = arkret_event_draft::test_support::raw_projected_operation(
-            OperationId::new("ak:operation:01904100-0000-7000-8000-000000000602").unwrap(),
+            LocalOperationId::new("01904100-0000-7000-8000-000000000602").unwrap(),
             RealmId::new("ak:realm:AeMdjqxM9dnJ8ik-DD-XWcNeb1liwy0eVEWHTvxfesqr").unwrap(),
             arkret_wire::EventKind::MemberState,
             json!({

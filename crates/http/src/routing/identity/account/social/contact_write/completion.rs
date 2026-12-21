@@ -272,7 +272,7 @@ async fn sign_outcome(
             let receipt = NormalResponseAcceptanceReceipt::sign_with(
                 payload.trust_domain_id.clone(),
                 payload.initial_contact_round_id.clone(),
-                payload.version,
+                payload.revision,
                 payload.predecessor_event_ref.clone(),
                 payload.contact_round_id.clone(),
                 request_receipt.as_ref().clone(),
@@ -290,7 +290,7 @@ async fn sign_outcome(
                 Some(payload.contact_round_id.clone()),
                 intent.plan.holder.clone(),
                 payload.peer.clone(),
-                payload.version,
+                payload.revision,
                 payload.predecessor_event_ref.clone(),
                 event.event_id.clone(),
                 producer,
@@ -326,7 +326,7 @@ async fn sign_outcome(
                 .initial_contact_round_id,
                 event
                     .payload
-                    .get("version")
+                    .get("revision")
                     .and_then(Value::as_u64)
                     .ok_or_else(|| AppError::internal("Contact reject version missing"))?,
                 event
@@ -357,7 +357,7 @@ async fn sign_outcome(
                 Some(payload.contact_round_id.clone()),
                 intent.plan.holder.clone(),
                 payload.peer.clone(),
-                payload.version,
+                payload.revision,
                 Some(payload.predecessor_event_ref),
                 event.event_id.clone(),
                 producer,
@@ -392,7 +392,7 @@ async fn sign_outcome(
                 Some(payload.contact_round_id.clone()),
                 intent.plan.holder.clone(),
                 payload.peer.clone(),
-                payload.version,
+                payload.revision,
                 Some(payload.predecessor_event_ref),
                 event.event_id.clone(),
                 producer,

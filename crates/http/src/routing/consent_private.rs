@@ -605,7 +605,7 @@ async fn publish_pending(state: &AppState) -> Result<(), AppError> {
     // Development-only scheduler control; it never changes admission or durable state.
     #[cfg(feature = "conformance-harness")]
     if state.config().development_mode
-        && let Some(path) = std::env::var_os("COLAND_CONFORMANCE_PRIVATE_EFFECTS_PAUSE_FILE")
+        && let Some(path) = state.config().probes.private_effects.as_ref()
         && tokio::fs::try_exists(path).await.map_err(unavailable)?
     {
         return Ok(());

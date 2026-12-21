@@ -93,26 +93,13 @@ fn verify_address(address: SocketAddr, host: &str, roots: &RootCertStore) -> Res
     Ok(())
 }
 
-fn verify_public_endpoint(base: &str) -> Result<()> {
+fn verify_public_endpoint(base: &str, roots: &RootCertStore) -> Result<()> {
     let url = url::Url::parse(base)?;
     ensure!(url.scheme() == "https", "public TLS probe requires HTTPS");
     let host = url.host_str().context("public URL has no host")?;
     let port = url
         .port_or_known_default()
         .context("public URL has no port")?;
-    let explicit_roots =
-        std::env::var_os("SSL_CERT_FILE").is_some() || std::env::var_os("SSL_CERT_DIR").is_some();
-    let mut roots = if explicit_roots {
-        RootCertStore::empty()
-    } else {
-        RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
-    };
-    let loaded = rustls_native_certs::load_native_certs();
-    roots.add_parsable_certificates(loaded.certs);
-    ensure!(
-        !roots.is_empty(),
-        "no native certificate roots for TLS probe"
-    );
     let addresses: Vec<_> = (host, port).to_socket_addrs()?.collect();
     ensure!(
         !addresses.is_empty(),
@@ -121,7 +108,7 @@ fn verify_public_endpoint(base: &str) -> Result<()> {
     // Every advertised address must enforce the policy. Test positive and
     // negative handshakes against each same address, with the real SNI name.
     for address in addresses {
-        verify_address(address, host, &roots)?;
+        verify_address(address, host, roots)?;
     }
     Ok(())
 }
@@ -130,6 +117,16 @@ pub async fn verify_deployment(config: &mut AppConfig) {
     if config.development_mode || config.pq_hybrid_tls_probe.is_some() {
         return;
     }
+    let roots = match &config.egress_policy.tls_roots {
+        Some(roots) => RootCertStore::from_iter(roots.iter().cloned()),
+        None => {
+            let mut roots =
+                RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+            roots
+        }
+    };
+    let roots = Arc::new(roots);
     // A newly registered gateway needs both its health check and catalog
     // polling interval before its SNI policy is visible to the public probe.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
@@ -139,9 +136,10 @@ pub async fn verify_deployment(config: &mut AppConfig) {
             break;
         }
         let base = config.public_base_url.clone();
+        let roots = roots.clone();
         let result = tokio::time::timeout(
             remaining.min(Duration::from_secs(15)),
-            tokio::task::spawn_blocking(move || verify_public_endpoint(&base)),
+            tokio::task::spawn_blocking(move || verify_public_endpoint(&base, &roots)),
         )
         .await;
         match result {

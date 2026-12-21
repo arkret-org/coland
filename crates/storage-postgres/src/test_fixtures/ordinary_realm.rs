@@ -970,14 +970,14 @@ pub fn attach_request(
     prior: &EventCommitRequest,
     sidecar_id: &arkret_wire::RealmId,
     source_context_ref: serde_json::Value,
-    version: u64,
+    revision: u64,
     predecessor: Option<&arkret_wire::EventId>,
     create_event_id: &arkret_wire::EventId,
 ) -> EventCommitRequest {
     let at = prior.authority_commit.commit.committed_at;
     let mut payload = serde_json::json!({
         "source_context_ref": source_context_ref,
-        "version": version,
+        "revision": revision,
     });
     if let Some(predecessor) = predecessor {
         payload["predecessor_event_id"] = serde_json::json!(predecessor);

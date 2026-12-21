@@ -253,8 +253,7 @@ mod tests {
 
     fn operation(kind: impl AsRef<str>, payload: Value) -> Operation {
         arkret_event_draft::test_support::raw_projected_operation(
-            arkret_identifiers::OperationId::new(format!("ak:operation:{}", uuid::Uuid::now_v7()))
-                .unwrap(),
+            arkret_identifiers::LocalOperationId::new(uuid::Uuid::now_v7().to_string()).unwrap(),
             arkret_identifiers::RealmId::new(REALM_ID).unwrap(),
             kind.as_ref(),
             payload,

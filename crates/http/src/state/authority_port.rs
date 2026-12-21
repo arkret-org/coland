@@ -556,10 +556,137 @@ impl AuthorityProtocolPort for AppState {
         session: &SessionIdentityState,
         request: EventAdmissionSubmission,
     ) -> ServiceResult<AuthoritySubmitResponseBody> {
+        let admission = coland_storage::session_budget::SessionBudgetAdmission::bound(
+            &request.event,
+            crate::routing::session_budget::anchor(session),
+        );
+        admission
+            .scope(self.submit_self_event_in_session(session, request))
+            .await
+    }
+
+    async fn submit_self_mls(
+        &self,
+        session: &SessionIdentityState,
+        request: MlsCommitSubmission,
+    ) -> ServiceResult<AuthoritySubmitResponseBody> {
+        let admission = coland_storage::session_budget::SessionBudgetAdmission::bound(
+            &request.commit_event,
+            crate::routing::session_budget::anchor(session),
+        );
+        admission
+            .scope(self.submit_self_mls_in_session(session, request))
+            .await
+    }
+
+    async fn submit_peer_authority_forward_event(
+        &self,
+        peer: &coland_services::authority_commit::AuthenticatedPeerContext,
+        request: PeerAuthorityForwardEventRequestBody,
+    ) -> ServiceResult<AuthoritySubmitResponseBody> {
+        coland_storage::session_budget::SessionBudgetAdmission::bound(
+            &request.event_submission.event,
+            request.session_anchor_at,
+        )
+        .scope(async {
+            super::authority_forward::admit_forwarded_event(self, peer, request, crate::wire::now())
+                .await
+        })
+        .await
+    }
+
+    async fn submit_peer_authority_forward_mls(
+        &self,
+        peer: &coland_services::authority_commit::AuthenticatedPeerContext,
+        request: PeerAuthorityForwardMlsRequestBody,
+    ) -> ServiceResult<AuthoritySubmitResponseBody> {
+        coland_storage::session_budget::SessionBudgetAdmission::bound(
+            &request.mls_submission.commit_event,
+            request.session_anchor_at,
+        )
+        .scope(async {
+            super::authority_forward::admit_forwarded_mls(self, peer, request, crate::wire::now())
+                .await
+        })
+        .await
+    }
+
+    async fn submit_peer_committed_replication(
+        &self,
+        peer: &coland_services::authority_commit::AuthenticatedPeerContext,
+        request: arkret_models_kernel::authority_commit::PeerCommittedReplicationRequestBody,
+    ) -> ServiceResult<arkret_models_kernel::authority_commit::PeerCommittedReplicationResponseBody>
+    {
+        super::committed_replication::receive(self, peer, request).await
+    }
+
+    async fn submit_peer_direct_conversation_founding(
+        &self,
+        peer: &coland_services::authority_commit::AuthenticatedPeerContext,
+        request: arkret_models_collaboration::authority_commit::DirectConversationFoundingFederationSubmission,
+        bundles: &[arkret_wire::EndpointAuthBundleEntry],
+    ) -> ServiceResult<DirectConversationFoundingAcceptanceOutcome> {
+        super::authority_direct_conversation::submit_peer_direct_conversation_founding(
+            self, peer, request, bundles,
+        )
+        .await
+    }
+
+    async fn scan_stream_for_account(
+        &self,
+        account: &arkret_wire::AccountId,
+        request: StreamScanRequestBody,
+    ) -> ServiceResult<coland_storage::AccountStreamScan> {
+        self.authority_commits()
+            .scan_stream_for_account(&request, account, &self.service_core_id())
+            .await
+    }
+
+    async fn scan_stream_for_peer(
+        &self,
+        peer: &coland_services::authority_commit::AuthenticatedPeerContext,
+        request: StreamScanRequestBody,
+    ) -> ServiceResult<coland_storage::PeerStreamScan> {
+        self.authority_commits()
+            .scan_stream_for_peer(&request, &peer.source_service_id, &self.service_core_id())
+            .await
+    }
+
+    /// The current governor's nonce-bound original. A known former governor
+    /// remains a locator and never signs a replacement current assertion.
+    async fn authority_bundle(
+        &self,
+        request: RealmAuthorityBundleRequestBody,
+    ) -> ServiceResult<RealmAuthorityBundle> {
+        crate::routing::realm_join::local_authority_bundle(self, &request.realm_id, &request.nonce)
+            .await
+            .map_err(|error| {
+                if error.code == crate::error::ErrorCode::NotFound {
+                    ServiceError::NotFound(error.message.to_string())
+                } else {
+                    ServiceError::Conflict(format!("temporarily_unavailable: {}", error.message))
+                }
+            })
+    }
+
+    async fn install_authority_handoff(
+        &self,
+        peer: &coland_services::authority_commit::AuthenticatedPeerContext,
+        request: AuthorityRealmAuthorityHandoffRequestBody,
+    ) -> ServiceResult<RealmAuthorityHandoff> {
+        super::authority_handoff::install(self, peer, request).await
+    }
+}
+
+impl AppState {
+    async fn submit_self_event_in_session(
+        &self,
+        session: &SessionIdentityState,
+        request: EventAdmissionSubmission,
+    ) -> ServiceResult<AuthoritySubmitResponseBody> {
         request
-            .validate()
+            .validate_initial_admission()
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-        super::authority_self_event_unit::require_public_admission(&request)?;
         let event = &request.event;
         super::authority_agent_pcr_genesis::refuse_standalone_birth(event)?;
         super::authority_forward::refuse_bare_mls_commit(event)?;
@@ -910,7 +1037,6 @@ impl AuthorityProtocolPort for AppState {
             }
         }
         require_guarded_unit_event(&request)?;
-        let admission = crate::routing::session_budget::prepare(self, session, event).await?;
         let commit = crate::boxed_future(|| {
             super::authority_self_event_unit::commit_event_unit(
                 self,
@@ -919,11 +1045,7 @@ impl AuthorityProtocolPort for AppState {
                 super::authority_self_event_unit::SelfEventUnitEffects::default(),
             )
         });
-        match admission {
-            Some(bound) => bound.scope(commit).await,
-            None => commit.await,
-        }
-        .inspect_err(|_error| {
+        commit.await.inspect_err(|_error| {
             #[cfg(feature = "conformance-harness")]
             crate::routing::trace_submission_refusal(
                 "guarded_event_unit",
@@ -938,7 +1060,7 @@ impl AuthorityProtocolPort for AppState {
         })
     }
 
-    async fn submit_self_mls(
+    async fn submit_self_mls_in_session(
         &self,
         session: &SessionIdentityState,
         request: MlsCommitSubmission,
@@ -1035,89 +1157,6 @@ impl AuthorityProtocolPort for AppState {
                 .retain_outcome(self, SelfAuthoritySubmitResponseBody::Ordinary(result?))
                 .await?,
         )
-    }
-
-    async fn submit_peer_authority_forward_event(
-        &self,
-        peer: &coland_services::authority_commit::AuthenticatedPeerContext,
-        request: PeerAuthorityForwardEventRequestBody,
-    ) -> ServiceResult<AuthoritySubmitResponseBody> {
-        super::authority_forward::admit_forwarded_event(self, peer, request, crate::wire::now())
-            .await
-    }
-
-    async fn submit_peer_authority_forward_mls(
-        &self,
-        peer: &coland_services::authority_commit::AuthenticatedPeerContext,
-        request: PeerAuthorityForwardMlsRequestBody,
-    ) -> ServiceResult<AuthoritySubmitResponseBody> {
-        super::authority_forward::admit_forwarded_mls(self, peer, request, crate::wire::now()).await
-    }
-
-    async fn submit_peer_committed_replication(
-        &self,
-        peer: &coland_services::authority_commit::AuthenticatedPeerContext,
-        request: arkret_models_kernel::authority_commit::PeerCommittedReplicationRequestBody,
-    ) -> ServiceResult<arkret_models_kernel::authority_commit::PeerCommittedReplicationResponseBody>
-    {
-        super::committed_replication::receive(self, peer, request).await
-    }
-
-    async fn submit_peer_direct_conversation_founding(
-        &self,
-        peer: &coland_services::authority_commit::AuthenticatedPeerContext,
-        request: arkret_models_collaboration::authority_commit::DirectConversationFoundingFederationSubmission,
-        bundles: &[arkret_wire::EndpointAuthBundleEntry],
-    ) -> ServiceResult<DirectConversationFoundingAcceptanceOutcome> {
-        super::authority_direct_conversation::submit_peer_direct_conversation_founding(
-            self, peer, request, bundles,
-        )
-        .await
-    }
-
-    async fn scan_stream_for_account(
-        &self,
-        account: &arkret_wire::AccountId,
-        request: StreamScanRequestBody,
-    ) -> ServiceResult<coland_storage::AccountStreamScan> {
-        self.authority_commits()
-            .scan_stream_for_account(&request, account, &self.service_core_id())
-            .await
-    }
-
-    async fn scan_stream_for_peer(
-        &self,
-        peer: &coland_services::authority_commit::AuthenticatedPeerContext,
-        request: StreamScanRequestBody,
-    ) -> ServiceResult<coland_storage::PeerStreamScan> {
-        self.authority_commits()
-            .scan_stream_for_peer(&request, &peer.source_service_id, &self.service_core_id())
-            .await
-    }
-
-    /// The current governor's nonce-bound original. A known former governor
-    /// remains a locator and never signs a replacement current assertion.
-    async fn authority_bundle(
-        &self,
-        request: RealmAuthorityBundleRequestBody,
-    ) -> ServiceResult<RealmAuthorityBundle> {
-        crate::routing::realm_join::local_authority_bundle(self, &request.realm_id, &request.nonce)
-            .await
-            .map_err(|error| {
-                if error.code == crate::error::ErrorCode::NotFound {
-                    ServiceError::NotFound(error.message.to_string())
-                } else {
-                    ServiceError::Conflict(format!("temporarily_unavailable: {}", error.message))
-                }
-            })
-    }
-
-    async fn install_authority_handoff(
-        &self,
-        peer: &coland_services::authority_commit::AuthenticatedPeerContext,
-        request: AuthorityRealmAuthorityHandoffRequestBody,
-    ) -> ServiceResult<RealmAuthorityHandoff> {
-        super::authority_handoff::install(self, peer, request).await
     }
 }
 

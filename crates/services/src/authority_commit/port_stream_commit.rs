@@ -1,6 +1,18 @@
 use super::*;
 
 impl AuthorityCommitApplication {
+    pub async fn escrow_join_compensation(
+        &self,
+        submission: &arkret_wire::EventAdmissionSubmission,
+        history: &arkret_models_identity::AuthenticatedServiceResolution,
+        local: &arkret_wire::DidCoreId,
+    ) -> ServiceResult<arkret_wire::StreamCommit> {
+        Ok(self
+            .store()
+            .escrow_join_compensation(submission, history, local)
+            .await?)
+    }
+
     pub async fn compensation_activation(
         &self,
         realm: &arkret_wire::RealmId,
@@ -23,7 +35,7 @@ impl AuthorityCommitApplication {
         local: &DidCoreId,
         method: DidUrl,
         key: &SigningKey,
-        operation: &arkret_wire::OperationId,
+        operation: &arkret_wire::LocalOperationId,
     ) -> ServiceResult<MembershipCompensationAcceptanceOutcome> {
         let sign = |authority: &CurrentRealmAuthority,
                     head: Option<&CommitStreamHead>,

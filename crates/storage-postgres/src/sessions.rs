@@ -147,20 +147,38 @@ impl SessionStore for PgSessionStore {
         expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         let mut conn = crate::pg_db(&self.pool);
-        sql_query("DELETE FROM dpop_jti_replays WHERE expires_at <= NOW()")
-            .execute(&mut conn)
-            .await
-            .map_err(PersistenceError::database)?;
-        let affected = sql_query(
-            "INSERT INTO dpop_jti_replays (replay_key, expires_at) VALUES ($1, $2) \
-             ON CONFLICT (replay_key) DO NOTHING",
+        #[derive(QueryableByName)]
+        struct Claim {
+            #[diesel(sql_type = diesel::sql_types::Bool)]
+            accepted: bool,
+        }
+        // The unique index arbitrates both first use and replacement of an
+        // expired key. Only the winner does bounded housekeeping, excluding
+        // its own key and skipping rows currently claimed by other workers.
+        let claim = sql_query(
+            "WITH claimed AS (
+                 INSERT INTO dpop_jti_replays (replay_key, expires_at)
+                 SELECT $1, $2 WHERE $2 > clock_timestamp()
+                 ON CONFLICT (replay_key) DO UPDATE SET expires_at=EXCLUDED.expires_at
+                 WHERE dpop_jti_replays.expires_at <= statement_timestamp()
+                   AND EXCLUDED.expires_at > clock_timestamp()
+                 RETURNING replay_key
+             ), cleanup AS (
+                 DELETE FROM dpop_jti_replays WHERE replay_key IN (
+                     SELECT replay_key FROM dpop_jti_replays
+                     WHERE expires_at <= statement_timestamp() AND replay_key <> $1
+                       AND EXISTS (SELECT 1 FROM claimed)
+                     ORDER BY expires_at LIMIT 32 FOR UPDATE SKIP LOCKED
+                 )
+             )
+             SELECT EXISTS (SELECT 1 FROM claimed) AS accepted",
         )
         .bind::<Text, _>(replay_key)
         .bind::<Timestamptz, _>(expires_at)
-        .execute(&mut conn)
+        .get_result::<Claim>(&mut conn)
         .await
         .map_err(PersistenceError::database)?;
-        Ok(affected == 1)
+        Ok(claim.accepted)
     }
 
     async fn snapshot_all(&self) -> PersistenceResult<Vec<SessionRecord>> {

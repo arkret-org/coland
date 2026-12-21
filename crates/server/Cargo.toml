@@ -21,6 +21,9 @@ openapi = ["coland-http/openapi"]
 conformance-harness = [
     "coland-http/conformance-harness",
     "coland-storage-postgres/conformance-harness",
+    # HTTP enables the test-only storage traits through coland-services.
+    # Select the matching PostgreSQL implementations in this binary only.
+    "coland-storage-postgres/test-support",
 ]
 otel = [
     "dep:opentelemetry",

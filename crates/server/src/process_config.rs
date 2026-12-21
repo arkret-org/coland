@@ -7,6 +7,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use coland_http::config::{AppConfig, StartupOverrides};
+use rustls::RootCertStore;
+
 const CONFIG_ARG: &str = "--config";
 const NO_ENV_OVERRIDES_ARG: &str = "--no-env-overrides";
 const FILE_BACKED_SECRETS: &[&str] = &[
@@ -24,9 +27,75 @@ const FILE_BACKED_SECRETS: &[&str] = &[
     "COLAND_TURN_PSEUDONYM_SECRET",
 ];
 
+/// Install one immutable trust policy before the first operator or server request.
+pub fn station(args: &[String], startup: StartupOverrides) -> anyhow::Result<AppConfig> {
+    let values = load(args)?;
+    let mut config = AppConfig::from_values(&values, startup)?;
+    config.egress_policy.tls_roots =
+        trust_store(&values, hermetic(args))?.map(|store| store.roots.into());
+    coland_http::security::install_network_policy(&config)?;
+    Ok(config)
+}
+
+fn hermetic(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == NO_ENV_OVERRIDES_ARG)
+}
+
+fn trust_store(
+    values: &BTreeMap<String, String>,
+    hermetic: bool,
+) -> anyhow::Result<Option<RootCertStore>> {
+    let file = non_empty(values, "SSL_CERT_FILE").map(PathBuf::from);
+    let dirs = non_empty(values, "SSL_CERT_DIR");
+    if file.is_none() && dirs.is_none() {
+        // A native verifier may consult SSL_CERT_* internally. A hermetic
+        // invocation must not inherit those settings even indirectly.
+        return Ok(hermetic
+            .then(|| RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())));
+    }
+    let mut roots = RootCertStore::empty();
+    let mut add = |file: Option<&Path>, dir: Option<&Path>| -> anyhow::Result<()> {
+        let loaded = rustls_native_certs::load_certs_from_paths(file, dir);
+        anyhow::ensure!(
+            loaded.errors.is_empty(),
+            "cannot load explicit SSL_CERT_FILE or SSL_CERT_DIR: {:?}",
+            loaded.errors
+        );
+        anyhow::ensure!(
+            file.is_none() || !loaded.certs.is_empty(),
+            "SSL_CERT_FILE contains no certificates"
+        );
+        for certificate in loaded.certs {
+            roots.add(certificate)?;
+        }
+        Ok(())
+    };
+    if let Some(path) = file.as_deref() {
+        add(Some(path), None)?;
+    }
+    if let Some(paths) = dirs {
+        for path in std::env::split_paths(&paths) {
+            anyhow::ensure!(!path.as_os_str().is_empty(), "empty SSL_CERT_DIR path");
+            add(None, Some(&path))?;
+        }
+    }
+    anyhow::ensure!(
+        !roots.is_empty(),
+        "explicit TLS trust store contains no certificates"
+    );
+    Ok(Some(roots))
+}
+
 /// Read and resolve deployment configuration for a server process.
 pub fn load(args: &[String]) -> anyhow::Result<BTreeMap<String, String>> {
-    let mut values = merge(args, ambient_environment())?;
+    let mut values = merge(
+        args,
+        if hermetic(args) {
+            Vec::new()
+        } else {
+            ambient_environment()
+        },
+    )?;
     resolve_secret_files(&mut values)?;
     Ok(values)
 }
@@ -37,6 +106,7 @@ fn merge(
 ) -> anyhow::Result<BTreeMap<String, String>> {
     let mut values = BTreeMap::new();
     let Some(config_path) = config_path_from_args(args)? else {
+        anyhow::ensure!(!hermetic(args), "--no-env-overrides requires --config");
         // A local `.env` is a development convenience. Ambient values retain
         // precedence, matching dotenvy's historical behaviour.
         if let Ok(iter) = dotenvy::dotenv_iter() {
@@ -48,8 +118,8 @@ fn merge(
         return Ok(values);
     };
 
-    values.extend(read_config_file(&config_path)?);
-    if !args.iter().any(|arg| arg == NO_ENV_OVERRIDES_ARG) {
+    values.extend(read_config_file(&config_path, hermetic(args))?);
+    if !hermetic(args) {
         values.extend(ambient);
     }
     Ok(values)
@@ -151,29 +221,55 @@ fn config_path_from_args(args: &[String]) -> anyhow::Result<Option<PathBuf>> {
     Ok(None)
 }
 
-fn read_config_file(path: &Path) -> anyhow::Result<Vec<(String, String)>> {
+fn read_config_file(path: &Path, hermetic: bool) -> anyhow::Result<Vec<(String, String)>> {
     let mut values = Vec::new();
-    for entry in dotenvy::from_path_iter(path)
-        .map_err(|error| anyhow::anyhow!("failed to read config {}: {error}", path.display()))?
-    {
+    let contents = std::fs::read_to_string(path)
+        .map_err(|error| anyhow::anyhow!("failed to read config {}: {error}", path.display()))?;
+    // dotenvy expands $NAME from the process even in its iterator API. In
+    // file-only mode dollar signs are data, including in passwords.
+    let mut marker = String::from("__COLAND_LITERAL_DOLLAR__");
+    while contents.contains(&marker) {
+        marker.push('_');
+    }
+    let input = if hermetic {
+        contents.replace('$', &marker)
+    } else {
+        contents
+    };
+    for entry in dotenvy::from_read_iter(input.as_bytes()) {
         let (key, value) = entry.map_err(|error| {
             anyhow::anyhow!("failed to parse config {}: {error}", path.display())
         })?;
         anyhow::ensure!(
             is_allowed_config_key(&key),
-            "config {} contains unsupported key {key}; expected COLAND_*, DATABASE_URL, or RUST_LOG",
+            "config {} contains unsupported key {key}; expected a supported Station configuration key",
             path.display()
         );
-        values.push((key, value));
+        values.push((
+            key,
+            if hermetic {
+                value.replace(&marker, "$")
+            } else {
+                value
+            },
+        ));
     }
     Ok(values)
 }
 
 fn is_allowed_config_key(key: &str) -> bool {
+    #[cfg(feature = "conformance-harness")]
+    if key == "COTEST_AGENT_HISTORY_HANDOFF" {
+        return true;
+    }
     key.starts_with("COLAND_")
         || matches!(
             key,
-            "DATABASE_URL" | "RUST_LOG" | "ARKRET_PQ_TLS_DEPLOYMENT_PROBE"
+            "DATABASE_URL"
+                | "RUST_LOG"
+                | "ARKRET_PQ_TLS_DEPLOYMENT_PROBE"
+                | "SSL_CERT_FILE"
+                | "SSL_CERT_DIR"
         )
 }
 
@@ -330,5 +426,58 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("empty secret file"));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn file_only_trust_ignores_ambient_paths_and_expansion() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("station.env");
+        std::fs::write(&path, "COLAND_BIND=$PATH\n").unwrap();
+        let args = vec![
+            "coland".into(),
+            format!("--config={}", path.display()),
+            "--no-env-overrides".into(),
+        ];
+        let values = merge(
+            &args,
+            ambient(&[
+                ("SSL_CERT_FILE", "missing.pem"),
+                ("SSL_CERT_DIR", "missing-dir"),
+                ("COLAND_CONFORMANCE_PRIVATE_EFFECTS_PAUSE_FILE", "outside"),
+                ("COTEST_AGENT_HISTORY_HANDOFF", "127.0.0.1:9"),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            values,
+            BTreeMap::from([("COLAND_BIND".into(), "$PATH".into())])
+        );
+        let roots = trust_store(&values, true).unwrap().unwrap();
+        assert_eq!(roots.roots, webpki_roots::TLS_SERVER_ROOTS);
+        assert!(merge(&["coland".into(), "--no-env-overrides".into()], Vec::new()).is_err());
+    }
+
+    #[test]
+    fn explicit_roots_are_frozen_and_invalid_paths_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = dir.path().join("ca.pem");
+        std::fs::write(&ca, include_bytes!("../tests/fixtures/outbox-test-ca.pem")).unwrap();
+        let mut values = BTreeMap::from([("SSL_CERT_FILE".to_owned(), ca.display().to_string())]);
+        let roots = trust_store(&values, false).unwrap().unwrap();
+        assert_eq!(roots.len(), 1);
+        let from_dir =
+            BTreeMap::from([("SSL_CERT_DIR".to_owned(), dir.path().display().to_string())]);
+        assert_eq!(
+            roots.roots,
+            trust_store(&from_dir, true).unwrap().unwrap().roots
+        );
+        values.insert(
+            "SSL_CERT_DIR".into(),
+            dir.path().join("missing").display().to_string(),
+        );
+        assert!(trust_store(&values, false).is_err());
+        std::fs::write(&ca, b"invalid").unwrap();
+        assert!(trust_store(&from_dir, false).is_err());
+        assert_eq!(roots.len(), 1);
     }
 }

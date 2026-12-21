@@ -37,18 +37,101 @@ async fn station_history(
 }
 
 impl AppState {
-    /// Derive H from the target Account, independently of the claimed issuer.
-    pub async fn join_claim_issuer_history(
+    /// Private operator import at H. H compares the complete signed claim
+    /// with its retained result before sharing C's claim-time evidence with G.
+    pub async fn escrow_join(
         &self,
-        admission: &arkret_wire::EventAdmissionSubmission,
-    ) -> ServiceResult<arkret_models_identity::AuthenticatedServiceResolution> {
-        admission.validate().map_err(invalid)?;
-        let target = admission
-            .mls_join_admission_receipt
-            .as_ref()
-            .and_then(|r| r.reservation.target.actor_id.as_account_id())
-            .ok_or_else(|| invalid("expected a reserved Human membership"))?;
-        station_history(self, &target.station_id).await
+        admission: arkret_wire::EventAdmissionSubmission,
+    ) -> ServiceResult<arkret_wire::StreamCommit> {
+        admission
+            .validate()
+            .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+        let claim = admission
+            .post_join_claim_attestation
+            .as_deref()
+            .ok_or_else(|| ServiceError::SchemaViolation("missing post-join claim".into()))?;
+        let comp = admission
+            .mls_join_timeout_compensation
+            .as_deref()
+            .ok_or_else(|| {
+                ServiceError::SchemaViolation("missing post-join compensation".into())
+            })?;
+        let source = self
+            .mls_admission()
+            .claim_source_for_add(&claim.claim_id)
+            .await?
+            .ok_or_else(|| invalid("unavailable original claim"))?;
+        if claim.source_station_id != self.service_core_id()
+            || source.claim_attestation != *claim
+            || source.leaf_allocation.is_some()
+        {
+            return Err(invalid("different post-join claim"));
+        }
+        let target = claim
+            .actor_id
+            .as_account_id()
+            .ok_or_else(|| invalid("expected Human recipient"))?;
+        arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation(
+            claim,
+            &target.station_id,
+            &source.claim_issuer_resolution,
+        )
+        .map_err(bad_signature)?;
+        let governor = super::authority_locator::verified_governor(self, &comp.realm_id).await?;
+        if governor.service_id == self.service_core_id() {
+            return self
+                .authority_commits()
+                .escrow_join_compensation(
+                    &admission,
+                    &source.claim_issuer_resolution,
+                    &governor.service_id,
+                )
+                .await;
+        }
+        let expected = comp.join_commit_id.clone();
+        let request = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
+            arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody {
+                branch: AuthorityForwardBranch::AuthorityForward,
+                event_submission: admission,
+                claim_issuer_resolution: Some(Box::new(source.claim_issuer_resolution)),
+                session_anchor_at: None,
+                mls_group_state_material: None,
+                content_backup_sources: None,
+                producer_device_evidence: None,
+                producer_agent_evidence: None,
+                successor_device_evidence: None,
+                service_resolutions: Vec::new(),
+                endpoint_auth_bundles: Vec::new(),
+            },
+        );
+        request.validate().map_err(invalid)?;
+        let bytes = arkret_canonical::canonical_json_bytes(&request).map_err(invalid)?;
+        let reply = crate::routing::federation::outbox::submit_authority_forward_with_key(
+            self,
+            governor.service_id.as_str(),
+            &bytes,
+            None,
+        )
+        .await
+        .map_err(|e| ServiceError::protocol(ErrorCode::TemporarilyUnavailable, e))?;
+        let outcome = super::authority_forward::relay_governance_response(&request, reply)?;
+        let arkret_wire::AuthoritySubmitResponseBody::Accepted { commit, .. } = outcome else {
+            return Err(invalid("governor refused escrow"));
+        };
+        if commit.commit_id != expected {
+            return Err(invalid("different membership Commit"));
+        }
+        let PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(request) = request else {
+            unreachable!()
+        };
+        super::authority_forward::verify_forwarded_acknowledgement(
+            self,
+            &governor.service_id,
+            &request.event_submission.event,
+            &commit,
+        )
+        .await?;
+        Ok(commit)
     }
 
     /// Resolve the current governor independently of an operator-supplied receipt.
@@ -240,6 +323,7 @@ pub(super) async fn peer(
                 request.service_resolutions,
                 request.endpoint_auth_bundles,
                 request.content_backup_sources.is_some(),
+                request.session_anchor_at,
             )
         }
         _ => return Err(invalid("invalid compensation executor source")),
@@ -291,6 +375,7 @@ pub(super) async fn submit_self(
         .await;
     }
     let mut request = PeerAuthorityForwardCompensationRequestBody {
+        session_anchor_at: crate::routing::session_budget::anchor(session),
         endpoint_auth_bundles: Vec::new(),
         branch: AuthorityForwardBranch::AuthorityForward,
         atomic_submission: unit,

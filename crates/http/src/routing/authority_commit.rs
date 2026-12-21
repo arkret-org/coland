@@ -1468,16 +1468,11 @@ async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
 /// A loopback-only conformance observer postpones one actual transport poll.
 /// It receives no request data and cannot grant or override authorization.
 #[cfg(feature = "conformance-harness")]
-async fn observe_agent_history_handoff() -> std::io::Result<()> {
+async fn observe_agent_history_handoff(state: &AppState) -> std::io::Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let Ok(value) = std::env::var("COTEST_AGENT_HISTORY_HANDOFF") else {
+    let Some(address) = state.config().probes.agent_history_handoff else {
         return Ok(());
     };
-    let address = value
-        .parse::<std::net::SocketAddr>()
-        .ok()
-        .filter(|a| a.ip().is_loopback())
-        .ok_or_else(|| std::io::Error::other("invalid history timing observer"))?;
     tokio::time::timeout(std::time::Duration::from_secs(45), async {
         let mut connection = tokio::net::TcpStream::connect(address).await?;
         connection.write_u8(1).await?;
@@ -1710,7 +1705,7 @@ async fn hosted_project_scan(
         let refused = || std::io::Error::other("Agent history delivery is unavailable");
         let delivery = async {
             #[cfg(feature = "conformance-harness")]
-            observe_agent_history_handoff().await?;
+            observe_agent_history_handoff(&state).await?;
             crate::routing::identity::auth::revalidate_current_read_session(
                 &state, &session, Some(&secret),
             )

@@ -182,14 +182,7 @@ async fn run(raw_args: Vec<String>) -> anyhow::Result<()> {
         let input = raw_args.get(3).context(
             "usage: coland mls-join <escrow|certify-terminal|settle-terminal> <private-input.json>",
         )?;
-        let config = AppConfig::from_values(
-            &coland::process_config::load(&raw_args)?,
-            StartupOverrides {
-                bind: None,
-                first_provisioning: false,
-            },
-        )?;
-        coland_http::security::install_network_policy(&config)?;
+        let config = coland::process_config::station(&raw_args, StartupOverrides::default())?;
         let db = Db::connect(
             config
                 .database_url
@@ -219,15 +212,7 @@ async fn run(raw_args: Vec<String>) -> anyhow::Result<()> {
             raw_args.len() >= 4,
             "usage: coland organization-pcr <accept-hosting|inspect-consent> <request.json> [deployment configuration options]"
         );
-        let values = coland::process_config::load(&raw_args)?;
-        let config = AppConfig::from_values(
-            &values,
-            StartupOverrides {
-                bind: None,
-                first_provisioning: false,
-            },
-        )?;
-        coland_http::security::install_network_policy(&config)?;
+        let config = coland::process_config::station(&raw_args, StartupOverrides::default())?;
         let db = Db::connect(
             config
                 .database_url
@@ -251,15 +236,7 @@ async fn run(raw_args: Vec<String>) -> anyhow::Result<()> {
     if raw_args.get(1).map(String::as_str) == Some("service-identity")
         && raw_args.get(2).map(String::as_str) == Some("migrate-base")
     {
-        let values = coland::process_config::load(&raw_args)?;
-        let config = AppConfig::from_values(
-            &values,
-            StartupOverrides {
-                bind: None,
-                first_provisioning: false,
-            },
-        )?;
-        coland_http::security::install_network_policy(&config)?;
+        let config = coland::process_config::station(&raw_args, StartupOverrides::default())?;
         let from = arg_value(&raw_args, "--from").context("migrate-base requires --from URL")?;
         let to = arg_value(&raw_args, "--to").context("migrate-base requires --to URL")?;
         let db = Db::connect(
@@ -348,15 +325,13 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
     // Logging deliberately does not precede this. A configuration failure
     // means the process does not start, and that error returns from `main` for
     // the runtime to print.
-    let values = coland::process_config::load(&raw_args)?;
-    let mut config = AppConfig::from_values(
-        &values,
+    let mut config = coland::process_config::station(
+        &raw_args,
         StartupOverrides {
             bind: arg_value(&raw_args, "--bind"),
             first_provisioning: raw_args.iter().any(|arg| arg == "--first-provisioning"),
         },
     )?;
-    coland_http::security::install_network_policy(&config)?;
 
     // Keep this guard alive for the process lifetime so the non-blocking
     // file appender drains its channel on shutdown. Dropping the guard
@@ -427,6 +402,7 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
     } else {
         bootstrap
     };
+    crate::bootstrap::bind_introspection_key(&mut config, &bootstrap).await?;
     let _service_id = bootstrap
         .state
         .identity()

@@ -1,7 +1,6 @@
 fn validate_message_content(content: &serde_json::Value) -> Result<(), &'static str> {
     let operation = arkret_event_draft::test_support::raw_projected_operation(
-        arkret_identifiers::OperationId::new("ak:operation:01904100-0000-7000-8000-57d7d85564c5")
-            .unwrap(),
+        arkret_identifiers::LocalOperationId::new("01904100-0000-7000-8000-57d7d85564c5").unwrap(),
         arkret_identifiers::RealmId::new("ak:realm:AQptIWDEF2d4jlsnzTQVXGqZs6h-vPkYXuYqwewKqIjr")
             .unwrap(),
         arkret_wire::EventKind::MessageCreate.as_str(),
@@ -92,10 +91,8 @@ mod direct_mention_tests {
         )
         .unwrap();
         let mut operation = arkret_event_draft::test_support::raw_projected_operation(
-            arkret_identifiers::OperationId::new(
-                "ak:operation:01904100-0000-7000-8000-57d7d85564c5",
-            )
-            .unwrap(),
+            arkret_identifiers::LocalOperationId::new("01904100-0000-7000-8000-57d7d85564c5")
+                .unwrap(),
             realm.clone(),
             arkret_wire::EventKind::MessageCreate.as_str(),
             json!({
@@ -270,10 +267,8 @@ mod reaction_and_window_policy_tests {
 
     fn reaction_op(kind: impl AsRef<str>, payload: serde_json::Value) -> Operation {
         arkret_event_draft::test_support::raw_projected_operation(
-            arkret_identifiers::OperationId::new(
-                "ak:operation:01904100-0000-7000-8000-57d7d85564c5",
-            )
-            .unwrap(),
+            arkret_identifiers::LocalOperationId::new("01904100-0000-7000-8000-57d7d85564c5")
+                .unwrap(),
             arkret_identifiers::RealmId::new(
                 "ak:realm:AQptIWDEF2d4jlsnzTQVXGqZs6h-vPkYXuYqwewKqIjr",
             )

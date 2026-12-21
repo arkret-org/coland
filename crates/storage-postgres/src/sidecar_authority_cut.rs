@@ -1180,6 +1180,100 @@ pub(crate) async fn locked_audience(
     .unsigned)
 }
 
+/// Use the same snapshot as the controller's participant cut. A missing
+/// committed body must never turn an unknown permission into a first write.
+async fn current_permissions(
+    conn: &mut AsyncPgConnection,
+    cut: &SidecarParticipantAuthorityCut,
+) -> PersistenceResult<Option<Vec<arkret_models_collaboration::sidecar::SidecarCurrentPermission>>>
+{
+    use arkret_models_collaboration::events_payloads::sidecar::SidecarPermissionSetPayload;
+    use arkret_models_collaboration::sidecar::SidecarCurrentPermission;
+    #[derive(QueryableByName)]
+    struct PermissionRow {
+        #[diesel(sql_type = Jsonb)]
+        value: Value,
+    }
+    let stream = StreamRef::Realm {
+        realm_id: cut.realm_id.clone(),
+    };
+    let admissions = cut
+        .desired_agents
+        .iter()
+        .map(|agent| {
+            serde_json::json!({
+                "agent_account_id":agent.agent_account_id,
+                "controller_join_event_id":cut.controller_join_event_ref,
+                "agent_join_event_id":agent.agent_join_event_ref,
+                "admission_generation":agent.admission_generation.to_string()
+            })
+        })
+        .collect::<Vec<_>>();
+    let row = sql_query(
+        "SELECT COALESCE(jsonb_agg(latest.permission),'[]'::jsonb) AS value
+         FROM jsonb_array_elements($2) AS admission(coordinates)
+         CROSS JOIN LATERAL (
+             SELECT jsonb_build_object('commit_id',c.commit_id,'payload',e.envelope->'payload',
+                                       'actor_id',e.envelope->'actor_id') AS permission
+             FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
+             WHERE c.stream_ref=$1 AND e.kind='ak.sidecar.permission.set'
+               AND e.envelope->'payload' @> admission.coordinates
+             ORDER BY c.stream_position DESC LIMIT 1
+         ) latest
+         HAVING (SELECT COUNT(*) = MAX(c.stream_position)+1 AND
+                        COUNT(*) = COUNT(*) FILTER (WHERE e.state='committed')
+                 FROM stream_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk
+                 WHERE c.stream_ref=$1)",
+    )
+    .bind::<Jsonb, _>(serde_json::json!(stream))
+    .bind::<Jsonb, _>(Value::Array(admissions))
+    .get_result::<PermissionRow>(conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?;
+    let Some(row) = row else { return Ok(None) };
+    let mut entries = Vec::new();
+    let owner = serde_json::json!(ActorId::account(cut.controller_account_id.clone()));
+    for value in row
+        .value
+        .as_array()
+        .ok_or_else(|| invalid("invalid permission projection"))?
+    {
+        let Ok(payload) =
+            serde_json::from_value::<SidecarPermissionSetPayload>(value["payload"].clone())
+        else {
+            return Ok(None);
+        };
+        let Ok(permission_commit_id) =
+            serde_json::from_value::<arkret_wire::StreamCommitId>(value["commit_id"].clone())
+        else {
+            return Ok(None);
+        };
+        if value["actor_id"] != owner || payload.validate().is_err() {
+            return Ok(None);
+        }
+        let key = arkret_canonical::canonical_json_bytes(&payload.agent_account_id)
+            .map_err(PersistenceError::database)?;
+        entries.push((
+            (key, payload.admission_generation),
+            SidecarCurrentPermission {
+                agent_account_id: payload.agent_account_id,
+                controller_join_event_id: payload.controller_join_event_id,
+                agent_join_event_id: payload.agent_join_event_id,
+                admission_generation: payload.admission_generation,
+                permission_commit_id,
+                reply_allowed: payload.reply_allowed,
+                call_initiate_allowed: payload.call_initiate_allowed,
+                allowed_call_media: payload.allowed_call_media,
+                recording_allowed: payload.recording_allowed,
+                transcription_allowed: payload.transcription_allowed,
+            },
+        ));
+    }
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    Ok(Some(entries.into_iter().map(|(_, entry)| entry).collect()))
+}
+
 /// Freeze every displayed list member and its accepted readiness in one MVCC cut.
 pub(crate) async fn list_views(
     pool: &PgPool,
@@ -1248,7 +1342,11 @@ pub(crate) async fn list_views(
                 }
                 _ => None,
             };
+            let current_permissions = if fresh && sidecar.state == SidecarState::Active {
+                current_permissions(conn, &cut).await?
+            } else { None };
             let view=SidecarView {
+                current_permissions,
                 audience_state, main_strand_id: arkret_wire::StrandId::from_event_id(&main), project_resume_candidate,
                 sidecar, access_readiness, mls_context,
                 participant_authority,

@@ -9,8 +9,7 @@ const REALM: &str = "ak:realm:ATYL-87CDhaLQem29G2JQCXbZ_8zuu7khej2MbrsGLK6";
 
 fn policy_operation(policy_revision: u64, federation_policy: &str) -> Operation {
     arkret_event_draft::test_support::raw_projected_operation(
-        arkret_identifiers::OperationId::new(format!("ak:operation:{}", uuid::Uuid::now_v7()))
-            .unwrap(),
+        arkret_identifiers::LocalOperationId::new(uuid::Uuid::now_v7().to_string()).unwrap(),
         arkret_identifiers::RealmId::new(REALM).unwrap(),
         arkret_wire::EventKind::RealmPolicyBundle.as_str(),
         json!({
@@ -44,8 +43,7 @@ fn high_assurance_rejects_open_or_omitted_federation_policy() {
     ));
 
     let omitted = arkret_event_draft::test_support::raw_projected_operation(
-        arkret_identifiers::OperationId::new(format!("ak:operation:{}", uuid::Uuid::now_v7()))
-            .unwrap(),
+        arkret_identifiers::LocalOperationId::new(uuid::Uuid::now_v7().to_string()).unwrap(),
         arkret_identifiers::RealmId::new(REALM).unwrap(),
         arkret_wire::EventKind::RealmPolicyBundle.as_str(),
         json!({"policy_revision": 1, "content_encryption_floor": "e2ee_required"}),

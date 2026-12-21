@@ -11,7 +11,7 @@ use arkret_models_collaboration::governance::peer_contact::{
 use arkret_models_identity::ServiceResolutionCarrier;
 #[cfg(test)]
 use arkret_wire::Base64UrlString;
-use arkret_wire::{DetachedObjectSignature, DidUrl, Event, IdempotencyKey, ProtocolOperationId};
+use arkret_wire::{DetachedObjectSignature, DidUrl, Event, IdempotencyKey, ServiceOperationId};
 #[cfg(test)]
 use base64::Engine as _;
 #[cfg(test)]
@@ -70,7 +70,7 @@ impl ContactAction {
 }
 
 struct ContactCommand {
-    operation_id: ProtocolOperationId,
+    operation_id: ServiceOperationId,
     holder: ContactPeer,
     branch: ContactAction,
 }
@@ -941,7 +941,7 @@ pub(super) async fn signed_current_proof(
 fn contact_direction_version(event: &Event) -> Result<u64, AppError> {
     event
         .payload
-        .get("version")
+        .get("revision")
         .and_then(Value::as_u64)
         .filter(|v| *v > 0 && *v <= 9_007_199_254_740_991)
         .ok_or_else(|| AppError::param_invalid("Contact lifetime operation version missing"))
@@ -1518,7 +1518,7 @@ fn plan_contact_commit<'a>(
                     request_slot_owner: holder.clone(),
                     contact_round_id: contact_round_id.clone(),
                     request_event_ref: request_receipt.core.request_event_ref.clone(),
-                    version,
+                    revision: version,
                     predecessor_event_ref,
                     observed_at: accepted_at,
                     outgoing_request_state: OutgoingRequestState::Absent,
@@ -2227,7 +2227,7 @@ mod device_authorization_account_tests {
                         DidCoreId::new("ak:did_core:web:station.example").unwrap(),
                     ),
                 },
-                version: 1,
+                revision: 1,
                 predecessor_event_ref: None,
                 initial_contact_round_id: None,
                 request_event_ref: EventId::new(
@@ -2485,7 +2485,7 @@ mod device_authorization_account_tests {
             "ak:did_core:web:alice.example",
             "ak:did_core:web:station.example",
         );
-        let mut payload = serde_json::json!({"peer":ContactPeer::Human{account_id:peer.as_account_id().unwrap().clone()},"version":version});
+        let mut payload = serde_json::json!({"peer":ContactPeer::Human{account_id:peer.as_account_id().unwrap().clone()},"revision":version});
         if let Some(pred) = predecessor {
             payload["predecessor_event_id"] = serde_json::json!(pred);
         }
@@ -2697,7 +2697,7 @@ mod device_authorization_account_tests {
                     DidCoreId::new("ak:did_core:web:remote.example").unwrap(),
                 ),
             },
-            version: 1,
+            revision: 1,
             predecessor_event_ref: None,
             initial_contact_round_id: None,
             request_event_ref: EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [9; 32]),
@@ -2957,7 +2957,7 @@ async fn validate_command(
                 .map_err(invalid)?;
             binding(
                 &p.trust_domain_id,
-                p.version,
+                p.revision,
                 p.predecessor_event_ref.as_ref(),
             )?;
             if p.initial_contact_round_id != initial {
@@ -2994,7 +2994,7 @@ async fn validate_command(
                 .map_err(invalid)?;
             binding(
                 &p.trust_domain_id,
-                p.version,
+                p.revision,
                 p.predecessor_event_ref.as_ref(),
             )?;
             let request_receipt = retained_incoming_receipt(
@@ -3024,7 +3024,7 @@ async fn validate_command(
                 .map_err(invalid)?;
             binding(
                 &p.trust_domain_id,
-                p.version,
+                p.revision,
                 p.predecessor_event_ref.as_ref(),
             )?;
             let request_receipt = retained_incoming_receipt(
@@ -3050,7 +3050,7 @@ async fn validate_command(
                 .map_err(invalid)?;
             binding(
                 &p.trust_domain_id,
-                p.version,
+                p.revision,
                 Some(&p.predecessor_event_ref),
             )?;
             if p.initial_contact_round_id != fixed_initial(prior.ok_or_else(stale)?)? {
@@ -3070,7 +3070,7 @@ async fn validate_command(
                 .map_err(invalid)?;
             binding(
                 &p.trust_domain_id,
-                p.version,
+                p.revision,
                 Some(&p.predecessor_event_ref),
             )?;
             if p.initial_contact_round_id != fixed_initial(prior.ok_or_else(stale)?)? {
@@ -3086,17 +3086,16 @@ async fn validate_command(
         _ => return Err(AppError::schema_violation("unsupported Contact Event")),
     };
     let operation = match &branch {
-        ContactAction::Request { .. } => "ak.self.contact.command.request.v1",
-        ContactAction::Response { .. } => "ak.self.contact.command.respond.v1",
-        ContactAction::Reject { .. } => "ak.self.contact.command.reject.v1",
-        ContactAction::ScopeUpdate { .. } => "ak.self.contact.scope.command.update.v1",
-        ContactAction::Tombstone { .. } => "ak.self.contact.command.tombstone.v1",
+        ContactAction::Request { .. } => ServiceOperationId::SelfContactCommandRequestV1,
+        ContactAction::Response { .. } => ServiceOperationId::SelfContactCommandRespondV1,
+        ContactAction::Reject { .. } => ServiceOperationId::SelfContactCommandRejectV1,
+        ContactAction::ScopeUpdate { .. } => ServiceOperationId::SelfContactScopeCommandUpdateV1,
+        ContactAction::Tombstone { .. } => ServiceOperationId::SelfContactCommandTombstoneV1,
     };
     Ok(ContactCommand {
         holder,
         branch,
-        operation_id: ProtocolOperationId::new(format!("ak:operation:{operation}"))
-            .map_err(|e| AppError::internal(e.to_string()))?,
+        operation_id: operation,
     })
 }
 fn check_confirmed(record: &ContactRecord, holder: &ContactPeer) -> Result<(), AppError> {
@@ -3177,7 +3176,7 @@ pub(super) async fn prestate(
             .find(|slot| slot.owner_id == actor && slot.peer_id == peer)
         {
             response.own_direction_head = Some(ContactOwnDirectionHead {
-                version: slot.version,
+                revision: slot.version,
                 head_event_id: slot.head_event_ref.clone(),
                 first_round_id: first.clone(),
                 current_round_id: record.contact_round_id.clone(),
@@ -3220,14 +3219,14 @@ pub(super) async fn prestate(
                         record.tombstone_event_ref.as_ref()
                     }
                     .ok_or_else(unavailable)?;
-                    let closed_at_version = record
+                    let closed_at_revision = record
                         .request_slot_states
                         .iter()
                         .find(|s| &s.head_event_ref == closed)
                         .ok_or_else(unavailable)?
                         .version;
                     response.closed_fact = Some(ContactClosedFact {
-                        closed_at_version,
+                        closed_at_revision,
                         closed_event_id: closed.clone(),
                         first_round_id: first,
                     });

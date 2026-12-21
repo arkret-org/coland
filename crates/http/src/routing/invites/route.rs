@@ -6,7 +6,7 @@ use coland_http::error::AppError;
 
 use crate::state::AppState;
 
-fn no_route() -> AppError {
+pub(super) fn no_route() -> AppError {
     // A URL, locator or verifier diagnostic may contain private route material.
     crate::app_error!(
         FailedPrecondition,

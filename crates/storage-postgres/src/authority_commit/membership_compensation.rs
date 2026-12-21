@@ -20,33 +20,17 @@ fn inconsistent() -> PersistenceError {
     )
 }
 
-impl crate::PgAuthorityCommitStore {
-    /// The issuer evidence is resolved by the Station itself. Persist it
-    /// alongside the authorization so a private handoff retains the original.
-    pub async fn escrow_join_compensation(
-        &self,
-        submission: &arkret_wire::EventAdmissionSubmission,
-        claim: &arkret_wire::KeyPackageClaimAttestation,
-        history: &arkret_models_identity::AuthenticatedServiceResolution,
-        local: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<arkret_wire::StreamCommit> {
-        let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_, PgTransactionError, _>(async |conn| {
-            Box::pin(escrow(conn, submission, claim, history, local)).await
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
-    }
-}
-
-async fn escrow(
+pub(super) async fn escrow(
     conn: &mut AsyncPgConnection,
     submission: &arkret_wire::EventAdmissionSubmission,
-    claim: &arkret_wire::KeyPackageClaimAttestation,
     history: &arkret_models_identity::AuthenticatedServiceResolution,
     local: &arkret_wire::DidCoreId,
 ) -> Result<arkret_wire::StreamCommit, PgTransactionError> {
     submission.validate().map_err(|_| inconsistent())?;
+    let claim = submission
+        .post_join_claim_attestation
+        .as_deref()
+        .ok_or_else(inconsistent)?;
     let comp = submission
         .mls_join_timeout_compensation
         .as_deref()
@@ -58,6 +42,7 @@ async fn escrow(
     let reservation = &receipt.reservation;
     let mut original = submission.clone();
     original.mls_join_timeout_compensation = None;
+    original.post_join_claim_attestation = None;
     let digest = arkret_canonical::canonical_sha256(&original).map_err(invalid)?;
     let realm = &comp.realm_id;
     let join = &comp.join_commit_id;
@@ -68,7 +53,7 @@ async fn escrow(
         .ok_or_else(inconsistent)?;
     let row = sql_query(
         "SELECT jsonb_build_object('delegation',a.delegation,'commit',c.commit_json,
-            'claim',a.claim_attestation,'won',a.winning_add IS NOT NULL,'current',m.current_commit_id) AS payload
+            'claim',a.claim_attestation,'history',a.claim_issuer_resolution,'won',a.winning_add IS NOT NULL,'current',m.current_commit_id) AS payload
          FROM mls_join_activations a
          JOIN stream_commits c ON c.commit_id=a.join_commit_id AND c.realm_id=a.realm_id
          JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
@@ -87,7 +72,10 @@ async fn escrow(
     let value = serde_json::to_value(comp).map_err(invalid)?;
     let proof = serde_json::to_value(claim).map_err(invalid)?;
     if !row["delegation"].is_null() {
-        if row["delegation"] != value || row["claim"] != proof {
+        if row["delegation"] != value
+            || row["claim"] != proof
+            || row["history"] != serde_json::to_value(history).map_err(invalid)?
+        {
             return Err(inconsistent().into());
         }
         return Ok(commit);
@@ -358,6 +346,7 @@ async fn executor(
             resolutions,
             bundles,
             empty_sources_present,
+            session_anchor_at,
         ) => {
             let executor_service_id = executor_actor
                 .as_account_id()
@@ -365,6 +354,7 @@ async fn executor(
                 .ok_or_else(inconsistent)?;
             let digest =
                 authority_forward_body_digest(&PeerAuthorityForwardCompensationRequestBody {
+                    session_anchor_at: *session_anchor_at,
                     endpoint_auth_bundles: bundles.clone(),
                     branch: AuthorityForwardBranch::AuthorityForward,
                     atomic_submission: unit.clone(),
@@ -387,7 +377,7 @@ pub(super) async fn commit(
     source: &MembershipCompensationExecutorSource,
     local: &arkret_wire::DidCoreId,
     sign: MembershipCompensationSigner<'_>,
-    operation: &arkret_wire::OperationId,
+    operation: &arkret_wire::LocalOperationId,
 ) -> Result<MembershipCompensationAcceptanceOutcome, PgTransactionError> {
     let event = &unit.event_submission.event;
     let comp = &unit
@@ -518,7 +508,7 @@ pub(super) async fn commit(
             compensation_basis_digest: opening.basis_digest().map_err(invalid)?,
             executor_signer_fact: executor(conn, unit, source, local, at).await?,
         });
-    if let MembershipCompensationExecutorSource::ForwardedDevice(_, _, bundles, _) = source {
+    if let MembershipCompensationExecutorSource::ForwardedDevice(_, _, bundles, ..) = source {
         arkret_wire::validate_endpoint_auth_dictionary(bundles, fact.user_bundle_id())
             .map_err(invalid)?;
         crate::endpoint_authority::verify_replica_endpoint(conn, Some(&fact), bundles.first(), at)

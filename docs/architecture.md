@@ -106,12 +106,41 @@ The server publishes durable notification references through PostgreSQL. Each re
 ## Multi-replica operation
 
 - All replicas must use the same logical PostgreSQL database.
-- Built-in transport rate limits are process-local; shared
-  fleet limits belong at the gateway.
+- The current single-replica deployment uses process-local fixed-window
+  rate limits. Restarting Coland resets those counters. Before adding replicas,
+  enforce a shared budget at the gateway or reverse proxy. Replicas cannot
+  enforce a combined quota with independent counters.
 - Durable caches and projections are hydrated on startup and updated from
   persisted operations. Ephemeral caches are bounded and have explicit expiry.
 - Federation outbox workers use durable claims and idempotency so delivery
   does not depend on a single process.
+
+## Session grants and DPoP replay protection
+
+Coland checks the presented grant against the Account Authority and verifies
+the holder key, method, externally visible URI (including the mount prefix),
+access-token hash and proof time. Allow 30 seconds of clock skew in either
+direction. The proxy must reject duplicate authorization and DPoP headers
+before forwarding. Coland also rejects repeated or comma-joined values.
+
+Once verification succeeds, all Station workers use the same PostgreSQL
+table, `dpop_jti_replays`. Each row contains only a SHA-256 digest of the
+canonical `[cnf_jkt, jti]` pair and an expiry. The unique key is independent of
+the method, URL and grant. An atomic registration keeps the key until 90
+seconds after the later of verification and `iat`. A live duplicate fails
+with HTTP 401 even after a process restart. A ledger failure returns HTTP
+503 and prevents admission. Keep the database and Station clocks synchronized.
+Quota resets and introspection cache expiry do not release replay keys.
+
+The Account Authority owns initial issuance, refresh, predecessor checks,
+reservations and replay of the original grant outcome. Coland returns a
+device authorization decision. Its durable gate receipt stores the device
+selector, expected authorization, action, intent digest, decision and timing.
+It excludes the original grant, refresh credential, possession proof and
+request body from the issuer. The request memo and introspection cache use
+a digest bound to the credential, audience and authority context. Retrying
+a business operation requires a fresh transport proof even when recovering
+the original outcome.
 
 ## Source pointers
 

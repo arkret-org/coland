@@ -358,7 +358,7 @@ async fn a_rate_quota_is_reserved_with_the_event_it_admits() {
             "constraint_subkind": "rate",
             "effect": "allow",
             "max_operation_count": 1,
-            "period": "P1D",
+            "period_ms":86400000,
             "constraint_scope": "per_realm"
         }]),
     )
@@ -913,7 +913,7 @@ async fn grant_budget_uses_original_acceptance_across_reopened_store_and_exact_d
     let actor = local(&pool, "budget-holder").await;
     let discussion = discussion(&pool, "budget-realm", &actor).await;
     let grant = grant(&pool, &discussion, &discussion.head.authority_commit, &actor, &["ak.message.create"],
-        serde_json::json!([{"constraint_kind":"temporal","effect":"allow","evaluation_class":"realm_state","max_duration":"PT1H"}])).await;
+        serde_json::json!([{"constraint_kind":"temporal","effect":"allow","max_duration_ms":3600000}])).await;
     // Accept the signed grant half an hour after its authored timestamp.
     let grant = ordinary_realm::source_request(
         &pool,
@@ -971,7 +971,7 @@ async fn unproved_parent_session_budget_cannot_authorize_an_unbounded_child() {
     let discussion = discussion(&pool, "delegated-budget", &actor).await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let limit = serde_json::json!({"constraint_kind":"temporal","effect":"allow",
-        "evaluation_class":"external","max_session_duration":"PT2H"});
+        "max_session_duration_ms":7200000});
     let founder = founder_actor();
     let parent = grant(
         &pool,
@@ -1007,38 +1007,10 @@ async fn unproved_parent_session_budget_cannot_authorize_an_unbounded_child() {
         ConflictCode::TemporarilyUnavailable,
     )
     .await;
-    use arkret_models_kernel::session_grants::{SessionBudgetCheck, SessionBudgetOperation};
     use coland_storage::session_budget::SessionBudgetAdmission;
-    let account = founder.as_account_id().unwrap();
     let start = child.authority_commit.commit.committed_at;
     let source = |request: &EventCommitRequest| {
-        let operation = SessionBudgetOperation {
-            grant: arkret_wire::SessionGrantRef::new(
-                account.station_id.clone(),
-                "ak:session_grant:01900000-0000-7000-8000-000000000001"
-                    .parse()
-                    .unwrap(),
-            ),
-            account_id: request
-                .authority_commit
-                .event
-                .actor_id
-                .as_account_id()
-                .unwrap()
-                .clone(),
-            audience_id: account.station_id.clone(),
-            event_id: request.authority_commit.event.event_id.clone(),
-            event_kind: request.authority_commit.event.kind.clone(),
-        };
-        SessionBudgetAdmission {
-            operation: operation.clone(),
-            observation: Some(std::sync::Arc::new(SessionBudgetCheck::Current {
-                operation: Box::new(operation),
-                started_at: start,
-                checked_at: request.authority_commit.commit.committed_at,
-                expires_at: start + jiff::SignedDuration::from_hours(3),
-            })),
-        }
+        SessionBudgetAdmission::bound(&request.authority_commit.event, Some(start))
     };
     let mut bounded = child.authority_commit.event.payload["grant"].clone();
     bounded["constraints"].as_array_mut().unwrap().push(serde_json::json!({
@@ -1069,7 +1041,6 @@ async fn unproved_parent_session_budget_cannot_authorize_an_unbounded_child() {
 
 #[tokio::test]
 async fn issuer_session_budget_is_bound_to_one_message_and_its_durable_outcome() {
-    use arkret_models_kernel::session_grants::{SessionBudgetCheck, SessionBudgetOperation};
     use coland_storage::session_budget::SessionBudgetAdmission;
     let database = TestDatabase::lease().await;
     let pool = database.pool();
@@ -1077,7 +1048,7 @@ async fn issuer_session_budget_is_bound_to_one_message_and_its_durable_outcome()
     let actor = local(&pool, "timed-member").await;
     let discussion = discussion(&pool, "timed-realm", &actor).await;
     let limit = serde_json::json!({"constraint_kind":"temporal","effect":"allow",
-        "evaluation_class":"external","max_session_duration":"PT2H"});
+        "max_session_duration_ms":7200000});
     let grant = grant(
         &pool,
         &discussion,
@@ -1117,29 +1088,8 @@ async fn issuer_session_budget_is_bound_to_one_message_and_its_durable_outcome()
             authorization_ref: fact.key.authorization_ref.clone(),
         },
     ));
-    let session = arkret_wire::SessionGrantRef::new(
-        account.station_id.clone(),
-        arkret_wire::SessionGrantId::new(format!("ak:session_grant:{}", uuid::Uuid::now_v7()))
-            .unwrap(),
-    );
     let source = |request: &EventCommitRequest| {
-        let operation = SessionBudgetOperation {
-            grant: session.clone(),
-            account_id: account.clone(),
-            audience_id: account.station_id.clone(),
-            event_id: request.authority_commit.event.event_id.clone(),
-            event_kind: arkret_wire::EventKind::MessageCreate,
-        };
-        let observation = Some(std::sync::Arc::new(SessionBudgetCheck::Current {
-            operation: Box::new(operation.clone()),
-            started_at: start,
-            checked_at: request.authority_commit.commit.committed_at,
-            expires_at: start + jiff::SignedDuration::from_hours(3),
-        }));
-        SessionBudgetAdmission {
-            operation,
-            observation,
-        }
+        SessionBudgetAdmission::bound(&request.authority_commit.event, Some(start))
     };
     assert_refused(&pool, &uow, first.clone(), ConflictCode::CapabilityDenied).await;
     let binding = source(&first);
@@ -1170,13 +1120,13 @@ async fn issuer_session_budget_is_bound_to_one_message_and_its_durable_outcome()
 }
 
 #[tokio::test]
-async fn issuer_did_path_qualifies_only_the_original_delegation_route() {
+async fn delegation_requires_the_actual_issuer_and_contributing_parents() {
     use arkret_wire::EventKind;
     use serde_json::json;
     for shape in [
         "complete",
         "reversed",
-        "missing_hop",
+        "zero_depth",
         "joint_complete",
         "joint_mismatch",
         "unavailable_parent",
@@ -1187,14 +1137,14 @@ async fn issuer_did_path_qualifies_only_the_original_delegation_route() {
         let issuer = local(&pool, "delegate").await;
         let recipient = local(&pool, "reader").await;
         let founder = founder_actor();
-        let a = &founder.as_account_id().unwrap().principal_id;
-        let b = &issuer.as_account_id().unwrap().principal_id;
-        let path = match shape {
-            "complete" | "joint_complete" | "joint_mismatch" | "unavailable_parent"
-            | "split_actions" => json!([a, b]),
-            "reversed" => json!([b, a]),
-            _ => json!([b]),
+        // The current contract derives lineage from accepted references.
+        // Reverse the grant direction or remove its delegation depth at source.
+        let parent_subject = if shape == "reversed" {
+            &founder
+        } else {
+            &issuer
         };
+        let depth = if shape == "zero_depth" { 0 } else { 1 };
         let discussion = discussion(&pool, shape, &issuer).await;
         let uow = PgEventCommitUnitOfWork::new(pool.clone());
         let join = by(&pool,&discussion.head.authority_commit,EventKind::MemberState,&recipient,
@@ -1210,8 +1160,8 @@ async fn issuer_did_path_qualifies_only_the_original_delegation_route() {
         )
         .await;
         uow.commit_event(permission.clone()).await.unwrap();
-        let parent = grant(&pool,&discussion,&permission.authority_commit,&issuer,&["ak.message.create"],
-            json!([{"constraint_kind":"authority_control","effect":"allow","max_authority_depth":1,"authority_path_ids":path}])).await;
+        let parent = grant(&pool,&discussion,&permission.authority_commit,parent_subject,&["ak.message.create"],
+            json!([{"constraint_kind":"authority_control","effect":"allow","max_authority_depth":depth}])).await;
         uow.commit_event(parent.clone()).await.unwrap();
         let event = &parent.authority_commit.event;
         let mut body = event.payload["grant"].clone();
@@ -1221,20 +1171,23 @@ async fn issuer_did_path_qualifies_only_the_original_delegation_route() {
         body["issuer_authority_refs"] = json!([{"kind":"grant","grant_id":arkret_wire::GrantId::from_event_id(&event.event_id)}]);
         let mut previous = parent.authority_commit.clone();
         if shape.starts_with("joint_") || shape == "split_actions" {
-            let second_path = if shape != "joint_mismatch" {
-                json!([a, b])
+            body["actions"] = json!(["ak.event.read", "ak.message.create"]);
+            let second_action = "ak.event.read";
+            let second_subject = if shape == "joint_mismatch" {
+                &founder
             } else {
-                json!([b, a])
+                &issuer
             };
-            let second_action = if shape == "split_actions" {
-                body["actions"] = json!(["ak.event.read", "ak.message.create"]);
-                "ak.event.read"
-            } else {
-                "ak.message.create"
-            };
-            let second = grant(&pool, &discussion, &previous, &issuer, &[second_action],
+            let second = grant(
+                &pool,
+                &discussion,
+                &previous,
+                second_subject,
+                &[second_action],
                 json!([{"constraint_kind":"authority_control", "effect":"allow",
-                    "authority_regrant_allowed":true, "max_authority_depth":2, "authority_path_ids":second_path}])).await;
+                    "authority_regrant_allowed":true, "max_authority_depth":2}]),
+            )
+            .await;
             uow.commit_event(second.clone()).await.unwrap();
             previous = second.authority_commit;
             let references = body["issuer_authority_refs"].as_array_mut().unwrap();
@@ -1362,7 +1315,7 @@ async fn issuer_did_path_qualifies_only_the_original_delegation_route() {
                 let root: arkret_wire::RealmAuthorityRootValue =
                     serde_json::from_value(row.value).unwrap();
                 let reset = by(&pool, &event.authority_commit, EventKind::RealmAuthorityReset, &founder,
-                    json!({"realm_id":discussion.realm_id, "expected_state_digest":arkret_canonical::canonical_sha256(&root).unwrap()})).await;
+                    json!({"expected_state_digest":arkret_canonical::canonical_sha256(&root).unwrap()})).await;
                 uow.commit_event(reset.clone()).await.unwrap();
                 let blocked = message(
                     &pool,
@@ -1391,10 +1344,12 @@ async fn issuer_did_path_qualifies_only_the_original_delegation_route() {
         } else {
             let before = durable_rows(&pool).await;
             let error = uow.commit_event(child).await.unwrap_err();
-            assert!(
-                error.to_string().contains("grant_exceeds_issuer_authority"),
-                "{error}"
-            );
+            let reason = if shape == "zero_depth" {
+                "authority_regrant_denied"
+            } else {
+                "grant_exceeds_issuer_authority"
+            };
+            assert!(error.to_string().contains(reason), "{shape}: {error}");
             assert_eq!(before, durable_rows(&pool).await);
             let event = message(
                 &pool,
@@ -1461,7 +1416,7 @@ async fn retired_idle_grant_is_rejected_without_disabling_an_independent_grant()
         &original.authority_commit,
         &member,
         &["ak.message.create"],
-        json!([{"constraint_kind":"temporal","effect":"allow","max_duration":"PT1H"}]),
+        json!([{"constraint_kind":"temporal","effect":"allow","max_duration_ms":3600000}]),
     )
     .await;
     uow.commit_event(other.clone()).await.unwrap();
@@ -1538,7 +1493,7 @@ async fn assigned_strand_field_rule_tracks_committed_relations() {
 }
 
 #[tokio::test]
-async fn same_scope_child_preserves_parent_selector_at_admission() {
+async fn child_cannot_expand_parent_selector_at_admission() {
     use arkret_wire::{EventKind, GrantId, WireResourceSelector};
     use serde_json::json;
     let database = TestDatabase::lease().await;
@@ -1547,16 +1502,29 @@ async fn same_scope_child_preserves_parent_selector_at_admission() {
     let discussion = discussion(&pool, "same-scope", &member).await;
     let founder = founder_actor();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let parent = grant(
+    let draft = grant(
         &pool,
         &discussion,
         &discussion.head.authority_commit,
         &founder,
         &["ak.message.create"],
         json!([{
-            "constraint_kind":"authority_control", "effect":"allow", "authority_scope":"same_scope",
+            "constraint_kind":"authority_control", "effect":"allow",
             "max_authority_depth":1
         }]),
+    )
+    .await;
+    let mut payload = json!(draft.authority_commit.event.payload);
+    payload["grant"]["resources"] = json!([WireResourceSelector::strand(
+        discussion.realm_id.clone(),
+        discussion.strand_id.clone()
+    )]);
+    let parent = by(
+        &pool,
+        &discussion.head.authority_commit,
+        EventKind::CapabilityGrant,
+        &founder,
+        payload,
     )
     .await;
     uow.commit_event(parent.clone()).await.unwrap();
@@ -1566,22 +1534,19 @@ async fn same_scope_child_preserves_parent_selector_at_admission() {
         json!([{"kind":"grant", "grant_id":GrantId::from_event_id(&event.event_id)}]);
     body["subject"] = json!(member);
     body["constraints"][0]["max_authority_depth"] = json!(0);
-    let mut narrowed = body.clone();
-    narrowed["resources"] = json!([WireResourceSelector::strand(
-        discussion.realm_id.clone(),
-        discussion.strand_id.clone()
-    )]);
+    let mut expanded = body.clone();
+    expanded["resources"] = json!([WireResourceSelector::realm(discussion.realm_id.clone())]);
     let refused = by(
         &pool,
         &parent.authority_commit,
         EventKind::CapabilityGrant,
         &founder,
-        json!({"grant":narrowed}),
+        json!({"grant":expanded}),
     )
     .await;
     let error = uow.commit_event(refused.clone()).await.unwrap_err();
     assert!(
-        error.to_string().contains("authority_scope_mismatch"),
+        error.to_string().contains("grant_exceeds_issuer_authority"),
         "{error}"
     );
     let store = PgAuthorityCommitStore { pool: pool.clone() };

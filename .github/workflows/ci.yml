@@ -78,6 +78,18 @@ jobs:
         run: python scripts/check-env-docs.py
         working-directory: arkret-org/coland
 
+      - name: Station process configuration boundary
+        working-directory: arkret-org/coland
+        run: |
+          python scripts/coland_env_read_inventory.py --check
+          python -m unittest discover -s scripts -p test_coland_env_read_inventory.py
+
+      - name: Station configuration regression tests
+        working-directory: arkret-org/coland
+        run: |
+          cargo +1.99 test --locked -p coland --lib process_config::
+          cargo +1.99 test --locked -p coland-http --features conformance-harness --lib scheduling_controls_require_development
+
       - name: Test-support surface gate
         run: python scripts/check-test-support-surface.py
         working-directory: arkret-org/coland

@@ -194,10 +194,8 @@ async fn applet_registration_requires_realm_admin() {
 
     let registration = |sender: &str| {
         arkret_event_draft::test_support::raw_projected_operation(
-            arkret_identifiers::OperationId::new(
-                "ak:operation:01904100-0000-7000-8000-57d7d855a99e",
-            )
-            .unwrap(),
+            arkret_identifiers::LocalOperationId::new("01904100-0000-7000-8000-57d7d855a99e")
+                .unwrap(),
             arkret_identifiers::RealmId::new(realm_id.to_owned()).unwrap(),
             arkret_wire::EventKind::AppletRegistration.as_str(),
             json!({

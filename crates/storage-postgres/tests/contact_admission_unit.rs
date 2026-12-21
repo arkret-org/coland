@@ -121,18 +121,18 @@ fn intent(
     action: ContactCompletionAction,
     accepted_at: Timestamp,
 ) -> ContactCompletionIntent {
+    use arkret_wire::ServiceOperationId;
+    let operation_id = match &action {
+        ContactCompletionAction::Request { .. } => ServiceOperationId::SelfContactCommandRequestV1,
+        ContactCompletionAction::Response { .. } => ServiceOperationId::SelfContactCommandRespondV1,
+        ContactCompletionAction::Reject { .. } => ServiceOperationId::SelfContactCommandRejectV1,
+        ContactCompletionAction::ScopeUpdate => ServiceOperationId::SelfContactScopeCommandUpdateV1,
+        ContactCompletionAction::Tombstone => ServiceOperationId::SelfContactCommandTombstoneV1,
+    };
     let request = matches!(action, ContactCompletionAction::Request { .. });
     let mut intent = ContactCompletionDraft {
         event: event.clone(),
-        operation_id: arkret_wire::ProtocolOperationId::new(format!(
-            "ak:operation:contact-{}",
-            event
-                .event_id
-                .event_digest()
-                .as_str()
-                .trim_start_matches("sha256:")
-        ))
-        .unwrap(),
+        operation_id,
         holder: holder.clone(),
         action,
         response_binding: ContactCompletionBinding {
@@ -231,7 +231,7 @@ async fn requested(database: &TestDatabase) -> Requested {
         EventKind::ContactRequested,
         &alice(),
         serde_json::json!({
-            "trust_domain_id":"ak:trust_domain:contact.test","version":1,
+            "trust_domain_id":"ak:trust_domain:contact.test","revision":1,
             "peer": bob(),
             "granted_to_peer_scopes": ["direct_message"],
             "introduction_evidence_digest": format!("sha256:{}", "e".repeat(64)),
@@ -362,7 +362,7 @@ async fn response(
         request_slot_owner: bob().contact_actor_id(),
         contact_round_id: contact_round_id.clone(),
         predecessor_event_ref: None,
-        version: 1,
+        revision: 1,
         observed_at: arkret_canonical::normalize_timestamp_canonical(accepted_at),
         outgoing_request_state: OutgoingRequestState::Absent,
     };
@@ -377,7 +377,7 @@ async fn response(
             "trust_domain_id":"ak:trust_domain:contact.test",
             "peer": alice(),
             "contact_round_id": contact_round_id,
-            "version": 1,
+            "revision": 1,
             "request_event_id": request_event.event_id,
             "request_acceptance_receipt_digest": receipt_digest,
             "granted_to_peer_scopes": ["direct_message"],
@@ -434,7 +434,7 @@ async fn reverse_request(requested: &mut Requested) -> ContactCompletionIntent {
         EventKind::ContactRequested,
         &bob(),
         serde_json::json!({
-            "trust_domain_id":"ak:trust_domain:contact.test","version":1,"peer":alice(),
+            "trust_domain_id":"ak:trust_domain:contact.test","revision":1,"peer":alice(),
             "granted_to_peer_scopes":["direct_message"],
             "introduction_evidence_digest":format!("sha256:{}", "f".repeat(64)),
         }),
@@ -500,7 +500,7 @@ async fn rejection(
         &bob(),
         serde_json::json!({
             "trust_domain_id":"ak:trust_domain:contact.test","peer":alice(),
-            "version":2,"predecessor_event_id":predecessor,
+            "revision":2,"predecessor_event_id":predecessor,
             "request_event_id":receipt.core.request_event_ref,
             "request_acceptance_receipt_digest":receipt.computed_receipt_digest().unwrap(),
         }),
@@ -705,7 +705,7 @@ async fn wrong_revision_foreign_slot_and_lost_row_cas_refuse_with_zero_writes() 
 
     // A predecessor or sequence the slot never accepted.
     let skipped = response(&requested, |absence| {
-        absence.version = 2;
+        absence.revision = 2;
     })
     .await;
     assert!(uow.commit_event(skipped.clone()).await.is_err());
@@ -847,7 +847,7 @@ async fn glare_choice_refuses_stale_rejection_without_advancing_the_slot() {
             outgoing.core.trust_domain_id.clone(),
             outgoing.core.initial_contact_round_id.clone(),
             round.compute_id().unwrap(),
-            outgoing.core.version,
+            outgoing.core.revision,
             outgoing.core.request_event_ref.clone(),
             bob().contact_actor_id(),
             outgoing.core.issuer_id.clone(),
@@ -866,7 +866,7 @@ async fn glare_choice_refuses_stale_rejection_without_advancing_the_slot() {
             .iter_mut()
             .find(|state| state.owner_id == bob().contact_actor_id())
             .unwrap();
-        assert_eq!(own.version, outgoing.core.version);
+        assert_eq!(own.version, outgoing.core.revision);
         assert_eq!(own.head_event_ref, outgoing.core.request_event_ref);
         assert!(
             matches!(&own.request_choice, Some(ContactRequestChoice::Open {request_event_ref}) if request_event_ref == &outgoing.core.request_event_ref)

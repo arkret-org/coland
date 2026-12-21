@@ -56,7 +56,7 @@ async fn command(
     let payload = ContactRequestedPayload {
         trust_domain_id: query.trust_domain.clone(),
         initial_contact_round_id: None,
-        version: 1,
+        revision: 1,
         predecessor_event_ref: None,
         peer: query.peer.clone(),
         granted_to_peer_scopes: vec![ContactScope::Presence],
@@ -111,7 +111,7 @@ async fn concurrent_signed_contact_requests_retain_one_durable_original() {
     let current = Box::pin(prestate(&state, &session, query)).await.unwrap();
     assert_eq!(current.state, ContactPrestateState::WrittenPending);
     let head = current.own_direction_head.unwrap();
-    assert_eq!(head.version, 1);
+    assert_eq!(head.revision, 1);
     assert_eq!(head.head_event_id, body.signed_event.event_id);
     let mut conflict = body.clone();
     conflict.introduction_evidence = Some(ContactIntroductionEvidence::SameStation);

@@ -33,6 +33,7 @@ fn digest<T: serde::Serialize>(value: &T) -> ServiceResult<Hash> {
     Hash::new(arkret_canonical::canonical_sha256(value).map_err(invalid)?).map_err(invalid)
 }
 async fn freeze(
+    session: &SessionIdentityState,
     state: &AppState,
     unit: &DirectConversationFoundingUnitSubmission,
     facts: &DirectConversationFoundingFacts,
@@ -97,6 +98,7 @@ async fn freeze(
             &authority,
             &resolutions,
             &bundles,
+            crate::routing::session_budget::anchor(session),
         )
         .map_err(wire_refusal)?;
         let mut devices = Vec::with_capacity(4);
@@ -117,6 +119,7 @@ async fn freeze(
     };
     let request = PeerAuthoritySubmitRequestBody::AuthorityForwardDirectConversation(Box::new(
         PeerAuthorityForwardDirectConversationRequestBody {
+            session_anchor_at: crate::routing::session_budget::anchor(session),
             branch: AuthorityForwardBranch::AuthorityForward,
             direct_conversation_founding_forward: DirectConversationFoundingForward {
                 unit: unit.clone(),
@@ -170,7 +173,7 @@ pub(super) async fn send(
     let bytes = match app.direct_forward_intent(&intent, None).await? {
         Some(original) => original,
         None => {
-            let candidate = freeze(state, unit, facts).await?;
+            let candidate = freeze(session, state, unit, facts).await?;
             app.direct_forward_intent(&intent, Some(&candidate))
                 .await?
                 .ok_or_else(|| missing("lost frozen founding intent"))?
@@ -185,6 +188,12 @@ pub(super) async fn send(
     else {
         return Err(invalid("wrong frozen branch"));
     };
+    if stored.session_anchor_at != crate::routing::session_budget::anchor(session) {
+        return Err(ServiceError::protocol(
+            ErrorCode::CapabilityDenied,
+            "founding retry belongs to another session",
+        ));
+    }
     if stored.direct_conversation_founding_forward.unit != *unit {
         return Err(invalid("frozen forward changed original Events"));
     }
@@ -283,6 +292,7 @@ pub(in crate::state) async fn accept(
             authority,
             &request.service_resolutions,
             &request.endpoint_auth_bundles,
+            request.session_anchor_at,
         )
         .map_err(wire_refusal)?
     } else {

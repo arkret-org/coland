@@ -665,9 +665,9 @@ pub async fn chaos_operation(
     }
     let operation_id = query_param(req, "operation_id")
         .ok_or_else(|| AppError::param_missing("missing operation_id"))?;
-    if !operation_id.starts_with("ak:operation:") {
+    if arkret_wire::LocalOperationId::new(operation_id.clone()).is_err() {
         return Err(AppError::param_invalid(
-            "operation_id must use ak:operation:",
+            "operation_id must be a local UUIDv7",
         ));
     }
 

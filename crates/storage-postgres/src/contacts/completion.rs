@@ -369,7 +369,7 @@ async fn install_evidence(
         .iter_mut()
         .find(|slot| slot.owner_id == event.actor_id)
         .ok_or_else(|| invalid("Contact operation cursor missing"))?;
-    if cursor.head_event_ref != event.event_id || cursor.version != operation.version() {
+    if cursor.head_event_ref != event.event_id || cursor.version != operation.revision() {
         return Err(PersistenceError::Conflict(
             "Contact head changed before source evidence publication".into(),
         ));
@@ -512,7 +512,7 @@ async fn install_evidence(
             || proof.holder != intent.plan.holder
             || proof.peer != peer
             || proof.head_event_ref != event.event_id
-            || proof.version != operation.version()
+            || proof.revision != operation.revision()
             || proof.scope_instances != own.scope_instances
         {
             return Err(invalid(
@@ -549,7 +549,7 @@ async fn install_evidence(
             .find(|d| d.head_operation.holder() == &proof.holder)
             .ok_or_else(|| invalid("counterpart original operation missing"))?;
         if direction.head_operation.event().event_id != proof.head_event_ref
-            || direction.head_operation.version() != proof.version
+            || direction.head_operation.revision() != proof.revision
             || direction.scope_instances != proof.scope_instances
         {
             return Err(invalid("counterpart current changes original own head"));

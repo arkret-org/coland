@@ -912,16 +912,107 @@ async fn assert_post_join_escrow(
         ))
         .unwrap();
         let mut submission = original.clone();
+        submission.post_join_claim_attestation = Some(Box::new(claim.clone()));
         submission.mls_join_timeout_compensation = Some(Box::new(intent));
         submission
     };
     let exact = signed(comp.clone());
-    let mut tampered = claim.clone();
-    tampered.signature.signature =
+    // The same author-signed Event is transported privately only after J.
+    // Exercise the complete forward shape with a real issuer history.
+    use arkret_models_kernel::authority_commit::{
+        AuthorityForwardBranch, CommittedEventSubmission, PeerAuthorityForwardEventRequestBody,
+        SelfAuthoritySubmitRequestBody,
+    };
+    original.validate_initial_admission().unwrap();
+    exact.validate().unwrap();
+    assert!(
+        SelfAuthoritySubmitRequestBody::Event(exact.clone())
+            .validate()
+            .is_err()
+    );
+    assert!(
+        arkret_wire::AuthoritySubmitRequestBody::Event(exact.clone())
+            .validate()
+            .is_err()
+    );
+    let mut replica =
+        CommittedEventSubmission::from_source_submission(&exact, commit.clone(), None, None, None);
+    assert!(
+        replica
+            .event_submission
+            .post_join_claim_attestation
+            .is_none()
+    );
+    assert!(
+        replica
+            .event_submission
+            .mls_join_timeout_compensation
+            .is_none()
+    );
+    replica.event_submission = exact.clone();
+    assert!(matches!(
+        replica.validate(),
+        Err(arkret_wire::WireError::ProtocolCode {
+            code: arkret_wire::ErrorCode::SchemaViolation,
+            ..
+        })
+    ));
+    let mut forward = PeerAuthorityForwardEventRequestBody {
+        branch: AuthorityForwardBranch::AuthorityForward,
+        session_anchor_at: None,
+        event_submission: exact.clone(),
+        claim_issuer_resolution: None,
+        mls_group_state_material: None,
+        content_backup_sources: None,
+        producer_device_evidence: None,
+        producer_agent_evidence: None,
+        successor_device_evidence: None,
+        service_resolutions: Vec::new(),
+        endpoint_auth_bundles: Vec::new(),
+    };
+    assert!(forward.validate().is_err());
+    forward.service_resolutions.push(history.clone());
+    assert!(forward.validate().is_err());
+    forward.claim_issuer_resolution = Some(Box::new(history.clone()));
+    assert!(forward.validate().is_err());
+    forward.service_resolutions.clear();
+    forward.validate().unwrap();
+    let encoded = serde_json::to_value(&forward).unwrap();
+    assert!(encoded["event_submission"]["post_join_claim_attestation"].is_object());
+    assert!(encoded["claim_issuer_resolution"].is_object());
+    assert!(encoded.get("service_resolutions").is_none());
+    let mut wrong_issuer = history.clone();
+    wrong_issuer.service_kind = "media".into();
+    forward.claim_issuer_resolution = Some(Box::new(wrong_issuer.clone()));
+    assert!(forward.validate().is_err());
+    assert!(
+        store
+            .escrow_join_compensation(&exact, &wrong_issuer, station)
+            .await
+            .is_err()
+    );
+    forward.event_submission = original.clone();
+    forward.claim_issuer_resolution = Some(Box::new(history.clone()));
+    assert!(forward.validate().is_err());
+    let mut missing = exact.clone();
+    missing.post_join_claim_attestation = None;
+    assert!(
+        store
+            .escrow_join_compensation(&missing, &history, station)
+            .await
+            .is_err()
+    );
+    let mut tampered = exact.clone();
+    tampered
+        .post_join_claim_attestation
+        .as_mut()
+        .unwrap()
+        .signature
+        .signature =
         arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([0u8; 64])).unwrap();
     assert!(
         store
-            .escrow_join_compensation(&exact, &tampered, &history, station)
+            .escrow_join_compensation(&tampered, &history, station)
             .await
             .is_err()
     );
@@ -934,7 +1025,7 @@ async fn assert_post_join_escrow(
         arkret_wire::MlsJoinTimeoutCompensation::remove_proposal_digest(2).unwrap();
     assert!(
         store
-            .escrow_join_compensation(&wrong_digest, &claim, &history, station)
+            .escrow_join_compensation(&wrong_digest, &history, station)
             .await
             .is_err()
     );
@@ -944,7 +1035,7 @@ async fn assert_post_join_escrow(
     occupied.allocated_leaf_index = 0;
     assert!(
         store
-            .escrow_join_compensation(&signed(occupied), &claim, &history, station)
+            .escrow_join_compensation(&signed(occupied), &history, station)
             .await
             .is_err()
     );
@@ -952,7 +1043,7 @@ async fn assert_post_join_escrow(
     wrong.join_commit_id = arkret_wire::StreamCommitId::from_digest([83; 32]);
     assert!(
         store
-            .escrow_join_compensation(&signed(wrong), &claim, &history, station)
+            .escrow_join_compensation(&signed(wrong), &history, station)
             .await
             .is_err()
     );
@@ -964,22 +1055,28 @@ async fn assert_post_join_escrow(
             .is_none()
     );
     let (first, retry) = tokio::join!(
-        store.escrow_join_compensation(&exact, &claim, &history, station),
-        store.escrow_join_compensation(&exact, &claim, &history, station),
+        store.escrow_join_compensation(&exact, &history, station),
+        store.escrow_join_compensation(&exact, &history, station),
     );
     assert_eq!(&first.unwrap(), commit);
     assert_eq!(&retry.unwrap(), commit);
+    assert!(
+        store
+            .escrow_join_compensation(&exact, &wrong_issuer, station)
+            .await
+            .is_err()
+    );
     comp.claim_id = arkret_wire::KeypackageClaimId::new(claim_id()).unwrap();
     assert!(
         store
-            .escrow_join_compensation(&signed(comp), &claim, &history, station)
+            .escrow_join_compensation(&signed(comp), &history, station)
             .await
             .is_err()
     );
     let reopened = PgAuthorityCommitStore { pool: pool.clone() };
     assert_eq!(
         &reopened
-            .escrow_join_compensation(&exact, &claim, &history, station)
+            .escrow_join_compensation(&exact, &history, station)
             .await
             .unwrap(),
         commit

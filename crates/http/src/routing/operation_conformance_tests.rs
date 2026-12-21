@@ -1,5 +1,5 @@
 use arkret_event_draft::ProjectedEventOperation as Operation;
-use arkret_identifiers::OperationId;
+use arkret_identifiers::LocalOperationId;
 use serde_json::{Value, json};
 
 use super::*;
@@ -30,10 +30,10 @@ fn test_state() -> AppState {
 fn operation(index: usize, kind: impl AsRef<str>, payload: Value) -> Operation {
     // Build a deterministic UUIDv7 from the index (last 12 hex pad as hex of the index).
     let payload_part = format!("{:012x}", index);
-    let op_id = format!("ak:operation:01904100-0000-7000-8000-{payload_part}");
+    let op_id = format!("01904100-0000-7000-8000-{payload_part}");
     let realm_id = "ak:realm:Abeq9pC3fxOERl1X0ivHa5cJCBy41KfYu5LKvGfPFq5K".to_owned();
     arkret_event_draft::test_support::raw_projected_operation(
-        OperationId::new(op_id).unwrap(),
+        LocalOperationId::new(op_id).unwrap(),
         arkret_identifiers::RealmId::new(realm_id).unwrap(),
         kind.as_ref(),
         payload,

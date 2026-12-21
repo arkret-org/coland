@@ -225,7 +225,7 @@ async fn admit_context_attach(
             "context attachment requires a current project membership",
         ));
     }
-    if payload.version == 1 {
+    if payload.revision == 1 {
         require_known_context(conn, &source_realm, &payload.source_context_ref, account).await?;
     } else {
         crate::project_head::require_current(conn, &source_realm, &account.station_id).await?;
@@ -242,9 +242,9 @@ async fn admit_context_attach(
     .optional()
     .map_err(PersistenceError::database)?;
     match head {
-        None if payload.version == 1 && payload.predecessor_event_ref.is_none() => Ok(()),
+        None if payload.revision == 1 && payload.predecessor_event_ref.is_none() => Ok(()),
         Some(head)
-            if i64::try_from(payload.version).ok() == head.version.checked_add(1)
+            if i64::try_from(payload.revision).ok() == head.version.checked_add(1)
                 && payload.predecessor_event_ref.as_ref().map(|id| id.as_str())
                     == Some(head.attach_event_id.as_str()) =>
         {
@@ -288,7 +288,7 @@ pub(crate) async fn commit_in_connection(
             .map_err(|_| invalid("Sidecar context payload is invalid"))?;
         let position = i64::try_from(commit.stream_position)
             .map_err(|_| invalid("Sidecar stream position exceeds storage"))?;
-        let version = i64::try_from(payload.version)
+        let version = i64::try_from(payload.revision)
             .map_err(|_| invalid("Sidecar context version exceeds storage"))?;
         let digest = context_digest(&payload.source_context_ref)?;
         let context = serde_json::to_value(&payload.source_context_ref)

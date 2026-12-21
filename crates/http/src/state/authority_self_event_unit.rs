@@ -226,16 +226,6 @@ pub(super) async fn require_governance_change_eligibility(
     Ok(())
 }
 
-/// A private supplement is never an Event submission, even on exact replay.
-pub(super) fn require_public_admission(submission: &EventAdmissionSubmission) -> ServiceResult<()> {
-    if submission.mls_join_timeout_compensation.is_some() {
-        return Err(ServiceError::SchemaViolation(
-            "post-join escrow is private to the current governor".into(),
-        ));
-    }
-    Ok(())
-}
-
 /// The original outcome of an exact duplicate Event, before any producer,
 /// evidence freshness or admission check runs again.
 pub(super) async fn exact_replay(
@@ -1129,6 +1119,7 @@ pub(crate) async fn submit_applet_event(
         recovery_policy_approval: None,
         mls_group_state_material: None,
         mls_join_admission_receipt: None,
+        post_join_claim_attestation: None,
         mls_join_timeout_compensation: None,
         event,
         approval_signatures: None,

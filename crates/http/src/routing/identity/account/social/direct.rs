@@ -45,7 +45,7 @@ pub(crate) async fn fresh_direct_contact_evidence(
             .iter()
             .find(|slot| slot.owner_id == holder.contact_actor_id())
             .is_none_or(|slot| {
-                slot.version != op.version()
+                slot.version != op.revision()
                     || slot.head_event_ref != op.event().event_id
                     || slot.operation_digest.as_ref() != Some(&original_digest)
             })

@@ -683,10 +683,8 @@ mod relation_primary_domain_tests {
             _ => panic!("unexpected relation fixture kind"),
         }
         arkret_event_draft::test_support::raw_projected_operation(
-            arkret_identifiers::OperationId::new(format!(
-                "ak:operation:01904100-0000-7000-8000-{suffix}"
-            ))
-            .unwrap(),
+            arkret_identifiers::LocalOperationId::new(format!("01904100-0000-7000-8000-{suffix}"))
+                .unwrap(),
             arkret_identifiers::RealmId::new(REALM.to_owned()).unwrap(),
             kind.as_str(),
             payload,

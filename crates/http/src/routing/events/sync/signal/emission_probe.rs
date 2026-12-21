@@ -13,10 +13,9 @@ pub(super) async fn pause(
     if !state.config().development_mode {
         return Ok(None);
     }
-    let Some(path) = std::env::var_os("COLAND_CONFORMANCE_SIGNAL_EMISSION_PAUSE_FILE") else {
+    let Some(path) = state.config().probes.signal_emission.clone() else {
         return Ok(None);
     };
-    let path = PathBuf::from(path);
     let selected = match tokio::fs::read(&path).await {
         Ok(selected) => selected,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),

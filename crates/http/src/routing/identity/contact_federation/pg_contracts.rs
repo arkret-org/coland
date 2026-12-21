@@ -118,7 +118,7 @@ fn current_request(
         },
         trust_domain_id: state.config().trust_domain.clone(),
         initial_contact_round_id: None,
-        known_version: 0,
+        known_revision: 0,
         grant_event_refs: vec![],
         contact_address: PeerContactAddress::for_recipient(
             ContactPeer::Human {
@@ -223,10 +223,10 @@ async fn peer_control_same_wire_key_isolated_by_full_requester_and_exact_first_w
         serde_json::to_value(&separate).unwrap()
     );
     let mut changed = request.clone();
-    let PeerContactSubmitRequestBody::CurrentRefresh { known_version, .. } = &mut changed else {
+    let PeerContactSubmitRequestBody::CurrentRefresh { known_revision, .. } = &mut changed else {
         unreachable!()
     };
-    *known_version = 1;
+    *known_revision = 1;
     let conflict = handle_current_refresh(&key, &state, &changed, fixture.station.as_str())
         .await
         .unwrap_err();

@@ -26,11 +26,10 @@ pub(super) async fn pause(
     ) {
         return Ok(());
     }
-    let Some(path) = std::env::var_os("COLAND_CONFORMANCE_CURSOR_EMISSION_PAUSE_FILE") else {
+    let Some(path) = state.config().probes.cursor_emission.as_ref() else {
         return Ok(());
     };
-    let path = std::path::PathBuf::from(path);
-    let selected = match tokio::fs::read(&path).await {
+    let selected = match tokio::fs::read(path).await {
         Ok(bytes) => serde_json::from_slice::<Vec<arkret_wire::Hash>>(&bytes)
             .map_err(|_| ErrorCode::TemporarilyUnavailable)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),

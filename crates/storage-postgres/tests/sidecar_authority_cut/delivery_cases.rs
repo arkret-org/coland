@@ -267,7 +267,7 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
             created_at,
         );
         let mut strand = ordinary_realm::source_request(&pool, strand).await;
-        let operation_id = format!("ak:operation:{}", uuid::Uuid::now_v7());
+        let operation_id = uuid::Uuid::now_v7().to_string();
         assert_eq!(strand.projections.len(), 1);
         assert_eq!(
             strand.projections[0].event_id,

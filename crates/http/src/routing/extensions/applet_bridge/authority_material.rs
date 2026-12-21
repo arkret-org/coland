@@ -39,6 +39,7 @@ pub(super) async fn read(
         .applet_authority_material(
             &verified.applet_id,
             &verified.service_id,
+            &verified.authenticated_document,
             &state.service_core_id(),
             &request,
         )

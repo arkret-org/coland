@@ -111,6 +111,7 @@ pub(super) async fn process_verified_transaction(
                 state,
                 &transaction.applet_id,
                 &transaction.source_id,
+                &verified.authenticated_document,
                 &signal.scope_ref,
             )
             .await?;
@@ -173,6 +174,7 @@ pub(super) async fn require_signal_installation(
     state: &AppState,
     applet: &arkret_wire::AppletId,
     service: &arkret_wire::DidCoreId,
+    document: &arkret_identity::W3cDidDocument,
     scope: &arkret_wire::ScopeRef,
 ) -> Result<(), AppError> {
     use arkret_models_applet::applet_installation_authority::{
@@ -192,6 +194,7 @@ pub(super) async fn require_signal_installation(
         .applet_authority_material(
             applet,
             service,
+            document,
             &state.service_core_id(),
             &AppletAuthorityMaterialRequestBody {
                 effective_scope: scope.clone(),

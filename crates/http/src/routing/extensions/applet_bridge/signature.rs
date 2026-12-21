@@ -33,6 +33,7 @@ pub(super) struct NativeBackupMaintenance {
 
 #[derive(Clone, Debug)]
 pub(super) struct VerifiedAppletAuthorityService {
+    pub authenticated_document: arkret_identity::W3cDidDocument,
     pub applet_id: arkret_wire::AppletId,
     pub service_id: arkret_wire::DidCoreId,
     pub effective_scope: arkret_wire::ScopeRef,
@@ -71,10 +72,10 @@ pub(super) async fn require_authority_material_signature(
         if signature_input.label != "sig1" || core.as_str() != source {
             return Err(applet_signature_error_invalid("Service keyid must identify this exact source Service"));
         }
-        let key=authority_material_current_service_key(state,&source,&signature_input.key_id).await?;
+        let (key, authenticated_document)=authority_material_current_service_identity(state,&source,&signature_input.key_id).await?;
         http_signature::verify_signed_canonical_json_request(req,&crate::routing::federation::signature_target_uri(req,state),&crate::routing::federation::signature_authority(req,state),&bytes,&key,&policy).map_err(applet_verification_error)?;
         http_signature::claim_transport_nonce(state,&source,&signature_input).await?;
-        Ok(VerifiedAppletAuthorityService { applet_id, service_id:core, effective_scope:body.effective_scope })
+        Ok(VerifiedAppletAuthorityService { authenticated_document, applet_id, service_id:core, effective_scope:body.effective_scope })
     }.await;
     match verification {
         Ok(verified) => {
@@ -256,16 +257,6 @@ async fn verify_self_service(
         expires_at: arkret_canonical::Timestamp::from_parts(verified.signature_input.expires, 0)
             .ok_or_else(|| applet_signature_error_invalid("invalid signature expiry"))?,
     })
-}
-
-async fn authority_material_current_service_key(
-    state: &AppState,
-    source: &str,
-    verification_method: &str,
-) -> Result<ed25519_dalek::VerifyingKey, AppError> {
-    authority_material_current_service_identity(state, source, verification_method)
-        .await
-        .map(|(key, _)| key)
 }
 
 async fn authority_material_current_service_identity(
@@ -628,6 +619,7 @@ async fn verify_inbound_applet_service_signature(
             state,
             &transaction.applet_id,
             &transaction.source_id,
+            &authenticated_document,
             &signal.scope_ref,
         )
         .await?;

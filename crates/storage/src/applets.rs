@@ -64,6 +64,7 @@ pub trait AppletStore: Send + Sync {
         &self,
         _applet: &arkret_wire::AppletId,
         _service: &arkret_wire::DidCoreId,
+        _document: &arkret_identity::W3cDidDocument,
         _station: &arkret_wire::DidCoreId,
         _request: &arkret_models_applet::applet_installation_authority::AppletAuthorityMaterialRequestBody,
     ) -> PersistenceResult<

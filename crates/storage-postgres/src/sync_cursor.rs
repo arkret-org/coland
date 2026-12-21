@@ -181,6 +181,9 @@ impl SyncCursorStore for PgSyncCursorStore {
                         payload,
                     });
                 }
+                if matches!(channel, "notifications" | "station_cas") {
+                    normalize_projection_times(&mut payload)?;
+                }
                 if channel == "notifications" {
                     payload = crate::notifications::global_notification_payload(payload)?;
                 }
@@ -875,4 +878,42 @@ mod account_summary_query_tests {
             5
         );
     }
+}
+
+// These two projections use PostgreSQL to_jsonb(row), which encodes
+// timestamptz in the database session's offset with up to six decimals.
+// Normalize only storage columns. Signed nested values must stay untouched.
+fn normalize_projection_times(payload: &mut Value) -> PersistenceResult<()> {
+    for key in ["created_at", "updated_at"] {
+        let Some(value) = payload.get_mut(key).filter(|v| !v.is_null()) else {
+            continue;
+        };
+        let instant = value
+            .as_str()
+            .ok_or_else(|| PersistenceError::Internal(format!("invalid projection {key}")))?
+            .parse::<jiff::Timestamp>()
+            .map_err(PersistenceError::database)?;
+        let timestamp = arkret_canonical::Timestamp::from_millisecond(instant.as_millisecond())
+            .map_err(PersistenceError::database)?;
+        *value = serde_json::to_value(timestamp).map_err(PersistenceError::database)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn postgres_projection_times_are_utc_milliseconds() {
+    let mut row = serde_json::json!({
+        "created_at":"2026-12-21T05:26:16.752+00:00",
+        "updated_at":"2026-12-21T13:26:17.123456+08:00",
+        "value":{"updated_at":"unchanged"}
+    });
+    normalize_projection_times(&mut row).unwrap();
+    assert_eq!(row["created_at"], "2026-12-21T05:26:16.752Z");
+    assert_eq!(row["updated_at"], "2026-12-21T05:26:17.123Z");
+    assert_eq!(row["value"]["updated_at"], "unchanged");
+    row["updated_at"] = Value::Null;
+    normalize_projection_times(&mut row).unwrap();
+    assert!(row["updated_at"].is_null());
+    row["created_at"] = serde_json::json!("not a timestamp");
+    assert!(normalize_projection_times(&mut row).is_err());
 }

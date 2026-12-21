@@ -64,6 +64,7 @@ impl ContentAuthority<'_> {
         &self,
         applet: &arkret_wire::AppletId,
         service: &arkret_wire::DidCoreId,
+        document: &arkret_identity::W3cDidDocument,
         station: &arkret_wire::DidCoreId,
         request: &arkret_models_applet::applet_installation_authority::AppletAuthorityMaterialRequestBody,
     ) -> PersistenceResult<
@@ -71,7 +72,7 @@ impl ContentAuthority<'_> {
     > {
         self.persistence
             .applets()
-            .authority_material(applet, service, station, request)
+            .authority_material(applet, service, document, station, request)
             .await
     }
 

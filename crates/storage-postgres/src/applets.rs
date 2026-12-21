@@ -272,6 +272,7 @@ impl AppletStore for PgAppletStore {
         &self,
         applet: &arkret_wire::AppletId,
         service: &arkret_wire::DidCoreId,
+        document: &arkret_identity::W3cDidDocument,
         station: &arkret_wire::DidCoreId,
         request: &arkret_models_applet::applet_installation_authority::AppletAuthorityMaterialRequestBody,
     ) -> PersistenceResult<
@@ -284,10 +285,10 @@ impl AppletStore for PgAppletStore {
             sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 .execute(&mut *conn)
                 .await?;
-            Ok(
-                crate::applet_authority_material::read(conn, applet, service, station, request)
-                    .await?,
+            Ok(crate::applet_authority_material::read(
+                conn, applet, service, document, station, request,
             )
+            .await?)
         })
         .await
         .map_err(PgTransactionError::into_persistence)

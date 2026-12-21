@@ -143,6 +143,7 @@ pub(crate) async fn read(
     conn: &mut AsyncPgConnection,
     applet: &AppletId,
     service: &DidCoreId,
+    document: &arkret_identity::W3cDidDocument,
     station: &DidCoreId,
     request: &AppletAuthorityMaterialRequestBody,
 ) -> PersistenceResult<AppletAuthorityMaterialResponseBody> {
@@ -373,6 +374,7 @@ pub(crate) async fn read(
         conn,
         applet,
         service,
+        document,
         &request.effective_scope,
         source_installation.as_deref(),
     )
@@ -399,6 +401,7 @@ async fn current_binding(
     conn: &mut AsyncPgConnection,
     applet: &AppletId,
     service: &DidCoreId,
+    document: &arkret_identity::W3cDidDocument,
     scope: &arkret_wire::ScopeRef,
     source_installation: Option<&str>,
 ) -> PersistenceResult<AppletInstallationCurrentBinding> {
@@ -462,21 +465,18 @@ async fn current_binding(
         registration.webhook_signature_policy.key_ref.as_str(),
     )
     .map_err(PersistenceError::database)?;
-    let document = sql_query(
-        "SELECT did_document AS value FROM webvh_documents WHERE id=$1 AND expires_at>$2",
-    )
-    .bind::<Text, _>(did.as_str())
-    .bind::<diesel::sql_types::Timestamptz, _>(at)
-    .get_result::<JsonRow>(&mut *conn)
-    .await
-    .optional()
-    .map_err(PersistenceError::database)?
-    .ok_or_else(unavailable)?;
-    let document: arkret_identity::W3cDidDocument = decode(document.value)?;
+    // Use the current assertion document verified for this exact request.
+    // A remote resolver need not populate the local WebVH document cache.
+    if document.id != did
+        || arkret_wire::project_did_to_core_id(&document.id).map_err(PersistenceError::database)?
+            != *service
+    {
+        return Err(unavailable());
+    }
     if registration
         .manifest
         .registration_epoch_evidence
-        .validate_against_did_document(&document)
+        .validate_against_did_document(document)
         .is_err()
     {
         return Ok(AppletInstallationCurrentBinding::Inactive);

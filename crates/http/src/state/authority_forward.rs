@@ -1430,7 +1430,12 @@ async fn content_backup_public_evidence(
         .mls_groups()
         .held_current_value(&event.scope_ref)
         .await?
-        .ok_or_else(missing)?;
+        // An activated replica without a covered cut already fails above.
+        // Absence is the same send refusal as on local encrypted submission.
+        .ok_or_else(|| {
+            let refusal = coland_storage::MlsSendGateRefusal::NotActivated;
+            ServiceError::Conflict(format!("{}: {}", refusal.conflict_code(), refusal.detail()))
+        })?;
     let original = state
         .event_queries()
         .canonical_event(group.current_mls_commit_event_ref.as_str())

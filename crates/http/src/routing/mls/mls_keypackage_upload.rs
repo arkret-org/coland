@@ -54,7 +54,7 @@ pub(super) async fn resolve(
             let bytes = arkret_canonical::base64url_decode(entry.keypackage.as_bytes())
                 .map_err(|e| AppError::param_invalid(e.to_string()))?;
             if arkret_mls::endpoint_bundle_id_from_key_package_bytes(&bytes)
-                .map_err(|e| AppError::param_invalid(e.to_string()))?
+                .map_err(|_| AppError::param_invalid("key_package_invalid"))?
                 .is_some()
             {
                 return Err(AppError::param_invalid(
@@ -201,7 +201,7 @@ pub(super) async fn resolve(
         let bytes = arkret_canonical::base64url_decode(entry.keypackage.as_bytes())
             .map_err(|e| AppError::param_invalid(e.to_string()))?;
         let endpoint = arkret_mls::endpoint_bundle_id_from_key_package_bytes(&bytes)
-            .map_err(|e| AppError::param_invalid(e.to_string()))?;
+            .map_err(|_| AppError::param_invalid("key_package_invalid"))?;
         if entry.last_resort == Some(true) {
             let ceiling = current
                 .bundle

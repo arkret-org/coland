@@ -131,8 +131,15 @@ pub(crate) async fn read(
     actor: &ActorId,
     proposal: &CommittedEventRef,
 ) -> PersistenceResult<RealmActorRequestStatus> {
-    let row = sql_query("SELECT to_jsonb(r) AS value FROM realm_actor_device_revoke_results r WHERE proposal_commit_id=$1")
-        .bind::<Text,_>(proposal.commit_id.as_str()).get_result::<Row>(&mut *conn).await
+    #[derive(QueryableByName)]
+    struct RevokeRow {
+        #[diesel(sql_type = Jsonb)]
+        value: Value,
+        #[diesel(sql_type = Timestamptz)]
+        accepted_at: arkret_canonical::Timestamp,
+    }
+    let row = sql_query("SELECT to_jsonb(r)-'accepted_at' AS value, r.accepted_at FROM realm_actor_device_revoke_results r WHERE proposal_commit_id=$1")
+        .bind::<Text,_>(proposal.commit_id.as_str()).get_result::<RevokeRow>(&mut *conn).await
         .optional().map_err(PersistenceError::database)?
         .ok_or_else(|| invalid("accepted revoke lost its command ledger"))?;
     let outcome: RealmActorRequestStatus = decode(row.value["result_json"].clone())?;
@@ -176,8 +183,7 @@ pub(crate) async fn read(
         || payload.device_id != *device_id
         || authorization.payload.get("device_id") != Some(&json!(device_id))
         || value.authorized_device_generation != *authorized_device_generation
-        || decode::<arkret_canonical::Timestamp>(row.value["accepted_at"].clone())?
-            != commit.committed_at
+        || row.accepted_at != commit.committed_at
         || decided_at.is_some_and(|at| at < commit.committed_at)
     {
         return Err(invalid("revoke ledger original differs"));

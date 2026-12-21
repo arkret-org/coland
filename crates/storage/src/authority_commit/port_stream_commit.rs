@@ -69,7 +69,7 @@ pub trait StreamCommitPort: Send + Sync {
         source: &MembershipCompensationExecutorSource,
         local: &arkret_wire::DidCoreId,
         signer: MembershipCompensationSigner<'_>,
-        operation: &arkret_wire::OperationId,
+        operation: &arkret_wire::LocalOperationId,
     ) -> PersistenceResult<
         arkret_models_kernel::authority_commit::MembershipCompensationAcceptanceOutcome,
     >;

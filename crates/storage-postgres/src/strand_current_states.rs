@@ -679,7 +679,7 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
     object.insert(
         "updated_at".to_owned(),
         Value::String(arkret_canonical::format_timestamp_canonical(
-            event.created_at,
+            event.created_at.max(commit.committed_at),
         )),
     );
     if arkret_wire::forbidden_wire::forbidden_wire_violation(
@@ -734,7 +734,7 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
         || next.created_by != current.created_by
         || next.created_at != current.created_at
         || next.updated_by.as_ref() != Some(&event.actor_id)
-        || next.updated_at != Some(event.created_at)
+        || next.updated_at != Some(event.created_at.max(commit.committed_at))
     {
         return Err(PersistenceError::SchemaViolation(
             "Strand patch changed a retained or derived member".to_owned(),
@@ -1052,7 +1052,7 @@ pub(crate) async fn commit_strand_tracks_update_current_state_in_connection(
     object.insert(
         "updated_at".to_owned(),
         Value::String(arkret_canonical::format_timestamp_canonical(
-            event.created_at,
+            event.created_at.max(commit.committed_at),
         )),
     );
     if arkret_wire::forbidden_wire::forbidden_wire_violation(

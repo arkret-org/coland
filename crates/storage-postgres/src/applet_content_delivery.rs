@@ -740,7 +740,18 @@ async fn operation_context(
             crate::boxed_future(|| {
                 crate::applet_e2ee::current_consent(conn, &registration, &installation, scope, at)
             })
-            .await?,
+            .await
+            .map_err(|error| {
+                // This is a read of an existing installation. Join failures
+                // are not registered errors on the snapshot/read surface.
+                if error.conflict_code()
+                    == Some(coland_storage::ConflictCode::AppletE2eeJoinUnauthorized)
+                {
+                    refused("the installation no longer permits encrypted reads")
+                } else {
+                    error
+                }
+            })?,
         )
     } else {
         None

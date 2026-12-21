@@ -192,8 +192,8 @@ async fn controller_only_source_case() {
     assert_eq!(
         before["basis"],
         json!({
-        "controller_create_event_ref":fixture.create.event.event_id,
-        "agent_join_event_refs":[]})
+        "controller_join_event_ref":fixture.owner.controller_join.event.event_id,
+        "agents":[]})
     );
     let mut conn = fixture.owner.pool.get().await.unwrap();
     assert_eq!(
@@ -208,12 +208,19 @@ async fn controller_only_source_case() {
         1
     );
     drop(conn);
-    let replay = fixture_commit_step(&fixture.owner.pool, fixture.genesis.clone())
-        .await
-        .unwrap();
-    assert!(!replay.event_inserted);
-    assert_eq!(replay.projections_inserted, 0);
-    assert_eq!(replay.outbox_inserted, 0);
+    let replay = Box::pin(ordinary_realm::submit_private(
+        &fixture.owner.pool,
+        &fixture.genesis,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        replay,
+        arkret_wire::AuthoritySubmitResponseBody::Accepted {
+            status: arkret_wire::AuthorityCommitStatus::Duplicate,
+            commit: fixture.genesis.authority_commit.commit.clone(),
+        }
+    );
     assert_eq!(stored(&fixture).await, before);
 }
 
@@ -227,8 +234,8 @@ async fn controller_rejoin_case() {
     let pool = &fixture.owner.pool;
     let controller = &fixture.owner.controller.history.account;
     let realm = &fixture
-        .genesis
-        .authority_commit
+        .owner
+        .head
         .event
         .require_realm_id()
         .expect("Realm fixture");
@@ -269,16 +276,19 @@ async fn controller_rejoin_case() {
     let away = stored(&fixture).await;
     assert_eq!(away["basis"], before["basis"]);
     assert_eq!(
-        away["basis"]["controller_create_event_ref"],
-        json!(fixture.create.event.event_id)
+        away["basis"]["controller_join_event_ref"],
+        json!(fixture.owner.controller_join.event.event_id)
     );
     assert_eq!(away["current"], before["current"]);
     assert_eq!(away["public_state"], before["public_state"]);
-    let local_cut = read(pool, realm, &fixture.sidecar, controller)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(local_cut.desired_agents.is_empty());
+    // Leaving removes project authority immediately. Reading the private
+    // archive below relies on the independent controller floor at home.
+    assert!(
+        read(pool, realm, &fixture.sidecar, controller)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let private_history = PgAuthorityCommitStore { pool: pool.clone() }
         .scan_stream_for_account(
             &arkret_wire::StreamScanRequestBody {
@@ -342,6 +352,10 @@ async fn controller_rejoin_case() {
         )
         .unwrap();
     assert_eq!(
+        cut.controller_join_event_ref,
+        rejoin.authority_commit.event.event_id
+    );
+    assert_ne!(
         cut.participant_authority_digest,
         binding
             .governance_binding
@@ -509,45 +523,80 @@ async fn assert_project_and_home_reads(
     let before = stored(fixture).await;
     let ledger_before = snapshot_ledger(&fixture.owner.pool).await;
     let cut = store
-        .sidecar_participant_authority_cut(home, &fixture.sidecar, controller)
+        .sidecar_participant_authority_cut(project, &fixture.sidecar, controller)
         .await
         .unwrap()
         .expect("H has accepted the owner's private Sidecar definition");
     assert_eq!(&cut.controller_account_id, controller);
     assert_eq!(&cut.source_realm_id, project);
     assert_eq!(cut.realm_id, fixture.sidecar);
+    assert_eq!(cut.controller_join_event_ref, current_join.event.event_id);
     assert!(
         cut.visible_stream_heads
             .iter()
-            .any(|head| head.stream_ref == fixture.create.commit.stream_ref
-                && head.commit_id == fixture.create.commit.commit_id
-                && head.stream_position == fixture.create.commit.stream_position)
+            .any(|head| head.stream_ref == current_join.commit.stream_ref
+                && head.stream_position >= current_join.commit.stream_position)
     );
     let private_stream = &fixture.sidecar_head.commit.stream_ref;
-    let coland_storage::AccountRealmStreamList::Listed(heads) = store
-        .list_realm_streams_for_account(home, controller, &station.core)
-        .await
-        .unwrap()
-    else {
-        panic!("H must list the owner's private stream")
+    // A private Sidecar is discovered through the authenticated owner PCR,
+    // never by listing a collaboration Realm, even for its controller.
+    assert!(matches!(
+        store
+            .list_realm_streams_for_account(home, controller, &station.core)
+            .await
+            .unwrap(),
+        coland_storage::AccountRealmStreamList::NotVisible
+    ));
+    let principal = &fixture.owner.controller;
+    let native_status = management_current_for_accounts(
+        &fixture.owner.pool,
+        station,
+        std::slice::from_ref(controller),
+    )
+    .await;
+    use arkret_event_draft::EventPayloadExt as _;
+    let auth = principal
+        .history
+        .events
+        .iter()
+        .find(|e| e.kind == EventKind::DeviceAuthorize)
+        .unwrap();
+    let pcr = auth.require_realm_id().expect("controller PCR");
+    let reader = coland_storage::OwnerSidecarHistoryReader {
+        holder: coland_storage::SidecarHistoryHolder::Controller(
+            coland_storage::HumanPcrHistoryReader {
+                account_id: controller.clone(),
+                device_id: principal.history.founding_device_id.clone(),
+                credential_device_binding: Some(
+                    arkret_models_identity::session_credential::SessionGrantDeviceBinding {
+                        device_id: principal.history.founding_device_id.clone(),
+                        authorization_event_id: auth.event_id.clone(),
+                        device_generation: auth
+                            .as_device_authorize()
+                            .unwrap()
+                            .authorized_device_generation,
+                    },
+                ),
+                credential_expires_at: arkret_canonical::Timestamp::now()
+                    + jiff::SignedDuration::from_mins(10),
+                account_status_observation: native_status.observations.into_iter().next(),
+            }
+            .into(),
+        ),
+        station_history: station.history.clone(),
     };
+    let heads = store
+        .owner_sidecar_visible_heads(&reader, &pcr, &station.core, &[])
+        .await
+        .unwrap();
     let head = heads
         .iter()
-        .find(|head| &head.stream_ref(home) == private_stream)
+        .find(|head| &head.stream_ref == private_stream)
         .unwrap();
-    assert_eq!(head.head_commit_ref, fixture.sidecar_head.commit.commit_id);
+    assert_eq!(head.commit_id, fixture.sidecar_head.commit.commit_id);
     assert_eq!(
-        head.next_position,
-        fixture.sidecar_head.commit.stream_position + 1
-    );
-    let floor = head.readable_floor.as_ref().unwrap();
-    assert_eq!(
-        floor.oldest_position,
-        fixture.genesis.authority_commit.commit.stream_position
-    );
-    assert_eq!(
-        floor.floor_commit_id,
-        fixture.genesis.authority_commit.commit.commit_id
+        head.stream_position,
+        fixture.sidecar_head.commit.stream_position
     );
 
     let request = scan_request(private_stream);
@@ -560,7 +609,18 @@ async fn assert_project_and_home_reads(
     };
     page.validate_for_request(&request).unwrap();
     assert!(!page.truncated);
-    for original in [&fixture.genesis.authority_commit, &fixture.sidecar_head] {
+    let oldest = page
+        .committed_events
+        .iter()
+        .map(|item| item.commit())
+        .min_by_key(|commit| commit.stream_position)
+        .unwrap();
+    assert_eq!(oldest, &fixture.create.commit);
+    for original in [
+        &fixture.create,
+        &fixture.genesis.authority_commit,
+        &fixture.sidecar_head,
+    ] {
         assert!(
             page.committed_events
                 .iter()
@@ -591,12 +651,15 @@ async fn assert_project_and_home_reads(
         AccountStreamScan::NotAuthorized
     ));
     for account in [controller, project_member] {
-        assert!(matches!(
-            store.issue_realm_state_snapshot_for_account(home, account, &station.core,
-                &|_| panic!("the general snapshot must not sign the owner's PCR")).await,
-            Err(coland_storage::PersistenceError::SchemaViolation(reason))
-                if reason == "snapshot disclosure is unproved: a current family outside the disclosure subset has a row"
-        ));
+        let ordinary = store
+            .issue_realm_state_snapshot_for_account(home, account, &station.core, &|_| {
+                panic!("the general snapshot must not sign a private Sidecar")
+            })
+            .await;
+        assert!(
+            matches!(ordinary, Ok(None)),
+            "unexpected ordinary snapshot outcome: {ordinary:?}"
+        );
     }
     assert_eq!(snapshot_ledger(&fixture.owner.pool).await, ledger_before);
     assert_eq!(stored(fixture).await, before);

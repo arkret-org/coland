@@ -1522,20 +1522,9 @@ pub(in crate::routing) async fn authenticated_peer_context(
             .map_err(|error| AppError::json_invalid(error.to_string()))?
             .to_vec();
         let request_hash = arkret_canonical::sha256_digest(&body).as_str().to_owned();
-        let signature = req
-            .headers()
-            .get("signature")
-            .and_then(|value| value.to_str().ok())
-            .ok_or_else(|| schema_violation("authenticated request lost its signature"))?;
-        let signature_input = req
-            .headers()
-            .get("signature-input")
-            .and_then(|value| value.to_str().ok())
-            .ok_or_else(|| schema_violation("authenticated request lost its signature input"))?;
-        let signature_digest = arkret_canonical::sha256_digest(
-            &arkret_canonical::canonical_json_bytes(&(signature_input, signature))
-                .map_err(|error| AppError::internal(error.to_string()))?,
-        );
+        let verified = req.extensions()
+            .get::<crate::routing::federation::VerifiedPeerKeyDigest>()
+            .ok_or_else(|| AppError::internal("verified peer key state is absent"))?;
         let now = arkret_canonical::Timestamp::now();
         Some(coland_storage::IdempotencyRecord {
             authenticated_actor: arkret_wire::ActorId::service(source_service_id.clone()),
@@ -1545,10 +1534,10 @@ pub(in crate::routing) async fn authenticated_peer_context(
             idempotency_key: request_hash.clone(),
             request_hash,
             response_status: 200,
-            response_body: serde_json::json!({"signature_digest":signature_digest,
-                        "key_state_digest": arkret_canonical::sha256_digest(req.extensions()
-                            .get::<crate::routing::federation::VerifiedPeerKeyDigest>()
-                            .ok_or_else(|| AppError::internal("verified peer key state is absent"))?.0)}),
+            response_body: serde_json::json!({
+                "signing_method_digest": arkret_canonical::sha256_digest(verified.method),
+                "key_state_digest": arkret_canonical::sha256_digest(verified.document),
+            }),
             created_at: now,
             expires_at: now + jiff::SignedDuration::from_hours(24),
         })

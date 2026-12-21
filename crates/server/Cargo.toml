@@ -21,6 +21,8 @@ openapi = ["coland-http/openapi"]
 conformance-harness = [
     "coland-http/conformance-harness",
     "coland-storage-postgres/conformance-harness",
+    # Match the storage trait surface enabled by coland-services/test-support.
+    "coland-storage-postgres/test-support",
 ]
 otel = [
     "dep:opentelemetry",

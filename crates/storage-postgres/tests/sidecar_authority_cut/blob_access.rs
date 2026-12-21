@@ -226,23 +226,23 @@ pub(super) async fn owned_consumer_device_flow(mut input: Box<OwnedConsumerDevic
             &input.vault,
         ))
         .await;
-        let cursor = Box::pin(owned_consumer_exact_welcome_cursor(
-            &http,
-            "/_arkret/self/device-messages?limit=1",
-            &input.delivery,
-        ))
-        .await;
-        // Only after the original GET persists its actual cursor, queue the
-        // later genuine Welcome through the same Sidecar's real endpoint
-        // replacement: one accepted Remove+Add, with a fresh claim/package.
+        // A terminal page has no cursor. Queue both genuine Welcomes
+        // before reading the first page so limit=1 requires continuation.
         let later = Box::pin(owned_consumer_queue_later_welcome(&mut input)).await;
         assert!(later.welcome_id != input.delivery.welcome_id);
         assert!(later.effective_scope == input.delivery.effective_scope);
         assert!(later.commit_event_ref != input.delivery.commit_event_ref);
         assert!(later.keypackage_claim_ref != input.delivery.keypackage_claim_ref);
+        let cursor = Box::pin(owned_consumer_exact_welcome_cursor(
+            &http,
+            "/_arkret/self/device-messages?limit=1",
+            &input.delivery,
+        ))
+        .await.expect("two visible Welcomes require a continuation cursor");
         let path = format!("/_arkret/self/device-messages?limit=1&cursor={cursor}");
-        let _later_cursor =
+        let later_cursor =
             Box::pin(owned_consumer_exact_welcome_cursor(&http, &path, &later)).await;
+        assert!(later_cursor.is_none());
         Box::pin(owned_consumer_device_messages_refusal(
             &input,
             &input.realm,
@@ -317,12 +317,8 @@ async fn owned_consumer_device_messages_scenario(input: &OwnedConsumerDeviceFlow
             .as_ref()
             .is_some_and(|token| !token.is_empty())
     );
-    assert!(
-        actual
-            .next_cursor
-            .as_ref()
-            .is_some_and(|cursor| !cursor.is_empty())
-    );
+    assert_eq!(actual.has_more, actual.next_cursor.is_some());
+    assert!(actual.next_cursor.as_ref().is_none_or(|cursor| !cursor.is_empty()));
     Box::pin(owned_consumer_device_messages_refusal(
         input, realm, &http, path, false,
     ))

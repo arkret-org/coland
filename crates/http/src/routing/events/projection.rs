@@ -42,17 +42,17 @@ pub fn retention_tombstone_for_event(
 #[cfg(test)]
 mod tests {
     use arkret_event_draft::ProjectedEventOperation as Operation;
-    use arkret_identifiers::{OperationId, RealmId};
+    use arkret_identifiers::{LocalOperationId, RealmId};
     use serde_json::{Value, json};
 
     use super::*;
 
     const REALM_ID: &str = "ak:realm:Abeq9pC3fxOERl1X0ivHa5cJCBy41KfYu5LKvGfPFq5K";
-    const OPERATION_ID: &str = "ak:operation:01904100-0000-7000-8000-000000000002";
+    const OPERATION_ID: &str = "01904100-0000-7000-8000-000000000002";
 
     fn op(kind: impl AsRef<str>, payload: Value) -> Operation {
         arkret_event_draft::test_support::raw_projected_operation(
-            OperationId::new(OPERATION_ID.to_owned()).unwrap(),
+            LocalOperationId::new(OPERATION_ID.to_owned()).unwrap(),
             RealmId::new(REALM_ID.to_owned()).unwrap(),
             kind.as_ref(),
             payload,

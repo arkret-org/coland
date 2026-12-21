@@ -244,12 +244,49 @@ impl SidecarStore for PgSidecarStore {
 
     async fn snapshot_all(&self) -> PersistenceResult<Vec<SidecarRecord>> {
         let mut conn = crate::pg_db(&self.pool);
-        sql_query(format!("{SIDECAR_SELECT} ORDER BY created_at,pk"))
-            .load::<SidecarRow>(&mut conn)
+        // The accepted create and lifecycle units publish sidecar_current_states.
+        // Hydrate those exact identities before replaying context attachments.
+        #[derive(QueryableByName)]
+        struct Current {
+            #[diesel(sql_type = Text)]
+            sidecar_id: String,
+            #[diesel(sql_type = Text)]
+            source_realm_id: String,
+            #[diesel(sql_type = Jsonb)]
+            controller_account_id: Value,
+            #[diesel(sql_type = Jsonb)]
+            value: Value,
+        }
+        sql_query("SELECT sidecar_id, source_realm_id, controller_account_id, value FROM sidecar_current_states ORDER BY sidecar_id")
+            .load::<Current>(&mut conn)
             .await
             .map_err(PersistenceError::database)?
             .into_iter()
-            .map(SidecarRecord::try_from)
+            .map(|row| {
+                use arkret_models_collaboration::sidecar::{Sidecar, SidecarState};
+                let current: Sidecar = serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+                current.validate_shape().map_err(PersistenceError::wire_validation)?;
+                if current.id.as_str() != row.sidecar_id
+                    || current.source_realm_id.as_str() != row.source_realm_id
+                    || serde_json::to_value(&current.controller_account_id).map_err(PersistenceError::database)? != row.controller_account_id
+                {
+                    return Err(PersistenceError::SchemaViolation("Sidecar projection differs from its durable identity".into()));
+                }
+                Ok(SidecarRecord {
+                    sidecar_id: row.sidecar_id,
+                    realm_id: current.id.into_string(),
+                    source_realm_id: row.source_realm_id,
+                    controller_account_id: current.controller_account_id,
+                    state: match current.state {
+                        SidecarState::Active => SidecarLifecycleState::Active,
+                        SidecarState::Suspended => SidecarLifecycleState::Suspended,
+                        SidecarState::Tombstoned => SidecarLifecycleState::Tombstoned,
+                    },
+                    state_changed_at: current.state_changed_at,
+                    created_at: current.created_at,
+                    updated_at: current.updated_at,
+                })
+            })
             .collect()
     }
 

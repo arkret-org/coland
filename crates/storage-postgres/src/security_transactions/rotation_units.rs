@@ -588,7 +588,8 @@ pub(super) async fn require_first_approval(
             "creation approval expired or changed",
         ));
     }
-    require_device_generation(conn, &approval).await
+    require_device_generation(conn, &approval).await?;
+    super::revoke_unit::require_current_pair(conn, record).await
 }
 
 #[derive(QueryableByName)]
@@ -762,9 +763,15 @@ pub(crate) async fn refuse_rotation_reserved_pointer_in_connection(
     Ok(())
 }
 
+pub(super) enum ErasePhase {
+    Freeze,
+    Resume,
+}
+
 /// Lock the transaction before its PCR and the planned backup objects. A
 /// worker crash cannot expose an erased object with a stale remaining set.
 pub(super) async fn apply_erase_progress(
+    phase: ErasePhase,
     conn: &mut AsyncPgConnection,
     old: &coland_storage::BackupSeriesEraseProgressRecord,
     new: &coland_storage::BackupSeriesEraseProgressRecord,
@@ -789,7 +796,11 @@ pub(super) async fn apply_erase_progress(
     if request.transaction_id != r.transaction_id
         || request.transaction_request_digest != r.request_digest
         || request.prepared_plan_digest != r.prepared_plan_digest
-        || request.authority_commit_id != confirmed.authority_commit_id
+        // The PCR head is provenance for the initial cut. On resume the saved
+        // bytes are immutable. The locked generation, active authorizer and
+        // exact series pointer still have to match on every deletion.
+        || (matches!(phase, ErasePhase::Freeze)
+            && request.authority_commit_id != confirmed.authority_commit_id)
         || request.series.len() != 1
         || request.erase_confirmation_digest != r.prepared_plan.erase_confirmation_digest
     {

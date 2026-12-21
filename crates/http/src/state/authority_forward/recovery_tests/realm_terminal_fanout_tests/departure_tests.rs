@@ -186,7 +186,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
     let basis = row["realm_fanout"]["authority_witnesses"]
         .as_array()
         .unwrap();
-    assert!(basis.iter().any(|witness| witness["member_actor_id"]
+    assert!(basis.iter().any(|witness| witness["member_id"]
         == serde_json::to_value(&actor).unwrap()
         && witness["membership_event_ref"] == departing.authority_commit.event.event_id.as_str()));
 
@@ -251,7 +251,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
                     .require_realm_id()
                     .expect("Realm fixture")
                     .as_str()
-                && row["member_actor_id"] == actor.to_string()
+                && row["member_id"] == actor.to_string()
         })
         .unwrap();
     assert_eq!(member_row["membership"], membership);
@@ -315,23 +315,16 @@ async fn departure(membership: &str, another_member_remains: bool) {
             "closed proxy must not write an Event, signer root or forward evidence"
         );
     }
-    let body = replication_body(&departing);
-    // A fresh transport key exercises semantic duplicate detection. Reusing
-    // the dispatch key can replay its original `stored` result (federation §4).
-    let duplicate_key = format!(
-        "{}:duplicate-check",
-        row["idempotency_key"].as_str().unwrap()
-    );
+    let body = replication_body(&source.state, &departing).await;
     let (status, value) = Box::pin(send_replication(
         &source.state,
         &receiver.state,
         &body,
-        &duplicate_key,
         false,
     ))
     .await;
     assert_eq!(status, 200, "{value}");
-    assert_replication_outcome(value, &body, CommittedEventReplicationOutcome::Duplicate {});
+    assert_replication_outcome(value, &body, CommittedEventReplicationOutcome::Stored {});
     assert_eq!(terminal_persistent_rows(&receiver.pool).await, departed);
 
     let terminal = owner_candidate(
@@ -358,7 +351,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
         assert_eq!(witnesses.len(), 1);
         let other_actor = ActorId::account(other.as_ref().unwrap().pcr.history.account.clone());
         assert_eq!(
-            witnesses[0]["member_actor_id"],
+            witnesses[0]["member_id"],
             serde_json::to_value(other_actor).unwrap()
         );
         Box::pin(dispatch_due(
@@ -386,14 +379,13 @@ async fn departure(membership: &str, another_member_remains: bool) {
             ),
             "departed Station is absent from terminal targets"
         );
-        let body = replication_body(&terminal);
+        let body = replication_body(&source.state, &terminal).await;
         // A late source-signed canonical successor cannot extend the held prefix.
         for _ in 0..2 {
             let (status, value) = Box::pin(send_replication(
                 &source.state,
                 &receiver.state,
                 &body,
-                "late-terminal-after-departure",
                 false,
             ))
             .await;

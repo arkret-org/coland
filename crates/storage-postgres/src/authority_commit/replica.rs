@@ -1237,7 +1237,7 @@ pub(super) async fn install_committed_peer_replica_in_connection(
         .authenticated_actor
         .canonical_key()
         .map_err(invalid)?;
-    for field in ["signature_digest", "key_state_digest"] {
+    for field in ["signing_method_digest", "key_state_digest"] {
         let value = receipt
             .response_body
             .get(field)
@@ -1309,8 +1309,8 @@ pub(super) async fn install_committed_peer_replica_in_connection(
                 "peer idempotency key reused with another exact body",
             ));
         }
-        if cached.response_body.get("signature_digest")
-            == receipt.response_body.get("signature_digest")
+        if cached.response_body.get("signing_method_digest")
+            == receipt.response_body.get("signing_method_digest")
             && (cached.response_body.get("own_terminal_custody") == Some(&Value::Bool(true)))
                 == custody.is_some()
             && cached.response_body.get("key_state_digest")
@@ -1373,11 +1373,11 @@ pub(super) async fn install_committed_peer_replica_in_connection(
         // A later item in this exact ordered request may change its Realm's
         // basis. Advance all earlier item receipts to that same post-item cut
         // atomically with the later item's effects, including across crashes.
-        sql_query("UPDATE idempotency_keys SET response_body=jsonb_set(response_body,'{authorization_basis_digest}',$1) WHERE actor_key=$2 AND operation_id=$3 AND request_hash=$4 AND response_body->>'realm_id'=$5 AND response_body->'signature_digest'=$6 AND response_body->'key_state_digest'=$7 AND expires_at>$8")
+        sql_query("UPDATE idempotency_keys SET response_body=jsonb_set(response_body,'{authorization_basis_digest}',$1) WHERE actor_key=$2 AND operation_id=$3 AND request_hash=$4 AND response_body->>'realm_id'=$5 AND response_body->'signing_method_digest'=$6 AND response_body->'key_state_digest'=$7 AND expires_at>$8")
             .bind::<Jsonb,_>(serde_json::json!(peer_recipient_basis_digest(conn, &replica.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?).await?))
             .bind::<Text,_>(&actor_key).bind::<Text,_>(&receipt.operation_id)
             .bind::<Text,_>(&receipt.request_hash).bind::<Text,_>(replica.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
-            .bind::<Jsonb,_>(&receipt.response_body["signature_digest"])
+            .bind::<Jsonb,_>(&receipt.response_body["signing_method_digest"])
             .bind::<Jsonb,_>(&receipt.response_body["key_state_digest"])
             .bind::<Timestamptz,_>(receipt.created_at).execute(&mut *conn).await?;
     }

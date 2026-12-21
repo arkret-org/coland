@@ -27,21 +27,50 @@ pub(crate) struct FiniteAppletSource {
 }
 
 impl FiniteAppletSource {
-    pub(crate) fn matches_public_parent(&self, installation: &serde_json::Value) -> bool {
-        installation
-            .get("capability_grant_events")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|events| {
-                events.iter().any(|original| {
-                    original
-                        .get("event_id")
-                        .and_then(serde_json::Value::as_str)
-                        .and_then(|s| s.parse::<EventId>().ok())
-                        .is_some_and(|event_id| {
-                            GrantId::from_event_id(&event_id) == self.parent_grant_id
-                        })
-                })
-            })
+    /// A safe reaffirmation can replace the receipt's grant list without
+    /// revoking an earlier parent. Resolve the *signed* parent retained above
+    /// against the live registration instance and the receipt's registration.
+    pub(crate) async fn matches_public_parent(
+        &self,
+        conn: &mut AsyncPgConnection,
+        installation: &serde_json::Value,
+    ) -> PersistenceResult<bool> {
+        let Some(anchor) = installation
+            .pointer("/registration_event/event_id")
+            .and_then(serde_json::Value::as_str)
+        else {
+            return Ok(false);
+        };
+        let realm = self
+            .scope
+            .require_realm_id()
+            .map_err(PersistenceError::wire_validation)?;
+        #[derive(diesel::QueryableByName)]
+        struct Match {
+            #[diesel(sql_type = diesel::sql_types::Bool)]
+            current: bool,
+        }
+        let row = sql_query(
+            "SELECT EXISTS (
+                SELECT 1 FROM applet_grant_registration_sources s
+                JOIN capability_grant_current_states g USING (realm_id, grant_id)
+                JOIN applet_registration_current_states r
+                  ON r.realm_id=s.realm_id AND r.applet_id=s.applet_id AND r.service_id=s.service_id
+                JOIN applet_registration_instances a
+                  ON a.realm_id=r.realm_id AND a.applet_id=r.applet_id
+                 AND a.instance_event_ref=r.instance_event_ref
+                WHERE s.realm_id=$1 AND s.grant_id=$2 AND g.status='active'
+                  AND r.instance_event_ref=$3 AND a.registration_event_ref=$4
+            ) AS current",
+        )
+        .bind::<Text, _>(realm.as_str())
+        .bind::<Text, _>(self.parent_grant_id.as_str())
+        .bind::<Text, _>(self.registration_instance_event_ref.as_str())
+        .bind::<Text, _>(anchor)
+        .get_result::<Match>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        Ok(row.current)
     }
 }
 fn refused(detail: impl std::fmt::Display) -> PersistenceError {

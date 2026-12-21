@@ -594,7 +594,7 @@ pub(crate) async fn contact_grants_direct_message(
             .find(|slot| slot.owner_id == holder)
             .is_none_or(|slot| {
                 slot.peer_id != peer
-                    || slot.version != op.version()
+                    || slot.revision != op.revision()
                     || slot.head_event_ref != op.event().event_id
                     || slot.operation_digest.as_ref() != Some(&digest)
             })
@@ -1414,7 +1414,7 @@ mod contact_current_tests {
             .map(|op| ContactRequestSlotState {
                 owner_id: op.holder().contact_actor_id(),
                 peer_id: op.peer().contact_actor_id(),
-                version: op.version(),
+                revision: op.revision(),
                 head_event_ref: op.event().event_id.clone(),
                 operation_digest: Some(
                     arkret_wire::Hash::new(arkret_canonical::canonical_sha256(op).unwrap())
@@ -1460,7 +1460,7 @@ mod contact_current_tests {
                     schema: ContactScopeUpdateSchema::V1,
                     trust_domain_id: domain.clone(),
                     initial_contact_round_id: bundle.contact_round_id.clone(),
-                    version: 4,
+                    revision: 4,
                     predecessor_event_ref: EventId::from_digest(
                         arkret_canonical::DigestSuite::Sha256,
                         [99; 32],
@@ -1504,7 +1504,7 @@ mod contact_current_tests {
             .iter_mut()
             .find(|s| s.owner_id == b.peer().contact_actor_id())
             .unwrap();
-        slot.version = 4;
+        slot.revision = 4;
         slot.head_event_ref = operation.event().event_id.clone();
         slot.operation_digest = Some(
             arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&operation).unwrap())
@@ -1538,7 +1538,7 @@ mod contact_current_tests {
                 .direction(&b.peer())
                 .unwrap()
                 .head_operation
-                .version(),
+                .revision(),
             1
         );
         // Reinstalling an old projection cannot bypass either the durable
@@ -1564,7 +1564,7 @@ mod contact_current_tests {
             .iter_mut()
             .find(|s| s.owner_id == b.peer().contact_actor_id())
             .unwrap()
-            .version = 1;
+            .revision = 1;
         assert!(
             !contact_grants_direct_message(&mut conn, Some(&record), &domain)
                 .await

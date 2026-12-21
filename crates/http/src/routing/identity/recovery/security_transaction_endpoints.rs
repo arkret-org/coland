@@ -153,7 +153,7 @@ async fn verify_rotation_approval(
     let bytes = approval
         .signing_bytes()
         .map_err(|e| AppError::schema_violation(e.to_string()))?;
-    crate::routing::call_admission::verify_verdict_signature(
+    if !crate::routing::call_admission::verify_authority_signature(
         state,
         &issuer,
         approval.issued_at,
@@ -161,7 +161,14 @@ async fn verify_rotation_approval(
         approval.signature.as_str(),
         &bytes,
     )
-    .await
+    .await?
+    {
+        return Err(crate::app_error!(
+            SignatureInvalid,
+            "invalid Account Authority rotation signature"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg_attr(
@@ -226,6 +233,36 @@ pub(super) async fn security_transaction_create(
             .as_ref()
             .ok_or_else(|| AppError::capability_denied("Account Authority approval is required"))?;
         verify_rotation_approval(state, approval).await?;
+        // A retry can arrive after the signed create window (including after
+        // renewal). Never reinterpret its original expiry as a new TTL.
+        if let Some(existing) = state
+            .security_transactions()
+            .transaction(rotation.transaction_id.as_str())
+            .await
+            .map_err(recovery_service_error)?
+        {
+            if existing.resource.account_id() != &rotation.account_id {
+                return Err(AppError::not_found("security transaction not found"));
+            }
+            let bytes = arkret_canonical::canonical_json_bytes(&request)
+                .map_err(|error| AppError::schema_violation(error.to_string()))?;
+            if existing.canonical_request != bytes {
+                return Err(
+                    AppError::conflict("Rotation already accepted a different request")
+                        .with_wire_code("duplicate_conflict"),
+                );
+            }
+            let SecurityTransaction::SecurityRotation(current) = existing.resource else {
+                return Err(AppError::conflict("Transaction kind differs")
+                    .with_wire_code("duplicate_conflict"));
+            };
+            res.status_code(StatusCode::OK);
+            return json_ok(
+                arkret_models_crypto::SecurityTransactionCreateResponseBody::SecurityRotation(
+                    Box::new(current.into()),
+                ),
+            );
+        }
     }
     let (resource, canonical_request) = request
         .into_rotation_resource(arkret_canonical::Timestamp::now())

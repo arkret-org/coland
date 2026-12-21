@@ -2,6 +2,12 @@ use super::*;
 
 #[async_trait]
 pub trait MlsPort: Send + Sync {
+    async fn accept_join_escrow(
+        &self,
+        submission: &arkret_wire::EventAdmissionSubmission,
+        history: &arkret_models_identity::AuthenticatedServiceResolution,
+        local: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<arkret_wire::StreamCommit>;
     /// Bind the member's accepted target to immutable Genesis provenance at
     /// one current/target authorized cut, without disclosing a prejoin Event.
     async fn mls_member_roster_selector(

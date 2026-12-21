@@ -797,7 +797,11 @@ async fn resolve_trusted_gateway(
                     now,
                 )
                 .await
-                .map_err(|error| handoff_unavailable("Gateway route verification failed", error))?;
+                .map_err(|error| {
+                    #[cfg(feature = "conformance-harness")]
+                    tracing::warn!(%error, "Push Gateway carrier verification failed");
+                    handoff_unavailable("Gateway route verification failed", error)
+                })?;
             resolver
                 .resolve_route(
                     gateway.service_id(),

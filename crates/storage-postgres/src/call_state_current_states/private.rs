@@ -19,12 +19,22 @@ pub(crate) async fn permission(
     cut: &SidecarParticipantAuthorityCut,
     actor: &arkret_wire::AccountId,
 ) -> PersistenceResult<Option<SidecarPermissionSetPayload>> {
+    Ok(permission_original(conn, cut, actor)
+        .await?
+        .map(|(_, value)| value))
+}
+
+pub(crate) async fn permission_original(
+    conn: &mut AsyncPgConnection,
+    cut: &SidecarParticipantAuthorityCut,
+    actor: &arkret_wire::AccountId,
+) -> PersistenceResult<Option<(arkret_wire::StreamCommitId, SidecarPermissionSetPayload)>> {
     let admission = cut
         .desired_agents
         .iter()
         .find(|a| &a.agent_account_id == actor)
         .ok_or_else(|| conflict("current project Agent required"))?;
-    let row=sql_query("SELECT e.envelope->'payload' AS value FROM stream_commits c JOIN canonical_events e ON c.event_pk=e.pk
+    let row=sql_query("SELECT jsonb_build_array(c.commit_id,e.envelope->'payload') AS value FROM stream_commits c JOIN canonical_events e ON c.event_pk=e.pk
        WHERE c.stream_ref=$1 AND e.kind='ak.sidecar.permission.set' AND e.state='committed'
          AND e.envelope->'actor_id'=$2 AND e.envelope->'payload'->'agent_account_id'=$3
          AND e.envelope->'payload'->>'controller_join_event_id'=$4

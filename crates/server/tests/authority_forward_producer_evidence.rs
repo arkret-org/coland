@@ -344,6 +344,8 @@ fn forward_with_material(
     material: Option<MlsGroupStateMaterial>,
 ) -> PeerAuthorityForwardEventRequestBody {
     let mut request = PeerAuthorityForwardEventRequestBody {
+        session_anchor_at: None,
+        claim_issuer_resolution: None,
         endpoint_auth_bundles: Vec::new(),
         branch: AuthorityForwardBranch::AuthorityForward,
         event_submission: EventAdmissionSubmission::new(event.clone()),
@@ -1473,7 +1475,7 @@ fn governance_admit_authority_forward_verifies_producer_agent_evidence_before_re
         let governance_before = agent_origin_cut(&governance_pool).await;
         let peer = peer(&fixture.station);
         let request = PeerAuthorityForwardEventRequestBody {
-            endpoint_auth_bundles: vec![agent_bundle],
+            session_anchor_at:None,claim_issuer_resolution:None,endpoint_auth_bundles: vec![agent_bundle],
             branch: AuthorityForwardBranch::AuthorityForward,
             event_submission: EventAdmissionSubmission::new(event.clone()),
             mls_group_state_material: None,

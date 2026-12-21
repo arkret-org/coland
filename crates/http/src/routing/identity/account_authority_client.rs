@@ -72,13 +72,14 @@ impl<'a> AccountAuthorityClient<'a> {
             audience_id: audience,
             proof: None,
         });
-        let response = self
-            .post_json(
-                self.introspection_url,
-                "session grant logout introspection",
-                &request,
-            )
-            .await?;
+        let response = super::auth_grant_dpop::signed_introspection(
+            self.state,
+            self.introspection_url,
+            self.bearer,
+            &request,
+        )
+        .await
+        .map_err(|(_, _, detail)| crate::app_error!(TemporarilyUnavailable, detail))?;
         let binding =
             SessionGrantValidationBinding::from_authenticated_response(&request, &issuer, response)
                 .map_err(|_| {

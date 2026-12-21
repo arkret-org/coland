@@ -60,10 +60,6 @@ async fn signed_request(
     for (name, value) in [
         ("content-type", "application/json".to_owned()),
         ("idempotency-key", key.to_owned()),
-        (
-            "content-digest",
-            outbox::content_digest_header_value(body.unwrap_or_default()),
-        ),
         ("source-service-id", source.service_id().to_owned()),
         ("destination-service-id", receiver.service_id().to_owned()),
         (
@@ -80,6 +76,11 @@ async fn signed_request(
             value.parse().unwrap(),
         );
     }
+    if method == "GET" {
+        headers.remove("idempotency-key");
+        headers.remove("content-type");
+        headers.remove("content-digest");
+    }
     let (url, client) = crate::security::validate_http_url_for_egress_with_pinned_client(
         &url,
         "receipt rail test",
@@ -87,6 +88,12 @@ async fn signed_request(
         std::time::Duration::from_secs(20),
     )
     .unwrap();
+    if let Some(bytes) = body {
+        headers.insert(
+            "content-digest",
+            outbox::content_digest_header_value(bytes).parse().unwrap(),
+        );
+    }
     let headers = outbox::rfc9421_sign(source, headers, method, &url);
     let response = client
         .request(reqwest::Method::from_bytes(method.as_bytes()).unwrap(), url)
@@ -284,7 +291,11 @@ async fn run(departure: Option<&str>) {
     let receiver = LiveStation::start_with_receipt_fault(Some(fault.clone())).await;
     let outsider = LiveStation::start().await;
     install_verified_route(&source.state, &receiver.state).await;
-    install_verified_route(&receiver.state, &source.state).await;
+    crate::state::test_station_routes::install_peers(
+        &receiver.state,
+        &[&source.state, &outsider.state],
+    )
+    .await;
     let owner = Box::pin(admitted_owner(&source, &receiver)).await;
     let member = Box::pin(historical_human::HumanFixture::new(
         &receiver.pool,

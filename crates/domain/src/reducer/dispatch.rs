@@ -962,8 +962,7 @@ mod tests {
 
     fn operation(kind: &EventKind) -> arkret_event_draft::ProjectedEventOperation {
         arkret_event_draft::test_support::raw_projected_operation(
-            arkret_identifiers::OperationId::new(format!("ak:operation:{}", uuid::Uuid::now_v7()))
-                .unwrap(),
+            arkret_identifiers::LocalOperationId::new(format!("{}", uuid::Uuid::now_v7())).unwrap(),
             arkret_identifiers::RealmId::new(
                 "ak:realm:AW2XhEBfjbMHqDBzRGwBXCaBZtSGUQTBe5CkC4pjU8O2",
             )
@@ -993,10 +992,8 @@ mod tests {
                 arkret_wire::DidCoreId::new(station).unwrap(),
             ));
             let mut operation = arkret_event_draft::test_support::raw_projected_operation(
-                arkret_identifiers::OperationId::new(
-                    "ak:operation:01904100-0000-7000-8000-57d7d85564c5",
-                )
-                .unwrap(),
+                arkret_identifiers::LocalOperationId::new("01904100-0000-7000-8000-57d7d85564c5")
+                    .unwrap(),
                 realm_id.clone(),
                 EventKind::MemberIdentityUpdate.as_str(),
                 serde_json::json!({

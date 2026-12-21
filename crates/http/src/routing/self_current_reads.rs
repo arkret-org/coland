@@ -136,166 +136,177 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
         return not_found(res);
     }
     if matches!(request.selector,arkret_models_applet::exact_current_state::ExactCurrentStateSelector::MemberJoinOrigin(_)|arkret_models_applet::exact_current_state::ExactCurrentStateSelector::MemberCleanupBasis(_)) && (session.human_device_id().is_none() || session.agent_session().is_some()){return not_found(res)}
-    let authority = if let Some(realm_id) = request.stream_ref.realm_id() {
-        Some(match exact_governor(state, realm_id).await {
-            Ok(authority) => authority,
-            Err(reason) => {
-                return render_unresolved(
-                    res,
-                    ErrorCode::RevisionUnavailable,
-                    ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
-                    &reason,
-                );
-            }
-        })
-    } else {
-        None
-    };
-    let result = if let Some(authority) = authority
-        .as_ref()
-        .filter(|a| a.service_id != state.service_core_id())
-        && let Some(realm_id) = request.stream_ref.realm_id()
-    {
-        let peer =
-            arkret_models_applet::exact_current_state::PeerExactCurrentStateReadRequestBody {
-                realm_id: realm_id.clone(),
-                requester_account_id: account.clone(),
-                selector: request.selector.clone(),
-            };
-        let bytes = match arkret_canonical::canonical_json_bytes(&peer) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                return render_unresolved(
-                    res,
-                    ErrorCode::RevisionUnavailable,
-                    ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
-                    &error.to_string(),
-                );
-            }
+    // A concurrent commit may advance the head between the read and its
+    // delivery fence. Re-resolve the governor and revalidate the session
+    // and the entire new answer. Never deliver the unfenced first answer.
+    let mut retries = 2;
+    loop {
+        let authority = if let Some(realm_id) = request.stream_ref.realm_id() {
+            Some(match exact_governor(state, realm_id).await {
+                Ok(authority) => authority,
+                Err(reason) => {
+                    return render_unresolved(
+                        res,
+                        ErrorCode::RevisionUnavailable,
+                        ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
+                        &reason,
+                    );
+                }
+            })
+        } else {
+            None
         };
-        let response = match crate::routing::federation::outbox::signed_peer_request(
-            state,
-            authority.service_id.as_str(),
-            "/_arkret/peer/current-state/exact",
-            &bytes,
-            8 * 1024 * 1024,
-        )
-        .await
+        let result = if let Some(authority) = authority
+            .as_ref()
+            .filter(|a| a.service_id != state.service_core_id())
+            && let Some(realm_id) = request.stream_ref.realm_id()
         {
-            Ok(response) => response,
-            Err(error) => {
+            let peer =
+                arkret_models_applet::exact_current_state::PeerExactCurrentStateReadRequestBody {
+                    realm_id: realm_id.clone(),
+                    requester_account_id: account.clone(),
+                    selector: request.selector.clone(),
+                };
+            let bytes = match arkret_canonical::canonical_json_bytes(&peer) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    return render_unresolved(
+                        res,
+                        ErrorCode::RevisionUnavailable,
+                        ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
+                        &error.to_string(),
+                    );
+                }
+            };
+            let response = match crate::routing::federation::outbox::signed_peer_request(
+                state,
+                authority.service_id.as_str(),
+                "/_arkret/peer/current-state/exact",
+                &bytes,
+                8 * 1024 * 1024,
+            )
+            .await
+            {
+                Ok(response) => response,
+                Err(error) => {
+                    return render_unresolved(
+                        res,
+                        ErrorCode::RevisionUnavailable,
+                        ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
+                        &error.to_string(),
+                    );
+                }
+            };
+            if response.status == 404 {
+                return not_found(res);
+            }
+            if response.status != 200 {
                 return render_unresolved(
                     res,
                     ErrorCode::RevisionUnavailable,
                     ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
-                    &error.to_string(),
+                    "governing exact read is unresolved",
                 );
             }
+            let outcome = match serde_json::from_slice::<
+                arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody,
+            >(&response.body)
+            {
+                Ok(outcome)
+                    if outcome
+                        .validate_for_request(&request, authority.generation)
+                        .is_ok() =>
+                {
+                    outcome
+                }
+                _ => {
+                    return render_unresolved(
+                        res,
+                        ErrorCode::RevisionUnavailable,
+                        ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
+                        "exact answer does not bind the verified governor and original request",
+                    );
+                }
+            };
+            Ok(SelfExactCurrentRead::Answer(outcome))
+        } else {
+            state
+                .authority_commits()
+                .exact_current_state_for_account(&request, &account, &state.service_core_id())
+                .await
         };
-        if response.status == 404 {
-            return not_found(res);
-        }
-        if response.status != 200 {
-            return render_unresolved(
+        match result {
+            Ok(SelfExactCurrentRead::Answer(outcome)) => {
+                if let Err((status, code, message)) =
+                    crate::routing::identity::auth::revalidate_current_read_session(
+                        state,
+                        &session,
+                        coland_http::util::dpop_token(req),
+                    )
+                    .await
+                {
+                    return crate::routing::render_error(res, status, code, message);
+                }
+                let delivery_device = if let Some(device) = session.human_device_id() {
+                    match crate::routing::identity::device_generation::active_device_revocation_gate_selector(state, &session.actor, device).await {
+                        Ok(device) => Some(device), Err(error) => return render_service_error(res, error),
+                    }
+                } else {
+                    None
+                };
+                let input = coland_storage::AccountContentDeliveryInput {
+                    realms: Vec::new(),
+                    exact_reads: if authority.is_none() {
+                        vec![(request.clone(), outcome.clone())]
+                    } else {
+                        vec![]
+                    },
+                    governed_exact_read: authority.map(|a| (request.clone(), outcome.clone(), a)),
+                    watch_delivery_device: delivery_device,
+                    watch_local_session: if session.session_grant.is_none() {
+                        session
+                            .account_pk
+                            .map(|pk| (session.token_hash.clone(), pk))
+                    } else {
+                        None
+                    },
+                    ..Default::default()
+                };
+                let guard =
+                    match crate::routing::events::sync::content_delivery_guard(state, &session, &input)
+                        .await
+                    {
+                        Ok(guard) => guard,
+                        Err(error) if error.code == ErrorCode::RevisionUnavailable && retries > 0 => {
+                            retries -= 1;
+                            continue;
+                        }
+                        Err(error) if error.code == ErrorCode::RevisionUnavailable => {
+                            return render_unresolved(
+                                res,
+                                ErrorCode::RevisionUnavailable,
+                                ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
+                                "exact delivery cut cannot be confirmed",
+                            );
+                        }
+                        Err(_) => return not_found(res),
+                    };
+                no_store(res);
+                let Ok(response) = coland_http::result::guarded_json_ok(outcome, guard) else {
+                    return;
+                };
+                salvo::Scribe::render(response, res);
+            }
+            Ok(SelfExactCurrentRead::NotFound) => not_found(res),
+            Ok(SelfExactCurrentRead::Unresolved(reason)) => render_unresolved(
                 res,
                 ErrorCode::RevisionUnavailable,
                 ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
-                "governing exact read is unresolved",
-            );
+                reason,
+            ),
+            Err(error) => render_service_error(res, error),
         }
-        let outcome = match serde_json::from_slice::<
-            arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody,
-        >(&response.body)
-        {
-            Ok(outcome)
-                if outcome
-                    .validate_for_request(&request, authority.generation)
-                    .is_ok() =>
-            {
-                outcome
-            }
-            _ => {
-                return render_unresolved(
-                    res,
-                    ErrorCode::RevisionUnavailable,
-                    ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
-                    "exact answer does not bind the verified governor and original request",
-                );
-            }
-        };
-        Ok(SelfExactCurrentRead::Answer(outcome))
-    } else {
-        state
-            .authority_commits()
-            .exact_current_state_for_account(&request, &account, &state.service_core_id())
-            .await
-    };
-    match result {
-        Ok(SelfExactCurrentRead::Answer(outcome)) => {
-            if let Err((status, code, message)) =
-                crate::routing::identity::auth::revalidate_current_read_session(
-                    state,
-                    &session,
-                    coland_http::util::dpop_token(req),
-                )
-                .await
-            {
-                return crate::routing::render_error(res, status, code, message);
-            }
-            let delivery_device = if let Some(device) = session.human_device_id() {
-                match crate::routing::identity::device_generation::active_device_revocation_gate_selector(state, &session.actor, device).await {
-                    Ok(device) => Some(device), Err(error) => return render_service_error(res, error),
-                }
-            } else {
-                None
-            };
-            let input = coland_storage::AccountContentDeliveryInput {
-                realms: Vec::new(),
-                exact_reads: if authority.is_none() {
-                    vec![(request.clone(), outcome.clone())]
-                } else {
-                    vec![]
-                },
-                governed_exact_read: authority.map(|a| (request.clone(), outcome.clone(), a)),
-                watch_delivery_device: delivery_device,
-                watch_local_session: if session.session_grant.is_none() {
-                    session
-                        .account_pk
-                        .map(|pk| (session.token_hash.clone(), pk))
-                } else {
-                    None
-                },
-                ..Default::default()
-            };
-            let guard =
-                match crate::routing::events::sync::content_delivery_guard(state, &session, &input)
-                    .await
-                {
-                    Ok(guard) => guard,
-                    Err(error) if error.code == ErrorCode::RevisionUnavailable => {
-                        return render_unresolved(
-                            res,
-                            ErrorCode::RevisionUnavailable,
-                            ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
-                            "exact delivery cut cannot be confirmed",
-                        );
-                    }
-                    Err(_) => return not_found(res),
-                };
-            no_store(res);
-            let Ok(response) = coland_http::result::guarded_json_ok(outcome, guard) else {
-                return;
-            };
-            salvo::Scribe::render(response, res);
-        }
-        Ok(SelfExactCurrentRead::NotFound) => not_found(res),
-        Ok(SelfExactCurrentRead::Unresolved(reason)) => render_unresolved(
-            res,
-            ErrorCode::RevisionUnavailable,
-            ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
-            reason,
-        ),
-        Err(error) => render_service_error(res, error),
+        break;
     }
 }
 

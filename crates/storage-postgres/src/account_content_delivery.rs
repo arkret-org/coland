@@ -1528,7 +1528,7 @@ pub(crate) async fn acquire(
         }
         guard.finish().await?;
     }
-    if !input.stream_scans.is_empty()
+    if (!input.stream_scans.is_empty() && input.agent_endpoint.is_none())
         || !input.keypackage_claims.is_empty()
         || !input.mls_group_material_reads.is_empty()
         || !input.mls_roster_reads.is_empty()
@@ -3011,6 +3011,11 @@ async fn acquire_with_native_reply(
         }
         return Box::pin(personal_sidecar::acquire(guard, account, station, &input)).await;
     }
+    if !input.stream_scans.is_empty() && realms.is_empty() {
+        return Err(PersistenceError::Conflict(
+            "capability_denied: no current Agent history authority".into(),
+        ));
+    }
     if realms.is_empty() && reply.is_some() {
         return Err(unavailable(
             "native reply is not at its current governing owned cut",
@@ -3298,6 +3303,38 @@ async fn acquire_owned_delivery_guard(
         ),
     )
     .await?;
+    // Rebuild the exact page under the held authorization cuts, including
+    // empty pages, before evaluating every disclosed original's content scope.
+    for (scan, page) in &input.stream_scans {
+        let denied = || {
+            PersistenceError::Conflict(
+                "capability_denied: Agent history page is no longer readable".into(),
+            )
+        };
+        if !scan
+            .stream_ref
+            .realm_id()
+            .is_some_and(|id| realms.contains(id))
+        {
+            return Err(denied());
+        }
+        let current = Box::pin(
+            crate::account_stream_scan::scan_stream_for_account_in_connection(
+                guard.connection(),
+                scan,
+                account,
+                station,
+            ),
+        )
+        .await
+        .map_err(crate::PgTransactionError::into_persistence)?;
+        if !matches!(current, coland_storage::AccountStreamScan::Page(ref live) if live == page) {
+            return Err(denied());
+        }
+        input
+            .committed_events
+            .extend(page.committed_events.iter().cloned());
+    }
     let mut queued = QueuedContentFacts::default();
     Box::pin(revalidate_projection_inputs_in_connection(
         guard.connection(),
@@ -3455,6 +3492,16 @@ async fn acquire_owned_delivery_guard(
         reads: Vec::new(),
     };
     for realm in &realms {
+        if input.stream_scans.iter().any(|(scan, page)| {
+            scan.stream_ref.realm_id() == Some(realm) && page.committed_events.is_empty()
+        }) {
+            clock.scope_operations.push((
+                actor.clone(),
+                arkret_wire::WireResourceSelector::realm(realm.clone()),
+                coland_storage::OperationFacts::default(),
+                CapabilityActionId::EventRead,
+            ));
+        }
         if direct_delivery_in_connection(guard.connection(), realm).await? {
             let cut = Box::pin(crate::realm_authorization_cut::RealmAuthorizationCut::read(
                 guard.connection(),

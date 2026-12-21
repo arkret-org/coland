@@ -1,6 +1,17 @@
 use super::*;
 
 impl AuthorityCommitApplication {
+    pub async fn accept_join_escrow(
+        &self,
+        submission: &arkret_wire::EventAdmissionSubmission,
+        history: &arkret_models_identity::AuthenticatedServiceResolution,
+        local: &DidCoreId,
+    ) -> ServiceResult<arkret_wire::StreamCommit> {
+        Ok(self
+            .store()
+            .accept_join_escrow(submission, history, local)
+            .await?)
+    }
     pub async fn read_mls_removal_targets(
         &self,
         request: &arkret_models_kernel::mls_roster_authority::MlsRemovalTargetsReadRequestBody,

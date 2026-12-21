@@ -114,13 +114,9 @@ pub(super) async fn verified_scope_cleanup(
             || json!(a.predecessor_authorization_event_refs) != row.payload["refs"]
             || json!(a.superseded_endpoints) != row.payload["superseded"]
             || a.nonce_base64url != row.payload["nonce"]
-            // H keys its original request by the client's nonce; G keys its
-            // observation by the independently generated delivery challenge.
-            || match custodian {
-                "origin" => a.nonce_base64url != row.payload["challenge"],
-                "governor" => a.delivery_challenge_base64url != row.payload["challenge"],
-                _ => true,
-            }
+            // Both custodians key the intent by the client nonce and each
+            // observation by the independent delivery challenge.
+            || a.delivery_challenge_base64url != row.payload["challenge"]
         {
             return Err(unavailable());
         }

@@ -194,9 +194,9 @@ fn event_projection_operation_uuid(event_id: &str) -> uuid::Uuid {
     uuid::Uuid::from_bytes(bytes)
 }
 
-pub(crate) fn event_operation_id(envelope: &Value, event_id: &str) -> Option<OperationId> {
-    // Prefer the client-supplied alias when it's a valid OperationId
-    // (`ak:operation:<uuid v7>` per `arkret-rust-sdk/identifiers`). A client
+pub(crate) fn event_operation_id(envelope: &Value, event_id: &str) -> Option<LocalOperationId> {
+    // Prefer the client-supplied alias when it's a valid LocalOperationId
+    // (a local UUIDv7). A client
     // that authored the draft locally already dedupes on that value, so
     // honouring it keeps a resubmission idempotent end to end.
     //
@@ -212,26 +212,14 @@ pub(crate) fn event_operation_id(envelope: &Value, event_id: &str) -> Option<Ope
         .and_then(Value::as_object)
         .and_then(|unsigned| unsigned.get("local_operation_idempotency_alias"))
         .and_then(Value::as_str)
-        && let Ok(operation_id) = OperationId::new(alias.to_owned())
+        && let Ok(operation_id) = LocalOperationId::new(alias.to_owned())
     {
         return Some(operation_id);
     }
-    // Otherwise coland allocates the handle. `Operation` is
-    // `ak.local.operation_draft.v1` — an SDK-local reducer DTO, not a wire
-    // fact — so its id is the receiver's to mint, and `id-kind-registry.json`
-    // makes `operation` producer-allocated (UUIDv7). Deriving it from the
-    // Event id under a domain separator is what keeps it reproducible: live
-    // admission and `projection_operation_from_canonical_record` hydration
-    // must land on the same handle or the projection would re-key on reboot.
-    //
-    // Retyping the Event id into `ak:operation:<uuid>` — what this used to do
-    // — cannot work: an Event id is a content-bound full-digest token
-    // (`encoding.md` §4.0), while an Operation id is producer-allocated
-    // (UUIDv7), so the retyped
-    // value never validated and this function always returned `None`.
+    // Derive the same local projection handle during admission and replay.
     let event_id = EventId::new(event_id.to_owned()).ok()?;
-    OperationId::new(format!(
-        "ak:operation:{}",
+    LocalOperationId::new(format!(
+        "{}",
         event_projection_operation_uuid(event_id.as_str())
     ))
     .ok()

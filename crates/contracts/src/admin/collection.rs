@@ -14,7 +14,7 @@
 
 use arkret_canonical::Timestamp;
 use arkret_identifiers::DidCoreId;
-use arkret_wire::{Discoverability, EventKind, JoinRule, OperationId, OperationKind, RealmId};
+use arkret_wire::{Discoverability, EventKind, JoinRule, LocalOperationId, OperationKind, RealmId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -148,7 +148,7 @@ pub struct AdminFederationOperation {
     pub kind: String,
     /// Stable identifier for the operation; also the detail-page key.
     #[cfg_attr(feature = "openapi", salvo(schema(value_type = String)))]
-    pub operation_id: OperationId,
+    pub operation_id: LocalOperationId,
     /// Realm the operation belongs to. Always present — a projected
     /// operation is always Realm-scoped.
     #[cfg_attr(feature = "openapi", salvo(schema(value_type = String)))]

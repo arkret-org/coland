@@ -103,9 +103,9 @@ impl ProjectionState {
                 reason: "sidecar_context_attach_invalid".to_owned(),
             };
         };
-        // `version` 1 opens the chain and carries no predecessor; every later
-        // version names the attach Event it supersedes.
-        if (payload.version == 1) != payload.predecessor_event_ref.is_none() {
+        // `revision` 1 opens the chain and carries no predecessor; every later
+        // revision names the attach Event it supersedes.
+        if (payload.revision == 1) != payload.predecessor_event_ref.is_none() {
             return ProjectionEffect::Rejected {
                 reason: "sidecar_context_attach_invalid".to_owned(),
             };
@@ -151,13 +151,13 @@ impl ProjectionState {
             context_key(&payload.source_context_ref),
         );
         match self.sidecar_contexts.get(&key) {
-            None if payload.version != 1 || payload.predecessor_event_ref.is_some() => {
+            None if payload.revision != 1 || payload.predecessor_event_ref.is_some() => {
                 return ProjectionEffect::Rejected {
                     reason: "sidecar_context_attach_invalid".to_owned(),
                 };
             }
             Some(previous)
-                if payload.version != previous.version + 1
+                if payload.revision != previous.revision + 1
                     || payload
                         .predecessor_event_ref
                         .as_ref()
@@ -177,7 +177,7 @@ impl ProjectionState {
             SidecarContextProjection {
                 sidecar_id: sidecar_id.to_string(),
                 normalized_context_ref,
-                version: payload.version,
+                revision: payload.revision,
                 predecessor_event_ref: payload.predecessor_event_ref.map(|id| id.to_string()),
                 attach_event_ref: attach_event_ref.to_owned(),
                 created_at: operation.created_at,
@@ -257,10 +257,8 @@ mod tests {
                 .to_value()
                 .unwrap();
         let mut op = arkret_event_draft::test_support::raw_projected_operation(
-            arkret_identifiers::OperationId::new(
-                "ak:operation:01964137-0000-7000-8000-000000000040",
-            )
-            .unwrap(),
+            arkret_identifiers::LocalOperationId::new("01964137-0000-7000-8000-000000000040")
+                .unwrap(),
             arkret_identifiers::RealmId::new(
                 "ak:realm:AQcksDTzb8Sxrn1BUVVlHtH4vBOy99RKUB4EwOq_413b",
             )

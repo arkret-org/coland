@@ -85,35 +85,7 @@ impl LiveStation {
 }
 
 async fn install_verified_route(sender: &AppState, recipient: &AppState) {
-    // Pin actual native method-history evidence. Receipt and HTTP signatures
-    // still resolve and verify the source through its live production server.
-    let evidence =
-        crate::routing::system::service_resolution::current_authenticated_service_resolution(
-            recipient,
-        )
-        .await
-        .unwrap();
-    let boundary = evidence.method_history_evidence.boundary();
-    let description = VerifiedServiceDescribeMetadata {
-        supported_profiles: Vec::new(),
-        service_id: recipient.service_core_id(),
-        service_kind: "station".into(),
-        service_resolution: ResolutionCommitment {
-            did: recipient.service_did(),
-            method_history_head: boundary.to_method_history_head.clone(),
-            version_id: boundary.to_version_id.clone(),
-        },
-        http_json_base_url: recipient.config().public_base_url.clone(),
-        trust_domain: recipient.config().trust_domain.clone(),
-        protocol_version: arkret_wire::PROTOCOL_VERSION.into(),
-        supported_operation_bundles: Vec::new(),
-    };
-    sender.test_install_service_route_fetcher(Arc::new(VerifiedSourceRoute(
-        VerifiedRouteCandidate {
-            evidence,
-            description,
-        },
-    )));
+    crate::state::test_station_routes::install_peers(sender, &[recipient]).await;
 }
 
 async fn admitted_owner(
@@ -189,7 +161,12 @@ async fn install_opening_anchor(
     let tx = &join.authority_commit;
     store
         .install_committed_replica(&CommittedReplica {
-            endpoint_auth_bundle: None,
+            endpoint_auth_bundle: join
+                .forwarded_producer_evidence
+                .as_ref()
+                .unwrap()
+                .endpoint_auth_bundle
+                .clone(),
             join_admission_receipt_digest: None,
             local_service_id: receiver.state.service_core_id(),
             authority: tx.expected_authority.clone(),
@@ -285,11 +262,27 @@ fn owner_candidate(
     request
 }
 
-fn replication_body(request: &coland_storage::EventCommitRequest) -> Vec<u8> {
+async fn replication_body(
+    source: &AppState,
+    request: &coland_storage::EventCommitRequest,
+) -> Vec<u8> {
     let tx = &request.authority_commit;
     let body =
         PeerAuthoritySubmitRequestBody::CommittedReplication(PeerCommittedReplicationRequestBody {
-            endpoint_auth_bundles: Vec::new(),
+            endpoint_auth_bundles: match tx
+                .producer_signer_fact
+                .as_ref()
+                .and_then(|fact| fact.user_bundle_id())
+            {
+                Some(id) => vec![
+                    source
+                        .endpoint_authority()
+                        .endpoint_auth_bundle_by_id(id)
+                        .await
+                        .unwrap(),
+                ],
+                None => Vec::new(),
+            },
             branch: CommittedReplicationBranch::CommittedReplication,
             replications: vec![CommittedEventSubmission::from_source_submission(
                 &EventAdmissionSubmission::new(tx.event.clone()),
@@ -307,7 +300,6 @@ async fn send_replication(
     source: &AppState,
     receiver: &AppState,
     body: &[u8],
-    key: &str,
     corrupt_signature: bool,
 ) -> (u16, serde_json::Value) {
     let url = format!(
@@ -317,7 +309,6 @@ async fn send_replication(
     let mut headers = reqwest::header::HeaderMap::new();
     for (name, value) in [
         ("content-type", "application/json".to_owned()),
-        ("idempotency-key", key.to_owned()),
         (
             "content-digest",
             crate::routing::federation::outbox::content_digest_header_value(body),
@@ -550,7 +541,7 @@ async fn joined_holder_terminal_real_fanout_signed_http_and_atomic_fence() {
             .trim_end_matches('/')
     );
     assert_eq!(intent["peer_id"], receiver.state.service_id().as_str());
-    let body = replication_body(&terminal);
+    let body = replication_body(&source.state, &terminal).await;
     let actual: serde_json::Value =
         serde_json::from_str(intent["payload_json"].as_str().unwrap()).unwrap();
     assert_eq!(
@@ -675,29 +666,22 @@ async fn joined_holder_terminal_real_fanout_signed_http_and_atomic_fence() {
         before["federation_outbox"].as_array().unwrap().is_empty(),
         "replication never fans out again"
     );
-    // Use a new transport key to test the held Commit's semantic duplicate,
-    // independently of the dispatch receipt's original outcome.
-    let duplicate_key = format!("{key}:duplicate-check");
+    // A fresh transport nonce is required, but this exact signed business body
+    // must recover the first durable Stored result, even after closure.
     let (status, replay) = Box::pin(send_replication(
         &source.state,
         &receiver.state,
         &body,
-        &duplicate_key,
         false,
     ))
     .await;
     assert_eq!(status, 200, "{replay}");
-    assert_replication_outcome(
-        replay,
-        &body,
-        CommittedEventReplicationOutcome::Duplicate {},
-    );
+    assert_replication_outcome(replay, &body, CommittedEventReplicationOutcome::Stored {});
     assert_eq!(terminal_persistent_rows(&receiver.pool).await, before);
     let (status, problem) = Box::pin(send_replication(
         &source.state,
         &receiver.state,
         &body,
-        &key,
         true,
     ))
     .await;
@@ -724,8 +708,7 @@ async fn joined_holder_terminal_real_fanout_signed_http_and_atomic_fence() {
     let (status, rejected) = Box::pin(send_replication(
         &source.state,
         &receiver.state,
-        &replication_body(&fresh),
-        "terminal-fresh-rejection",
+        &replication_body(&source.state, &fresh).await,
         false,
     ))
     .await;
@@ -736,7 +719,7 @@ async fn joined_holder_terminal_real_fanout_signed_http_and_atomic_fence() {
     );
     assert_replication_outcome(
         rejected,
-        &replication_body(&fresh),
+        &replication_body(&source.state, &fresh).await,
         CommittedEventReplicationOutcome::Rejected {
             reason_code: "failed_precondition".into(),
         },

@@ -8,6 +8,24 @@ use coland_storage::ClaimSigner;
 
 use crate::*;
 
+// PostgreSQL JSON timestamps use offsets and variable precision. Read the
+// instant directly so database formatting never enters the wire decoder.
+#[derive(diesel::QueryableByName)]
+struct AdmissionClock {
+    #[diesel(sql_type = Timestamptz)]
+    floor_at: arkret_canonical::Timestamp,
+}
+
+#[derive(diesel::QueryableByName)]
+struct HandoffCut {
+    #[diesel(sql_type = diesel::sql_types::Nullable<Timestamptz>)]
+    floor_at: Option<arkret_canonical::Timestamp>,
+    #[diesel(sql_type = diesel::sql_types::Bool)]
+    enabled: bool,
+    #[diesel(sql_type = diesel::sql_types::Bool)]
+    missing_winner: bool,
+}
+
 pub(crate) async fn read(
     pool: &PgPool,
     original: &KeyPackageClaimAttestation,
@@ -33,11 +51,11 @@ pub(crate) async fn read(
             WHERE scope_key=$1 AND claim_id=$2").bind::<Text,_>(&scope).bind::<Text,_>(original.claim_id.as_str())
             .get_result::<JsonPayloadRow>(&mut *conn).await.optional()?;
         let generation:u64=serde_json::from_value(tenure.payload).map_err(PersistenceError::database)?;
-        let Some(clock)=sql_query("SELECT to_jsonb(floor_at) AS payload FROM mls_admission_clocks
+        let Some(clock)=sql_query("SELECT floor_at FROM mls_admission_clocks
             WHERE realm_id=$1 AND governance_generation=$2")
             .bind::<Text,_>(original_realm_id.as_str()).bind::<BigInt,_>(i64::try_from(generation).map_err(PersistenceError::database)?)
-            .get_result::<JsonPayloadRow>(&mut *conn).await.optional()? else {return Ok(pending)};
-        let floor:arkret_canonical::Timestamp=serde_json::from_value(clock.payload).map_err(PersistenceError::database)?;
+            .get_result::<AdmissionClock>(&mut *conn).await.optional()? else {return Ok(pending)};
+        let floor = clock.floor_at;
         let reference=if let Some(winner)=winner {
             if winner.payload["claim"]!=serde_json::json!(original) {return Ok(pending)}
             Some(serde_json::from_value(winner.payload["event"].clone()).map_err(PersistenceError::database)?)
@@ -96,11 +114,11 @@ pub(crate) async fn admission_time(
         ));
     }
     let at=sql_query("UPDATE mls_admission_clocks SET floor_at=GREATEST(floor_at,date_trunc('milliseconds',clock_timestamp()))
-        WHERE realm_id=$1 AND governance_generation=$2 RETURNING to_jsonb(floor_at) AS payload")
+        WHERE realm_id=$1 AND governance_generation=$2 RETURNING floor_at")
         .bind::<Text,_>(authority.realm_id.as_str()).bind::<BigInt,_>(generation)
-        .get_result::<JsonPayloadRow>(conn).await.optional().map_err(PersistenceError::database)?
+        .get_result::<AdmissionClock>(conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(||PersistenceError::Conflict("temporarily_unavailable: MLS admission clock is incomplete".into()))?;
-    serde_json::from_value(at.payload).map_err(PersistenceError::database)
+    Ok(at.floor_at)
 }
 
 /// A background tick takes the authority lock used by admissions and handoff.
@@ -126,24 +144,22 @@ pub(crate) async fn install_handoff_clock(
     handoff: &arkret_wire::RealmAuthorityHandoff,
 ) -> PersistenceResult<()> {
     let cut = sql_query(
-        "SELECT jsonb_build_object(
-            'floor', (SELECT floor_at FROM mls_admission_clocks WHERE realm_id=$1),
-            'enabled', EXISTS(SELECT 1 FROM canonical_events WHERE realm_id=$1
-                AND state='committed' AND kind='ak.mls.genesis' AND scope_ref->>'kind'='realm'),
-            'missing_winner', EXISTS(SELECT 1 FROM mls_consumed_proposal_provenance p
+        "SELECT (SELECT floor_at FROM mls_admission_clocks WHERE realm_id=$1) AS floor_at,
+            EXISTS(SELECT 1 FROM canonical_events WHERE realm_id=$1
+                AND state='committed' AND kind='ak.mls.genesis' AND scope_ref->>'kind'='realm') AS enabled,
+            EXISTS(SELECT 1 FROM mls_consumed_proposal_provenance p
                 LEFT JOIN mls_roster_add_claims c USING(scope_key,commit_event_ref,consumed_proposal_ordinal)
                 WHERE p.realm_id=$1 AND p.scope_key::jsonb->>'kind'='realm' AND p.proposal_type=1
-                    AND c.claim_id IS NULL)) AS payload",
+                    AND c.claim_id IS NULL) AS missing_winner",
     )
     .bind::<Text, _>(handoff.realm_id.as_str())
-    .get_result::<JsonPayloadRow>(&mut *conn)
+    .get_result::<HandoffCut>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
-    let imported: Option<arkret_canonical::Timestamp> =
-        serde_json::from_value(cut.payload["floor"].clone()).map_err(PersistenceError::database)?;
+    let imported = cut.floor_at;
     if imported != handoff.mls_admission_floor_at
-        || (imported.is_none() && cut.payload["enabled"] == true)
-        || cut.payload["missing_winner"] == true
+        || (imported.is_none() && cut.enabled)
+        || cut.missing_winner
     {
         return Err(PersistenceError::Conflict(
             "failed_precondition: signed MLS handoff floor or winning index differs from imported history".into(),

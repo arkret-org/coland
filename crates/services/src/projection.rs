@@ -856,10 +856,8 @@ mod projection_service_tests {
         )
         .unwrap();
         let operation = Operation::from_accepted_event(
-            arkret_identifiers::OperationId::new(
-                "ak:operation:0196419b-0000-7000-8000-000000000004",
-            )
-            .unwrap(),
+            arkret_identifiers::LocalOperationId::new("0196419b-0000-7000-8000-000000000004")
+                .unwrap(),
             arkret_wire::OperationKind::Create,
             None,
             &join,
@@ -919,10 +917,8 @@ mod projection_service_tests {
             .expect("fixture Realm")
             .to_string();
         let operation = Operation::from_accepted_event(
-            arkret_identifiers::OperationId::new(
-                "ak:operation:0196419b-0000-7000-8000-000000000001",
-            )
-            .unwrap(),
+            arkret_identifiers::LocalOperationId::new("0196419b-0000-7000-8000-000000000001")
+                .unwrap(),
             arkret_wire::OperationKind::Create,
             None,
             &genesis,
@@ -991,10 +987,8 @@ mod projection_service_tests {
         )
         .unwrap();
         let operation = Operation::from_accepted_event(
-            arkret_identifiers::OperationId::new(
-                "ak:operation:0196419b-0000-7000-8000-000000000002",
-            )
-            .unwrap(),
+            arkret_identifiers::LocalOperationId::new("0196419b-0000-7000-8000-000000000002")
+                .unwrap(),
             arkret_wire::OperationKind::Create,
             None,
             &join,
@@ -1013,8 +1007,8 @@ mod projection_service_tests {
             .install_staged_realm_bootstrap(StagedRealmBootstrap {
                 operations: vec![
                     Operation::from_accepted_event(
-                        arkret_identifiers::OperationId::new(
-                            "ak:operation:0196419b-0000-7000-8000-000000000003",
+                        arkret_identifiers::LocalOperationId::new(
+                            "0196419b-0000-7000-8000-000000000003",
                         )
                         .unwrap(),
                         arkret_wire::OperationKind::Create,

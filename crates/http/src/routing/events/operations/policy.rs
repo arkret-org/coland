@@ -308,10 +308,8 @@ mod tests {
 
     fn strand_create_with_payload(payload: Value) -> Operation {
         arkret_event_draft::test_support::raw_projected_operation(
-            arkret_identifiers::OperationId::new(
-                "ak:operation:01964137-0000-7000-8000-000000000040",
-            )
-            .unwrap(),
+            arkret_identifiers::LocalOperationId::new("01964137-0000-7000-8000-000000000040")
+                .unwrap(),
             arkret_identifiers::RealmId::new(
                 "ak:realm:AQcksDTzb8Sxrn1BUVVlHtH4vBOy99RKUB4EwOq_413b",
             )
@@ -332,10 +330,8 @@ mod tests {
     #[test]
     fn trusted_sidecar_create_rejects_service_actor() {
         let mut operation = arkret_event_draft::test_support::raw_projected_operation(
-            arkret_identifiers::OperationId::new(
-                "ak:operation:01964137-0000-7000-8000-000000000041",
-            )
-            .unwrap(),
+            arkret_identifiers::LocalOperationId::new("01964137-0000-7000-8000-000000000041")
+                .unwrap(),
             arkret_identifiers::RealmId::new(
                 "ak:realm:AQcksDTzb8Sxrn1BUVVlHtH4vBOy99RKUB4EwOq_413b",
             )

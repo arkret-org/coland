@@ -262,7 +262,22 @@ async fn content_delivery_guard_inner(
                     "content delivery capacity is temporarily exhausted"
                 );
             }
-            if (input.remote_watch_read.is_some()) && !error.is_not_found() {
+            if input.governed_exact_read.is_some()
+                && let coland_services::ServiceError::Conflict(detail) = &error
+                && matches!(
+                    detail.as_str(),
+                    "revision_unavailable: remote exact authority observation is absent"
+                        | "revision_unavailable: remote exact governor was superseded or conflicts"
+                        | "revision_unavailable: governing exact result differs from the held delivery cut"
+                        | "revision_unavailable: remote exact answer conflicts with observed accepted provenance"
+                )
+            {
+                return crate::app_error!(
+                    RevisionUnavailable,
+                    "the governing exact current delivery cut cannot be confirmed",
+                );
+            }
+            if input.remote_watch_read.is_some() && !error.is_not_found() {
                 return crate::app_error!(
                     RevisionUnavailable,
                     "the remote Watch current delivery cut cannot be confirmed",

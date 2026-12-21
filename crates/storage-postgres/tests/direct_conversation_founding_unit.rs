@@ -69,7 +69,7 @@ impl coland_services::hydration::HydrationProjectionAdapter for CanonicalHydrati
     ) -> Option<arkret_event_draft::ProjectedEventOperation> {
         let event = serde_json::from_value::<arkret_wire::Event>(record.envelope.clone()).ok()?;
         let operation_id =
-            arkret_wire::OperationId::new(format!("ak:operation:{}", uuid::Uuid::now_v7())).ok()?;
+            arkret_wire::LocalOperationId::new(format!("{}", uuid::Uuid::now_v7())).ok()?;
         let suite = event
             .require_realm_id()
             .expect("Realm fixture")
@@ -226,7 +226,7 @@ fn normal_round(
             trust_domain_id: domain.clone(),
             holder: requester_peer.clone(),
             peer: responder_peer.clone(),
-            version: 1,
+            revision: 1,
             predecessor_event_ref: None,
             initial_contact_round_id: None,
             request_event_ref: request_event_ref.clone(),
@@ -255,7 +255,7 @@ fn normal_round(
                     mut payload: serde_json::Value| {
         payload["trust_domain_id"] = serde_json::json!(domain);
         payload["peer"] = serde_json::json!(peer);
-        payload["version"] = serde_json::json!(1);
+        payload["revision"] = serde_json::json!(1);
         payload["granted_to_peer_scopes"] = serde_json::json!(["direct_message"]);
         let mut event = arkret_wire::test_support::raw_event_for_actor_at(
             kind.as_str(),
@@ -428,7 +428,7 @@ async fn accept_contact(
                 .map(|op| coland_storage::ContactRequestSlotState {
                     owner_id: op.holder().contact_actor_id(),
                     peer_id: op.peer().contact_actor_id(),
-                    version: op.version(),
+                    revision: op.revision(),
                     head_event_ref: op.event().event_id.clone(),
                     operation_digest: Some(
                         Hash::new(arkret_canonical::canonical_sha256(op).unwrap()).unwrap(),
@@ -1334,8 +1334,7 @@ async fn committed_direct_conversation_founding_rebuilds_resolver_projection_aft
         .iter()
         .map(|transaction| {
             arkret_event_draft::ProjectedEventOperation::from_accepted_event(
-                arkret_wire::OperationId::new(format!("ak:operation:{}", uuid::Uuid::now_v7()))
-                    .unwrap(),
+                arkret_wire::LocalOperationId::new(format!("{}", uuid::Uuid::now_v7())).unwrap(),
                 arkret_wire::OperationKind::Create,
                 None,
                 &transaction.event,
@@ -3684,7 +3683,7 @@ async fn group_state(pool: &PgPool, realm_id: &RealmId) -> (bool, Option<String>
 }
 
 // Capture every durable table in this leased database. This includes queues,
-// import ledgers and current/version rows outside the Realm's ordinary stream.
+// import ledgers and current/revision rows outside the Realm's ordinary stream.
 async fn governance_footprint(pool: &PgPool) -> serde_json::Value {
     #[derive(diesel::QueryableByName)]
     struct Table {

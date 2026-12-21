@@ -47,6 +47,9 @@ async fn escrow(
     local: &arkret_wire::DidCoreId,
 ) -> Result<arkret_wire::StreamCommit, PgTransactionError> {
     submission.validate().map_err(|_| inconsistent())?;
+    if submission.post_join_claim_attestation.as_deref() != Some(claim) {
+        return Err(inconsistent().into());
+    }
     let comp = submission
         .mls_join_timeout_compensation
         .as_deref()
@@ -58,6 +61,7 @@ async fn escrow(
     let reservation = &receipt.reservation;
     let mut original = submission.clone();
     original.mls_join_timeout_compensation = None;
+    original.post_join_claim_attestation = None;
     let digest = arkret_canonical::canonical_sha256(&original).map_err(invalid)?;
     let realm = &comp.realm_id;
     let join = &comp.join_commit_id;
@@ -358,6 +362,7 @@ async fn executor(
             resolutions,
             bundles,
             empty_sources_present,
+            session_anchor_at,
         ) => {
             let executor_service_id = executor_actor
                 .as_account_id()
@@ -365,6 +370,7 @@ async fn executor(
                 .ok_or_else(inconsistent)?;
             let digest =
                 authority_forward_body_digest(&PeerAuthorityForwardCompensationRequestBody {
+                    session_anchor_at: *session_anchor_at,
                     endpoint_auth_bundles: bundles.clone(),
                     branch: AuthorityForwardBranch::AuthorityForward,
                     atomic_submission: unit.clone(),
@@ -387,7 +393,7 @@ pub(super) async fn commit(
     source: &MembershipCompensationExecutorSource,
     local: &arkret_wire::DidCoreId,
     sign: MembershipCompensationSigner<'_>,
-    operation: &arkret_wire::OperationId,
+    operation: &arkret_wire::LocalOperationId,
 ) -> Result<MembershipCompensationAcceptanceOutcome, PgTransactionError> {
     let event = &unit.event_submission.event;
     let comp = &unit
@@ -518,7 +524,7 @@ pub(super) async fn commit(
             compensation_basis_digest: opening.basis_digest().map_err(invalid)?,
             executor_signer_fact: executor(conn, unit, source, local, at).await?,
         });
-    if let MembershipCompensationExecutorSource::ForwardedDevice(_, _, bundles, _) = source {
+    if let MembershipCompensationExecutorSource::ForwardedDevice(_, _, bundles, ..) = source {
         arkret_wire::validate_endpoint_auth_dictionary(bundles, fact.user_bundle_id())
             .map_err(invalid)?;
         crate::endpoint_authority::verify_replica_endpoint(conn, Some(&fact), bundles.first(), at)

@@ -320,6 +320,7 @@ async fn missing_mls_original_probe_never_admits_an_event_and_preserves_source_b
         let (submission, material) = complete_with_material(&human);
         material.decode_for_event(&submission.commit_event).unwrap();
         let request = PeerAuthorityForwardMlsRequestBody {
+            session_anchor_at: None,
             endpoint_auth_bundles: Vec::new(),
             service_resolutions: Vec::new(),
             branch:
@@ -477,6 +478,7 @@ async fn known_mls_result_does_not_hide_opposite_or_mixed_producer_evidence() {
         let before = probe_write_footprint(&pool).await;
         for include_device in [false,true] {
             let request = PeerAuthorityForwardMlsRequestBody {
+ session_anchor_at: None,
             endpoint_auth_bundles:Vec::new(),
             branch:arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 mls_submission:submission.clone().for_origin_forward(None),

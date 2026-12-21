@@ -171,6 +171,7 @@ async fn commit_inner(
             mls_group_state_material: None,
             mls_join_admission_receipt: None,
             mls_join_timeout_compensation: None,
+            post_join_claim_attestation: None,
             event: event.clone(),
             approval_signatures: prepared
                 .map(|p| p.methods.iter().map(|m| m.signature.clone()).collect()),

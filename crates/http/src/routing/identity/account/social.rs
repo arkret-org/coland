@@ -472,7 +472,7 @@ async fn contact_list_rows(
                     })?;
             Some(ContactNextPrepareInput {
                 contact_round_id: contact_round_id.clone(),
-                version: current_version.checked_add(1).ok_or_else(|| {
+                revision: current_version.checked_add(1).ok_or_else(|| {
                     AppError::internal("accepted Contact lineage version overflow")
                 })?,
                 predecessor_event_ref: predecessor,

@@ -442,6 +442,7 @@ async fn admit_mls_event_inner(
             mls_group_state_material: None,
             mls_join_admission_receipt: None,
             mls_join_timeout_compensation: None,
+            post_join_claim_attestation: None,
             event: event.clone(),
             approval_signatures: native_request
                 .as_ref()

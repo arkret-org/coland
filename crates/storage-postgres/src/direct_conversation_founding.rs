@@ -617,7 +617,7 @@ async fn verify_contact_round_founding_authority(
             .current_state
             .direction(&proof.holder)
             .ok_or_else(|| stale("current direction missing"))?;
-        if proof.issued_at>at || proof.contact_round_id.as_ref()!=Some(&evidence.contact_round_id) || proof.closed_round.as_ref().is_some_and(|c|c.contact_round_id==evidence.contact_round_id) || actual.head_operation.event().event_id!=proof.head_event_ref || actual.head_operation.version()!=proof.version || actual.scope_instances!=proof.scope_instances || !proof.scope_instances.iter().any(|i|i.contact_scope==arkret_models_collaboration::contact_operations::ContactScope::DirectMessage) || ((incoming.is_some() || &proof.issuer_id!=local_station) && proof.cache_expires_at<=at) {return Err(stale("Contact current original head, exact scope instance, closure or freshness mismatch"));}
+        if proof.issued_at>at || proof.contact_round_id.as_ref()!=Some(&evidence.contact_round_id) || proof.closed_round.as_ref().is_some_and(|c|c.contact_round_id==evidence.contact_round_id) || actual.head_operation.event().event_id!=proof.head_event_ref || actual.head_operation.revision()!=proof.revision || actual.scope_instances!=proof.scope_instances || !proof.scope_instances.iter().any(|i|i.contact_scope==arkret_models_collaboration::contact_operations::ContactScope::DirectMessage) || ((incoming.is_some() || &proof.issuer_id!=local_station) && proof.cache_expires_at<=at) {return Err(stale("Contact current original head, exact scope instance, closure or freshness mismatch"));}
     }
     if contact.current_state.initial_identity.as_ref() != Some(&evidence.initial_identity) {
         return Err(stale("Contact immutable first identity mismatch"));
@@ -1135,7 +1135,7 @@ fn same_peer_founding_evidence(
                 || a.contact_round_id != b.contact_round_id
                 || a.issuer_id != b.issuer_id
                 || a.head_event_ref != b.head_event_ref
-                || a.version != b.version
+                || a.revision != b.revision
                 || a.scope_instances != b.scope_instances
                 || a.closed_round != b.closed_round
             {
@@ -1270,7 +1270,7 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
                     let Some(direction)=contact.current_state.direction(&proof.holder) else{
                         return Err(conflict(ConflictCode::DependencyMissing,"missing Contact direction").into());
                     };
-                    if direction.head_operation.version()==proof.version{
+                    if direction.head_operation.revision()==proof.revision{
                         if direction.head_operation.event().event_id!=proof.head_event_ref || direction.scope_instances!=proof.scope_instances{
                             return Err(conflict(ConflictCode::FailedPrecondition,"same-version Contact head differs").into());
                         }

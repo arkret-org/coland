@@ -1,7 +1,7 @@
 use arkret_models_collaboration::contact_operations::{
     ContactCurrentProof, ContactLineage, NormalResponseAcceptanceReceipt, RejectAcceptanceReceipt,
 };
-use arkret_wire::ProtocolOperationId;
+use arkret_wire::ProtocolOpaqueId;
 mod completion_plan;
 
 use arkret_models_collaboration::contact_operations::RequestAcceptanceReceipt;
@@ -43,7 +43,7 @@ pub trait ContactVerifiedMirrorStore: Send + Sync {
 #[serde(deny_unknown_fields)]
 pub struct ContactCompletionDraft {
     pub event: arkret_wire::Event,
-    pub operation_id: arkret_wire::ProtocolOperationId,
+    pub operation_id: arkret_wire::ProtocolOpaqueId,
     pub holder: arkret_models_collaboration::contact_operations::ContactPeer,
     pub action: ContactCompletionAction,
     pub response_binding: ContactCompletionBinding,
@@ -55,7 +55,7 @@ pub struct ContactCompletionDraft {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ContactCompletionAction {
     Request {
-        version: u64,
+        revision: u64,
         predecessor_event_ref: Option<arkret_wire::EventId>,
     },
     Response {
@@ -450,30 +450,30 @@ pub type ContactKey = (ActorId, ActorId);
 pub enum ContactCompletionEvidence {
     Request {
         #[serde(rename = "contact_operation_id")]
-        operation_id: ProtocolOperationId,
+        operation_id: ProtocolOpaqueId,
         request_acceptance_receipt: RequestAcceptanceReceipt,
     },
     Response {
         #[serde(rename = "contact_operation_id")]
-        operation_id: ProtocolOperationId,
+        operation_id: ProtocolOpaqueId,
         normal_response_acceptance_receipt: NormalResponseAcceptanceReceipt,
         lineage: ContactLineage,
         current_proof: ContactCurrentProof,
     },
     Reject {
         #[serde(rename = "contact_operation_id")]
-        operation_id: ProtocolOperationId,
+        operation_id: ProtocolOpaqueId,
         reject_acceptance_receipt: RejectAcceptanceReceipt,
     },
     ScopeUpdate {
         #[serde(rename = "contact_operation_id")]
-        operation_id: ProtocolOperationId,
+        operation_id: ProtocolOpaqueId,
         lineage: ContactLineage,
         current_proof: ContactCurrentProof,
     },
     Tombstone {
         #[serde(rename = "contact_operation_id")]
-        operation_id: ProtocolOperationId,
+        operation_id: ProtocolOpaqueId,
         lineage: ContactLineage,
         current_proof: ContactCurrentProof,
     },
@@ -507,7 +507,7 @@ impl ContactCompletionEvidence {
             } => Answer::Response {
                 acceptance_receipt_digest: digest(normal_response_acceptance_receipt)?,
                 head_event_id: current_proof.head_event_ref.clone(),
-                version: current_proof.version,
+                revision: current_proof.revision,
             },
             Self::Reject {
                 reject_acceptance_receipt,
@@ -517,11 +517,11 @@ impl ContactCompletionEvidence {
             },
             Self::ScopeUpdate { current_proof, .. } => Answer::ScopeUpdate {
                 head_event_id: current_proof.head_event_ref.clone(),
-                version: current_proof.version,
+                revision: current_proof.revision,
             },
             Self::Tombstone { current_proof, .. } => Answer::Tombstone {
                 head_event_id: current_proof.head_event_ref.clone(),
-                version: current_proof.version,
+                revision: current_proof.revision,
             },
         })
     }

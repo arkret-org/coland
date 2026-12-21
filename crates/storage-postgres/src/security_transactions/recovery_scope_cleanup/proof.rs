@@ -45,7 +45,7 @@ pub(super) fn retire(
         "inventory_entry_digest":arkret_canonical::canonical_sha256(entry).map_err(unavailable)?,
         "request_digest":auth.intent_digest().map_err(unavailable)?,"effective_scope":entry.effective_scope,
         "genesis_event_id":entry.genesis_event_ref,"governance_station_id":governor.service,
-        "governance_generation":governor.generation,"scope_cut":scope_cut,"group_state_event_id":group_state,
+        "governance_generation":governor.generation.to_string(),"scope_cut":scope_cut,"group_state_event_id":group_state,
         "epoch":epoch.to_string(),"nonce_base64url":auth.nonce_base64url,
         "attested_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),"verification_method":governor.method});
     if let Some(terminal_ref) = terminal {
@@ -76,7 +76,7 @@ pub(super) fn deliver(
             "request_digest": auth.intent_digest().map_err(unavailable)?,
             "authorization_digest": arkret_canonical::canonical_sha256(auth).map_err(unavailable)?,
             "proof_digest":arkret_canonical::canonical_sha256(&cleanup.retirement_proof).map_err(unavailable)?,
-            "recipient_service_id":recipient,"governance_station_id":governor.service,"governance_generation":governor.generation,
+            "recipient_service_id":recipient,"governance_station_id":governor.service,"governance_generation":governor.generation.to_string(),
             "nonce_base64url":auth.nonce_base64url,"delivery_challenge_base64url":auth.delivery_challenge_base64url,
             "attested_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),
             "expires_at":arkret_canonical::format_timestamp_canonical(auth.expires_at.min(governor.assertion_expires_at)),

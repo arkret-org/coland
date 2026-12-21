@@ -559,7 +559,12 @@ impl AuthorityProtocolPort for AppState {
         request
             .validate()
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-        super::authority_self_event_unit::require_public_admission(&request)?;
+        if request.mls_join_timeout_compensation.is_some() {
+            return Box::pin(super::authority_forward::escrow_from_holder(
+                self, session, request,
+            ))
+            .await;
+        }
         let event = &request.event;
         super::authority_agent_pcr_genesis::refuse_standalone_birth(event)?;
         super::authority_forward::refuse_bare_mls_commit(event)?;

@@ -1226,6 +1226,20 @@ pub(in crate::routing) async fn verify_verdict_signature(
     signature: &str,
     bytes: &[u8],
 ) -> Result<(), AppError> {
+    if !verify_authority_signature(state, service, signed_at, method, signature, bytes).await? {
+        return Err(unavailable("invalid verdict signature"));
+    }
+    Ok(())
+}
+
+pub(in crate::routing) async fn verify_authority_signature(
+    state: &AppState,
+    service: &arkret_wire::DidCoreId,
+    signed_at: arkret_canonical::Timestamp,
+    method: &DidUrl,
+    signature: &str,
+    bytes: &[u8],
+) -> Result<bool, AppError> {
     // The independently located authority chooses the source. A signature's
     // method only selects its exact assertion key within that native history.
     let resolution =
@@ -1246,10 +1260,7 @@ pub(in crate::routing) async fn verify_verdict_signature(
     .map_err(unavailable)?;
     let key = arkret_identity::public_key_material_from_document(&document, method)
         .map_err(unavailable)?;
-    if !verify_detached_ed25519_signature(&key, bytes, signature) {
-        return Err(unavailable("invalid verdict signature"));
-    }
-    Ok(())
+    Ok(verify_detached_ed25519_signature(&key, bytes, signature))
 }
 
 #[cfg(test)]

@@ -890,10 +890,43 @@ pub(crate) fn require_observed_cut(
     }
     for (key, row) in &signed_rows {
         let Value { selector, .. } = *row;
-        // A member replica can lack a Pin baseline. The original goes through
-        // current target and note disclosure again before it can be archived.
+        // A SinceJoin reader can first see a target after a post-join edit.
+        // Its replica lacks the earlier active set. Only accept a baseline
+        // below this reader's floor for the exact locally visible target.
+        // The disclosure gate then checks the source stream, head, closed
+        // metadata and current visibility before archiving the signed cut.
+        let missing_reactions = || -> PersistenceResult<bool> {
+            let arkret_wire::CurrentSelector::MessageReactions { target_ref } = selector else {
+                return Ok(false);
+            };
+            let Value { revision, .. } = *row;
+            let Some(floor) = snapshot
+                .retention_and_history_floor
+                .stream_floors
+                .iter()
+                .find(|floor| floor.stream_ref == realm_stream)
+            else {
+                return Ok(false);
+            };
+            if known_rows.contains_key(key) || revision.stream_position >= floor.oldest_position {
+                return Ok(false);
+            }
+            let target = arkret_wire::CurrentSelector::MessageRevision {
+                message_id: arkret_wire::MessageId::new(target_ref.as_str())
+                    .map_err(|_| undisclosable("invalid reaction target"))?,
+            };
+            let target_key = arkret_canonical::canonical_json_string(&target)
+                .map_err(PersistenceError::database)?;
+            Ok(
+                matches!(current_rows.get(&target_key), Some(Value { revision, .. })
+                if revision.stream_position >= floor.oldest_position
+                    && signed_rows.get(&target_key) == current_rows.get(&target_key)),
+            )
+        };
         if !current_rows.contains_key(key)
-            && !(full_recovery && matches!(selector, arkret_wire::CurrentSelector::Pin { .. }))
+            && !(full_recovery
+                && (matches!(selector, arkret_wire::CurrentSelector::Pin { .. })
+                    || missing_reactions()?))
         {
             return Err(undisclosable(&format!(
                 "a signed subject is not currently disclosed: {key}"

@@ -122,7 +122,7 @@ fn confirmed_contact_receipt_uses_historical_key_after_rotation_and_keystore_reo
                 .unwrap(),
             holder,
             peer,
-            version: 1,
+            revision: 1,
             predecessor_event_ref: None,
             initial_contact_round_id: None,
             request_event_ref: EventId::from_digest(

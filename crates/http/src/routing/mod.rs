@@ -126,6 +126,12 @@ pub(crate) async fn actor_delivery_station(
 /// in the runtime, service document and PostgreSQL history.
 #[cfg(test)]
 pub(crate) fn webvh_test_station() -> crate::state::AppState {
+    webvh_test_station_with_pool().0
+}
+
+#[cfg(test)]
+pub(crate) fn webvh_test_station_with_pool()
+-> (crate::state::AppState, coland_storage_postgres::PgPool) {
     use coland_test_support::AppStateTestExt as _;
     let mut external = coland_test_support::app_config();
     external.station_signing_key_seed = Some([83; 32]);
@@ -144,12 +150,13 @@ pub(crate) fn webvh_test_station() -> crate::state::AppState {
         ),
         ..crate::config::AppConfig::test_default()
     };
-    crate::state::AppState::new_with_service_identity(
+    let state = crate::state::AppState::new_with_service_identity(
         config,
-        coland_storage_postgres::Db { pool },
+        coland_storage_postgres::Db { pool: pool.clone() },
         leased.test_persistence(),
         coland_test_support::fixture_service_identity(&external),
         leased.service_resolution_commitment().as_ref().clone(),
         [83; 32],
-    )
+    );
+    (state, pool)
 }

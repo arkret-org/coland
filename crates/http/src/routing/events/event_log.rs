@@ -20,7 +20,7 @@ use arkret_identifiers::DeviceId;
 use arkret_identifiers::DidCoreId;
 #[cfg(test)]
 use arkret_identifiers::RealmId;
-use arkret_identifiers::{EventId, OperationId};
+use arkret_identifiers::{EventId, LocalOperationId};
 #[cfg(test)]
 use arkret_wire::CommittedEventWithheldView;
 #[cfg(test)]

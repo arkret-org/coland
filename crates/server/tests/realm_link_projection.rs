@@ -18,8 +18,7 @@ const REALM_C: &str = "ak:realm:Aemw9elq19fDvIg-i7BJI44N3RJHLqzlZ0EYQW_cgutY";
 
 fn op(kind: impl AsRef<str>, realm_id: &str, payload: Value) -> Operation {
     arkret_event_draft::test_support::raw_projected_operation(
-        arkret_identifiers::OperationId::new(format!("ak:operation:{}", uuid::Uuid::now_v7()))
-            .unwrap(),
+        arkret_identifiers::LocalOperationId::new(format!("{}", uuid::Uuid::now_v7())).unwrap(),
         arkret_identifiers::RealmId::new(realm_id).unwrap(),
         kind.as_ref(),
         payload,

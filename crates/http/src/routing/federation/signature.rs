@@ -93,7 +93,10 @@ pub(super) fn validate_federation_headers(
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(in crate::routing) struct VerifiedPeerKeyDigest(pub [u8; 32]);
+pub(in crate::routing) struct VerifiedPeerKeyDigest {
+    pub document: [u8; 32],
+    pub method: [u8; 32],
+}
 
 /// Verify the inbound RFC 9421 HTTP Message Signature for a spec-canonical
 /// `/_arkret/peer/*` request and enforce the local peer deny policy.
@@ -127,7 +130,7 @@ pub(in crate::routing) async fn verify_inbound_peer_http_signature(
         apply_federation_auth_failure_delay(started_at).await;
     }
     let digest = outcome?;
-    req.extensions_mut().insert(VerifiedPeerKeyDigest(digest));
+    req.extensions_mut().insert(digest);
     Ok(())
 }
 
@@ -139,7 +142,7 @@ async fn verify_inbound_peer_http_signature_inner(
     state: &AppState,
     req: &Request,
     body_bytes: Option<&[u8]>,
-) -> Result<[u8; 32], AppError> {
+) -> Result<VerifiedPeerKeyDigest, AppError> {
     if !req.headers().contains_key("signature") || !req.headers().contains_key("signature-input") {
         return Err(signature_error_with_code(
             "missing transport signature",
@@ -256,7 +259,10 @@ async fn verify_inbound_peer_http_signature_inner(
         return Err(signature_error("peer is denied by local federation policy"));
     }
 
-    Ok(key_state_digest)
+    Ok(VerifiedPeerKeyDigest {
+        document: key_state_digest,
+        method: arkret_canonical::sha256_bytes(signature_input.key_id.as_bytes()),
+    })
 }
 
 /// federation.md §3.2 line 105-106: verify the signed `@authority` host matches

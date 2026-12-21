@@ -71,10 +71,7 @@ impl From<ProjectionEventRow> for ProjectionEventRecord {
             realm_id: row.realm_id,
             event_kind: row.event_kind,
             operation_kind: row.operation_kind,
-            operation_id: row
-                .operation_id
-                .as_ref()
-                .map(|u| ids::format_typed_uuid("operation", u)),
+            operation_id: row.operation_id.as_ref().map(ToString::to_string),
             sender: row.sender,
             payload: row.payload,
             created_at: row.created_at,
@@ -161,7 +158,7 @@ pub(crate) async fn append_projection_event_in_transaction(
             record
                 .operation_id
                 .as_deref()
-                .map(ids::typed_uuid_part_expect_internal),
+                .map(ids::local_operation_uuid).transpose()?,
         )
         .bind::<Nullable<Text>, _>(&record.sender)
         .bind::<Jsonb, _>(&record.payload)
@@ -271,7 +268,7 @@ impl ProjectionEventStore for PgProjectionEventStore {
             "{PROJECTION_EVENT_SELECT} WHERE projected.operation_id = $1 \
              ORDER BY projected.pk DESC LIMIT 1"
         ))
-        .bind::<sql_types::Uuid, _>(ids::typed_uuid_part_expect_internal(operation_id))
+        .bind::<sql_types::Uuid, _>(ids::local_operation_uuid(operation_id)?)
         .get_result::<ProjectionEventRow>(&mut conn)
         .await
         .optional()

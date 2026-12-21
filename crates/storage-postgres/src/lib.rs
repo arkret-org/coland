@@ -438,6 +438,12 @@ impl From<horme::Error> for PgTransactionError {
 
 mod ids {
     pub use coland_storage::ids::*;
+
+    pub(super) fn local_operation_uuid(value: &str) -> super::PersistenceResult<uuid::Uuid> {
+        super::operation_uuid_index(Some(value)).ok_or_else(|| {
+            super::PersistenceError::SchemaViolation("invalid local operation UUID".into())
+        })
+    }
 }
 
 mod mimi_admission;

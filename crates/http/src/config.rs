@@ -606,6 +606,8 @@ pub struct AppConfig {
     /// [`crate::security`] egress validation layer.
     /// Env: `COLAND_SOVEREIGN_ENCLAVE` (default false).
     pub sovereign_enclave_enabled: bool,
+    /// Explicit standard deployment opt-in. Never enabled in an enclave.
+    pub mls_last_resort_enabled: bool,
     /// Host allow-list for outbound HTTP when the enclave security posture
     /// is enabled. Hosts are matched case-insensitively.
     /// Comma-separated env var
@@ -1053,6 +1055,7 @@ impl AppConfig {
                 .expect("static trust domain"),
             receive_policy_constraints: None,
             sovereign_enclave_enabled: false,
+            mls_last_resort_enabled: false,
             sovereign_enclave_allowed_outbound_hosts: Vec::new(),
             egress_policy: Default::default(),
             trust_forwarded_for: false,
@@ -1653,6 +1656,7 @@ impl AppConfig {
             trust_domain,
             receive_policy_constraints,
             sovereign_enclave_enabled,
+            mls_last_resort_enabled: last_resort_enabled(values, sovereign_enclave_enabled)?,
             sovereign_enclave_allowed_outbound_hosts,
             egress_policy,
             trust_forwarded_for,
@@ -2367,6 +2371,12 @@ fn required_env(values: &BTreeMap<String, String>, name: &str) -> anyhow::Result
     env_non_empty(values, name).ok_or_else(|| anyhow::anyhow!("{name} is required"))
 }
 
+fn last_resort_enabled(values: &BTreeMap<String, String>, enclave: bool) -> anyhow::Result<bool> {
+    let requested = env_bool(values, "COLAND_MLS_LAST_RESORT_ENABLED")?.unwrap_or(false);
+    let high_security = env_bool(values, "COLAND_HIGH_SECURITY_ORGANIZATION")?.unwrap_or(false);
+    Ok(requested && !enclave && !high_security)
+}
+
 fn env_bool(values: &BTreeMap<String, String>, name: &str) -> anyhow::Result<Option<bool>> {
     let Some(value) = env_non_empty(values, name) else {
         return Ok(None);
@@ -2388,6 +2398,19 @@ fn lookup(values: &BTreeMap<String, String>, name: &str) -> Result<String, std::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_resort_requires_explicit_standard_deployment_consent() {
+        let mut vars = BTreeMap::new();
+        assert!(!last_resort_enabled(&vars, false).unwrap());
+        vars.insert("COLAND_MLS_LAST_RESORT_ENABLED".into(), "true".into());
+        assert!(last_resort_enabled(&vars, false).unwrap());
+        assert!(!last_resort_enabled(&vars, true).unwrap());
+        vars.insert("COLAND_HIGH_SECURITY_ORGANIZATION".into(), "true".into());
+        assert!(!last_resort_enabled(&vars, false).unwrap());
+        vars.insert("COLAND_HIGH_SECURITY_ORGANIZATION".into(), "unknown".into());
+        assert!(last_resort_enabled(&vars, false).is_err());
+    }
 
     #[test]
     fn explicit_invalid_log_and_fanout_values_are_not_defaulted() {

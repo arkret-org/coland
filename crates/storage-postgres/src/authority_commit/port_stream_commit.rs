@@ -252,7 +252,7 @@ impl StreamCommitPort for PgAuthorityCommitStore {
         source: &coland_storage::MembershipCompensationExecutorSource,
         local: &arkret_wire::DidCoreId,
         signer: coland_storage::MembershipCompensationSigner<'_>,
-        operation: &arkret_wire::OperationId,
+        operation: &arkret_wire::LocalOperationId,
     ) -> PersistenceResult<
         arkret_models_kernel::authority_commit::MembershipCompensationAcceptanceOutcome,
     > {

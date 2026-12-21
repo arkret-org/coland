@@ -690,7 +690,7 @@ pub(super) async fn owned_consumer_exact_welcome_cursor(
     http: &OwnedConsumerHttpFixture,
     path: &str,
     welcome: &arkret_wire::MlsWelcomeDelivery,
-) -> String {
+) -> Option<String> {
     use arkret_models_kernel::device_messages::{DeviceMessagesGetResponseBody, RecipientDelivery};
     let mut response = Box::pin(owned_consumer_http_get(
         http,
@@ -721,10 +721,14 @@ pub(super) async fn owned_consumer_exact_welcome_cursor(
             .as_ref()
             .is_some_and(|token| !token.is_empty())
     );
-    actual
-        .next_cursor
-        .filter(|cursor| !cursor.is_empty())
-        .expect("actual original server cursor")
+    assert_eq!(actual.has_more, actual.next_cursor.is_some());
+    assert!(
+        actual
+            .next_cursor
+            .as_ref()
+            .is_none_or(|cursor| !cursor.is_empty())
+    );
+    actual.next_cursor
 }
 
 pub(super) async fn case_owned_agent_device_messages_continuation_owner_leave_allocates_no_new_cut()

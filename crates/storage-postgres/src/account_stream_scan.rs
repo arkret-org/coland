@@ -1246,11 +1246,9 @@ pub(crate) async fn committed_event_for_member_in_connection(
                         None => false,
                     };
                     if !handshake {
-                        return Err(PersistenceError::Conflict(
-                            "capability_denied: pending Sidecar endpoint has no business history"
-                                .into(),
-                        )
-                        .into());
+                        // Before consume, only the endpoint's handshake is visible.
+                        // A hidden business Event must not reveal its existence.
+                        return Ok(Read::NotVisible);
                     }
                 }
                 handshake_floor

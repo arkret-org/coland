@@ -6,8 +6,7 @@ const SUCCESSOR: &str = "ak:did_core:web:successor.example";
 
 fn operation(kind: impl AsRef<str>, payload: Value) -> Operation {
     arkret_event_draft::test_support::raw_projected_operation(
-        arkret_identifiers::OperationId::new(format!("ak:operation:{}", uuid::Uuid::now_v7()))
-            .unwrap(),
+        arkret_identifiers::LocalOperationId::new(format!("{}", uuid::Uuid::now_v7())).unwrap(),
         arkret_identifiers::RealmId::new(REALM).unwrap(),
         kind.as_ref(),
         payload,

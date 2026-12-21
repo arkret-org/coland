@@ -241,7 +241,8 @@ pub(super) async fn case_administrator_can_remove_agent_without_controller_join_
             "membership":"join","agent_controller_binding":{
                 "controller_account_id":controller,
                 "controller_membership_generation_event_id":parent.event.event_id}}),
-        genesis.commit.committed_at + jiff::SignedDuration::from_millis(1),
+        genesis.commit.committed_at.max(parent.commit.committed_at)
+            + jiff::SignedDuration::from_millis(1),
     );
     let join = ordinary_realm::source_request(&pool, join).await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
@@ -338,6 +339,10 @@ pub(super) async fn case_encrypted_agent_join_rechecks_claimability_and_writes_n
         serde_json::from_value(serde_json::to_value(&genesis.event.payload).unwrap()).unwrap();
     let agent_did = original_genesis.object.initial_resolution.unwrap().did;
     let delegation = genesis.event.event_id.to_string();
+    // The controller history is intentionally historical. Authorize this
+    // runtime at the live Realm cut so its seven-day lease covers admission.
+    let issued = genesis.commit.committed_at.max(parent.commit.committed_at);
+    let offset = issued.as_second() - genesis.commit.committed_at.as_second() + 1;
     let key_event = sidecar_agent::agent_control_event(
         &principal.history,
         &agent,
@@ -347,11 +352,12 @@ pub(super) async fn case_encrypted_agent_join_rechecks_claimability_and_writes_n
             &agent_did,
             controller,
             &genesis.commit.commit_id,
-            genesis.commit.committed_at,
+            issued,
         ),
-        genesis.commit.committed_at,
+        issued,
     );
-    let key_commit = sidecar_agent::station_successor(&genesis.commit, &key_event, &station_did, 1);
+    let key_commit =
+        sidecar_agent::station_successor(&genesis.commit, &key_event, &station_did, offset);
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     historical_control_source::admit_control(
         &profiles,
@@ -372,14 +378,15 @@ pub(super) async fn case_encrypted_agent_join_rechecks_claimability_and_writes_n
                 &agent,
                 controller,
                 &genesis.event.require_realm_id().unwrap(),
-                genesis.commit.committed_at,
+                issued,
             )),
         },
     )
     .await
     .unwrap();
 
-    let at = key_commit.committed_at + jiff::SignedDuration::from_millis(1);
+    let at = key_commit.committed_at.max(parent.commit.committed_at)
+        + jiff::SignedDuration::from_millis(1);
     let scope = arkret_wire::ScopeRef::Realm {
         realm_id: realm_id.clone(),
     };
@@ -528,7 +535,7 @@ pub(super) async fn case_encrypted_agent_join_rechecks_claimability_and_writes_n
             &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
             controller,
             &key_event.event_id,
-            arkret_canonical::Timestamp::now(),
+            at,
         )
         .await
         .unwrap(),

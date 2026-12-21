@@ -270,7 +270,7 @@ impl FederationOutboxStore for PgFederationOutboxStore {
         sql_query(format!(
             "SELECT {OUTBOX_COLUMNS} FROM federation_outbox \
             WHERE endpoint='/_arkret/peer/erasure-receipts' \
-              AND payload_json::jsonb#>>'{{receipt,receipt_id}}'=$1 ORDER BY peer_id"
+              AND payload_json::jsonb->>'receipt_id'=$1 ORDER BY peer_id"
         ))
         .bind::<Text, _>(receipt_id)
         .load::<FederationOutboxRow>(&mut conn)
@@ -729,8 +729,7 @@ impl FederationOperationsStore for PgFederationOperationsStore {
             .ok()
             .and_then(|v| v.as_str().map(ToOwned::to_owned))
             .unwrap_or_else(|| "create".to_owned());
-        let operation_id_uuid =
-            ids::typed_uuid_part_expect_internal(operation.operation_id.as_str());
+        let operation_id_uuid = ids::local_operation_uuid(operation.operation_id.as_str())?;
         crate::realm_identity::ensure_realm_pk(&mut conn, operation_realm_id.as_str()).await?;
         sql_query(
             "INSERT INTO federation_operations \
@@ -753,7 +752,7 @@ impl FederationOperationsStore for PgFederationOperationsStore {
 
     async fn contains(&self, operation_id: &str) -> PersistenceResult<bool> {
         let mut conn = crate::pg_db(&self.pool);
-        let operation_id_uuid = ids::typed_uuid_part_expect_internal(operation_id);
+        let operation_id_uuid = ids::local_operation_uuid(operation_id)?;
         sql_query("SELECT EXISTS(SELECT 1 FROM federation_operations WHERE id = $1) AS present")
             .bind::<sql_types::Uuid, _>(operation_id_uuid)
             .get_result::<ExistsRow>(&mut conn)

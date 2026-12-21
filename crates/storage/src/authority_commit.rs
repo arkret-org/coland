@@ -309,6 +309,7 @@ pub enum MembershipCompensationExecutorSource {
         Vec<arkret_models_identity::AuthenticatedServiceResolution>,
         Vec<arkret_wire::EndpointAuthBundleEntry>,
         bool,
+        Option<arkret_canonical::Timestamp>,
     ),
     LocalDevice(crate::DeviceRevocationGateSelector),
 }

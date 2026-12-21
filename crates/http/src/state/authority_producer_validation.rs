@@ -374,14 +374,17 @@ pub(crate) async fn verify_account_device_payload_proof(
     binding: &[u8],
 ) -> ServiceResult<()> {
     let (key, _) = account_device_producer_key(state, account, &proof.verification_method).await?;
-    arkret_signatures::verify_ed25519_detached_jws_payload_proof(proof, binding, &key).map_err(
-        |error| {
-            ServiceError::protocol(
-                arkret_wire::ErrorCode::SignatureInvalid,
-                format!("device payload proof invalid: {error}"),
-            )
-        },
+    arkret_signatures::proof::verify_ed25519_raw_transcript_signature(
+        binding,
+        proof.signature.as_deref().unwrap_or_default(),
+        &key,
     )
+    .map_err(|error| {
+        ServiceError::protocol(
+            arkret_wire::ErrorCode::SignatureInvalid,
+            format!("device payload proof invalid: {error}"),
+        )
+    })
 }
 
 /// Resolve the human device that actually signed the Event.

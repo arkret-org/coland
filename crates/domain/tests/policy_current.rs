@@ -1,4 +1,4 @@
-use arkret_identifiers::{OperationId, RealmId};
+use arkret_identifiers::{LocalOperationId, RealmId};
 use coland_domain::reducer::{FacetRef, ProjectionEffect, ProjectionState, ServerHlc, facet};
 use serde_json::Value;
 
@@ -7,7 +7,7 @@ const POLICY: &str = "ak:policy:0198ff00-0000-7000-8000-000000000001";
 
 fn operation(kind: &str, payload: Value) -> arkret_event_draft::ProjectedEventOperation {
     arkret_event_draft::test_support::raw_projected_operation(
-        OperationId::new(format!("ak:operation:{}", uuid::Uuid::now_v7())).unwrap(),
+        LocalOperationId::new(format!("{}", uuid::Uuid::now_v7())).unwrap(),
         RealmId::new(REALM).unwrap(),
         kind,
         payload,

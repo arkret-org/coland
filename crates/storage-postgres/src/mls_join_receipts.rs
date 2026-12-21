@@ -312,6 +312,9 @@ impl crate::PgAuthorityCommitStore {
             ) {
                 (Some(id), None) => (MlsJoinClaimTerminalOutcome::AdmittedAdd, id, &row.payload["add"]["binding"]),
                 (None, Some(id)) => (MlsJoinClaimTerminalOutcome::CompensatedTimeoutRemove, id, &row.payload["delegation"]),
+                (None, None) if row.payload["add_commit"].is_null() && row.payload["remove_commit"].is_null() => {
+                    return Err(refused("fulfilment is pending"));
+                }
                 _ => return Err(refused("expected exactly one accepted terminal Commit")),
             };
             let winning_terminal_commit_id = arkret_wire::StreamCommitId::new(winner.to_owned())

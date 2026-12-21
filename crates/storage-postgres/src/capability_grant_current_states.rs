@@ -1486,7 +1486,7 @@ async fn materialize_capability_grant_inner(
             conn, event, &body, commit.committed_at,
         )).await?;
         let context = arkret_policy::grant_authority::GrantAdmissionContext {
-            session_budget: None,
+            session_anchor_at: None,
             accepting_commit: commit,
             current_root: &owned_root,
             max_lifetime_ms: max_authority_lifetime_in_connection(conn, &event_realm_id).await?,
@@ -1566,9 +1566,9 @@ async fn materialize_capability_grant_inner(
     // No narrower pair policy is registered by this implementation. Native
     // temporal parent bounds remain exact per action/resource in the SDK;
     // unsupported critical temporal semantics are refused, never ignored.
-    let session = coland_storage::session_budget::SessionBudgetAdmission::for_event(event);
+    let session = coland_storage::session_budget::SessionBudgetAdmission::anchor_for(event);
     let context = arkret_policy::grant_authority::GrantAdmissionContext {
-        session_budget: session.as_ref().and_then(|s| s.observation.as_deref()),
+        session_anchor_at: session,
         accepting_commit: commit,
         current_root: &current_root,
         max_lifetime_ms,

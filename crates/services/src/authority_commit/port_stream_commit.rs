@@ -23,7 +23,7 @@ impl AuthorityCommitApplication {
         local: &DidCoreId,
         method: DidUrl,
         key: &SigningKey,
-        operation: &arkret_wire::OperationId,
+        operation: &arkret_wire::LocalOperationId,
     ) -> ServiceResult<MembershipCompensationAcceptanceOutcome> {
         let sign = |authority: &CurrentRealmAuthority,
                     head: Option<&CommitStreamHead>,

@@ -13,6 +13,8 @@ mod authority_accountability_grant;
 mod authority_agent_control;
 mod authority_agent_grant;
 mod authority_agent_pcr_genesis;
+#[cfg(test)]
+mod test_station_routes;
 
 mod authority_bootstrap_validation;
 mod authority_call_deadline;

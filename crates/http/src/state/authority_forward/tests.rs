@@ -75,6 +75,8 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
     );
     let producer = event.account_device_producer().unwrap().unwrap();
     let draft = PeerAuthorityForwardEventRequestBody {
+        session_anchor_at: None,
+        claim_issuer_resolution: None,
         endpoint_auth_bundles: vec![endpoint.clone()],
         branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
         event_submission: EventAdmissionSubmission::new(event.clone()),
@@ -144,6 +146,8 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
         )
         .unwrap();
     let request = PeerAuthorityForwardEventRequestBody {
+        session_anchor_at: None,
+        claim_issuer_resolution: None,
         producer_device_evidence: Some(evidence),
         ..draft
     };

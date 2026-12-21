@@ -41,7 +41,57 @@ pub(super) async fn get_agent_participation(
         arkret_canonical::Timestamp::now(),
     )
     .await?;
-    json_ok(load_agent_participation_outcome(state, &agent_id).await?)
+    use crate::routing::collection_cursor;
+    let account = crate::routing::identity::auth_grant_dpop::authenticated_session_account_id(
+        state, &session,
+    )
+    .await?;
+    let device = session.human_device_id().ok_or_else(|| {
+        AppError::capability_denied("Agent participation requires a controller Device")
+    })?;
+    let limit = req.query::<String>("limit").map_or(Ok(256), |v| {
+        v.parse::<usize>()
+            .ok()
+            .filter(|v| (1..=256).contains(v))
+            .ok_or_else(|| AppError::param_invalid("limit must be between 1 and 256"))
+    })?;
+    let filter = arkret_server::cursor_filter_digest(&(
+        "ak.self.agent.participation.resource.get.v1",
+        &agent_id,
+    ))
+    .map_err(collection_cursor::cursor_error)?;
+    let context =
+        arkret_server::CursorBindingContext::for_account(&account, device.clone(), filter)
+            .map_err(collection_cursor::cursor_error)?;
+    let prior = collection_cursor::position::<(String, String)>(state, req, &context).await?;
+    let mut page = load_agent_participation_outcome(state, &agent_id).await?;
+    if let Some((after, _)) = &prior {
+        page.participation_entries
+            .retain(|e| participation_order(e) > *after);
+    }
+    if page.participation_entries.len() > limit {
+        page.participation_entries.truncate(limit);
+        page.has_more = true;
+        page.next_cursor = Some(
+            collection_cursor::issue(
+                state,
+                context,
+                participation_order(&page.participation_entries[limit - 1]),
+                prior.map(|(_, expiry)| expiry),
+                Some(session.token_hash.clone()),
+            )
+            .await?,
+        );
+    }
+    json_ok(page)
+}
+
+fn participation_order(entry: &AgentParticipationView) -> (String, String) {
+    let strand = match &entry.target_scope {
+        ParticipationScope::Realm { .. } => String::new(),
+        ParticipationScope::Strand { strand_id, .. } => strand_id.to_string(),
+    };
+    (entry.target_scope.realm_id().to_string(), strand)
 }
 
 pub(crate) async fn load_agent_participation_outcome(
@@ -101,7 +151,10 @@ pub(crate) async fn load_agent_participation_outcome(
             }),
         });
     }
+    entries.sort_by_cached_key(participation_order);
     Ok(AgentParticipationResponseBody {
+        has_more: false,
+        next_cursor: None,
         agent_id,
         participation_entries: entries,
     })

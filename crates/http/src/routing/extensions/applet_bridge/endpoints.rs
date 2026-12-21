@@ -16,7 +16,7 @@ use arkret_models_discovery::ServiceDescribe;
 use arkret_models_kernel::governance::grant_constraint::{
     CapabilityGrantStatus, CapabilitySubject,
 };
-use arkret_wire::{AppletRevokeMode, CommittedEventRef, EventId, EventKind, ProtocolOperationId};
+use arkret_wire::{AppletRevokeMode, CommittedEventRef, EventId, EventKind};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use salvo::extract::JsonBody;
@@ -584,9 +584,6 @@ async fn revoke_install_inner(
     let mut outcome = if let Some(stored_outcome) = stored_outcome {
         stored_outcome
     } else {
-        let operation_id =
-            ProtocolOperationId::new(format!("ak:operation:{}", uuid::Uuid::now_v7()))
-                .map_err(AppError::internal)?;
         let mut steps = revoke
             .capability_revoke_events
             .iter()
@@ -625,7 +622,6 @@ async fn revoke_install_inner(
             }));
         }
         let mut outcome = AppletRevokeResponseBody {
-            operation_id,
             revoke_plan_digest: revoke.revoke_plan_digest.clone(),
             status: AppletRevokeSagaStatus::InProgress,
             steps,
@@ -929,7 +925,6 @@ async fn revoke_install_inner(
             "applet.revoke",
             json!({
                 "applet_id": applet_id,
-                "operation_id": outcome.operation_id,
                 "revoke_plan_digest": outcome.revoke_plan_digest,
                 "status": outcome.status,
                 "revoked_refs": outcome.revoked_refs,
@@ -1997,7 +1992,6 @@ mod revoke_saga_tests {
             "idempotency_key": "revoke-key",
             "request_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "outcome": {
-                "operation_id": "ak:operation:01904100-0000-7000-8000-000000000001",
                 "revoke_plan_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                 "status": "complete",
                 "steps": []
@@ -2078,7 +2072,6 @@ mod revoke_saga_tests {
     fn concurrent_revoke_progress_never_regresses_from_step_three_to_step_two() {
         let outcome = |statuses: &[&str]| {
             serde_json::from_value::<AppletRevokeResponseBody>(json!({
-                "operation_id": "ak:operation:01904100-0000-7000-8000-000000000001",
                 "revoke_plan_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                 "status": "in_progress",
                 "steps": statuses.iter().map(|status| match *status {
@@ -2110,7 +2103,6 @@ mod revoke_saga_tests {
     #[test]
     fn accepted_then_rejected_events_do_not_open_the_local_fence_gate() {
         let outcome: AppletRevokeResponseBody = serde_json::from_value(json!({
-            "operation_id": "ak:operation:01904100-0000-7000-8000-000000000001",
             "revoke_plan_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
             "status": "partially_completed",
             "steps": [
@@ -2141,7 +2133,6 @@ mod revoke_saga_tests {
         assert!(!revoke_outcome_ready_for_local_effect(&outcome));
 
         let all_events_committed: AppletRevokeResponseBody = serde_json::from_value(json!({
-            "operation_id": "ak:operation:01904100-0000-7000-8000-000000000001",
             "revoke_plan_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
             "status": "in_progress",
             "steps": [

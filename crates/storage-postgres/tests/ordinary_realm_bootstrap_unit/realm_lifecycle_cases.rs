@@ -174,8 +174,7 @@ async fn terminal_child_consumer_case() {
     let grant_id = arkret_wire::GrantId::from_event_id(&grant.authority_commit.event.event_id);
     let mut grant_payload = serde_json::to_value(&grant.authority_commit.event.payload).unwrap();
     grant_payload["grant"]["actions"] = serde_json::json!(["ak.message.create"]);
-    let grant_revision = serde_json::json!({"commit_id":grant.authority_commit.commit.commit_id,
-        "stream_position":grant.authority_commit.commit.stream_position});
+    let grant_commit_id = grant.authority_commit.commit.commit_id.clone();
     let mut strand = grant;
     let realm = strand
         .authority_commit
@@ -447,7 +446,7 @@ async fn terminal_child_consumer_case() {
         ),
         (
             arkret_wire::EventKind::CapabilityRevoke,
-            serde_json::json!({"grant_id":grant_id,"expected_commit_id":grant_revision}),
+            serde_json::json!({"grant_id":grant_id,"expected_commit_id":grant_commit_id}),
         ),
         (
             arkret_wire::EventKind::MemberState,

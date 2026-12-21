@@ -20,7 +20,7 @@ pub(super) async fn search_realms(
     if body.cursor.is_some() {
         return Err(AppError::not_found("directory cursor is not available"));
     }
-    let query = body.query.as_deref().map(str::to_lowercase);
+    let query = body.query.to_lowercase();
     let now = arkret_canonical::Timestamp::now();
     let mut results = {
         let realms = state.realm_directory().snapshot();
@@ -28,20 +28,18 @@ pub(super) async fn search_realms(
             .entries_iter()
             .filter_map(|(_, entry)| public_directory_entry(entry, now))
             .filter(|entry| {
-                query.as_ref().is_none_or(|query| {
-                    entry
+                entry
+                    .public_metadata
+                    .display_name
+                    .to_lowercase()
+                    .contains(&query)
+                    || entry
                         .public_metadata
-                        .display_name
+                        .summary
+                        .as_deref()
+                        .unwrap_or_default()
                         .to_lowercase()
-                        .contains(query)
-                        || entry
-                            .public_metadata
-                            .summary
-                            .as_deref()
-                            .unwrap_or_default()
-                            .to_lowercase()
-                            .contains(query)
-                })
+                        .contains(&query)
             })
             .collect::<Vec<_>>()
     };

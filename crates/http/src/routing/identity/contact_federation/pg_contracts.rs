@@ -37,7 +37,7 @@ pub(crate) async fn fixture_and_state() -> (OriginFixture, AppState) {
             &seed,
         )
         .unwrap();
-    let fixture = Box::pin(OriginFixture::with_service_inception(inception)).await;
+    let fixture = Box::pin(OriginFixture::with_service_inception(inception.clone())).await;
     let owner = &fixture.controller.history.account;
     PgPersistenceStore::new(fixture.pool.clone())
         .accounts()
@@ -77,6 +77,26 @@ pub(crate) async fn fixture_and_state() -> (OriginFixture, AppState) {
         method_history_head: arkret_canonical::canonical_sha256(&fixture.inception_log).unwrap(),
         version_id: fixture.inception_log["versionId"].as_str().unwrap().into(),
     };
+    let stored = coland_test_support::stored_identity_for_inception(&identity, seed, &inception);
+    let persistence = PgPersistenceStore::new(fixture.pool.clone());
+    coland_storage::DeliveryPolicyStoreRegistry::service_identity(&persistence)
+        .put(stored)
+        .await
+        .unwrap();
+    coland_storage::DeliveryPolicyStoreRegistry::webvh(&persistence)
+        .append_log_event(coland_storage::WebvhLogRecord {
+            event_digest: commitment.method_history_head.clone(),
+            did: fixture.station_did.to_string(),
+            sequence: 1,
+            operation: fixture.inception_log.clone(),
+            created_at: fixture.inception_log["versionTime"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap(),
+        })
+        .await
+        .unwrap();
     let state = AppState::new_with_service_identity(
         config,
         Db {
@@ -118,7 +138,7 @@ fn current_request(
         },
         trust_domain_id: state.config().trust_domain.clone(),
         initial_contact_round_id: None,
-        known_version: 0,
+        known_revision: 0,
         grant_event_refs: vec![],
         contact_address: PeerContactAddress::for_recipient(
             ContactPeer::Human {
@@ -223,10 +243,10 @@ async fn peer_control_same_wire_key_isolated_by_full_requester_and_exact_first_w
         serde_json::to_value(&separate).unwrap()
     );
     let mut changed = request.clone();
-    let PeerContactSubmitRequestBody::CurrentRefresh { known_version, .. } = &mut changed else {
+    let PeerContactSubmitRequestBody::CurrentRefresh { known_revision, .. } = &mut changed else {
         unreachable!()
     };
-    *known_version = 1;
+    *known_revision = 1;
     let conflict = handle_current_refresh(&key, &state, &changed, fixture.station.as_str())
         .await
         .unwrap_err();

@@ -139,8 +139,7 @@ mod tests {
             state.service_core_id(),
         ));
         let mut operation = arkret_event_draft::test_support::raw_projected_operation(
-            arkret_wire::OperationId::new("ak:operation:01904100-0000-7000-8000-000000000002")
-                .unwrap(),
+            arkret_wire::LocalOperationId::new("01904100-0000-7000-8000-000000000002").unwrap(),
             arkret_wire::RealmId::new("ak:realm:Abeq9pC3fxOERl1X0ivHa5cJCBy41KfYu5LKvGfPFq5K")
                 .unwrap(),
             arkret_wire::EventKind::AccountDataSet.as_str(),

@@ -81,8 +81,6 @@ mod mls_removal_targets_read;
 mod mls_roster_read;
 mod recovery_scope_cleanup;
 
-const LAST_RESORT_KEYPACKAGE_MAX_LIFETIME_SECS: i64 = 30 * 24 * 60 * 60;
-
 async fn ensure_keypackage_owner_account_active(
     state: &AppState,
     owner_account_id: &arkret_wire::AccountId,
@@ -999,12 +997,14 @@ async fn upload_keypackage(
         let expires_at = entry.expires_at.as_second();
         let last_resort = entry.last_resort.unwrap_or(false);
         if last_resort
-            && expires_at.saturating_sub(created_at) > LAST_RESORT_KEYPACKAGE_MAX_LIFETIME_SECS
+            && (state.config().sovereign_enclave_enabled || !state.config().mls_last_resort_enabled)
         {
-            return Err(AppError::param_invalid(
-                "last_resort_keypackage_lifetime_too_long",
+            return Err(AppError::schema_violation(
+                "last-resort KeyPackages are disabled",
             ));
         }
+        arkret_mls::validate_keypackage_reuse(&key_package_bytes, last_resort, None)
+            .map_err(|e| AppError::schema_violation(e.to_string()))?;
 
         // KeyPackage upload is a local HTTP/storage workflow, not an accepted
         // Event. Keep its reducer input typed instead of manufacturing a
@@ -1465,6 +1465,50 @@ async fn claim_keypackage_at_destination_with_room(
             continue;
         }
         let is_last_resort = priority == 1;
+        if is_last_resort {
+            if !state.config().mls_last_resort_enabled || state.config().sovereign_enclave_enabled {
+                continue;
+            }
+            let mut ceiling = None;
+            if let Some(account) = predicted.owner_actor_id.as_account_id() {
+                let Some(auth) = predicted
+                    .device_authorize_event_id
+                    .as_ref()
+                    .or(predicted.agent_key_authorize_event_id.as_ref())
+                else {
+                    continue;
+                };
+                let Ok(auth) = arkret_wire::EventId::new(auth.clone()) else {
+                    continue;
+                };
+                let current = state
+                    .endpoint_authority()
+                    .endpoint_auth_bundle(account, &auth, arkret_canonical::Timestamp::now())
+                    .await
+                    .map_err(|_| peer_claim_failed())?;
+                if arkret_mls::endpoint_bundle_id_from_key_package_bytes(
+                    &predicted.key_package_bytes,
+                )
+                .ok()
+                .flatten()
+                .as_ref()
+                    != Some(&current.endpoint_bundle_id)
+                {
+                    continue;
+                }
+                ceiling = current
+                    .bundle
+                    .capability_certificates
+                    .iter()
+                    .map(|cert| cert.expires_at)
+                    .min();
+            }
+            if arkret_mls::validate_keypackage_reuse(&predicted.key_package_bytes, true, ceiling)
+                .is_err()
+            {
+                continue;
+            }
+        }
         if if is_last_resort {
             body.last_resort_allowed != Some(true)
                 || ordinary_realm.is_none_or(|r| !last_resort_matches_realm(&predicted, r.as_str()))

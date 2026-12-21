@@ -3,8 +3,8 @@
 //!
 //! A Contact Event, its covering `StreamCommit`, the holder-private Contact row
 //! and the frozen completion intent commit in one transaction. The request-slot
-//! CAS the intent signs -- a request's slot version and predecessor, a normal
-//! response's exact lifetime version and original predecessor -- is
+//! CAS the intent signs -- a request's slot revision and predecessor, a normal
+//! response's exact lifetime revision and original predecessor -- is
 //! recomputed from the row that transaction locks, so a stale, foreign or
 //! rewritten observation refuses the whole unit with zero writes.
 
@@ -124,8 +124,8 @@ fn intent(
     let request = matches!(action, ContactCompletionAction::Request { .. });
     let mut intent = ContactCompletionDraft {
         event: event.clone(),
-        operation_id: arkret_wire::ProtocolOperationId::new(format!(
-            "ak:operation:contact-{}",
+        operation_id: arkret_wire::ProtocolOpaqueId::new(format!(
+            "contact-{}",
             event
                 .event_id
                 .event_digest()
@@ -173,7 +173,7 @@ fn slot(
     ContactRequestSlotState {
         owner_id: owner.contact_actor_id(),
         peer_id: peer.contact_actor_id(),
-        version: sequence,
+        revision: sequence,
         head_event_ref: (*refs.last().unwrap()).clone(),
         operation_digest: None,
         request_choice: Some(coland_domain::identity::ContactRequestChoice::Open {
@@ -231,7 +231,7 @@ async fn requested(database: &TestDatabase) -> Requested {
         EventKind::ContactRequested,
         &alice(),
         serde_json::json!({
-            "trust_domain_id":"ak:trust_domain:contact.test","version":1,
+            "trust_domain_id":"ak:trust_domain:contact.test","revision":1,
             "peer": bob(),
             "granted_to_peer_scopes": ["direct_message"],
             "introduction_evidence_digest": format!("sha256:{}", "e".repeat(64)),
@@ -245,7 +245,7 @@ async fn requested(database: &TestDatabase) -> Requested {
         &alice(),
         &bob(),
         ContactCompletionAction::Request {
-            version: 1,
+            revision: 1,
             predecessor_event_ref: None,
         },
         accepted_at,
@@ -362,7 +362,7 @@ async fn response(
         request_slot_owner: bob().contact_actor_id(),
         contact_round_id: contact_round_id.clone(),
         predecessor_event_ref: None,
-        version: 1,
+        revision: 1,
         observed_at: arkret_canonical::normalize_timestamp_canonical(accepted_at),
         outgoing_request_state: OutgoingRequestState::Absent,
     };
@@ -377,7 +377,7 @@ async fn response(
             "trust_domain_id":"ak:trust_domain:contact.test",
             "peer": alice(),
             "contact_round_id": contact_round_id,
-            "version": 1,
+            "revision": 1,
             "request_event_id": request_event.event_id,
             "request_acceptance_receipt_digest": receipt_digest,
             "granted_to_peer_scopes": ["direct_message"],
@@ -405,7 +405,7 @@ async fn response(
     row.request_slot_states.push(ContactRequestSlotState {
         owner_id: bob().contact_actor_id(),
         peer_id: alice().contact_actor_id(),
-        version: 1,
+        revision: 1,
         head_event_ref: event.event_id.clone(),
         operation_digest: None,
         request_choice: Some(coland_domain::identity::ContactRequestChoice::Normal {
@@ -434,7 +434,7 @@ async fn reverse_request(requested: &mut Requested) -> ContactCompletionIntent {
         EventKind::ContactRequested,
         &bob(),
         serde_json::json!({
-            "trust_domain_id":"ak:trust_domain:contact.test","version":1,"peer":alice(),
+            "trust_domain_id":"ak:trust_domain:contact.test","revision":1,"peer":alice(),
             "granted_to_peer_scopes":["direct_message"],
             "introduction_evidence_digest":format!("sha256:{}", "f".repeat(64)),
         }),
@@ -447,7 +447,7 @@ async fn reverse_request(requested: &mut Requested) -> ContactCompletionIntent {
         &bob(),
         &alice(),
         ContactCompletionAction::Request {
-            version: 1,
+            revision: 1,
             predecessor_event_ref: None,
         },
         at,
@@ -500,7 +500,7 @@ async fn rejection(
         &bob(),
         serde_json::json!({
             "trust_domain_id":"ak:trust_domain:contact.test","peer":alice(),
-            "version":2,"predecessor_event_id":predecessor,
+            "revision":2,"predecessor_event_id":predecessor,
             "request_event_id":receipt.core.request_event_ref,
             "request_acceptance_receipt_digest":receipt.computed_receipt_digest().unwrap(),
         }),
@@ -528,7 +528,7 @@ async fn rejection(
         .iter_mut()
         .find(|state| state.owner_id == bob().contact_actor_id())
         .unwrap();
-    own.version = 2;
+    own.revision = 2;
     own.head_event_ref = event.event_id.clone();
     own.request_choice = Some(coland_domain::identity::ContactRequestChoice::Rejected {
         request_event_ref: receipt.core.request_event_ref.clone(),
@@ -668,7 +668,7 @@ async fn request_and_normal_response_commit_with_the_slot_cas_they_sign() {
         .iter()
         .find(|state| state.owner_id == bob().contact_actor_id())
         .unwrap();
-    assert_eq!(responder_slot.version, 1);
+    assert_eq!(responder_slot.revision, 1);
     assert_eq!(responder_slot.head_event_ref, response_id);
     assert_eq!(
         contacts
@@ -705,7 +705,7 @@ async fn wrong_revision_foreign_slot_and_lost_row_cas_refuse_with_zero_writes() 
 
     // A predecessor or sequence the slot never accepted.
     let skipped = response(&requested, |absence| {
-        absence.version = 2;
+        absence.revision = 2;
     })
     .await;
     assert!(uow.commit_event(skipped.clone()).await.is_err());
@@ -733,7 +733,7 @@ async fn moved_contact_row_retries_the_frozen_event_but_consumed_slot_still_conf
     let original_event =
         arkret_canonical::canonical_json_bytes(&planned.authority_commit.event).unwrap();
     // The private projection timestamp is stale, while the holder's signed
-    // version and predecessor still name the exact durable operation slot.
+    // revision and predecessor still name the exact durable operation slot.
     planned
         .contact_projection
         .as_mut()
@@ -847,7 +847,7 @@ async fn glare_choice_refuses_stale_rejection_without_advancing_the_slot() {
             outgoing.core.trust_domain_id.clone(),
             outgoing.core.initial_contact_round_id.clone(),
             round.compute_id().unwrap(),
-            outgoing.core.version,
+            outgoing.core.revision,
             outgoing.core.request_event_ref.clone(),
             bob().contact_actor_id(),
             outgoing.core.issuer_id.clone(),
@@ -866,7 +866,7 @@ async fn glare_choice_refuses_stale_rejection_without_advancing_the_slot() {
             .iter_mut()
             .find(|state| state.owner_id == bob().contact_actor_id())
             .unwrap();
-        assert_eq!(own.version, outgoing.core.version);
+        assert_eq!(own.revision, outgoing.core.revision);
         assert_eq!(own.head_event_ref, outgoing.core.request_event_ref);
         assert!(
             matches!(&own.request_choice, Some(ContactRequestChoice::Open {request_event_ref}) if request_event_ref == &outgoing.core.request_event_ref)

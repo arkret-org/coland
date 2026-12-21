@@ -71,13 +71,10 @@ fn map_issue_error(
     }
 }
 
-fn native_delivery_error(
-    error: coland_http::error::AppError,
-    by_reference: bool,
-) -> coland_http::error::AppError {
+fn native_delivery_error(error: coland_http::error::AppError) -> coland_http::error::AppError {
     if error.wire_code() == coland_storage::ConflictCode::TemporarilyUnavailable.as_str() {
         snapshot_unavailable("a concurrent write prevented snapshot delivery")
-    } else if by_reference {
+    } else if matches!(error.wire_code(), "not_found" | "capability_denied") {
         coland_http::error::AppError::capability_denied(
             "the Realm snapshot is not readable by this caller",
         )
@@ -202,14 +199,9 @@ pub(crate) async fn native_snapshot(
             "the Realm snapshot is not readable by this caller",
         )
     };
-    let hidden = || {
-        if reference.is_some() {
-            denied()
-        } else {
-            coland_http::error::AppError::not_found("not found")
-        }
-    };
-    let realm_id = stream.require_realm_id().map_err(|_| hidden())?.clone();
+    // Both snapshot operations use the universal capability refusal.
+    // Target-concealing 404s belong to Self stream scans.
+    let realm_id = stream.require_realm_id().map_err(|_| denied())?.clone();
     let operation = if reference.is_some() {
         arkret_wire::CapabilityActionId::SELF_REALM_STATE_SNAPSHOT_RESOURCE_GET_V1
     } else {
@@ -228,11 +220,13 @@ pub(crate) async fn native_snapshot(
             .authority_commits()
             .is_private_snapshot_stream(stream)
             .await
-            .map_err(|_| hidden())?
+            .map_err(|_| denied())?
     {
-        return Err(hidden());
+        return Err(denied());
     }
-    let endpoint = applet_managed_device::scope_guard(state, device).await?;
+    let endpoint = applet_managed_device::scope_guard(state, device)
+        .await
+        .map_err(native_delivery_error)?;
     let issuer = state.service_core_id();
     let snapshot = if let Some(reference) = reference {
         state
@@ -245,7 +239,7 @@ pub(crate) async fn native_snapshot(
             )
             .await
             .map_err(|error| map_issue_error(&realm_id, error))?
-            .ok_or_else(hidden)?
+            .ok_or_else(denied)?
     } else {
         let method = state
             .service_verification_method("station-signing")
@@ -264,18 +258,18 @@ pub(crate) async fn native_snapshot(
             .await
             .map_err(|error| {
                 if error.conflict_code() == Some(coland_storage::ConflictCode::CapabilityDenied) {
-                    hidden()
+                    denied()
                 } else {
                     map_issue_error(&realm_id, error)
                 }
             })?
-            .ok_or_else(hidden)?
+            .ok_or_else(denied)?
     };
     require_visible_stream(&snapshot, stream)?;
     let input = coland_storage::AccountContentDeliveryInput::snapshot(&snapshot);
     let guard = applet_managed_device::content_delivery_guard_for_input(state, device, input)
         .await
-        .map_err(|error| native_delivery_error(error, reference.is_some()))?;
+        .map_err(native_delivery_error)?;
     coland_http::result::guarded_json_ok(snapshot, Some(guard))
 }
 
@@ -396,23 +390,15 @@ mod issue_error_tests {
 
     #[test]
     fn native_delivery_preserves_snapshot_busy_for_head_and_original_reads() {
-        for by_reference in [false, true] {
-            let busy = native_delivery_error(
-                crate::app_error!(TemporarilyUnavailable, "native authority cut is changing"),
-                by_reference,
-            );
-            assert_eq!(busy.wire_code(), "realm_state_snapshot_unavailable");
-            assert_eq!(busy.http_status().as_u16(), 503);
-        }
-        let hidden = native_delivery_error(
-            coland_http::error::AppError::not_found("native content is unavailable"),
-            false,
-        );
-        assert_eq!(hidden.wire_code(), "not_found");
-        let denied = native_delivery_error(
-            coland_http::error::AppError::not_found("native content is unavailable"),
-            true,
-        );
+        let busy = native_delivery_error(crate::app_error!(
+            TemporarilyUnavailable,
+            "native authority cut is changing"
+        ));
+        assert_eq!(busy.wire_code(), "realm_state_snapshot_unavailable");
+        assert_eq!(busy.http_status().as_u16(), 503);
+        let denied = native_delivery_error(coland_http::error::AppError::not_found(
+            "native content is unavailable",
+        ));
         assert_eq!(denied.wire_code(), "capability_denied");
         assert_eq!(denied.http_status().as_u16(), 403);
     }

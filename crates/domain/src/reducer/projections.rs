@@ -302,7 +302,7 @@ pub struct SidecarProjection {
 pub struct SidecarContextProjection {
     pub sidecar_id: String,
     pub normalized_context_ref: Value,
-    pub version: u64,
+    pub revision: u64,
     pub predecessor_event_ref: Option<String>,
     pub attach_event_ref: String,
     pub created_at: arkret_canonical::Timestamp,

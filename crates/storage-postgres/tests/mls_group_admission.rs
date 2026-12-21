@@ -913,6 +913,7 @@ async fn assert_post_join_escrow(
         .unwrap();
         let mut submission = original.clone();
         submission.mls_join_timeout_compensation = Some(Box::new(intent));
+        submission.post_join_claim_attestation = Some(Box::new(claim.clone()));
         submission
     };
     let exact = signed(comp.clone());

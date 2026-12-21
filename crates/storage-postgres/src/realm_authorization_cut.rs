@@ -4042,9 +4042,8 @@ impl RealmAuthorizationCut {
             let (target, _) = self.event_operation(event);
             facts.sessionless_operation = Some((self.actor.clone(), action, target));
         }
-        facts.session_budget =
-            coland_storage::session_budget::SessionBudgetAdmission::for_event(event)
-                .and_then(|binding| binding.observation);
+        facts.session_anchor_at =
+            coland_storage::session_budget::SessionBudgetAdmission::anchor_for(event);
         if event.kind == EventKind::StrandUpdate
             && self.grants.values().any(|grant| grant.constraints.iter().any(|rule|
                 rule.condition.as_ref().is_some_and(|condition| condition.kind

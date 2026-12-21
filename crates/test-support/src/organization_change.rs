@@ -104,6 +104,7 @@ pub fn approve_event(
         mls_group_state_material: None,
         mls_join_admission_receipt: None,
         mls_join_timeout_compensation: None,
+        post_join_claim_attestation: None,
         event,
         approval_signatures: (!votes.is_empty()).then_some(votes),
         agent_runtime_key_claim: None,

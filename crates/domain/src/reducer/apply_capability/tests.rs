@@ -5,7 +5,7 @@
 ///
 /// Hashes the fixture Operation id into a valid v1 SHA-256 Event identity.
 /// Fixtures that reuse one Operation id across calls keep sharing one dot —
-/// the idempotent re-add the previous `ak:operation:` tag also produced.
+/// the idempotent re-add the previous `` tag also produced.
 fn fixture_event_id_for_operation(operation_id: &str) -> String {
     let digest = arkret_identifiers::Hash::new(arkret_canonical::sha256_digest(operation_id))
         .expect("fixture digest is typed");
@@ -16,7 +16,7 @@ fn fixture_event_id_for_operation(operation_id: &str) -> String {
 
 mod agent_key_tests {
     use arkret_event_draft::ProjectedEventOperation as Operation;
-    use arkret_identifiers::{OperationId, RealmId};
+    use arkret_identifiers::{LocalOperationId, RealmId};
     use arkret_wire::EventKind;
     use serde_json::json;
 
@@ -31,7 +31,7 @@ mod agent_key_tests {
     }
 
     fn op(event_kind: EventKind, mut payload: serde_json::Value) -> Operation {
-        const OPERATION_ID: &str = "ak:operation:01970000-0000-7000-8000-0000000000ff";
+        const OPERATION_ID: &str = "01970000-0000-7000-8000-0000000000ff";
         let issuer = payload
             .get("sender")
             .and_then(serde_json::Value::as_str)
@@ -59,7 +59,7 @@ mod agent_key_tests {
         let accepted_scope_ref = object.remove("accepted_scope_ref");
         let executed_by = object.remove("executed_by");
         let mut operation = arkret_event_draft::test_support::raw_projected_operation(
-            OperationId::new(OPERATION_ID).unwrap(),
+            LocalOperationId::new(OPERATION_ID).unwrap(),
             RealmId::new(REALM.to_owned()).unwrap(),
             event_kind,
             payload,

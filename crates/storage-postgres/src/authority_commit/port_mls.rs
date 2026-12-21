@@ -2,6 +2,23 @@ use super::*;
 
 #[async_trait]
 impl MlsPort for PgAuthorityCommitStore {
+    async fn accept_join_escrow(
+        &self,
+        submission: &arkret_wire::EventAdmissionSubmission,
+        history: &arkret_models_identity::AuthenticatedServiceResolution,
+        local: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<arkret_wire::StreamCommit> {
+        let claim = submission
+            .post_join_claim_attestation
+            .as_deref()
+            .ok_or_else(|| {
+                PersistenceError::wire_validation(arkret_wire::WireError::Protocol(
+                    "missing signed post-join claim".into(),
+                ))
+            })?;
+        self.escrow_join_compensation(submission, claim, history, local)
+            .await
+    }
     async fn mls_member_roster_selector(
         &self,
         request: &arkret_models_kernel::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody,

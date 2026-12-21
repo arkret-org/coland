@@ -546,7 +546,7 @@ async fn require_applet_producer_inner(
             ));
         }
         if let Some(source) = &finite
-            && !source.matches_public_parent(&install.value)
+            && !source.matches_public_parent(conn, &install.value).await?
         {
             return Err(PersistenceError::Conflict("applet_revoked: finite source belongs to a closed or replaced installation instance".into()));
         }

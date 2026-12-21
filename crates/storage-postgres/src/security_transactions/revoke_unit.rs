@@ -50,6 +50,68 @@ fn rejected(code: ConflictCode, reason: &str) -> PgTransactionError {
     PersistenceError::Conflict(format!("{code}: {reason}")).into()
 }
 
+pub(super) async fn require_current_pair(
+    conn: &mut AsyncPgConnection,
+    record: &SecurityTransactionRecord,
+) -> Result<(), PgTransactionError> {
+    let rotation = record.rotation()?;
+    let event = &rotation.prepared_plan.revoke_unit.request.event;
+    let payload: DeviceRevokePayload = serde_json::from_value(
+        serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
+    )
+    .map_err(|_| {
+        rejected(
+            ConflictCode::SchemaViolation,
+            "invalid rotation revoke payload",
+        )
+    })?;
+    let actor = &rotation.authorizing_device_id;
+    if event.kind != arkret_wire::EventKind::DeviceRevoke
+        || event.actor_id.as_account_id() != Some(&rotation.account_id)
+        || event.executed_by.is_some()
+        || !matches!(&payload.revoked_by,DeviceOrPrincipalRef::DeviceId(id) if id==actor)
+        || &payload.device_id == actor
+    {
+        return Err(rejected(
+            ConflictCode::CapabilityDenied,
+            "unauthorized rotation producer or target",
+        ));
+    }
+    let now = arkret_canonical::Timestamp::now();
+    let realm = event
+        .require_realm_id()
+        .map_err(PersistenceError::wire_validation)?;
+    for device in [actor, &payload.device_id] {
+        let current =
+            confirmed_pcr_device_status_cut_in_connection(conn, &rotation.account_id, device, now)
+                .await?
+                .ok_or_else(|| {
+                    rejected(
+                        ConflictCode::CapabilityDenied,
+                        "missing current rotation device",
+                    )
+                })?;
+        if current.authority.realm_id != realm
+            || current.lifecycle != PcrDeviceLifecycle::Active
+            || current.authority.authorization.is_none()
+        {
+            return Err(rejected(
+                ConflictCode::CapabilityDenied,
+                "rotation device is not active",
+            ));
+        }
+    }
+    crate::endpoint_authority::require_rotation_devices(
+        conn,
+        &rotation.account_id,
+        actor,
+        &payload.device_id,
+        now,
+    )
+    .await?;
+    Ok(())
+}
+
 fn authorizer_status_code(lifecycle: PcrDeviceLifecycle) -> ConflictCode {
     match lifecycle {
         PcrDeviceLifecycle::Revoked => ConflictCode::DeviceRevoked,
@@ -313,6 +375,7 @@ pub(super) async fn commit_revoke_proposal_in_connection(
         }
         return Ok(commit.clone());
     }
+    require_current_pair(conn, &write.transaction).await?;
     let status = confirmed_pcr_device_status_cut_in_connection(
         conn,
         &resource.account_id,

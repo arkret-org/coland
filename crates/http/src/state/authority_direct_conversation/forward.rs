@@ -34,6 +34,7 @@ fn digest<T: serde::Serialize>(value: &T) -> ServiceResult<Hash> {
 }
 async fn freeze(
     state: &AppState,
+    session_anchor_at: Option<arkret_canonical::Timestamp>,
     unit: &DirectConversationFoundingUnitSubmission,
     facts: &DirectConversationFoundingFacts,
 ) -> ServiceResult<Vec<u8>> {
@@ -97,6 +98,7 @@ async fn freeze(
             &authority,
             &resolutions,
             &bundles,
+            session_anchor_at,
         )
         .map_err(wire_refusal)?;
         let mut devices = Vec::with_capacity(4);
@@ -117,6 +119,7 @@ async fn freeze(
     };
     let request = PeerAuthoritySubmitRequestBody::AuthorityForwardDirectConversation(Box::new(
         PeerAuthorityForwardDirectConversationRequestBody {
+            session_anchor_at,
             branch: AuthorityForwardBranch::AuthorityForward,
             direct_conversation_founding_forward: DirectConversationFoundingForward {
                 unit: unit.clone(),
@@ -170,7 +173,13 @@ pub(super) async fn send(
     let bytes = match app.direct_forward_intent(&intent, None).await? {
         Some(original) => original,
         None => {
-            let candidate = freeze(state, unit, facts).await?;
+            let candidate = freeze(
+                state,
+                session.session_grant.as_ref().map(|g| g.session_anchor_at),
+                unit,
+                facts,
+            )
+            .await?;
             app.direct_forward_intent(&intent, Some(&candidate))
                 .await?
                 .ok_or_else(|| missing("lost frozen founding intent"))?
@@ -283,6 +292,7 @@ pub(in crate::state) async fn accept(
             authority,
             &request.service_resolutions,
             &request.endpoint_auth_bundles,
+            request.session_anchor_at,
         )
         .map_err(wire_refusal)?
     } else {

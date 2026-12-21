@@ -523,9 +523,6 @@ enum MimiProofSigner<'a> {
         authority: arkret_wire::AccountId,
         device_id: arkret_identifiers::DeviceId,
     },
-    /// A verification method controlled by the originator DID carried on the
-    /// wire. Only service-originated families use this authority source.
-    DidController(&'a str),
     /// A current Agent runtime key selected from the accepted Agent PCR/key
     /// authorization state. The request never supplies this key material.
     AgentRuntime { public_key: &'a [u8; 32] },
@@ -597,23 +594,10 @@ async fn verify_mimi_operation_proof(
                     .map_err(|error| error.to_string())
             }
         }
-        MimiProofSigner::DidController(issuer) => match proof.effective_detached_jws() {
-            Ok(detached_jws) => {
-                crate::jws_verify::verify_did_controlled_jws_async(
-                    binding,
-                    &detached_jws,
-                    proof.verification_method.as_str(),
-                    issuer,
-                    state,
-                )
-                .await
-            }
-            Err(error) => Err(error.to_string()),
-        },
         MimiProofSigner::AgentRuntime { public_key } => {
-            arkret_signatures::verify_ed25519_detached_jws_payload_proof(
-                proof,
+            arkret_signatures::proof::verify_ed25519_raw_transcript_signature(
                 binding,
+                proof.signature.as_deref().unwrap_or_default(),
                 &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
                     bytes: public_key.to_vec(),
                 },
@@ -1332,8 +1316,11 @@ mod consent_proof_tests {
             .unsigned_signature_binding_bytes(&request.signature.unsigned())
             .unwrap();
         let signing_key = arkret_test_kit::keys::development_signing_key(&verification_method);
-        request.signature.jws =
-            Some(arkret_signatures::jws::sign_jws_ed25519(&binding, &signing_key).unwrap());
+        request.signature.jws = None;
+        request.signature.payload_digest = None;
+        request.signature.signature = Some(arkret_canonical::base64url_encode(
+            ed25519_dalek::Signer::sign(&signing_key, &binding).to_bytes(),
+        ));
         request
     }
 
@@ -1434,13 +1421,12 @@ mod consent_proof_tests {
         let binding = body
             .unsigned_signature_binding_bytes(&body.signature.unsigned())
             .unwrap();
-        body.signature.jws = Some(
-            arkret_signatures::jws::sign_jws_ed25519(
-                &binding,
-                &ed25519_dalek::SigningKey::from_bytes(&seed),
-            )
-            .unwrap(),
-        );
+        body.signature.jws = None;
+        body.signature.payload_digest = None;
+        body.signature.signature = Some(arkret_canonical::base64url_encode(
+            ed25519_dalek::Signer::sign(&ed25519_dalek::SigningKey::from_bytes(&seed), &binding)
+                .to_bytes(),
+        ));
     }
 
     async fn recovery_footprint(pool: &coland_storage_postgres::PgPool) -> Value {
@@ -1480,7 +1466,16 @@ mod consent_proof_tests {
             external.service_resolution_commitment().as_ref().clone(),
             external.station_signing_key().to_bytes(),
         );
-        let fixture = coland_test_support::pcr_genesis::PcrGenesisFixture::new(state.service_did());
+        let issued = arkret_canonical::normalize_timestamp_canonical(now());
+        let fixture = coland_test_support::pcr_genesis::PcrGenesisFixture::new_with(
+            state.service_did(),
+            coland_test_support::device_authorization_history::DeviceHistoryFixtureOptions {
+                local_id: format!("pcr-{}", uuid::Uuid::now_v7().simple()),
+                created_at: issued,
+                founding_not_before: issued,
+                ..Default::default()
+            },
+        );
         fixture.admit_into(persistence.as_ref()).await.unwrap();
         // Registration binds the directory row used by the session entrance
         // after the native PCR itself was accepted.
@@ -1779,9 +1774,10 @@ mod consent_proof_tests {
     /// Commit the real SecurityRotation proposal and accepted terminal. The
     /// prepared replacement backup/pointer are signed native material; this
     /// test stops at the revoke decision, before later backup-rotation steps.
-    async fn revoke_founding_device(
+    async fn revoke_original_device(
         state: &AppState,
         fixture: &coland_test_support::pcr_genesis::PcrGenesisFixture,
+        revoked_id: &DeviceId,
         authorizer: &coland_test_support::pcr_genesis::AcceptedDevice,
         source: &arkret_wire::StreamCommit,
     ) {
@@ -1866,7 +1862,7 @@ mod consent_proof_tests {
         );
         let revoke = sign(
             EventKind::DeviceRevoke,
-            json!({"device_id":fixture.history.founding_device_id,
+            json!({"device_id":revoked_id,
             "revoked_by":authorizing_device,"revoked_at":arkret_canonical::format_timestamp_canonical(at),"reason":"security_rotation"}),
         );
         let unit = |event| {
@@ -1999,7 +1995,7 @@ mod consent_proof_tests {
         assert_ne!(
             state
                 .device_credentials()
-                .pcr_device_admission(account, &fixture.history.founding_device_id, now())
+                .pcr_device_admission(account, revoked_id, now())
                 .await
                 .unwrap(),
             arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
@@ -2013,12 +2009,30 @@ mod consent_proof_tests {
         };
         use coland_services::identity::{SessionEndpointState, SessionIdentityState};
         let (state, pool, mut fixture) = native_state().await;
-        // Both devices were genuinely accepted before the original Consent.
+        // Two independent children of the same live issuer. Revoking the
+        // issuer itself would also revoke the replacement's authority.
+        let producer = fixture
+            .admit_accepted_device(state.test_persistence().as_ref(), [90; 32])
+            .await
+            .unwrap();
+        let producer_id = DeviceId::new(producer.authorization.device_id.clone()).unwrap();
         let replacement = fixture
             .admit_accepted_device(state.test_persistence().as_ref(), [91; 32])
             .await
             .unwrap();
         let mut body = native_accept(&state, &fixture);
+        body.consent_event = EventAdmissionSubmission::new(
+            coland_test_support::device_authorization_history::sign_event(
+                body.consent_event.event,
+                producer.verification_method.clone(),
+                producer.signing_seed,
+            ),
+        );
+        sign_operation(
+            &mut body,
+            producer.verification_method.clone(),
+            producer.signing_seed,
+        );
         let expires_at = now() + jiff::SignedDuration::from_secs(5);
         install_correlation_until(&state, &body, &fixture.history.account, Some(expires_at)).await;
         verify_mimi_consent_actor_proof(&state, &body)
@@ -2047,7 +2061,14 @@ mod consent_proof_tests {
         else {
             panic!("accepted original")
         };
-        revoke_founding_device(&state, &fixture, &replacement, original_commit).await;
+        revoke_original_device(
+            &state,
+            &fixture,
+            &producer_id,
+            &replacement,
+            original_commit,
+        )
+        .await;
         tokio::time::sleep(
             std::time::Duration::try_from(expires_at - now()).unwrap_or_default()
                 + std::time::Duration::from_millis(50),
@@ -2065,8 +2086,8 @@ mod consent_proof_tests {
         // A new proof by the revoked original producer is no longer authority.
         sign_operation(
             &mut body,
-            fixture.history.device_verification_method.clone(),
-            fixture.history.founding_device_signing_seed,
+            producer.verification_method.clone(),
+            producer.signing_seed,
         );
         assert!(
             verify_mimi_consent_actor_proof(&state, &body)
@@ -2078,6 +2099,14 @@ mod consent_proof_tests {
             replacement.verification_method.clone(),
             replacement.signing_seed,
         );
+        crate::state::verify_account_device_payload_proof(
+            &state,
+            &fixture.history.account,
+            &body.signature,
+            &body.signature_binding_bytes().unwrap(),
+        )
+        .await
+        .expect("replacement admission and proof");
         verify_mimi_consent_actor_proof(&state, &body)
             .await
             .unwrap();
@@ -2155,20 +2184,19 @@ mod consent_proof_tests {
         );
         let mut revoked_session = session.clone();
         revoked_session.endpoint = SessionEndpointState::HumanDevice {
-            device_id: fixture.history.founding_device_id.to_string(),
+            device_id: producer_id.to_string(),
         };
         let grant = revoked_session.session_grant.as_mut().unwrap();
         grant.metadata.holder_binding = SessionGrantHolderBinding::HumanDevice {
-            device_binding: fixture.history.founding_device_id.to_string(),
+            device_binding: producer_id.to_string(),
         };
-        grant.metadata.device_binding.as_mut().unwrap().device_id =
-            fixture.history.founding_device_id.clone();
+        grant.metadata.device_binding.as_mut().unwrap().device_id = producer_id.clone();
         grant
             .metadata
             .device_binding
             .as_mut()
             .unwrap()
-            .authorization_event_id = fixture.unit.transactions[1].event.event_id.clone();
+            .authorization_event_id = producer.authorization.authorization_ref.event_id.clone();
         assert!(
             crate::state::authority_pcr::submit_self(&state, &revoked_session, &body.consent_event)
                 .await
@@ -2661,8 +2689,11 @@ mod consent_proof_tests {
         let binding = body
             .unsigned_proof_binding_bytes(&proof.unsigned())
             .unwrap();
-        body.proofs[0].jws =
-            Some(arkret_signatures::jws::sign_jws_ed25519(&binding, signing_key).unwrap());
+        body.proofs[0].jws = None;
+        body.proofs[0].payload_digest = None;
+        body.proofs[0].signature = Some(arkret_canonical::base64url_encode(
+            ed25519_dalek::Signer::sign(signing_key, &binding).to_bytes(),
+        ));
         body
     }
 
@@ -2699,15 +2730,17 @@ mod consent_proof_tests {
         let binding = b"MIMI current device proof revocation regression";
         let mut proof = unsigned_request_proof(&state, &fixture.history.device_verification_method);
         proof.payload_digest = Some(Hash::new(arkret_canonical::sha256_digest(binding)).unwrap());
-        proof.jws = Some(
-            arkret_signatures::jws::sign_jws_ed25519(
-                binding,
+        proof.jws = None;
+        proof.payload_digest = None;
+        proof.signature = Some(arkret_canonical::base64url_encode(
+            ed25519_dalek::Signer::sign(
                 &ed25519_dalek::SigningKey::from_bytes(
                     &fixture.history.founding_device_signing_seed,
                 ),
+                binding,
             )
-            .unwrap(),
-        );
+            .to_bytes(),
+        ));
         let signer = || MimiProofSigner::PrincipalDevice {
             authority: fixture.history.account.clone(),
             device_id: fixture.history.founding_device_id.clone(),

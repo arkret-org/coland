@@ -174,7 +174,9 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
     assert!(first.attestation.superseded_endpoints.iter().all(|old| {
         old.authorization_event_ref != first.attestation.replacement.authorization_event_ref
     }));
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // Each attempt resolves the current destination through the issuer.
+    // Only the first signed source may be returned for an unchanged destination.
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
     let signer = |bytes: &[u8]| key.sign(bytes).to_bytes();
     let governor = RecoveryScopeCleanupGovernor {
         service: &home,

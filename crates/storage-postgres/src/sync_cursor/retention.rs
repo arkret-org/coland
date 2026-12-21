@@ -248,6 +248,52 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn station_cas_snapshot_uses_canonical_utc_milliseconds() {
+        let database = crate::test_database::TestDatabase::lease().await;
+        let pool = database.pool();
+        let mut conn = pg_conn(&pool).await.unwrap();
+        use diesel::sql_types::Text;
+        let account = arkret_wire::AccountId::new(
+            arkret_wire::DidCoreId::new("ak:did_core:web:cas-holder.example").unwrap(),
+            arkret_wire::DidCoreId::new("ak:did_core:web:cas-station.example").unwrap(),
+        );
+        let actor = arkret_wire::ActorId::account(account.clone()).to_string();
+        conn.batch_execute("BEGIN; SET LOCAL TIME ZONE 'Asia/Shanghai'")
+            .await
+            .unwrap();
+        sql_query("INSERT INTO accounts(principal_id,station_id) VALUES ($1,$2)")
+            .bind::<Text, _>(account.principal_id.as_str())
+            .bind::<Text, _>(account.station_id.as_str())
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        sql_query(
+            "INSERT INTO account_datas(id,actor_id,account_data_key,payload,updated_at)
+            VALUES(gen_random_uuid(),$1,'invite','{}','2026-12-20 15:28:18.671+08')",
+        )
+        .bind::<Text, _>(&actor)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        #[derive(diesel::QueryableByName)]
+        struct Stamp {
+            #[diesel(sql_type=diesel::sql_types::Text)]
+            value: String,
+        }
+        let stamp = sql_query(
+            "SELECT payload->>'updated_at' AS value FROM account_global_versions
+            WHERE actor_key=$1 AND channel='station_cas' AND item_key='invite'",
+        )
+        .bind::<Text, _>(&actor)
+        .get_result::<Stamp>(&mut conn)
+        .await
+        .unwrap();
+        conn.batch_execute("ROLLBACK").await.unwrap();
+        assert_eq!(stamp.value, "2026-12-20T07:28:18.671Z");
+        arkret_canonical::parse_timestamp_canonical(&stamp.value).unwrap();
+    }
+
+    #[tokio::test]
     async fn snapshot_then_cursor_retains_versions_and_expiry_rejects_old_positions() {
         let database = crate::test_database::TestDatabase::lease().await;
         let pool = database.pool();

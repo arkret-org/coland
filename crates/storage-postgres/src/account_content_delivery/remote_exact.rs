@@ -155,8 +155,15 @@ pub(super) async fn acquire(
     outcome
         .validate_for_request(request, authority.generation)
         .map_err(PersistenceError::database)?;
-    let mut held =
-        DeliveryGuard::begin_with_sql(pool, "BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
+    // Agent scope custody locks the controller Account and rechecks its
+    // lifecycle after any lock wait. The Realm authority lock below then
+    // fences the exact result through handoff.
+    let isolation = if input.agent_endpoint.is_some() {
+        "BEGIN ISOLATION LEVEL READ COMMITTED"
+    } else {
+        "BEGIN ISOLATION LEVEL REPEATABLE READ"
+    };
+    let mut held = DeliveryGuard::begin_with_sql(pool, isolation).await?;
     lock_scope_evidence_owner(held.connection(), input).await?;
     #[derive(QueryableByName)]
     struct ObservedAuthority {

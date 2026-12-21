@@ -592,7 +592,13 @@ pub(crate) async fn accept_step_in_transaction(
             )
             .into());
         }
-        rotation_units::apply_erase_progress(conn, &progress, &progress).await?;
+        rotation_units::apply_erase_progress(
+            rotation_units::ErasePhase::Resume,
+            conn,
+            &progress,
+            &progress,
+        )
+        .await?;
     }
     if attempt_source == StepAttemptSource::CoCommittedWithOutcome {
         insert_step_attempt(conn, &transaction_id, &outcome).await?;
@@ -1101,7 +1107,13 @@ impl SecurityTransactionStore for PgSecurityTransactionStore {
                 )
                 .into());
             }
-            rotation_units::apply_erase_progress(conn, &progress, &progress).await?;
+            rotation_units::apply_erase_progress(
+                rotation_units::ErasePhase::Freeze,
+                conn,
+                &progress,
+                &progress,
+            )
+            .await?;
             let outcome = serde_json::to_value(&progress.outcome)
                 .map_err(|error| PersistenceError::Internal(error.to_string()))?;
             sql_query(
@@ -1138,7 +1150,13 @@ impl SecurityTransactionStore for PgSecurityTransactionStore {
                     ))
                 })?;
             super::validate_backup_erase_progress_update(&existing, &progress)?;
-            rotation_units::apply_erase_progress(conn, &existing, &progress).await?;
+            rotation_units::apply_erase_progress(
+                rotation_units::ErasePhase::Resume,
+                conn,
+                &existing,
+                &progress,
+            )
+            .await?;
             let outcome = serde_json::to_value(&progress.outcome)
                 .map_err(|error| PersistenceError::Internal(error.to_string()))?;
             sql_query(

@@ -371,7 +371,6 @@ pub(crate) async fn admit_forwarded_event(
     request: PeerAuthorityForwardEventRequestBody,
     now: Timestamp,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
-    super::authority_self_event_unit::require_public_admission(&request.event_submission)?;
     let event = &request.event_submission.event;
     super::authority_agent_pcr_genesis::refuse_standalone_birth(event)?;
     require_native_origin(state, peer, event).await?;
@@ -386,6 +385,22 @@ pub(crate) async fn admit_forwarded_event(
             "{}: stream is frozen due to persisted federation equivocation evidence",
             coland_storage::ConflictCode::ForkQuarantine
         )));
+    }
+    // This is custody of an existing J. A normal Event replay cannot
+    // acknowledge it before the private supplement has been persisted.
+    if let Some(history) = request.claim_issuer_resolution.as_ref() {
+        let claim = request
+            .event_submission
+            .post_join_claim_attestation
+            .as_deref()
+            .ok_or_else(|| ServiceError::SchemaViolation("missing signed claim".into()))?;
+        if peer.source_service_id != claim.source_station_id {
+            return Err(ServiceError::protocol(
+                ErrorCode::CapabilityDenied,
+                "escrow relay is not the claimant Station",
+            ));
+        }
+        return accept_escrow(state, &request.event_submission, history).await;
     }
     if request.is_organization_pcr_genesis_candidate() {
         return super::authority_organization_pcr_genesis::admit_forwarded(state, peer, request)
@@ -520,28 +535,35 @@ pub(crate) async fn admit_forwarded_event(
         .await;
     }
     super::authority_port::require_guarded_unit_event(&request.event_submission)?;
-    super::authority_self_event_unit::commit_event_unit(
-        state,
-        &request.event_submission,
-        producer,
-        super::authority_self_event_unit::SelfEventUnitEffects {
-            owner_transfer_successor: match request.successor_device_evidence.clone() {
-                Some(evidence) => {
-                    Some(owner_transfer::received(state, event, evidence, now).await?)
-                }
-                None => None,
+    let anchor = request.session_anchor_at.filter(|_| {
+        request.producer_device_evidence.is_some() || request.producer_agent_evidence.is_some()
+    });
+    coland_storage::session_budget::SessionBudgetAdmission::forwarded(
+        event,
+        anchor,
+        super::authority_self_event_unit::commit_event_unit(
+            state,
+            &request.event_submission,
+            producer,
+            super::authority_self_event_unit::SelfEventUnitEffects {
+                owner_transfer_successor: match request.successor_device_evidence.clone() {
+                    Some(evidence) => {
+                        Some(owner_transfer::received(state, event, evidence, now).await?)
+                    }
+                    None => None,
+                },
+                content_backup_source: request
+                    .content_backup_sources
+                    .as_ref()
+                    .and_then(|sources| sources.first())
+                    .cloned()
+                    .map(|source| coland_storage::BoundContentBackupSource {
+                        source,
+                        service_resolutions: request.service_resolutions.clone(),
+                    }),
+                ..Default::default()
             },
-            content_backup_source: request
-                .content_backup_sources
-                .as_ref()
-                .and_then(|sources| sources.first())
-                .cloned()
-                .map(|source| coland_storage::BoundContentBackupSource {
-                    source,
-                    service_resolutions: request.service_resolutions.clone(),
-                }),
-            ..Default::default()
-        },
+        ),
     )
     .await
 }
@@ -1395,7 +1417,14 @@ async fn content_backup_public_evidence(
         .mls_groups()
         .held_current_value(&event.scope_ref)
         .await?
-        .ok_or_else(missing)?;
+        // Known groups lacking a verified cut return an error above. An
+        // absent group cannot authorize ciphertext, even before forwarding.
+        .ok_or_else(|| {
+            ServiceError::protocol(
+                ErrorCode::FailedPrecondition,
+                "ciphertext requires an accepted MLS group",
+            )
+        })?;
     let original = state
         .event_queries()
         .canonical_event(group.current_mls_commit_event_ref.as_str())
@@ -1512,6 +1541,124 @@ pub(crate) async fn content_backup_sources(
     Ok((!sources.is_empty()).then_some(sources))
 }
 
+async fn accept_escrow(
+    state: &AppState,
+    submission: &EventAdmissionSubmission,
+    history: &arkret_models_identity::AuthenticatedServiceResolution,
+) -> ServiceResult<AuthoritySubmitResponseBody> {
+    let commit = state
+        .authority_commits()
+        .accept_join_escrow(submission, history, &state.service_core_id())
+        .await?;
+    Ok(AuthoritySubmitResponseBody::Accepted {
+        status: arkret_wire::AuthorityCommitStatus::Duplicate,
+        commit,
+    })
+}
+
+pub(super) async fn escrow_from_holder(
+    state: &AppState,
+    session: &coland_services::identity::SessionIdentityState,
+    submission: EventAdmissionSubmission,
+) -> ServiceResult<AuthoritySubmitResponseBody> {
+    let event = &submission.event;
+    let _guard = super::verify_self_event_producer(state, session, event).await?;
+    escrow_with_claim(state, Some(session), submission).await
+}
+
+impl AppState {
+    /// Private operator import has no caller session. Require the local claim,
+    /// the signed author original and the same independent G checks as a relay.
+    pub async fn import_join_escrow(
+        &self,
+        submission: EventAdmissionSubmission,
+    ) -> ServiceResult<arkret_wire::StreamCommit> {
+        submission.validate().map_err(wire_refusal)?;
+        match Box::pin(escrow_with_claim(self, None, submission)).await? {
+            AuthoritySubmitResponseBody::Accepted { commit, .. } => Ok(commit),
+            _ => Err(ServiceError::Conflict(
+                "escrow has no accepted membership".into(),
+            )),
+        }
+    }
+}
+
+async fn escrow_with_claim(
+    state: &AppState,
+    session: Option<&coland_services::identity::SessionIdentityState>,
+    submission: EventAdmissionSubmission,
+) -> ServiceResult<AuthoritySubmitResponseBody> {
+    let event = &submission.event;
+    let claim = submission
+        .post_join_claim_attestation
+        .as_deref()
+        .ok_or_else(|| ServiceError::SchemaViolation("missing post-join claim".into()))?;
+    if claim.source_station_id != state.service_core_id()
+        || submission.mls_join_timeout_compensation.is_none()
+    {
+        return Err(ServiceError::protocol(
+            ErrorCode::CapabilityDenied,
+            "wrong private escrow origin",
+        ));
+    }
+    let source = state
+        .mls_admission()
+        .claim_source_for_add(&claim.claim_id)
+        .await?
+        .filter(|source| &source.claim_attestation == claim)
+        .ok_or_else(|| {
+            ServiceError::Conflict("claim_required: missing original post-join claim".into())
+        })?;
+    let realm = event.require_realm_id().map_err(wire_refusal)?;
+    if let Some(governance) = super::authority_port::remote_governance(state, &realm).await? {
+        require_federated_scope(state, event).await?;
+        let comp = submission
+            .mls_join_timeout_compensation
+            .as_deref()
+            .ok_or_else(|| ServiceError::SchemaViolation("missing compensation".into()))?;
+        // The original author may be offline at C. H attests its own
+        // allocation, never fresh producer evidence on behalf of C.
+        let forward = PeerAuthorityForwardEventRequestBody {
+            branch:
+                arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
+            event_submission: submission.clone(),
+            session_anchor_at: session
+                .and_then(|s| s.session_grant.as_ref())
+                .map(|g| g.session_anchor_at),
+            claim_issuer_resolution: Some(Box::new(source.claim_issuer_resolution)),
+            service_resolutions: Vec::new(),
+            endpoint_auth_bundles: Vec::new(),
+            mls_group_state_material: None,
+            producer_device_evidence: None,
+            producer_agent_evidence: None,
+            successor_device_evidence: None,
+            content_backup_sources: None,
+        };
+        forward.validate().map_err(wire_refusal)?;
+        let request = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(forward);
+        let (body, key) = forward_http_body(&request)?;
+        let response = crate::routing::federation::outbox::submit_authority_forward_with_key(
+            state,
+            governance.as_str(),
+            &body,
+            key,
+        )
+        .await
+        .map_err(temporarily_unavailable)?;
+        let outcome = relay_mls_approval_result(state, &request, response).await?;
+        if let AuthoritySubmitResponseBody::Accepted { commit, .. } = &outcome {
+            if commit.commit_id != comp.join_commit_id {
+                return Err(ServiceError::Conflict(
+                    "escrow returned another membership Commit".into(),
+                ));
+            }
+            verify_forwarded_acknowledgement(state, &governance, &submission.event, commit).await?;
+        }
+        return Ok(outcome);
+    }
+    accept_escrow(state, &submission, &source.claim_issuer_resolution).await
+}
+
 async fn forward_self_event_inner(
     state: &AppState,
     governance: &DidCoreId,
@@ -1534,6 +1681,10 @@ async fn forward_self_event_inner(
     }
     let mut service_resolutions = Vec::new();
     let mut request = PeerAuthorityForwardEventRequestBody {
+        session_anchor_at: session
+            .and_then(|s| s.session_grant.as_ref())
+            .map(|g| g.session_anchor_at),
+        claim_issuer_resolution: None,
         endpoint_auth_bundles: Vec::new(),
         branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
         event_submission: inner,
@@ -1565,14 +1716,21 @@ async fn forward_self_event_inner(
         fresh_producer_agent_evidence(state, &submission.event).await?;
     let mut request = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(request);
     fresh_device_request(state, governance, &mut request).await?;
+    if let Some(caller) = session {
+        validate_recovery_caller(state, caller, &submission.event).await?;
+    }
+    require_live_forward(
+        state,
+        &submission.event,
+        session.map(|caller| (caller, governance)),
+    )
+    .await?;
     let session = session.ok_or_else(|| {
         ServiceError::protocol(
             ErrorCode::Unauthenticated,
             "forward transport requires the authenticated request context",
         )
     })?;
-    validate_recovery_caller(state, session, &submission.event).await?;
-    require_live_forward(state, &submission.event, Some((session, governance))).await?;
     // Retain the producer's exact signed Event before any forwarding attempt.
     // A transport failure leaves this row queued for an exact replay or a
     // later committed replica; neither path makes it visible as accepted.
@@ -1706,6 +1864,7 @@ pub(super) async fn forward_self_mls(
     };
     let mut service_resolutions = Vec::new();
     let mut request = PeerAuthorityForwardMlsRequestBody {
+        session_anchor_at: session.session_grant.as_ref().map(|g| g.session_anchor_at),
         endpoint_auth_bundles: Vec::new(),
         branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
         mls_submission: submission.clone().for_origin_forward(source),

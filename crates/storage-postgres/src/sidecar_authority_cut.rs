@@ -1181,6 +1181,47 @@ pub(crate) async fn locked_audience(
 }
 
 /// Freeze every displayed list member and its accepted readiness in one MVCC cut.
+async fn permission_view(
+    conn: &mut AsyncPgConnection,
+    cut: &SidecarParticipantAuthorityCut,
+) -> PersistenceResult<Vec<arkret_models_collaboration::sidecar::SidecarCurrentPermission>> {
+    let mut permissions = Vec::new();
+    for member in &cut.desired_agents {
+        let Some((permission_commit_id, original)) =
+            crate::call_state_current_states::private::permission_original(
+                conn,
+                cut,
+                &member.agent_account_id,
+            )
+            .await?
+        else {
+            continue;
+        };
+        original
+            .validate()
+            .map_err(PersistenceError::wire_validation)?;
+        let key = arkret_canonical::canonical_json_bytes(&original.agent_account_id)
+            .map_err(PersistenceError::database)?;
+        permissions.push((
+            (key, original.admission_generation),
+            arkret_models_collaboration::sidecar::SidecarCurrentPermission {
+                agent_account_id: original.agent_account_id,
+                controller_join_event_id: original.controller_join_event_id,
+                agent_join_event_id: original.agent_join_event_id,
+                admission_generation: original.admission_generation,
+                permission_commit_id,
+                reply_allowed: original.reply_allowed,
+                call_initiate_allowed: original.call_initiate_allowed,
+                allowed_call_media: original.allowed_call_media,
+                recording_allowed: original.recording_allowed,
+                transcription_allowed: original.transcription_allowed,
+            },
+        ));
+    }
+    permissions.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(permissions.into_iter().map(|(_, p)| p).collect())
+}
+
 pub(crate) async fn list_views(
     pool: &PgPool,
     controller: &AccountId,
@@ -1248,7 +1289,10 @@ pub(crate) async fn list_views(
                 }
                 _ => None,
             };
-            let view=SidecarView {
+            let current_permissions=if fresh && &cut.controller_account_id == controller && sidecar.state==SidecarState::Active {
+                Some(permission_view(conn,&cut).await?)
+            } else {None};
+            let view=SidecarView {current_permissions,
                 audience_state, main_strand_id: arkret_wire::StrandId::from_event_id(&main), project_resume_candidate,
                 sidecar, access_readiness, mls_context,
                 participant_authority,

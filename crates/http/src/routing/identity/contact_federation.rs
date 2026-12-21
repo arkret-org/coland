@@ -816,7 +816,7 @@ async fn sign_direction_proof(
         .find(|slot| slot.owner_id == holder.contact_actor_id())
         .is_none_or(|slot| {
             slot.peer_id != op.peer().contact_actor_id()
-                || slot.version != op.version()
+                || slot.revision != op.revision()
                 || slot.head_event_ref != op.event().event_id
                 || slot
                     .operation_digest
@@ -845,7 +845,7 @@ async fn sign_direction_proof(
             .map(|r| r.contact_round_id.clone()),
         state.service_core_id(),
         op.event().event_id.clone(),
-        op.version(),
+        op.revision(),
         direction.scope_instances.clone(),
         direction.closed_round.clone().map(Box::new),
         at,
@@ -896,7 +896,7 @@ fn replace_direction_proof(
         .find(|d| d.head_operation.holder() == &proof.holder)
         .ok_or_else(|| contact_error("current proof original head missing"))?;
     if direction.head_operation.event().event_id != proof.head_event_ref
-        || direction.head_operation.version() != proof.version
+        || direction.head_operation.revision() != proof.revision
         || direction.scope_instances != proof.scope_instances
     {
         return Err(contact_error(
@@ -1042,7 +1042,7 @@ async fn handle_current_refresh(
         requester,
         trust_domain_id,
         initial_contact_round_id,
-        known_version,
+        known_revision,
         grant_event_refs,
         contact_address,
         ..
@@ -1055,7 +1055,7 @@ async fn handle_current_refresh(
         || holder.delivery_station_id().as_str() != state.service_id()
         || trust_domain_id != &state.config().trust_domain
         || requester == holder
-        || *known_version > 9_007_199_254_740_991
+        || *known_revision > 9_007_199_254_740_991
         || grant_event_refs.len() > 5
         || grant_event_refs
             .iter()
@@ -1095,7 +1095,7 @@ async fn handle_current_refresh(
         .current_state
         .direction(holder)
         .ok_or_else(|| contact_error("source direction missing"))?;
-    if *known_version > original.head_operation.version()
+    if *known_revision > original.head_operation.revision()
         || initial_contact_round_id.as_ref().is_some_and(|known| {
             record
                 .current_state
@@ -1260,7 +1260,7 @@ async fn install_current_response(
         requester,
         trust_domain_id,
         initial_contact_round_id,
-        known_version,
+        known_revision,
         grant_event_refs,
         contact_address,
         ..
@@ -1273,7 +1273,7 @@ async fn install_current_response(
         || proof.peer != *requester
         || proof.trust_domain_id != *trust_domain_id
         || proof.cache_expires_at <= now()
-        || proof.version < *known_version
+        || proof.revision < *known_revision
         || initial_contact_round_id
             .as_ref()
             .is_some_and(|root| Some(root) != proof.initial_contact_round_id.as_ref())
@@ -1316,8 +1316,8 @@ async fn install_current_response(
         .request_slot_states
         .iter()
         .find(|s| s.owner_id == proof.holder.contact_actor_id())
-        && (proof.version < known.version
-            || (proof.version == known.version
+        && (proof.revision < known.revision
+            || (proof.revision == known.revision
                 && (proof.head_event_ref != known.head_event_ref
                     || known
                         .operation_digest
@@ -1434,7 +1434,7 @@ async fn install_current_response(
     let next = coland_services::identity::ContactRequestSlotState {
         owner_id: holder.clone(),
         peer_id: requester.contact_actor_id(),
-        version: proof.version,
+        revision: proof.revision,
         head_event_ref: proof.head_event_ref.clone(),
         operation_digest: Some(original_digest),
         request_choice: if material.round_evidence.is_none()
@@ -1458,7 +1458,7 @@ async fn install_current_response(
         .iter_mut()
         .find(|s| &s.owner_id == holder)
     {
-        if slot.version <= proof.version {
+        if slot.revision <= proof.revision {
             *slot = next;
         }
     } else {
@@ -1699,7 +1699,7 @@ async fn ensure_local_glare_choice(
         && prior.contact_round_id == round
     {
         if prior.request_event_ref != own.core.request_event_ref
-            || prior.version != own.core.version
+            || prior.revision != own.core.revision
             || prior.request_receipt_digests != digests
         {
             return Err(contact_error("glare retry changes fixed original requests"));
@@ -1716,7 +1716,7 @@ async fn ensure_local_glare_choice(
         .find(|s| s.owner_id == holder.contact_actor_id())
         .ok_or_else(|| contact_error("glare source operation cursor absent"))?;
     if slot.head_event_ref != own.core.request_event_ref
-        || slot.version != own.core.version
+        || slot.revision != own.core.revision
         || !matches!(&slot.request_choice,Some(ContactRequestChoice::Open{request_event_ref}) if request_event_ref==&own.core.request_event_ref)
     {
         return Err(contact_error(
@@ -1729,7 +1729,7 @@ async fn ensure_local_glare_choice(
         own.core.trust_domain_id.clone(),
         own.core.initial_contact_round_id.clone(),
         round,
-        own.core.version,
+        own.core.revision,
         own.core.request_event_ref.clone(),
         holder.contact_actor_id(),
         state.service_core_id(),
@@ -1781,7 +1781,7 @@ async fn verify_glare_attestation(
     if attestation.trust_domain_id != own.core.trust_domain_id
         || attestation.initial_contact_round_id != own.core.initial_contact_round_id
         || attestation.contact_round_id != round
-        || attestation.version != own.core.version
+        || attestation.revision != own.core.revision
         || attestation.request_event_ref != own.core.request_event_ref
         || attestation.peer_id != own.core.peer.contact_actor_id()
         || attestation.issuer_id != own.core.issuer_id
@@ -2082,7 +2082,7 @@ async fn queue_current_refresh(
                 .iter()
                 .find(|slot| slot.owner_id == holder.contact_actor_id())
         })
-        .map_or(0, |slot| slot.version);
+        .map_or(0, |slot| slot.revision);
     let carrier_key = IdempotencyKey::new(format!("contact-current:{}", Uuid::new_v4()))
         .map_err(contact_error)?;
     let request = PeerContactSubmitRequestBody::CurrentRefresh {
@@ -2093,9 +2093,9 @@ async fn queue_current_refresh(
             .as_ref()
             .map(|i| i.round.contact_round_id.clone())
             .or_else(|| current.initial_root_floor.clone()),
-        known_version: current
+        known_revision: current
             .direction(holder)
-            .map_or(0, |d| d.head_operation.version())
+            .map_or(0, |d| d.head_operation.revision())
             .max(observed_version),
         grant_event_refs: grants,
         contact_address: address,
@@ -2345,39 +2345,39 @@ async fn apply_delivered_operation(
         .iter()
         .find(|s| s.owner_id == holder.contact_actor_id());
     if known.is_some_and(|s| {
-        s.version == operation.version()
+        s.revision == operation.revision()
             && (s.head_event_ref != operation.event().event_id
                 || s.operation_digest
                     .as_ref()
                     .is_some_and(|digest| digest != &original_digest))
     }) {
         return Err(contact_error(
-            "delivered same version changes the immutable observed operation",
+            "delivered same revision changes the immutable observed operation",
         ));
     }
     let prior_version = record
         .current_state
         .direction(holder)
-        .map_or(0, |d| d.head_operation.version())
-        .max(known.map_or(0, |s| s.version));
-    if operation.version() < prior_version {
+        .map_or(0, |d| d.head_operation.revision())
+        .max(known.map_or(0, |s| s.revision));
+    if operation.revision() < prior_version {
         return Ok(());
     }
     if let Some(prior) = record.current_state.direction(holder)
-        && prior.head_operation.version() == operation.version()
+        && prior.head_operation.revision() == operation.revision()
     {
         if canonical::canonical_json_bytes(&prior.head_operation).map_err(contact_error)?
             != canonical::canonical_json_bytes(operation).map_err(contact_error)?
         {
-            return Err(contact_error("same version changes immutable original"));
+            return Err(contact_error("same revision changes immutable original"));
         }
         return Ok(());
     }
     let installed_version = record
         .current_state
         .direction(holder)
-        .map_or(0, |d| d.head_operation.version());
-    if installed_version == 0 && operation.version() > 1 {
+        .map_or(0, |d| d.head_operation.revision());
+    if installed_version == 0 && operation.revision() > 1 {
         Box::pin(queue_current_refresh(
             state,
             peer,
@@ -2391,7 +2391,7 @@ async fn apply_delivered_operation(
             "original direction recovery required at durable observation floor"
         ));
     }
-    if operation.version() > installed_version + 1 {
+    if operation.revision() > installed_version + 1 {
         // A valid old closure is committed independently; no gap invents a head.
         if matches!(operation, ContactOperationEvidence::Tombstone { .. }) {
             advance_contact_revision(&mut record, expected);
@@ -2460,7 +2460,7 @@ async fn apply_delivered_operation(
             direction.current_proof = None;
         }
     }
-    if operation.version() >= prior_version {
+    if operation.revision() >= prior_version {
         record
             .current_state
             .apply_confirmed(operation.clone())
@@ -2496,7 +2496,7 @@ async fn apply_delivered_operation(
             .iter_mut()
             .find(|s| s.owner_id == holder.contact_actor_id())
         {
-            slot.version = operation.version();
+            slot.revision = operation.revision();
             slot.head_event_ref = operation.event().event_id.clone();
             slot.operation_digest = Some(original_digest.clone());
             if choice.is_some() {
@@ -2508,7 +2508,7 @@ async fn apply_delivered_operation(
                 .push(coland_services::identity::ContactRequestSlotState {
                     owner_id: holder.contact_actor_id(),
                     peer_id: peer.contact_actor_id(),
-                    version: operation.version(),
+                    revision: operation.revision(),
                     head_event_ref: operation.event().event_id.clone(),
                     operation_digest: Some(original_digest.clone()),
                     request_choice: choice,
@@ -2778,8 +2778,8 @@ async fn peer_contacts_submit_inner(
         if proof.holder != *operation.holder()
             || proof.peer != *operation.peer()
             || proof.trust_domain_id != *operation.trust_domain_id()
-            || proof.version < operation.version()
-            || (proof.version == operation.version()
+            || proof.revision < operation.revision()
+            || (proof.revision == operation.revision()
                 && proof.head_event_ref != operation.event().event_id)
         {
             return Err(contact_error(
@@ -3144,7 +3144,7 @@ async fn persist_authenticated_observation(
         .find(|s| s.owner_id == operation.holder().contact_actor_id())
     {
         if slot.peer_id != operation.peer().contact_actor_id()
-            || (slot.version == operation.version()
+            || (slot.revision == operation.revision()
                 && (slot.head_event_ref != operation.event().event_id
                     || slot
                         .operation_digest
@@ -3155,8 +3155,8 @@ async fn persist_authenticated_observation(
                 "authenticated observation conflicts with immutable directional cursor",
             ));
         }
-        if slot.version <= operation.version() {
-            slot.version = operation.version();
+        if slot.revision <= operation.revision() {
+            slot.revision = operation.revision();
             slot.head_event_ref = operation.event().event_id.clone();
             slot.operation_digest = Some(digest);
         }
@@ -3166,7 +3166,7 @@ async fn persist_authenticated_observation(
             .push(coland_services::identity::ContactRequestSlotState {
                 owner_id: operation.holder().contact_actor_id(),
                 peer_id: operation.peer().contact_actor_id(),
-                version: operation.version(),
+                revision: operation.revision(),
                 head_event_ref: operation.event().event_id.clone(),
                 operation_digest: Some(digest),
                 request_choice: None,

@@ -202,6 +202,16 @@ pub(super) async fn resolve(
             .map_err(|e| AppError::param_invalid(e.to_string()))?;
         let endpoint = arkret_mls::endpoint_bundle_id_from_key_package_bytes(&bytes)
             .map_err(|e| AppError::param_invalid(e.to_string()))?;
+        if entry.last_resort == Some(true) {
+            let ceiling = current
+                .bundle
+                .capability_certificates
+                .iter()
+                .map(|cert| cert.expires_at)
+                .min();
+            arkret_mls::validate_keypackage_reuse(&bytes, true, ceiling)
+                .map_err(|e| AppError::schema_violation(e.to_string()))?;
+        }
         if endpoint.as_ref() != Some(&current.endpoint_bundle_id) {
             return Err(AppError::capability_denied(
                 "KeyPackage LeafNode is not bound to the current endpoint authorization",

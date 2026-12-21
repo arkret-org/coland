@@ -478,8 +478,15 @@ async fn validate_blob_uploads(
 ) -> PersistenceResult<()> {
     use arkret_models_applet::RealmActorDeviceAuthorizationValue;
     use arkret_wire::{ActorId, CommittedEventFullView, CommittedEventRef, ScopeRef};
-    let rows = sql_query("SELECT jsonb_build_object('binding',to_jsonb(u),'blob',to_jsonb(b),'event',e.envelope,'commit',c.commit_json) AS value FROM realm_actor_blob_uploads u LEFT JOIN blobs b ON b.id=u.blob_ref LEFT JOIN stream_commits c ON c.commit_id=u.authorization_ref->>'commit_id' LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE u.effective_scope->>'realm_id'=$1")
-        .bind::<Text,_>(realm.as_str()).get_results::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    #[derive(QueryableByName)]
+    struct UploadRow {
+        #[diesel(sql_type = Jsonb)]
+        value: Value,
+        #[diesel(sql_type = diesel::sql_types::Timestamptz)]
+        accepted_at: arkret_canonical::Timestamp,
+    }
+    let rows = sql_query("SELECT u.accepted_at, jsonb_build_object('binding',to_jsonb(u),'blob',to_jsonb(b),'event',e.envelope,'commit',c.commit_json) AS value FROM realm_actor_blob_uploads u LEFT JOIN blobs b ON b.id=u.blob_ref LEFT JOIN stream_commits c ON c.commit_id=u.authorization_ref->>'commit_id' LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE u.effective_scope->>'realm_id'=$1")
+        .bind::<Text,_>(realm.as_str()).get_results::<UploadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     for row in rows {
         let binding = &row.value["binding"];
         let scope: ScopeRef =
@@ -488,8 +495,7 @@ async fn validate_blob_uploads(
             serde_json::from_value(binding["actor_id"].clone()).map_err(invalid)?;
         let reference: CommittedEventRef =
             serde_json::from_value(binding["authorization_ref"].clone()).map_err(invalid)?;
-        let accepted_at: arkret_canonical::Timestamp =
-            serde_json::from_value(binding["accepted_at"].clone()).map_err(invalid)?;
+        let accepted_at = row.accepted_at;
         let original = CommittedEventFullView {
             event: serde_json::from_value(row.value["event"].clone()).map_err(invalid)?,
             commit: serde_json::from_value(row.value["commit"].clone()).map_err(invalid)?,

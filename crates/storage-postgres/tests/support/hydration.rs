@@ -17,11 +17,9 @@ impl HydrationProjectionAdapter for BootstrapHydrationAdapter {
         bytes.copy_from_slice(&digest[..16]);
         bytes[6] = (bytes[6] & 0x0f) | 0x70;
         bytes[8] = (bytes[8] & 0x3f) | 0x80;
-        let operation_id = arkret_identifiers::OperationId::new(format!(
-            "ak:operation:{}",
-            uuid::Uuid::from_bytes(bytes)
-        ))
-        .ok()?;
+        let operation_id =
+            arkret_identifiers::LocalOperationId::new(format!("{}", uuid::Uuid::from_bytes(bytes)))
+                .ok()?;
         arkret_event_draft::ProjectedEventOperation::from_accepted_event(
             operation_id,
             arkret_wire::OperationKind::Create,

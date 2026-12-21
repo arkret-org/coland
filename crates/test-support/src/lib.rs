@@ -571,12 +571,21 @@ fn fixture_stored_service_identity(
     state: &DidCoreIdentityState,
     signing_seed: [u8; 32],
 ) -> StoredDidCoreIdentity {
+    let prepared = fixture_prepared_service_inception(config, signing_seed);
+    stored_identity_for_inception(state,signing_seed,&prepared)
+}
+
+/// Materialize the same service document that was accepted for the fixture.
+pub fn stored_identity_for_inception(
+    state: &DidCoreIdentityState,
+    signing_seed: [u8; 32],
+    prepared: &arkret_signatures::webvh::PreparedInception,
+) -> StoredDidCoreIdentity {
     let identity = state
         .identity()
         .expect("fixture has a serving identity")
         .clone();
     let verification_method = format!("{}#station-signing", identity.did);
-    let prepared = fixture_prepared_service_inception(config, signing_seed);
     let prepared_matches_identity = prepared.did == identity.did.as_str();
     let did_document = if prepared_matches_identity {
         serde_json::from_value(

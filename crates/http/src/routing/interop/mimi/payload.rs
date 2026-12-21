@@ -166,7 +166,7 @@ pub(super) fn mimi_provider_directory_value(
             audience: None,
             proof_purpose: None,
             signature: None,
-            jws: Some("eyJhbGciOiJFZDI1NTE5In0..AA".to_owned()),
+            jws: None,
         };
     let endpoints = mimi_provider_directory_endpoints(
         &state.config().public_base_url,
@@ -226,13 +226,10 @@ pub(super) fn mimi_provider_directory_value(
     let binding = directory
         .proof_binding_bytes()
         .map_err(|error| AppError::internal(format!("directory proof binding: {error}")))?;
-    directory.proof.0.jws = Some(
-        arkret_signatures::sign_ed25519_detached_jws(
-            state.station_signing_key().as_ref(),
-            &binding,
-        )
-        .map_err(|error| AppError::internal(format!("directory signing: {error}")))?,
-    );
+    use ed25519_dalek::Signer as _;
+    directory.proof.0.signature = Some(arkret_canonical::base64url_encode(
+        state.station_signing_key().sign(&binding).to_bytes(),
+    ));
     directory.validate().map_err(|error| {
         AppError::internal(format!("directory capability declaration: {error}"))
     })?;

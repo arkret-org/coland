@@ -223,11 +223,10 @@ async fn authenticated_source(
     .await?
     .ok_or_else(missing)?;
     match source {
-        HistoricalProducerSignerFact::AccountDevice(_) => {
-            crate::account_device_committed_evidence::read(conn, &full.event, &full.commit)
-                .await?
-                .ok_or_else(missing)?;
-        }
+        // The committed replica carries the signed historical fact, never
+        // the origin's private producer_device_evidence. The lookup above
+        // verifies the original Event signature and the Commit-bound digest.
+        HistoricalProducerSignerFact::AccountDevice(_) => {}
         HistoricalProducerSignerFact::Service(_) if kind == EventKind::CapabilityGrant => {}
         _ => return Err(denied()),
     }

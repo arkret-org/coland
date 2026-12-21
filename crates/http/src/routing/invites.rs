@@ -1192,12 +1192,10 @@ async fn resolve_invite_locator(
     let signing_bytes = locator
         .proof_signing_bytes(&proof)
         .map_err(|error| AppError::internal(format!("principal locator transcript: {error}")))?;
-    let jws = arkret_signatures::jws::sign_jws_ed25519(
-        &signing_bytes,
-        state.station_signing_key().as_ref(),
-    )
-    .map_err(|error| AppError::internal(format!("principal locator sign: {error}")))?;
-    proof.jws = Some(jws);
+    use ed25519_dalek::Signer as _;
+    proof.signature = Some(arkret_canonical::base64url_encode(
+        state.station_signing_key().sign(&signing_bytes).to_bytes(),
+    ));
     locator.proofs = vec![PrincipalLocatorProof {
         proof_purpose: PrincipalLocatorProofPurpose::RecipientServiceAcceptance,
         proof,
@@ -1379,17 +1377,23 @@ fn verified_locator_for_recipient(
         let Ok(transcript) = locator.proof_signing_bytes(proof) else {
             return false;
         };
-        let Some(jws) = proof.jws.as_deref().filter(|_| proof.signature.is_none()) else {
+        let method = proof.verification_method.as_str();
+        let Ok(key) = crate::jws_verify::resolve_ed25519_pubkey(state, method) else {
             return false;
         };
-        crate::jws_verify::verify_did_controlled_jws(
-            &transcript,
-            jws,
-            proof.verification_method.as_str(),
-            recipient_id,
-            state,
-        )
-        .is_ok()
+        crate::jws_verify::validate_verification_method_controller(recipient_id, method).is_ok()
+            && proof
+                .signature
+                .as_deref()
+                .filter(|_| proof.jws.is_none())
+                .is_some_and(|sig| {
+                    crate::jws_verify::verify_ed25519_signature_with_public_key(
+                        &transcript,
+                        sig,
+                        key.as_bytes(),
+                    )
+                    .is_ok()
+                })
     })
 }
 
@@ -1820,12 +1824,12 @@ mod invite_locator_security_tests {
         let mut raw_payload_signature = locator.clone();
         let mut payload = serde_json::to_value(&raw_payload_signature).unwrap();
         payload.as_object_mut().unwrap().remove("proofs");
-        let wrong = arkret_signatures::jws::sign_jws_ed25519(
-            &canonical::canonical_json_bytes(&payload).unwrap(),
-            state.station_signing_key().as_ref(),
-        )
-        .unwrap();
-        raw_payload_signature.proofs[0].proof.jws = Some(wrong);
+        use ed25519_dalek::Signer as _;
+        let wrong = state
+            .station_signing_key()
+            .sign(&canonical::canonical_json_bytes(&payload).unwrap());
+        raw_payload_signature.proofs[0].proof.signature =
+            Some(arkret_canonical::base64url_encode(wrong.to_bytes()));
         assert!(!verified_locator_for_recipient(
             &state,
             &raw_payload_signature,

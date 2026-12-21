@@ -1027,7 +1027,7 @@ async fn projection_visibility_uses_received_at_for_joined_history_cutoff() {
         realm_id: ROSTER_REALM.to_owned(),
         event_kind: arkret_wire::EventKind::MlsCommit,
         operation_kind: "event".to_owned(),
-        operation_id: Some(event_id.replace("ak:event:", "ak:operation:")),
+        operation_id: Some(event_id.replace("ak:event:", "")),
         sender: Some(ROSTER_ACTOR.to_owned()),
         payload: json!({
             "realm_id": ROSTER_REALM,

@@ -607,6 +607,152 @@ fn memoized_grant(
     Some((memo.grant.clone(), memo.lease.clone()))
 }
 
+/// All credential consumers, including logout, authenticate the exact response
+/// to the signed request. A retry gets a fresh transport nonce.
+pub(super) async fn signed_introspection(
+    state: &AppState,
+    introspection_url: &str,
+    credential: &str,
+    request: &SessionGrantValidationInput,
+) -> Result<SessionGrantValidationResponseBody, AuthError> {
+    // SOL-03-002: pin validated IPs into the client to close the DNS-rebinding
+    // TOCTOU window between the egress check and the connection.
+    // Introspection is read-only. A pooled keep-alive connection can be closed
+    // by the Account Authority process between requests, especially during long conformance
+    // runs that force fresh introspection on every sensitive operation. Retry
+    // one transport failure after discarding the pinned client; URL validation
+    // and address pinning are repeated before the replacement connection is
+    // used. Authentication/protocol failures below remain single-shot.
+    use arkret_signatures::internal_introspection::{Fields, sign_request, verify_response};
+    let unavailable = || {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "temporarily_unavailable",
+            "session grant introspection authentication failed",
+        )
+    };
+    // Bootstrap authorizes the discovered or pinned issuer in the Station DID.
+    let identity = state
+        .stored_service_identity()
+        .await
+        .map_err(|_| unavailable())?;
+    let fragment =
+        arkret_models_identity::service_identity::ACCOUNT_AUTHORITY_ASSERTION_METHOD_FRAGMENT;
+    let method_id = format!("{}#{fragment}", identity.identity.did);
+    if identity.identity.service_id.as_str() != state.service_id()
+        || !identity.did_document.assertion_method.contains(&method_id)
+    {
+        return Err(unavailable());
+    }
+    let key = &identity
+        .did_document
+        .verification_method
+        .iter()
+        .find(|method| method.id == method_id)
+        .ok_or_else(unavailable)?
+        .public_key_multibase;
+    if state
+        .config()
+        .account_authority_public_key_multibase
+        .as_ref()
+        .is_some_and(|pin| pin != key)
+    {
+        return Err(unavailable());
+    }
+    let verifier =
+        super::device_signing::decode_ed25519_key(key, "multibase").map_err(|_| unavailable())?;
+    let bytes = arkret_canonical::canonical_json_bytes(request).map_err(|_| unavailable())?;
+    let authorization = format!("Bearer {}", credential);
+    let mut response = None;
+    for attempt in 0..2 {
+        let (validated_url, client) =
+            introspection_http_client(introspection_url, state.config().development_mode).map_err(
+                |_| {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "temporarily_unavailable",
+                        "session grant introspection service unavailable",
+                    )
+                },
+            )?;
+        if validated_url.query().is_some() {
+            return Err(unavailable());
+        }
+        let signed = sign_request(
+            validated_url.path(),
+            &authorization,
+            &bytes,
+            arkret_canonical::Timestamp::now().as_second(),
+            &state.station_signing_key(),
+        )
+        .map_err(|_| unavailable())?;
+        let mut post = client
+            .post(validated_url)
+            .bearer_auth(credential)
+            .header("content-type", "application/json")
+            .body(bytes.clone());
+        for (name, value) in signed.headers() {
+            post = post.header(name, value);
+        }
+        match post.send().await {
+            Ok(value) => {
+                response = Some((value, signed.signature));
+                break;
+            }
+            Err(_) if attempt == 0 => {
+                invalidate_introspection_http_client(
+                    introspection_url,
+                    state.config().development_mode,
+                );
+            }
+            Err(_) => {
+                return Err((
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "temporarily_unavailable",
+                    "session grant introspection request failed",
+                ));
+            }
+        }
+    }
+    let (response, request_signature) = response.ok_or((
+        StatusCode::SERVICE_UNAVAILABLE,
+        "temporarily_unavailable",
+        "session grant introspection request failed",
+    ))?;
+    require_successful_introspection(response.status().as_u16())?;
+    if response.status().as_u16() != 200 || response.headers().contains_key("content-encoding") {
+        return Err(unavailable());
+    }
+    let header = |name: &'static str| {
+        let mut values = response.headers().get_all(name).iter();
+        let value = values
+            .next()
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(unavailable)?;
+        if values.next().is_some() || value.contains(',') {
+            return Err(unavailable());
+        }
+        Ok(value.to_owned())
+    };
+    let fields = Fields {
+        content_digest: header("content-digest")?,
+        signature_input: header("signature-input")?,
+        signature: header("signature")?,
+    };
+    let body = response.bytes().await.map_err(|_| unavailable())?;
+    verify_response(
+        &fields,
+        &request_signature,
+        &body,
+        arkret_canonical::Timestamp::now().as_second(),
+        &verifier,
+    )
+    .map_err(|_| unavailable())?;
+    let outcome: SessionGrantValidationResponseBody =
+        serde_json::from_slice(&body).map_err(|_| unavailable())?;
+    Ok(outcome)
+}
+
 /// Raw coauth introspection (no cache). Reads `cnf_jkt`, `session_public_key`,
 /// scopes, subject, device_id and expiry off the introspection response.
 async fn introspect_session_grant_remote(
@@ -646,68 +792,8 @@ async fn introspect_session_grant_remote(
         // request's DPoP proof against the returned `cnf_jkt`.
         proof: None,
     });
-    // SOL-03-002: pin validated IPs into the client to close the DNS-rebinding
-    // TOCTOU window between the egress check and the connection.
-    // Introspection is read-only. A pooled keep-alive connection can be closed
-    // by the Account Authority process between requests, especially during long conformance
-    // runs that force fresh introspection on every sensitive operation. Retry
-    // one transport failure after discarding the pinned client; URL validation
-    // and address pinning are repeated before the replacement connection is
-    // used. Authentication/protocol failures below remain single-shot.
-    let mut response = None;
-    for attempt in 0..2 {
-        let (validated_url, client) =
-            introspection_http_client(introspection_url, state.config().development_mode).map_err(
-                |_| {
-                    (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "temporarily_unavailable",
-                        "session grant introspection service unavailable",
-                    )
-                },
-            )?;
-        match client
-            .post(validated_url)
-            .bearer_auth(channel.credential())
-            .json(&request)
-            .send()
-            .await
-        {
-            Ok(value) => {
-                response = Some(value);
-                break;
-            }
-            Err(_) if attempt == 0 => {
-                invalidate_introspection_http_client(
-                    introspection_url,
-                    state.config().development_mode,
-                );
-            }
-            Err(_) => {
-                return Err((
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "temporarily_unavailable",
-                    "session grant introspection request failed",
-                ));
-            }
-        }
-    }
-    let response = response.ok_or((
-        StatusCode::SERVICE_UNAVAILABLE,
-        "temporarily_unavailable",
-        "session grant introspection request failed",
-    ))?;
-    require_successful_introspection(response.status().as_u16())?;
-    let outcome = response
-        .json::<SessionGrantValidationResponseBody>()
-        .await
-        .map_err(|_| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "temporarily_unavailable",
-                "session grant introspection response was invalid",
-            )
-        })?;
+    let outcome =
+        signed_introspection(state, introspection_url, channel.credential(), &request).await?;
     let binding = SessionGrantValidationBinding::from_authenticated_response(
         &request,
         &expected_issuer,
@@ -2060,6 +2146,31 @@ pub(crate) mod tests {
         INTROSPECTION_HTTP_CLIENTS.lock().remove(&cache_key);
     }
 
+    pub(crate) fn founding_device_grant(
+        account: &arkret_wire::AccountId,
+        device: &arkret_wire::DeviceId,
+        authorization_event_id: &arkret_wire::EventId,
+    ) -> SessionGrantValidationMetadata {
+        use arkret_models_identity::session_credential::{
+            SessionGrantDeviceBinding, SessionGrantHolderBinding,
+        };
+        let device = device.clone();
+        let mut grant = test_introspection_grant();
+        grant.metadata.account_id = account.clone();
+        grant.metadata.issuer_id = account.station_id.clone();
+        grant.metadata.audience_id = account.station_id.clone();
+        grant.metadata.device_id = Some(device.clone());
+        grant.metadata.holder_binding = SessionGrantHolderBinding::HumanDevice {
+            device_binding: device.to_string(),
+        };
+        grant.metadata.device_binding = Some(SessionGrantDeviceBinding {
+            device_id: device,
+            authorization_event_id: authorization_event_id.clone(),
+            device_generation: 1,
+        });
+        grant
+    }
+
     pub(crate) fn test_introspection_grant() -> SessionGrantValidationMetadata {
         let session_public_key = arkret_models_identity::session_credential::CanonicalSessionPublicJwk::new(
             r#"{"crv":"Ed25519","kty":"OKP","x":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#,
@@ -2078,6 +2189,7 @@ pub(crate) mod tests {
                 device_id: Some(device_id.clone()),
                 audience_id: station,
                 scopes: vec!["ak.self.committed_event.read.scan.v1".to_owned()],
+                session_anchor_at: crate::wire::now() - SignedDuration::from_secs(1),
                 not_before: crate::wire::now() - SignedDuration::from_secs(1),
                 expires_at: crate::wire::now() + SignedDuration::from_mins(5),
                 session_id: "fixture-session-1".to_owned(),

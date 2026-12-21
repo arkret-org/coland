@@ -2077,6 +2077,9 @@ async fn owned_consumer_http_for_endpoint_with_storage(
         "realm_ids":[realm],"strand_ids":[],"resources":{"realm_ids":[realm],"strand_ids":[]},
         "constraints":{"allowed_tracks":[],"allowed_data_labels":[],"allowed_endpoints":[]},
         "capability_grant_ids":[],"policy_refs":[]});
+    let anchor = arkret_canonical::normalize_timestamp_canonical(
+        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1),
+    );
     let grant_expires_at = arkret_canonical::normalize_timestamp_canonical(
         arkret_canonical::Timestamp::now() + grant_lifetime,
     );
@@ -2085,7 +2088,7 @@ async fn owned_consumer_http_for_endpoint_with_storage(
         id:arkret_identifiers::SessionGrantId::new(format!("ak:session_grant:{}",uuid::Uuid::now_v7())).unwrap(),
         issuer_id:state.service_core_id(), account_id:agent.clone(),device_id:None,
         audience_id:state.service_core_id(),scopes:{let mut actions=scope.actions.clone();actions.sort();actions.dedup();actions},
-        not_before: arkret_canonical::Timestamp::now()-jiff::SignedDuration::from_secs(1),
+        session_anchor_at:anchor,not_before: anchor,
         expires_at:grant_expires_at,
         session_id:uuid::Uuid::now_v7().to_string(),proof_kind:None,
         session_public_key:CanonicalSessionPublicJwk::new(serde_json::to_string(&serde_json::json!({

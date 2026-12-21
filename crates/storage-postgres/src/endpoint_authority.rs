@@ -1640,6 +1640,47 @@ struct ReconfirmationRow {
     candidate_pop_signature: Option<String>,
 }
 
+/// Caller holds the PCR authority lock. Keep the account ledger locked until
+/// first admission commits. The survivor must not depend on the target.
+pub(crate) async fn require_rotation_devices(
+    conn: &mut AsyncPgConnection,
+    account: &AccountId,
+    actor: &DeviceId,
+    target: &DeviceId,
+    at: Timestamp,
+) -> PersistenceResult<()> {
+    let denied = || {
+        PersistenceError::Conflict("capability_denied: unauthorized rotation device pair".into())
+    };
+    let (_, ledger) = snapshot(conn, account, at, true)
+        .await?
+        .ok_or_else(denied)?;
+    let generation = ledger.generation()?;
+    let active = |id: &DeviceId| {
+        ledger.grants.iter().find(|g| {
+            g.generation == generation && g.active(at) && subject_device(&g.subject) == Some(id)
+        })
+    };
+    let author = active(actor).ok_or_else(denied)?;
+    let victim = active(target).ok_or_else(denied)?;
+    if actor == target
+        || !(1..=2).contains(&victim.path.len())
+        || author.path.len() > victim.path.len()
+    {
+        return Err(denied());
+    }
+    ledger.verified_entry(author, at).map_err(|_| denied())?;
+    ledger.verified_entry(victim, at).map_err(|_| denied())?;
+    // A qualified author is itself a surviving active Human. Reject a
+    // purported author whose delegation depends on the device being removed.
+    if author.path.iter().any(|c| &c.issuer_device_id == target) {
+        return Err(PersistenceError::Conflict(
+            "failed_precondition: no independent authorizing device".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn current_bundle(
     pool: &PgPool,
     account: &AccountId,

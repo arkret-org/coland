@@ -315,7 +315,7 @@ fn control_scopes_str(payload: &RealmOrganizationPayload) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use arkret_event_draft::ProjectedEventOperation as Operation;
-    use arkret_identifiers::{DidCoreId, OperationId, RealmId};
+    use arkret_identifiers::{DidCoreId, LocalOperationId, RealmId};
     use arkret_models_kernel::events_payloads::RealmOrganizationControlScope as Scope;
     use serde_json::{Value, json};
 
@@ -340,7 +340,7 @@ mod tests {
 
     fn op(realm_id: &str, payload: Value) -> Operation {
         arkret_event_draft::test_support::raw_projected_operation(
-            OperationId::new(format!("ak:operation:{}", uuid::Uuid::now_v7())).unwrap(),
+            LocalOperationId::new(format!("{}", uuid::Uuid::now_v7())).unwrap(),
             RealmId::new(realm_id).unwrap(),
             arkret_wire::EventKind::RealmOrganization.as_str(),
             payload,

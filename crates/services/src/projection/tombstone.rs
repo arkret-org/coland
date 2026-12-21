@@ -356,7 +356,7 @@ mod tests {
                 thread_id: realm_id.to_owned(),
                 content: json!({"kind": "ak.content.text", "body": "secret"}),
                 encrypted: false,
-                operation_id: "ak:operation:01904100-0000-7000-8000-0000000000a2".to_owned(),
+                operation_id: "01904100-0000-7000-8000-0000000000a2".to_owned(),
                 created_at: now,
                 revision_of: None,
                 redacted_at: None,
@@ -418,7 +418,7 @@ mod tests {
                 thread_id: realm_id.to_owned(),
                 content: json!({"kind": "ak.content.text", "body": "secret"}),
                 encrypted: false,
-                operation_id: "ak:operation:01904100-0000-7000-8000-0000000000a2".to_owned(),
+                operation_id: "01904100-0000-7000-8000-0000000000a2".to_owned(),
                 created_at: now,
                 revision_of: None,
                 redacted_at: Some(now),
@@ -434,7 +434,7 @@ mod tests {
             },
         );
         let mut event = ProjectionEventRecord {
-            event_id: "ak:operation:01904100-0000-7000-8000-0000000000a3".to_owned(),
+            event_id: "01904100-0000-7000-8000-0000000000a3".to_owned(),
             realm_id: realm_id.to_owned(),
             event_kind: arkret_wire::EventKind::PinAdd,
             operation_kind: "create".to_owned(),

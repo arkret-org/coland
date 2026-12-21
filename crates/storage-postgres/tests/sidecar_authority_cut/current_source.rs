@@ -320,7 +320,7 @@ pub(super) async fn owned_agent_signed_current_source_journey() {
         &leave.authority_commit,
         EventKind::CapabilityRevoke,
         ActorId::account(controller.clone()),
-        serde_json::json!({"grant_id":grant_id,"expected_commit_id":current.revision}),
+        serde_json::json!({"grant_id":grant_id,"expected_commit_id":current.revision.commit_id}),
         at + jiff::SignedDuration::from_secs(4),
     );
     let revoke = owned_current_signed_request(&fixture, revoke, &evidence).await;

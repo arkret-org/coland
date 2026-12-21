@@ -100,7 +100,7 @@ pub(super) async fn peer_submit(req: &mut Request, depot: &mut Depot, res: &mut 
             .extensions()
             .get::<crate::routing::federation::VerifiedPeerKeyDigest>()
             .ok_or_else(|| AppError::unauthenticated("verified peer key is unavailable"))?
-            .0;
+            .document;
         let ingress = Ingress {
             requester_account_id: request.requester_account_id,
             request: request.request,

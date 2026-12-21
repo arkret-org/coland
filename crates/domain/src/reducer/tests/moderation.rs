@@ -83,8 +83,7 @@ fn moderation_decision_identity_uses_accepted_event_context() {
     assert!(operation.payload.get("event_id").is_none());
     let mut replay = operation.clone();
     replay.operation_id =
-        arkret_identifiers::OperationId::new(format!("ak:operation:{}", uuid::Uuid::now_v7()))
-            .unwrap();
+        arkret_identifiers::LocalOperationId::new(format!("{}", uuid::Uuid::now_v7())).unwrap();
     assert_ne!(operation.operation_id, replay.operation_id);
     let hlc = ServerHlc::new(&"ak:did_core:web:test.coland".parse().unwrap(), &[1; 32]).unwrap();
     let mut original_state = ProjectionState::new();

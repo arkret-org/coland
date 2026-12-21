@@ -605,7 +605,6 @@ async fn finite_device_successor_uses_its_accepted_device_station_and_exact_comp
         let mut request=PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
             arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody {
             session_anchor_at: None,
-            claim_issuer_resolution: None,
             endpoint_auth_bundles:Vec::new(),
             service_resolutions:Vec::new(),branch:arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 event_submission:submission,mls_group_state_material:None,content_backup_sources:None,

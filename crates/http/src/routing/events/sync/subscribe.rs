@@ -776,7 +776,7 @@ pub(crate) fn account_checkpoint_frame(
         baseline: None,
         kind: arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrameKind::Checkpoint,
         cursor,
-        realms: None,
+        realms_page: None,
         to_device: None,
         device_lists: None,
         account_data: None,
@@ -797,7 +797,7 @@ pub(crate) fn account_catchup_complete_frame(
         baseline: None,
         kind: arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrameKind::CatchupComplete,
         cursor,
-        realms: None,
+        realms_page: None,
         to_device: None,
         device_lists: None,
         account_data: None,
@@ -832,7 +832,7 @@ pub(crate) fn delta_is_empty(
         .as_ref()
         .is_none_or(|devices| devices.changed_ids.is_empty() && devices.left_ids.is_empty())
         && response
-            .realms
+            .realms_page
             .as_ref()
             .is_none_or(|realms| realms.entries.is_empty())
         && response
@@ -848,7 +848,7 @@ pub(crate) fn delta_is_empty(
 fn only_unavailable_details(
     response: &arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame,
 ) -> bool {
-    let Some(realms) = &response.realms else {
+    let Some(realms) = &response.realms_page else {
         return false;
     };
     if realms.entries.is_empty()
@@ -860,7 +860,7 @@ fn only_unavailable_details(
         return false;
     }
     let mut without_details = response.clone();
-    without_details.realms = None;
+    without_details.realms_page = None;
     delta_is_empty(&without_details)
 }
 
@@ -1058,7 +1058,7 @@ fn account_reconnect_control_frame(
         realm_list: None,
         realm_list_changes: None,
         realm_invalidations: None,
-        realms: None,
+        realms_page: None,
         to_device: None,
         device_lists: None,
         account_data: None,
@@ -1127,7 +1127,7 @@ mod account_query_tests {
         let pending = serde_json::json!({
             "kind": "delta",
             "cursor": "ak:cursor:pending",
-            "realms": {
+            "realms_page": {
                 "ak:realm:pending": {"unavailable": {"error_code": "revision_unavailable"}}
             }
         });
@@ -1139,7 +1139,7 @@ mod account_query_tests {
         let control = serde_json::from_value(json!({"kind":"resync_required"})).unwrap();
         assert!(!only_unavailable_details(&control));
         let mut with_progress = pending;
-        with_progress["realms"]["ak:realm:ready"] = json!({});
+        with_progress["realms_page"]["ak:realm:ready"] = json!({});
         assert!(!only_unavailable_details(
             &serde_json::from_value(with_progress).unwrap()
         ));

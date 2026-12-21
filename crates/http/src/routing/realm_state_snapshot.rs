@@ -192,7 +192,9 @@ pub(crate) async fn native_snapshot(
     device: &crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice,
     stream: &arkret_wire::StreamRef,
     reference: Option<&arkret_wire::RealmSnapshotId>,
-) -> coland_http::result::GuardedJsonResult<arkret_wire::RealmStateSnapshot> {
+    cursor: Option<&str>,
+    signatures: bool,
+) -> coland_http::result::GuardedJsonResult<serde_json::Value> {
     use crate::routing::identity::applet_managed_device;
     let denied = || {
         coland_http::error::AppError::capability_denied(
@@ -270,7 +272,21 @@ pub(crate) async fn native_snapshot(
     let guard = applet_managed_device::content_delivery_guard_for_input(state, device, input)
         .await
         .map_err(native_delivery_error)?;
-    coland_http::result::guarded_json_ok(snapshot, Some(guard))
+    let body = page_response(
+        state,
+        &snapshot,
+        cursor,
+        signatures,
+        serde_json::json!([
+            "managed",
+            device.authority.actor_id,
+            device.authority.device_id,
+            device.authority.authorization_ref,
+            device.metadata.effective_scope
+        ]),
+    )
+    .await?;
+    coland_http::result::guarded_json_ok(body, Some(guard))
 }
 
 pub(crate) async fn private_snapshot(
@@ -279,7 +295,9 @@ pub(crate) async fn private_snapshot(
     account: &arkret_wire::AccountId,
     stream: &arkret_wire::StreamRef,
     reference: Option<&arkret_wire::RealmSnapshotId>,
-) -> coland_http::result::GuardedJsonResult<arkret_wire::RealmStateSnapshot> {
+    cursor: Option<&str>,
+    signatures: bool,
+) -> coland_http::result::GuardedJsonResult<serde_json::Value> {
     use coland_http::error::AppError;
     let hidden = || {
         if reference.is_some() {
@@ -321,7 +339,15 @@ pub(crate) async fn private_snapshot(
     let (snapshot, guard) =
         delivery.ok_or_else(|| snapshot_unavailable("the private snapshot is unavailable"))?;
     require_visible_stream(&snapshot, stream)?;
-    coland_http::result::guarded_json_ok(snapshot, Some(guard))
+    let body = page_response(
+        state,
+        &snapshot,
+        cursor,
+        signatures,
+        serde_json::json!(["self", session.token_hash]),
+    )
+    .await?;
+    coland_http::result::guarded_json_ok(body, Some(guard))
 }
 
 pub(crate) fn require_visible_stream(
@@ -423,4 +449,74 @@ mod issue_error_tests {
         );
         assert_eq!(fault.http_status().as_u16(), 500);
     }
+}
+
+/// Recheck visibility in the caller before resolving any continuation.
+pub(crate) async fn page_response(
+    state: &AppState,
+    snapshot: &arkret_wire::RealmStateSnapshot,
+    cursor: Option<&str>,
+    signatures: bool,
+    reader: serde_json::Value,
+) -> Result<serde_json::Value, crate::error::AppError> {
+    use crate::routing::collection_cursor;
+    let bad = || snapshot_unavailable("snapshot paging cut unavailable");
+    let scope = serde_json::json!([
+        "realm_snapshot",
+        reader,
+        snapshot.snapshot_id,
+        snapshot.governance_generation
+    ]);
+    let context = arkret_server::CursorBindingContext::new(
+        arkret_canonical::canonical_sha256(&reader).map_err(|_| bad())?,
+        None,
+        state.service_core_id(),
+        arkret_server::cursor_filter_digest(&scope).map_err(collection_cursor::cursor_error)?,
+    );
+    let marker = collection_cursor::resolve::<usize>(state, cursor, &context).await?;
+    let (index, expiry) = marker.map_or((0, None), |(i, t)| (i, Some(t)));
+    let pages = snapshot.compact_pages().map_err(|_| bad())?;
+    if index >= pages.len() {
+        return Err(bad());
+    }
+    let next_cursor = if index + 1 < pages.len() {
+        Some(collection_cursor::issue(state, context.clone(), index + 1, expiry, None).await?)
+    } else {
+        None
+    };
+    let page = arkret_wire::SnapshotPage {
+        snapshot_id: snapshot.snapshot_id.clone(),
+        page_index: index as u16,
+        entries: pages.into_iter().nth(index).ok_or_else(bad)?,
+        next_cursor,
+    };
+    if cursor.is_some() {
+        return serde_json::to_value(page).map_err(|_| bad());
+    }
+    let manifest = serde_json::from_value(serde_json::to_value(snapshot).map_err(|_| bad())?)
+        .map_err(|_| bad())?;
+    let mut first = arkret_wire::SnapshotFirst {
+        manifest,
+        page: Some(page),
+        next_cursor: None,
+    };
+    if serde_json::to_vec(&first).map_err(|_| bad())?.len() > 8 * 1024 * 1024 {
+        first.page = None;
+        first.next_cursor =
+            Some(collection_cursor::issue(state, context, 0usize, expiry, None).await?);
+        if serde_json::to_vec(&first).map_err(|_| bad())?.len() > 8 * 1024 * 1024 {
+            return Err(bad());
+        }
+    }
+    let mut body = serde_json::to_value(first).map_err(|_| bad())?;
+    // Only the Self read projection may omit the authority proof.
+    // Never alter the stored original or the peer response.
+    if !signatures {
+        body["manifest"]
+            .as_object_mut()
+            .ok_or_else(bad)?
+            .remove("signature")
+            .ok_or_else(bad)?;
+    }
+    Ok(body)
 }

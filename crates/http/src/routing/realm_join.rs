@@ -260,60 +260,168 @@ async fn peer_bootstrap(
     if !joins_member {
         return Err(AppError::not_found("Realm join bootstrap not found"));
     }
-    let bundle =
-        local_authority_bundle(state, &body.realm_id, &nonce_for_request(&body.request_id)?)
-            .await?;
-    if let Some(stream) = &body.history_stream_ref {
-        let snapshot = state
+    use arkret_models_kernel::governance::realm_join_intake::{
+        PeerBootstrapFirst, PeerBootstrapPage,
+    };
+
+    use crate::routing::collection_cursor;
+    let binding = serde_json::json!([
+        "peer_bootstrap",
+        body.request_id,
+        body.realm_id,
+        body.member_account_id,
+        body.membership_commit_id,
+        body.history_stream_ref
+    ]);
+    let context = arkret_server::CursorBindingContext::new(
+        source_id.to_string(),
+        None,
+        state.service_core_id(),
+        arkret_server::cursor_filter_digest(&binding).map_err(collection_cursor::cursor_error)?,
+    );
+    let next = collection_cursor::resolve::<(arkret_wire::RealmSnapshotId, u64, String, usize)>(
+        state,
+        body.cursor.as_deref(),
+        &context,
+    )
+    .await?;
+    let invalid = || crate::app_error!(CursorInvalid, "bootstrap cut changed");
+    let (created_at, marker) = if let Some(((id, generation, at, index), expiry)) = next {
+        if body.snapshot_id.as_ref() != Some(&id) || body.governance_generation != Some(generation)
+        {
+            return Err(invalid());
+        }
+        (
+            at.parse().map_err(|_| invalid())?,
+            Some((id, generation, index, expiry)),
+        )
+    } else {
+        (crate::wire::now(), None)
+    };
+    let snapshot = if let Some(stream) = &body.history_stream_ref {
+        if let Some((id, ..)) = &marker {
+            crate::routing::realm_state_snapshot::issued_realm_state_snapshot_for_account(
+                state,
+                body.realm_id.as_str(),
+                id,
+                &body.member_account_id,
+            )
+            .await?
+        } else {
+            state
+                .authority_commits()
+                .issue_stream_history_snapshot_for_account(
+                    &body.realm_id,
+                    &body.member_account_id,
+                    &state.service_core_id(),
+                    stream,
+                    Some(&body.membership_commit_id),
+                    &state
+                        .service_verification_method("station-signing")
+                        .map_err(unavailable)?,
+                    state.station_signing_key().as_ref(),
+                    crate::wire::now(),
+                )
+                .await
+                .map_err(unavailable)?
+                .ok_or_else(|| AppError::not_found("Realm join bootstrap not found"))?
+        }
+    } else {
+        // The member Station anchors its held stream on this snapshot: the
+        // member's complete disclosure with the Realm stream floor at its own
+        // join, which must still be its current membership (`federation.md`
+        // §4.1.1, member Station bootstrap).
+        let material = state
             .authority_commits()
-            .issue_stream_history_snapshot_for_account(
+            .member_station_bootstrap_material(
                 &body.realm_id,
                 &body.member_account_id,
-                &state.service_core_id(),
-                stream,
-                Some(&body.membership_commit_id),
-                &state
-                    .service_verification_method("station-signing")
-                    .map_err(unavailable)?,
-                state.station_signing_key().as_ref(),
-                crate::wire::now(),
+                &body.membership_commit_id,
             )
             .await
             .map_err(unavailable)?
             .ok_or_else(|| AppError::not_found("Realm join bootstrap not found"))?;
-        return json_ok(PeerRealmJoinBootstrapOutcome::Snapshot(Box::new(
-            bootstrap_response(state, body.request_id, bundle, snapshot).await?,
+        if material.visible_stream_heads.is_empty() {
+            return Err(unavailable("Realm stream head is unavailable"));
+        }
+        coland_services::authority_commit::build_signed_realm_state_snapshot(
+            &material,
+            state
+                .service_verification_method("station-signing")
+                .map_err(unavailable)?,
+            state.station_signing_key().as_ref(),
+            created_at,
+        )
+        .map_err(unavailable)?
+    };
+    let id = snapshot.snapshot_id.clone();
+    let generation = snapshot.governance_generation;
+    if let Some((expected, g, index, expiry)) = marker {
+        if id != expected || generation != g {
+            return Err(invalid());
+        }
+        let pages = snapshot.compact_pages().map_err(unavailable)?;
+        let next_cursor = if index + 1 < pages.len() {
+            Some(
+                collection_cursor::issue(
+                    state,
+                    context,
+                    (&id, g, snapshot.created_at.to_string(), index + 1),
+                    Some(expiry),
+                    None,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+        let snapshot_page = arkret_wire::SnapshotPage {
+            snapshot_id: id,
+            page_index: index as u16,
+            entries: pages.into_iter().nth(index).ok_or_else(invalid)?,
+            next_cursor,
+        };
+        return json_ok(PeerRealmJoinBootstrapOutcome::Page(Box::new(
+            PeerBootstrapPage {
+                request_id: body.request_id,
+                snapshot_page,
+            },
         )));
     }
-    // The member Station anchors its held stream on this snapshot: the
-    // member's complete disclosure with the Realm stream floor at its own
-    // join, which must still be its current membership (`federation.md`
-    // §4.1.1, member Station bootstrap).
-    let material = state
-        .authority_commits()
-        .member_station_bootstrap_material(
-            &body.realm_id,
-            &body.member_account_id,
-            &body.membership_commit_id,
-        )
-        .await
-        .map_err(unavailable)?
-        .ok_or_else(|| AppError::not_found("Realm join bootstrap not found"))?;
-    if material.visible_stream_heads.is_empty() {
-        return Err(unavailable("Realm stream head is unavailable"));
-    }
-    let snapshot = coland_services::authority_commit::build_signed_realm_state_snapshot(
-        &material,
-        state
-            .service_verification_method("station-signing")
-            .map_err(unavailable)?,
-        state.station_signing_key().as_ref(),
-        crate::wire::now(),
+    let bundle =
+        local_authority_bundle(state, &body.realm_id, &nonce_for_request(&body.request_id)?)
+            .await?;
+    let outcome = bootstrap_response(state, body.request_id, bundle, snapshot).await?;
+    let manifest =
+        serde_json::from_value(serde_json::to_value(&outcome.snapshot).map_err(unavailable)?)
+            .map_err(unavailable)?;
+    let token = collection_cursor::issue(
+        state,
+        context,
+        (
+            &id,
+            generation,
+            outcome.snapshot.created_at.to_string(),
+            0usize,
+        ),
+        None,
+        None,
     )
-    .map_err(unavailable)?;
-    json_ok(PeerRealmJoinBootstrapOutcome::Snapshot(Box::new(
-        bootstrap_response(state, body.request_id, bundle, snapshot).await?,
-    )))
+    .await?;
+    let first = PeerBootstrapFirst {
+        request_id: outcome.request_id,
+        authority_bundle: outcome.authority_bundle,
+        producer_signer_fact: outcome.producer_signer_fact,
+        snapshot: arkret_wire::SnapshotFirst {
+            manifest,
+            page: None,
+            next_cursor: Some(token),
+        },
+    };
+    if serde_json::to_vec(&first).map_err(unavailable)?.len() > 8 * 1024 * 1024 {
+        return Err(unavailable("bootstrap evidence exceeds budget"));
+    }
+    json_ok(PeerRealmJoinBootstrapOutcome::Snapshot(Box::new(first)))
 }
 
 async fn bootstrap_response(

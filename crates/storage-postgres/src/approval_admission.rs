@@ -219,8 +219,6 @@ fn validate_candidate_with_operation_digest<'a>(
                     recovery_policy_approval: None,
                     mls_group_state_material: None,
                     mls_join_admission_receipt: None,
-                    post_join_claim_attestation: None,
-                    mls_join_timeout_compensation: None,
                     event: event.clone(),
                     approval_signatures: None,
                     agent_runtime_key_claim: None,

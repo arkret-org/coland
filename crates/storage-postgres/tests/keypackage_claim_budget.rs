@@ -42,7 +42,7 @@ fn request(
         leaf_allocation: None,
         mls_join_admission_receipt: None,
         target_membership_commit_id: None,
-        claim_request_id: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+        claim_request_token: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
             [
                 uuid::Uuid::new_v4().into_bytes(),
                 uuid::Uuid::new_v4().into_bytes(),
@@ -173,7 +173,7 @@ async fn human_and_agent_preallocation_intents_keep_exact_originals_without_clai
         );
         let digest = arkret_canonical::canonical_sha256(&body).unwrap();
         let original = worker
-            .peer_claim_original(body.claim_request_id.as_str(), &digest)
+            .peer_claim_original(body.claim_request_token.as_str(), &digest)
             .await
             .unwrap()
             .expect("pre-allocation original must be durable");
@@ -185,7 +185,7 @@ async fn human_and_agent_preallocation_intents_keep_exact_originals_without_clai
             worker
                 .get_peer_claim(
                     body.service_binding.source_id.as_str(),
-                    body.claim_request_id.as_str()
+                    body.claim_request_token.as_str()
                 )
                 .await
                 .unwrap()
@@ -254,7 +254,7 @@ async fn realm_requester_retains_exact_original_even_without_an_allocated_packag
     );
     let digest = arkret_canonical::canonical_sha256(&body).unwrap();
     let original = worker
-        .peer_claim_original(body.claim_request_id.as_str(), &digest)
+        .peer_claim_original(body.claim_request_token.as_str(), &digest)
         .await
         .unwrap()
         .unwrap();
@@ -266,7 +266,7 @@ async fn realm_requester_retains_exact_original_even_without_an_allocated_packag
         worker
             .get_peer_claim(
                 body.service_binding.source_id.as_str(),
-                body.claim_request_id.as_str()
+                body.claim_request_token.as_str()
             )
             .await
             .unwrap()
@@ -282,7 +282,7 @@ async fn realm_requester_retains_exact_original_even_without_an_allocated_packag
     assert!(
         worker
             .peer_claim_original(
-                body.claim_request_id.as_str(),
+                body.claim_request_token.as_str(),
                 &arkret_canonical::canonical_sha256(&changed).unwrap()
             )
             .await
@@ -292,9 +292,9 @@ async fn realm_requester_retains_exact_original_even_without_an_allocated_packag
     let mut conn = pool.get().await.unwrap();
     // A source recovery row and an ordinary recipient row may coexist on one
     // Station. This fixture tests persistence ownership, not Device admission.
-    diesel::sql_query("INSERT INTO realm_keypackage_claim_sources(source_id,claim_request_id,request_digest,request_body,governing_realm_id) VALUES($1,$2,$3,$4,$5)")
+    diesel::sql_query("INSERT INTO realm_keypackage_claim_sources(source_id,claim_request_token,request_digest,request_body,governing_realm_id) VALUES($1,$2,$3,$4,$5)")
         .bind::<diesel::sql_types::Text,_>(body.service_binding.source_id.as_str())
-        .bind::<diesel::sql_types::Text,_>(body.claim_request_id.as_str())
+        .bind::<diesel::sql_types::Text,_>(body.claim_request_token.as_str())
         .bind::<diesel::sql_types::Text,_>(&digest)
         .bind::<diesel::sql_types::Jsonb,_>(serde_json::to_value(&body).unwrap())
         .bind::<diesel::sql_types::Text,_>(body.intended_scope.require_realm_id().unwrap().as_str())
@@ -303,7 +303,7 @@ async fn realm_requester_retains_exact_original_even_without_an_allocated_packag
     let source = worker
         .realm_claim_source(
             body.service_binding.source_id.as_str(),
-            body.claim_request_id.as_str(),
+            body.claim_request_token.as_str(),
         )
         .await
         .unwrap()
@@ -315,7 +315,7 @@ async fn realm_requester_retains_exact_original_even_without_an_allocated_packag
     );
     assert!(
         worker
-            .peer_claim_original(body.claim_request_id.as_str(), &digest)
+            .peer_claim_original(body.claim_request_token.as_str(), &digest)
             .await
             .unwrap()
             .is_some(),
@@ -326,7 +326,7 @@ async fn realm_requester_retains_exact_original_even_without_an_allocated_packag
         .execute(&mut *conn).await.unwrap();
     assert!(
         worker
-            .peer_claim_original(body.claim_request_id.as_str(), &digest)
+            .peer_claim_original(body.claim_request_token.as_str(), &digest)
             .await
             .is_err()
     );
@@ -342,7 +342,7 @@ async fn concurrent_terminal_receipts_return_the_first_durable_bytes() {
     // This is a persistence race test, not a claim-signature admission fixture.
     let row = PeerKeyPackageClaimLedgerRecord {
         source_id: "ak:did_core:web:source.example".into(),
-        claim_request_id: "AAAAAAAAAAAAAAAAAAAAAA".into(),
+        claim_request_token: "AAAAAAAAAAAAAAAAAAAAAA".into(),
         request_digest: format!("sha256:{}", "a".repeat(64)),
         key_package_use: "single_use".into(),
         keypackage_id: None,
@@ -360,14 +360,14 @@ async fn concurrent_terminal_receipts_return_the_first_durable_bytes() {
     let (left, right) = tokio::join!(
         first.attach_peer_claim_terminal_receipt(
             &row.source_id,
-            &row.claim_request_id,
+            &row.claim_request_token,
             &row.request_digest,
             &a,
             2
         ),
         second.attach_peer_claim_terminal_receipt(
             &row.source_id,
-            &row.claim_request_id,
+            &row.claim_request_token,
             &row.request_digest,
             &b,
             3
@@ -379,7 +379,7 @@ async fn concurrent_terminal_receipts_return_the_first_durable_bytes() {
     let replay = second
         .attach_peer_claim_terminal_receipt(
             &row.source_id,
-            &row.claim_request_id,
+            &row.claim_request_token,
             &row.request_digest,
             &serde_json::json!({"signature":"later-key"}),
             4,
@@ -393,7 +393,7 @@ async fn concurrent_terminal_receipts_return_the_first_durable_bytes() {
         second
             .attach_peer_claim_terminal_receipt(
                 &row.source_id,
-                &row.claim_request_id,
+                &row.claim_request_token,
                 "wrong-digest",
                 &a,
                 5
@@ -447,7 +447,7 @@ async fn independent_workers_share_requester_budget_before_any_claim_outcome() {
             worker
                 .get_peer_claim(
                     command.service_binding.source_id.as_str(),
-                    command.claim_request_id.as_str()
+                    command.claim_request_token.as_str()
                 )
                 .await
                 .unwrap()
@@ -661,7 +661,7 @@ async fn database_clock_controls_attempt_window_and_expired_rows_are_pruned() {
     let digest = arkret_canonical::canonical_sha256(&old_signed).unwrap();
     assert!(
         worker
-            .peer_claim_original(old_signed.claim_request_id.as_str(), &digest)
+            .peer_claim_original(old_signed.claim_request_token.as_str(), &digest)
             .await
             .unwrap()
             .is_some()
@@ -669,7 +669,7 @@ async fn database_clock_controls_attempt_window_and_expired_rows_are_pruned() {
     // Counter-only rows carry no admission fact. Their expired private retention
     // is independently reclaimable; no signed original is rewritten for time.
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("INSERT INTO keypackage_claim_attempts(source_id,claim_request_id,request_digest,requester_identity,target_identity,source_target_identity,rejection_reason,attempted_at,expires_at) SELECT 'expired-counter-only',claim_request_id,request_digest,requester_identity,target_identity,source_target_identity,rejection_reason,attempted_at,expires_at FROM keypackage_claim_attempts")
+    diesel::sql_query("INSERT INTO keypackage_claim_attempts(source_id,claim_request_token,request_digest,requester_identity,target_identity,source_target_identity,rejection_reason,attempted_at,expires_at) SELECT 'expired-counter-only',claim_request_token,request_digest,requester_identity,target_identity,source_target_identity,rejection_reason,attempted_at,expires_at FROM keypackage_claim_attempts")
         .execute(&mut *conn).await.unwrap();
     drop(conn);
     assert_eq!(attempts(&pool).await, 12);

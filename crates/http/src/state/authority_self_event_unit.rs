@@ -37,7 +37,7 @@ pub(crate) async fn refresh_direct_conversation_peer_claim(
         return Ok(());
     };
     let query = serde_json::json!({
-        "claim_request_id": pending.claim_request_id,
+        "claim_request_token": pending.claim_request_token,
         "request_digest": pending.request_digest,
     });
     let body = arkret_canonical::canonical_json_bytes(&query)
@@ -1119,8 +1119,6 @@ pub(crate) async fn submit_applet_event(
         recovery_policy_approval: None,
         mls_group_state_material: None,
         mls_join_admission_receipt: None,
-        post_join_claim_attestation: None,
-        mls_join_timeout_compensation: None,
         event,
         approval_signatures: None,
         agent_runtime_key_claim: None,

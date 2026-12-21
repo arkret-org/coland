@@ -155,19 +155,16 @@ pub(super) fn mimi_provider_directory_value(
         .map_err(|error| AppError::internal(format!("service core id invalid: {error}")))?;
     let verification_method = arkret_wire::DidUrl::new(format!("{}#station-signing", service_did))
         .map_err(|error| AppError::internal(format!("service signing key id invalid: {error}")))?;
-    let placeholder =
-        arkret_wire::PayloadProof {
-            verification_method: verification_method.clone(),
-            payload_digest: Some(Hash::new(format!("sha256:{}", "0".repeat(64))).map_err(
-                |error| AppError::internal(format!("placeholder digest invalid: {error}")),
-            )?),
-            created_at: arkret_canonical::Timestamp::now(),
-            domain: None,
-            audience: None,
-            proof_purpose: None,
-            signature: None,
-            jws: None,
-        };
+    let placeholder = ProviderDirectoryProof {
+        verification_method,
+        created_at: arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now(),
+        ),
+        payload_digest: Hash::new(format!("sha256:{}", "0".repeat(64)))
+            .map_err(|e| AppError::internal(e.to_string()))?,
+        signature: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([0u8; 64]))
+            .map_err(|e| AppError::internal(e.to_string()))?,
+    };
     let endpoints = mimi_provider_directory_endpoints(
         &state.config().public_base_url,
         &state.config().public_blob_refs,
@@ -215,21 +212,20 @@ pub(super) fn mimi_provider_directory_value(
             .collect(),
             extra: Default::default(),
         },
-        proof: ProviderDirectoryProof(placeholder),
+        proof: placeholder,
         extra: Default::default(),
     };
-    directory.proof.0.payload_digest = Some(
-        directory
-            .payload_digest()
-            .map_err(|error| AppError::internal(format!("directory digest: {error}")))?,
-    );
+    directory.proof.payload_digest = directory
+        .payload_digest()
+        .map_err(|e| AppError::internal(e.to_string()))?;
     let binding = directory
         .proof_binding_bytes()
         .map_err(|error| AppError::internal(format!("directory proof binding: {error}")))?;
     use ed25519_dalek::Signer as _;
-    directory.proof.0.signature = Some(arkret_canonical::base64url_encode(
-        state.station_signing_key().sign(&binding).to_bytes(),
-    ));
+    directory.proof.signature = arkret_wire::Base64UrlString::new(
+        arkret_canonical::base64url_encode(state.station_signing_key().sign(&binding).to_bytes()),
+    )
+    .map_err(AppError::internal)?;
     directory.validate().map_err(|error| {
         AppError::internal(format!("directory capability declaration: {error}"))
     })?;

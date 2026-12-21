@@ -28,7 +28,7 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
     let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let expires_at = now + jiff::SignedDuration::from_hours(1);
     let request: arkret_models_crypto::PeerKeyPackagesClaimFields = serde_json::from_value(json!({
-        "claim_request_id": request_id, "requester_account_id": actor,
+        "claim_request_token": request_id, "requester_account_id": actor,
         "intended_scope": scope,
         "mls_group_id": scope.canonical_mls_group_id().unwrap(),
         "claim_kind": "realm_membership", "required_capabilities": [ARKRET_CONTENT_V1],
@@ -78,7 +78,7 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
         last_resort: None,
     };
     let mut receipt = PeerKeyPackageClaimReceipt {
-        claim_request_id: request_id.clone(),
+        claim_request_token: request_id.clone(),
         request_digest: digest.clone(),
         claims_digest: Hash::new(arkret_canonical::canonical_sha256(&[&record]).unwrap()).unwrap(),
         source_id: actor.station_id.clone(),
@@ -100,14 +100,14 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
     .unwrap();
     let outcome = KeyPackagesClaimResponseBody {
         endpoint_auth_bundles: Vec::new(),
-        claim_request_id: request_id.clone(),
+        claim_request_token: request_id.clone(),
         claims: vec![record],
         claim_receipt: receipt,
     };
     outcome.validate_shape().unwrap();
     PeerKeyPackageClaimLedgerRecord {
         source_id: actor.station_id.to_string(),
-        claim_request_id: request_id.to_string(),
+        claim_request_token: request_id.to_string(),
         request_digest: digest.to_string(),
         key_package_use: "single_use".into(),
         keypackage_id: None,
@@ -129,8 +129,8 @@ async fn reserve_and_retain(
     conn.transaction::<_, PgTransactionError, _>(async move |conn| {
         reserve_welcome_for_claim_in_connection(conn, &ledger, 3).await?;
         // The claim-service port retains its accepted outcome before releasing the queue lock.
-        sql_query("INSERT INTO peer_keypackage_claims (source_id,claim_request_id,request_digest,key_package_use,keypackage_id,outcome,claim_expires_at_unix_ms,expires_at,state,updated_at) VALUES($1,$2,$3,'single_use',NULL,$4,$5,$6,'claimed',$7)")
-            .bind::<Text,_>(&ledger.source_id).bind::<Text,_>(&ledger.claim_request_id)
+        sql_query("INSERT INTO peer_keypackage_claims (source_id,claim_request_token,request_digest,key_package_use,keypackage_id,outcome,claim_expires_at_unix_ms,expires_at,state,updated_at) VALUES($1,$2,$3,'single_use',NULL,$4,$5,$6,'claimed',$7)")
+            .bind::<Text,_>(&ledger.source_id).bind::<Text,_>(&ledger.claim_request_token)
             .bind::<Text,_>(&ledger.request_digest).bind::<Jsonb,_>(ledger.outcome.unwrap())
             .bind::<BigInt,_>(ledger.claim_expires_at_unix_ms.unwrap())
             .bind::<BigInt,_>(ledger.expires_at).bind::<BigInt,_>(ledger.updated_at)

@@ -854,9 +854,9 @@ diesel::table! {
 }
 
 diesel::table! {
-    keypackage_claim_attempts (source_id, claim_request_id) {
+    keypackage_claim_attempts (source_id, claim_request_token) {
         source_id -> Text,
-        claim_request_id -> Text,
+        claim_request_token -> Text,
         request_digest -> Text,
         requester_identity -> Text,
         target_identity -> Text,
@@ -868,9 +868,9 @@ diesel::table! {
 }
 
 diesel::table! {
-    peer_keypackage_claims (source_id, claim_request_id) {
+    peer_keypackage_claims (source_id, claim_request_token) {
         source_id -> Text,
-        claim_request_id -> Text,
+        claim_request_token -> Text,
         request_digest -> Text,
         key_package_use -> Text,
         keypackage_id -> Nullable<Text>,

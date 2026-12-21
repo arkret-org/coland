@@ -158,23 +158,23 @@ const TABLES: &[(&str, &str)] = &[
     ("realm_keypackage_claim_sources", "t.governing_realm_id=$1"),
     (
         "keypackage_claim_attempts",
-        "EXISTS(SELECT 1 FROM keypackage_claim_sources s WHERE s.governing_realm_id=$1 AND s.source_id=t.source_id AND s.claim_request_id=t.claim_request_id)",
+        "EXISTS(SELECT 1 FROM keypackage_claim_sources s WHERE s.governing_realm_id=$1 AND s.source_id=t.source_id AND s.claim_request_token=t.claim_request_token)",
     ),
     (
         "peer_keypackage_claims",
-        "EXISTS(SELECT 1 FROM keypackage_claim_sources s WHERE s.governing_realm_id=$1 AND s.source_id=t.source_id AND s.claim_request_id=t.claim_request_id) OR EXISTS(SELECT 1 FROM mls_key_packages k WHERE k.owner_actor_id#>>'{realm_actor_id,realm_id}'=$1 AND k.id=t.keypackage_id)",
+        "EXISTS(SELECT 1 FROM keypackage_claim_sources s WHERE s.governing_realm_id=$1 AND s.source_id=t.source_id AND s.claim_request_token=t.claim_request_token) OR EXISTS(SELECT 1 FROM mls_key_packages k WHERE k.owner_actor_id#>>'{realm_actor_id,realm_id}'=$1 AND k.id=t.keypackage_id)",
     ),
     (
         "keypackage_claim_welcome_bindings",
-        "EXISTS(SELECT 1 FROM peer_keypackage_claims c JOIN mls_key_packages k ON k.id=c.keypackage_id WHERE k.owner_actor_id#>>'{realm_actor_id,realm_id}'=$1 AND c.source_id=t.source_id AND c.claim_request_id=t.claim_request_id)",
+        "EXISTS(SELECT 1 FROM peer_keypackage_claims c JOIN mls_key_packages k ON k.id=c.keypackage_id WHERE k.owner_actor_id#>>'{realm_actor_id,realm_id}'=$1 AND c.source_id=t.source_id AND c.claim_request_token=t.claim_request_token)",
     ),
     (
         "mls_recipient_claim_winners",
-        "EXISTS(SELECT 1 FROM keypackage_claim_sources s WHERE s.governing_realm_id=$1 AND s.source_id=t.source_id AND s.claim_request_id=t.claim_request_id)",
+        "EXISTS(SELECT 1 FROM keypackage_claim_sources s WHERE s.governing_realm_id=$1 AND s.source_id=t.source_id AND s.claim_request_token=t.claim_request_token)",
     ),
     (
         "mls_claim_entry_finalities",
-        "EXISTS(SELECT 1 FROM keypackage_claim_sources s WHERE s.governing_realm_id=$1 AND s.source_id=t.source_id AND s.claim_request_id=t.claim_request_id)",
+        "EXISTS(SELECT 1 FROM keypackage_claim_sources s WHERE s.governing_realm_id=$1 AND s.source_id=t.source_id AND s.claim_request_token=t.claim_request_token)",
     ),
     ("realm_claim_issuer_histories", "t.realm_id=$1"),
     ("mls_approval_shortfalls", "t.realm_id=$1"),
@@ -342,7 +342,7 @@ async fn state(conn: &mut AsyncPgConnection, realm: &RealmId) -> PersistenceResu
     crate::mls_keypackage_consume::validate_archive(conn, realm).await?;
     validate_blob_uploads(conn, realm).await?;
     crate::realm_actor_content_backup::validate_archived_namespaces(conn, realm).await?;
-    let claims = sql_query("SELECT jsonb_build_object('source_id',c.source_id,'claim_request_id',c.claim_request_id,'has_request',EXISTS(SELECT 1 FROM keypackage_claim_sources s WHERE s.source_id=c.source_id AND s.claim_request_id=c.claim_request_id AND s.request_body#>>'{target_actor_id,realm_actor_id,realm_id}'=$1)) AS value FROM peer_keypackage_claims c WHERE c.outcome#>>'{claim_receipt,request,target_actor_id,realm_actor_id,realm_id}'=$1")
+    let claims = sql_query("SELECT jsonb_build_object('source_id',c.source_id,'claim_request_token',c.claim_request_token,'has_request',EXISTS(SELECT 1 FROM keypackage_claim_sources s WHERE s.source_id=c.source_id AND s.claim_request_token=c.claim_request_token AND s.request_body#>>'{target_actor_id,realm_actor_id,realm_id}'=$1)) AS value FROM peer_keypackage_claims c WHERE c.outcome#>>'{claim_receipt,request,target_actor_id,realm_actor_id,realm_id}'=$1")
         .bind::<Text,_>(realm.as_str()).get_results::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     for claim in claims {
         if claim.value["has_request"] != json!(true)
@@ -351,7 +351,7 @@ async fn state(conn: &mut AsyncPgConnection, realm: &RealmId) -> PersistenceResu
                 claim.value["source_id"]
                     .as_str()
                     .ok_or_else(|| invalid("claim source missing"))?,
-                claim.value["claim_request_id"]
+                claim.value["claim_request_token"]
                     .as_str()
                     .ok_or_else(|| invalid("claim id missing"))?,
             )

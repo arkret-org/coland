@@ -4365,6 +4365,7 @@ async fn self_current_reads_answer_only_the_provable_cut() {
     .await
     .unwrap();
     let SelfExactCurrentRead::Answer(ExactCurrentStateReadResponseBody::Present {
+        carrier_event_ref: None,
         attribution: None,
         governance_generation,
         effective_stream_head,

@@ -39,7 +39,6 @@ pub(super) async fn submit_self_agent_controller_event(
     if request.approval_signatures.is_some()
         || request.request_attestation.is_some()
         || request.mls_join_admission_receipt.is_some()
-        || request.mls_join_timeout_compensation.is_some()
         || request.mls_group_state_material.is_some()
         || (event.kind != arkret_wire::EventKind::AgentKeyAuthorize
             && request.agent_runtime_key_claim.is_some())

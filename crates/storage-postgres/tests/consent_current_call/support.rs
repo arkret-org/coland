@@ -103,7 +103,7 @@ pub fn call_request(
         envelope_digest: call_invitation_envelope_digest(&envelope).unwrap(),
         expires_at: envelope.expires_at,
         proof: CallInvitationProof {
-            verification_method: envelope.proof.verification_method.to_string(),
+            verification_method: envelope.proof.verification_method.clone(),
             signature: String::new(),
         },
     };

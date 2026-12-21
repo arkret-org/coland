@@ -3511,7 +3511,7 @@ async fn consume_peer_welcome(
 ) {
     let mut conn = pool.get().await.unwrap();
     let changed=diesel::sql_query("UPDATE peer_keypackage_claims c SET state='consumed' FROM keypackage_claim_welcome_bindings b \
-        WHERE b.commit_event_ref=$1 AND c.source_id=b.source_id AND c.claim_request_id=b.claim_request_id")
+        WHERE b.commit_event_ref=$1 AND c.source_id=b.source_id AND c.claim_request_token=b.claim_request_token")
         .bind::<Text,_>(commit.authority_commit.event.event_id.as_str()).execute(&mut *conn).await.unwrap();
     drop(conn);
     if changed == 0 {
@@ -3534,7 +3534,7 @@ async fn record_peer_welcome(
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
         "INSERT INTO peer_keypackage_claims \
-         (source_id,claim_request_id,request_digest,key_package_use,keypackage_id,outcome, \
+         (source_id,claim_request_token,request_digest,key_package_use,keypackage_id,outcome, \
           terminal_receipt,consume_receipt,claim_expires_at_unix_ms,expires_at,state,updated_at) \
          VALUES ($1,$2,$3,'single_use',NULL,'{}'::jsonb,NULL,'{}'::jsonb,$4,$5,$7,$6)",
     )
@@ -3568,7 +3568,7 @@ async fn record_peer_welcome(
     .unwrap();
     diesel::sql_query(
         "INSERT INTO keypackage_claim_welcome_bindings \
-         (claim_id,source_id,claim_request_id,welcome_id,welcome_digest,commit_event_ref) \
+         (claim_id,source_id,claim_request_token,welcome_id,welcome_digest,commit_event_ref) \
          VALUES ($1,$2,$3,$4,$5,$6)",
     )
     .bind::<Text, _>(&claim_id)
@@ -5656,7 +5656,7 @@ async fn replicated_peer_welcome_durability_is_independent_of_batch_position() {
         let outcome =
             serde_json::json!({"claims":claims,"claim_receipt":{"destination_id":recipient}});
         let receipt = serde_json::json!({"recipient_durable_receipt":{"welcome_ref":welcome}});
-        diesel::sql_query("UPDATE peer_keypackage_claims SET outcome=$2,consume_receipt=$3 WHERE claim_request_id=$1")
+        diesel::sql_query("UPDATE peer_keypackage_claims SET outcome=$2,consume_receipt=$3 WHERE claim_request_token=$1")
             .bind::<Text,_>(&request).bind::<diesel::sql_types::Jsonb,_>(&outcome)
             .bind::<diesel::sql_types::Jsonb,_>(&receipt).execute(&mut *conn).await.unwrap();
         let mut welcomes =
@@ -5736,7 +5736,7 @@ async fn replicated_peer_welcome_durability_is_independent_of_batch_position() {
             "claim" => outcome["claims"][0]["claim_id"] = "unrelated-claim".into(),
             _ => unreachable!(),
         }
-        diesel::sql_query("UPDATE peer_keypackage_claims SET outcome=$2,consume_receipt=$3 WHERE claim_request_id=$1")
+        diesel::sql_query("UPDATE peer_keypackage_claims SET outcome=$2,consume_receipt=$3 WHERE claim_request_token=$1")
             .bind::<Text,_>(&request).bind::<diesel::sql_types::Jsonb,_>(&outcome)
             .bind::<diesel::sql_types::Jsonb,_>(&receipt).execute(&mut *conn).await.unwrap();
         diesel::sql_query("UPDATE federation_outbox SET payload_json=$2,peer_id=$3,endpoint=$4,state=$5 WHERE id=$1")
@@ -5860,7 +5860,7 @@ async fn terminal_founding_claim_repairs_the_same_group_and_keeps_the_first_bind
     assert_eq!(dc_footprint(&pool, &realm).await, before);
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query("UPDATE peer_keypackage_claims c SET state='consumed' FROM keypackage_claim_welcome_bindings b \
-        WHERE b.commit_event_ref=$1 AND c.source_id=b.source_id AND c.claim_request_id=b.claim_request_id")
+        WHERE b.commit_event_ref=$1 AND c.source_id=b.source_id AND c.claim_request_token=b.claim_request_token")
         .bind::<Text,_>(repaired_ref.as_str()).execute(&mut *conn).await.unwrap();
     drop(conn);
     let current = read().await;
@@ -5933,7 +5933,7 @@ async fn terminal_founding_claim_repairs_the_same_group_and_keeps_the_first_bind
         record_peer_welcome(&pool, &pair.station, &later, &peer, "claimed", 0).await;
     let mut conn = pool.get().await.unwrap();
     let removed = diesel::sql_query(
-        "DELETE FROM peer_keypackage_claims WHERE source_id=$1 AND claim_request_id=$2",
+        "DELETE FROM peer_keypackage_claims WHERE source_id=$1 AND claim_request_token=$2",
     )
     .bind::<Text, _>(pair.station.as_str())
     .bind::<Text, _>(&request_id)
@@ -6612,7 +6612,7 @@ async fn direct_group_add(
             delivery: serde_json::from_value(wire).unwrap(),
             claim: Some(coland_storage::MlsWelcomeClaimLedgerKey {
                 source_id: proof.source_station_id.to_string(),
-                claim_request_id: proof.claim_request_id.to_string(),
+                claim_request_token: proof.claim_request_token.to_string(),
                 request_digest: proof.request_digest.to_string(),
             }),
             claim_bundle: None,
@@ -6743,7 +6743,7 @@ async fn claim_peer_package(
         panic!("actual Human requester");
     };
     let mut claim = serde_json::json!({
-        "claim_request_id":request_id, "requester_account_id":pair.founder,
+        "claim_request_token":request_id, "requester_account_id":pair.founder,
         "intended_scope":scope, "mls_group_id":scope.canonical_mls_group_id().unwrap(),
         "claim_kind":"direct_conversation", "required_capabilities":package.capabilities,
         "expires_at":arkret_canonical::format_timestamp_canonical(expires),
@@ -6832,7 +6832,7 @@ async fn claim_peer_package(
 
     let mut receipt = PeerKeyPackageClaimReceipt {
         claim_authority_ref: None,
-        claim_request_id: request_id.clone(),
+        claim_request_token: request_id.clone(),
         request_digest: Hash::new(digest.clone()).unwrap(),
         claims_digest: Hash::new(arkret_canonical::canonical_sha256(&[&record]).unwrap()).unwrap(),
         source_id: pair.station.clone(),
@@ -6853,14 +6853,14 @@ async fn claim_peer_package(
     .unwrap();
     let outcome = KeyPackagesClaimResponseBody {
         endpoint_auth_bundles: Vec::new(),
-        claim_request_id: request_id.clone(),
+        claim_request_token: request_id.clone(),
         claims: vec![record],
         claim_receipt: receipt,
     };
     outcome.validate_shape().unwrap();
     let ledger = coland_storage::PeerKeyPackageClaimLedgerRecord {
         source_id: pair.station.to_string(),
-        claim_request_id: request_id.to_string(),
+        claim_request_token: request_id.to_string(),
         request_digest: digest,
         key_package_use: "single_use".into(),
         keypackage_id: Some(package.keypackage_id.clone()),
@@ -6988,7 +6988,7 @@ async fn consume_owned_agent_welcome(
                 arkret_wire::DomainSeparationId::MLS_RECIPIENT_DURABLE_RECEIPT_V1,
             )
             .unwrap(),
-            claim_request_id: fact.claim_request_id.clone(),
+            claim_request_token: fact.claim_request_token.clone(),
             keypackage_ref: fact.keypackage_ref.clone(),
             recipient: RecipientMlsDurableSigner::Agent {
                 recipient_agent_id: pair.peer.principal_id.clone(),

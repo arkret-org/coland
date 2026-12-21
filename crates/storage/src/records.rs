@@ -358,7 +358,7 @@ pub struct WebvhLogRecord {
 /// Actor-private account data row (`ak.account_data.set` storage).
 ///
 /// One row per `(actor, account_data_key)`. `account_data_key` is the canonical wire key
-/// (e.g. `ak.read_receipt.preferences`, `ak.contacts.actor.did:web:alice.example`,
+/// (e.g. `ak.read_receipt.preference`, `ak.contacts.actor.did:web:alice.example`,
 /// `ak.contacts.realm.ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1`). Coland
 /// treats the `payload` as an opaque encrypted blob — no schema validation
 /// happens server-side; clients are responsible for canonical encoding.

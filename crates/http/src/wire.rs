@@ -757,7 +757,7 @@ pub fn describe(
                 },
                 "client_index": {
                     "profile": arkret_wire::ProfileId::SEARCH_CLIENT_INDEX_V1,
-                    "manifest_account_data_key": arkret_wire::AccountDataKey::SEARCH_INDEX_MANIFEST_V1,
+                    "manifest_account_data_key": arkret_wire::AccountDataKey::SEARCH_INDEX_MANIFEST,
                     "manifest_storage": "encrypted_private_account_data",
                     "shard_blob_purpose": "search_index_shard",
                     "shard_storage": "encrypted_blob_bytes",
@@ -774,7 +774,7 @@ pub fn describe(
             "personal_productivity": {
                 "reminders": {
                     "profile": arkret_wire::ProfileId::PERSONAL_PRODUCTIVITY_V1,
-                    "account_data_key": arkret_wire::AccountDataKey::REMINDERS_V1,
+                    "account_data_key": arkret_wire::AccountDataKey::REMINDER,
                     "storage": "encrypted_private_account_data",
                     "plaintext_payload_accepted": false,
                     "server_action": "local_or_push_wake_only",
@@ -784,7 +784,7 @@ pub fn describe(
                 },
                 "scheduled_send": {
                     "profile": arkret_wire::ProfileId::PERSONAL_PRODUCTIVITY_V1,
-                    "account_data_key": arkret_wire::AccountDataKey::SCHEDULED_SEND_V1,
+                    "account_data_key": arkret_wire::AccountDataKey::SCHEDULED_SEND,
                     "storage": "encrypted_private_account_data",
                     "plaintext_payload_accepted": false,
                     "server_dispatches_message_create": false,
@@ -795,7 +795,7 @@ pub fn describe(
                 },
                 "snooze": {
                     "profile": arkret_wire::ProfileId::PERSONAL_PRODUCTIVITY_V1,
-                    "account_data_key": arkret_wire::AccountDataKey::SNOOZE_V1,
+                    "account_data_key": arkret_wire::AccountDataKey::SNOOZE,
                     "storage": "encrypted_private_account_data",
                     "plaintext_payload_accepted": false,
                     "target_key": "holder_derived_unlinkable",

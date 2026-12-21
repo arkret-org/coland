@@ -79,7 +79,9 @@ async fn history(
         let mut selected = None;
         for row in snapshots {
             let snapshot: arkret_wire::RealmStateSnapshot =
-                serde_json::from_value(row.snapshot_json).map_err(unavailable)?;
+                crate::issued_realm_snapshots::load_pages(&mut *conn, row.snapshot_json)
+                    .await
+                    .map_err(unavailable)?;
             let Some(head) = snapshot
                 .visible_stream_heads
                 .iter()
@@ -231,11 +233,13 @@ async fn history(
             for transition in transitions {
                 let handoff: arkret_wire::RealmAuthorityHandoff =
                     serde_json::from_value(transition.handoff_json).map_err(unavailable)?;
-                let snapshot: arkret_wire::RealmStateSnapshot = serde_json::from_value(
+                let snapshot = crate::issued_realm_snapshots::load_pages(
+                    &mut *conn,
                     transition
                         .snapshot_json
                         .ok_or_else(|| unavailable("handoff manifest is not held"))?,
                 )
+                .await
                 .map_err(unavailable)?;
                 handoff.validate_shape().map_err(unavailable)?;
                 crate::authority_commit::verify_snapshot_content_id(&snapshot)

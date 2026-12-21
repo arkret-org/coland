@@ -110,6 +110,11 @@ async fn snapshot(
     )
 }
 
+fn checked_first(value: serde_json::Value) -> arkret_wire::RealmStateSnapshot {
+    let first: arkret_wire::SnapshotFirst = serde_json::from_value(value).unwrap();
+    first.start().unwrap().finish().unwrap()
+}
+
 fn verify_snapshot(
     state: &coland_http::state::AppState,
     snapshot: &arkret_wire::RealmStateSnapshot,
@@ -276,7 +281,7 @@ async fn frozen_enumeration_scenario() {
         assert!(page.next_cursor.is_none());
     }
     let (_, value) = snapshot(&state, &token, &realm, None).await;
-    let signed: arkret_wire::RealmStateSnapshot = serde_json::from_value(value).unwrap();
+    let signed: arkret_wire::RealmStateSnapshot = checked_first(value);
     verify_snapshot(&state, &signed);
     assert_eq!(signed.visible_stream_heads.len(), 1);
     assert_eq!(
@@ -471,13 +476,13 @@ async fn snapshot_retention_http_scenario() {
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     let (status, safe) = snapshot(&state, &token, &realm, None).await;
     assert_eq!(status, StatusCode::OK, "{safe}");
-    let safe: arkret_wire::RealmStateSnapshot = serde_json::from_value(safe).unwrap();
+    let safe: arkret_wire::RealmStateSnapshot = checked_first(safe);
     let message = admit(&state, &pool, ordinary_realm::next_request_for_actor(
         &strand.authority_commit, EventKind::MessageCreate, actor.clone(),
         json!({"strand_id":strand_id,"track_name":"discussion","content":{"kind":"ak.content.text","body":"expired HTTP content","format":"plain"}}), at)).await;
-    let (status, unsafe_old) = snapshot(&state, &token, &realm, None).await;
-    assert_eq!(status, StatusCode::OK, "{unsafe_old}");
-    let unsafe_old: arkret_wire::RealmStateSnapshot = serde_json::from_value(unsafe_old).unwrap();
+    let (status, pre_expiry) = snapshot(&state, &token, &realm, None).await;
+    assert_eq!(status, StatusCode::OK, "{pre_expiry}");
+    let pre_expiry: arkret_wire::RealmStateSnapshot = checked_first(pre_expiry);
     state
         .test_persistence()
         .retention_tombstones()
@@ -494,15 +499,15 @@ async fn snapshot_retention_http_scenario() {
         .unwrap();
     let (status, value) = snapshot(&state, &token, &realm, None).await;
     assert_eq!(status, StatusCode::OK, "{value}");
-    let current: arkret_wire::RealmStateSnapshot = serde_json::from_value(value).unwrap();
+    let current: arkret_wire::RealmStateSnapshot = checked_first(value);
     verify_snapshot(&state, &current);
     assert_eq!(
         current.visible_stream_heads,
-        unsafe_old.visible_stream_heads
+        pre_expiry.visible_stream_heads
     );
     assert_eq!(
         current.retention_and_history_floor,
-        unsafe_old.retention_and_history_floor
+        pre_expiry.retention_and_history_floor
     );
     assert!(!current.current_state_entries.iter().any(|row| matches!(
         row,
@@ -512,23 +517,18 @@ async fn snapshot_retention_http_scenario() {
         }
     )));
     assert_eq!(
-        current.current_state_entries.len() + 1,
-        unsafe_old.current_state_entries.len()
+        current.current_state_entries,
+        pre_expiry.current_state_entries
     );
     for old in [&safe, &current] {
         let (status, value) = snapshot(&state, &token, &realm, Some(&old.snapshot_id)).await;
         assert_eq!(status, StatusCode::OK, "{value}");
-        assert_eq!(
-            serde_json::from_value::<arkret_wire::RealmStateSnapshot>(value).unwrap(),
-            *old
-        );
+        assert_eq!(checked_first(value), *old);
     }
-    let (status, refusal) = snapshot(&state, &token, &realm, Some(&unsafe_old.snapshot_id)).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refusal}");
-    assert_eq!(
-        refusal["type"],
-        "https://arkret.org/problems/realm_state_snapshot_unavailable"
-    );
+    // Expiry of a content-only carrier cannot invalidate the state page.
+    let (status, retained) = snapshot(&state, &token, &realm, Some(&pre_expiry.snapshot_id)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(checked_first(retained), pre_expiry);
 
     // Corrupt/legacy data can exceed a budget that normal admission rejects.
     // The read must fail whole before persisting any signed object or issuance.
@@ -659,7 +659,7 @@ async fn sidecar_http_scenario() {
                 .to_string()
                 .contains(attach.authority_commit.event.event_id.as_str())
         );
-        let signed: arkret_wire::RealmStateSnapshot = serde_json::from_value(value).unwrap();
+        let signed: arkret_wire::RealmStateSnapshot = checked_first(value);
         verify_snapshot(&state, &signed);
         assert!(
             signed

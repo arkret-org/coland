@@ -451,7 +451,7 @@ async fn install(
                 || payload.next_epoch() != installation.epoch
                 || payload.governance_binding().effective_scope() != scope
                 || payload.governance_binding().key_access_revision() != rev
-                || payload.covers_key_access_revision() != rev
+                || payload.covered_key_access_revision() != rev
             {
                 return Err(stale());
             }

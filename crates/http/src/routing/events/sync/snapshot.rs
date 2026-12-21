@@ -355,7 +355,7 @@ async fn build_global_sync_snapshot(
         baseline: global.baseline,
         kind: arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrameKind::Delta,
         cursor: Some(cursor),
-        realms: Some(arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeRealms {
+        realms_page: Some(arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeRealms {
             entries: sync_realms,
         }),
         to_device: Some(arkret_models_kernel::device_messages::DeviceMessagesGetResponseBody {

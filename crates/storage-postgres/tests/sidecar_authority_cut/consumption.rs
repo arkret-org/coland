@@ -428,7 +428,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             delivery: delivery.clone(),
             claim: Some(coland_storage::MlsWelcomeClaimLedgerKey {
                 source_id: ledger.source_id.clone(),
-                claim_request_id: ledger.claim_request_id.clone(),
+                claim_request_token: ledger.claim_request_token.clone(),
                 request_digest: ledger.request_digest.clone(),
             }),
             applet_device_scope_guard: None,
@@ -611,7 +611,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
                     arkret_wire::DomainSeparationId::MLS_RECIPIENT_DURABLE_RECEIPT_V1,
                 )
                 .unwrap(),
-                claim_request_id: request_id,
+                claim_request_token: request_id,
                 keypackage_ref: arkret_wire::NonEmptyString::new(package.keypackage_ref.to_string())
                     .unwrap(),
                 recipient: RecipientMlsDurableSigner::Agent {
@@ -830,8 +830,8 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         ] {
         let mut wrong_digest = receipt_json.clone();
         wrong_digest["request_digest"] = serde_json::json!(digest);
-        diesel::sql_query("UPDATE peer_keypackage_claims SET consume_receipt=$1 WHERE source_id=$2 AND claim_request_id=$3")
-            .bind::<Jsonb,_>(wrong_digest).bind::<Text,_>(&ledger.source_id).bind::<Text,_>(&ledger.claim_request_id).execute(&mut conn).await.unwrap();
+        diesel::sql_query("UPDATE peer_keypackage_claims SET consume_receipt=$1 WHERE source_id=$2 AND claim_request_token=$3")
+            .bind::<Jsonb,_>(wrong_digest).bind::<Text,_>(&ledger.source_id).bind::<Text,_>(&ledger.claim_request_token).execute(&mut conn).await.unwrap();
         drop(conn);
         assert!(
             status().await.unwrap().unwrap().1.is_empty(),
@@ -841,13 +841,13 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         }
         let mut wrong_signer = receipt_json.clone();
         wrong_signer["signature"]["verification_method"] = serde_json::json!("did:web:another-station.example#station-signing");
-        diesel::sql_query("UPDATE peer_keypackage_claims SET consume_receipt=$1 WHERE source_id=$2 AND claim_request_id=$3")
-            .bind::<Jsonb,_>(wrong_signer).bind::<Text,_>(&ledger.source_id).bind::<Text,_>(&ledger.claim_request_id).execute(&mut conn).await.unwrap();
+        diesel::sql_query("UPDATE peer_keypackage_claims SET consume_receipt=$1 WHERE source_id=$2 AND claim_request_token=$3")
+            .bind::<Jsonb,_>(wrong_signer).bind::<Text,_>(&ledger.source_id).bind::<Text,_>(&ledger.claim_request_token).execute(&mut conn).await.unwrap();
         drop(conn);
         assert!(status().await.unwrap().unwrap().1.is_empty(), "another Station cannot attest consumption");
         let mut conn = pool.get().await.unwrap();
-        diesel::sql_query("UPDATE peer_keypackage_claims SET consume_receipt=$1 WHERE source_id=$2 AND claim_request_id=$3")
-            .bind::<Jsonb,_>(receipt_json).bind::<Text,_>(&ledger.source_id).bind::<Text,_>(&ledger.claim_request_id).execute(&mut conn).await.unwrap();
+        diesel::sql_query("UPDATE peer_keypackage_claims SET consume_receipt=$1 WHERE source_id=$2 AND claim_request_token=$3")
+            .bind::<Jsonb,_>(receipt_json).bind::<Text,_>(&ledger.source_id).bind::<Text,_>(&ledger.claim_request_token).execute(&mut conn).await.unwrap();
         drop(conn);
         assert_eq!(
             status().await.unwrap().unwrap().1,

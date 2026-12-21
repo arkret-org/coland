@@ -5239,7 +5239,7 @@ async fn member_welcome(
 ) -> coland_storage::VerifiedMlsWelcome {
     let key = coland_storage::MlsWelcomeClaimLedgerKey {
         source_id: STATION.to_owned(),
-        claim_request_id: arkret_canonical::base64url_encode(rand::random::<[u8; 24]>()),
+        claim_request_token: arkret_canonical::base64url_encode(rand::random::<[u8; 24]>()),
         request_digest: format!("sha256:{}", "6".repeat(64)),
     };
     let mut welcome =
@@ -5257,12 +5257,12 @@ async fn member_welcome(
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
         "INSERT INTO peer_keypackage_claims \
-         (source_id,claim_request_id,request_digest,key_package_use,keypackage_id,outcome, \
+         (source_id,claim_request_token,request_digest,key_package_use,keypackage_id,outcome, \
           terminal_receipt,consume_receipt,claim_expires_at_unix_ms,expires_at,state,updated_at) \
          VALUES ($1,$2,$3,'single_use',NULL,$4,NULL,NULL,$5,$6,$7,$8)",
     )
     .bind::<Text, _>(&key.source_id)
-    .bind::<Text, _>(&key.claim_request_id)
+    .bind::<Text, _>(&key.claim_request_token)
     .bind::<Text, _>(&key.request_digest)
     .bind::<Jsonb, _>(outcome)
     .bind::<BigInt, _>(expires.as_millisecond())
@@ -5355,7 +5355,7 @@ fn recipient_claim_source(
             &delivery.recipient_actor_id,
             delivery.recipient_endpoint.clone(),
             authorization_event_ref,
-            &arkret_wire::Base64UrlString::new(claim_key.claim_request_id.clone()).unwrap(),
+            &arkret_wire::Base64UrlString::new(claim_key.claim_request_token.clone()).unwrap(),
             arkret_wire::Hash::new(claim_key.request_digest.clone()).unwrap(),
             &delivery.keypackage_claim_ref,
             &keypackage_ref,
@@ -5390,7 +5390,7 @@ fn recipient_claim_source(
     };
     record.validate_shape().unwrap();
     let request: PeerKeyPackagesClaimFields = serde_json::from_value(serde_json::json!({
-        "claim_request_id": claim_key.claim_request_id,
+        "claim_request_token": claim_key.claim_request_token,
         "intended_scope": delivery.effective_scope,
         "mls_group_id": delivery.effective_scope.canonical_mls_group_id().unwrap(),
         "claim_kind": "realm_membership",
@@ -5402,7 +5402,7 @@ fn recipient_claim_source(
     }))
     .unwrap();
     let mut receipt = PeerKeyPackageClaimReceipt {
-        claim_request_id: request.claim_request_id.clone(),
+        claim_request_token: request.claim_request_token.clone(),
         request_digest: arkret_wire::Hash::new(claim_key.request_digest.clone()).unwrap(),
         claims_digest: arkret_wire::Hash::new(
             arkret_canonical::canonical_sha256(&[&record]).unwrap(),
@@ -5423,7 +5423,7 @@ fn recipient_claim_source(
     .unwrap();
     let outcome = KeyPackagesClaimResponseBody {
         endpoint_auth_bundles: Vec::new(),
-        claim_request_id: receipt.claim_request_id.clone(),
+        claim_request_token: receipt.claim_request_token.clone(),
         claims: vec![record],
         claim_receipt: receipt,
     };

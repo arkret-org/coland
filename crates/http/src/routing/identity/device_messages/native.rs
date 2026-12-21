@@ -50,11 +50,7 @@ pub(super) async fn list(
             "native queue operation is invalid",
         ));
     }
-    let limit = match limit {
-        Some(0) => return Err(AppError::param_invalid("limit must be greater than zero")),
-        Some(value) => (value as usize).min(TO_DEVICE_PAGE_LIMIT),
-        None => TO_DEVICE_DEFAULT_PAGE_LIMIT,
-    };
+    let limit = delivery_page_limit(limit)?;
     let endpoint = applet_managed_device::scope_guard(state, native).await?;
     let page = state
         .deliveries()

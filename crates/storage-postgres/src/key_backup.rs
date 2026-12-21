@@ -11,7 +11,7 @@ use super::{
 #[derive(QueryableByName)]
 struct KeyBackupDeleteChallengeRow {
     #[diesel(sql_type = Text)]
-    challenge_id: String,
+    challenge_token: String,
     #[diesel(sql_type = Text)]
     principal_id: arkret_identifiers::DidCoreId,
     #[diesel(sql_type = Text)]
@@ -33,7 +33,7 @@ struct KeyBackupDeleteChallengeRow {
 impl From<KeyBackupDeleteChallengeRow> for KeyBackupDeleteChallengeRecord {
     fn from(row: KeyBackupDeleteChallengeRow) -> Self {
         Self {
-            challenge_id: row.challenge_id,
+            challenge_token: row.challenge_token,
             account_id: arkret_wire::AccountId::new(row.principal_id, row.station_id),
             backup_id: row.backup_id,
             request_id: row.request_id,
@@ -45,7 +45,7 @@ impl From<KeyBackupDeleteChallengeRow> for KeyBackupDeleteChallengeRecord {
     }
 }
 
-const DELETE_CHALLENGE_COLUMNS: &str = "challenge_id, principal_id, station_id, backup_id, request_id, challenge, issued_at, expires_at, consumed_at";
+const DELETE_CHALLENGE_COLUMNS: &str = "challenge_token, principal_id, station_id, backup_id, request_id, challenge, issued_at, expires_at, consumed_at";
 /// SOL-02-004 — classify a `key_backups` INSERT failure. A unique violation on
 /// `key_backups_series_seq_key` means a concurrent successor PUT already
 /// claimed this `(actor_id, series_id, series_sequence)` tuple; surface it as a
@@ -955,7 +955,7 @@ impl KeyBackupStore for PgKeyBackupStore {
         challenge
             .validate_at(now)
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        if challenge.challenge_id.as_str() != record.challenge_id
+        if challenge.challenge_token.as_str() != record.challenge_token
             || challenge.account_id != record.account_id
             || challenge.backup_id.as_str() != record.backup_id
             || challenge.tail_backup_id != challenge.backup_id
@@ -1063,7 +1063,7 @@ impl KeyBackupStore for PgKeyBackupStore {
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9, $10, $11) \
                  RETURNING {DELETE_CHALLENGE_COLUMNS}"
             ))
-            .bind::<Text, _>(&record.challenge_id)
+            .bind::<Text, _>(&record.challenge_token)
             .bind::<Text, _>(&record.account_id.principal_id)
             .bind::<Text, _>(&record.account_id.station_id)
             .bind::<Text, _>(&record.backup_id)
@@ -1086,13 +1086,13 @@ impl KeyBackupStore for PgKeyBackupStore {
 
     async fn delete_challenge(
         &self,
-        challenge_id: &str,
+        challenge_token: &str,
     ) -> PersistenceResult<Option<KeyBackupDeleteChallengeRecord>> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query(format!(
-            "SELECT {DELETE_CHALLENGE_COLUMNS} FROM key_backup_delete_challenges              WHERE challenge_id = $1"
+            "SELECT {DELETE_CHALLENGE_COLUMNS} FROM key_backup_delete_challenges              WHERE challenge_token = $1"
         ))
-        .bind::<Text, _>(challenge_id)
+        .bind::<Text, _>(challenge_token)
         .get_result::<KeyBackupDeleteChallengeRow>(&mut conn)
         .await
         .optional()
@@ -1103,7 +1103,7 @@ impl KeyBackupStore for PgKeyBackupStore {
     async fn consume_delete_challenge(
         &self,
         gate: &coland_storage::KeyBackupDeleteGate,
-        challenge_id: &str,
+        challenge_token: &str,
         backup: Value,
         now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
@@ -1283,9 +1283,9 @@ impl KeyBackupStore for PgKeyBackupStore {
                 "SELECT principal_id, station_id, backup_id, challenge, expires_at, consumed_at, \
                         active_series_id, series_pointer_revision, series_tail_mutation_revision \
                  FROM key_backup_delete_challenges \
-                 WHERE challenge_id = $1 FOR UPDATE",
+                 WHERE challenge_token = $1 FOR UPDATE",
             )
-            .bind::<Text, _>(challenge_id)
+            .bind::<Text, _>(challenge_token)
             .get_result::<LockedDeleteChallengeRow>(&mut *conn)
             .await
             .optional()
@@ -1365,9 +1365,9 @@ impl KeyBackupStore for PgKeyBackupStore {
             .map_err(PersistenceError::database)?;
 
             sql_query(
-                "UPDATE key_backup_delete_challenges SET consumed_at = $2 WHERE challenge_id = $1",
+                "UPDATE key_backup_delete_challenges SET consumed_at = $2 WHERE challenge_token = $1",
             )
-            .bind::<Text, _>(challenge_id)
+            .bind::<Text, _>(challenge_token)
             .bind::<Timestamptz, _>(tx_now)
             .execute(&mut *conn)
             .await

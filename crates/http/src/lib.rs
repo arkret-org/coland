@@ -178,7 +178,6 @@ pub async fn test_fresh_producer_forward_request(
     let mut request = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
         PeerAuthorityForwardEventRequestBody {
             session_anchor_at: None,
-            claim_issuer_resolution: None,
             endpoint_auth_bundles: Vec::new(),
             branch: AuthorityForwardBranch::AuthorityForward,
             event_submission: arkret_wire::EventAdmissionSubmission::new(event.clone()),

@@ -18,7 +18,7 @@ use serde_json::json;
 
 /// The founding device the fixture's PCR genesis authorizes.
 const DEVICE: &str = "ak:device:01904100-0000-7000-8000-000000000001";
-const DATA_KEY: &str = "ak.read_receipt.preferences";
+const DATA_KEY: &str = "ak.read_receipt.preference";
 /// One WebVH local id and root key for both Stations: the same principal.
 const LOCAL_ID: &str = "station-isolation";
 const ROOT_SEED: [u8; 32] = [70; 32];

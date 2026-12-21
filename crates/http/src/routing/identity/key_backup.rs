@@ -511,7 +511,7 @@ mod tests {
 
     fn delete_challenge_fixture() -> arkret_models_crypto::KeysBackupsDeleteChallenge {
         arkret_models_crypto::KeysBackupsDeleteChallenge {
-            challenge_id: arkret_wire::Base64UrlString::new("AQEBAQEBAQEBAQEBAQEBAQ").unwrap(),
+            challenge_token: arkret_wire::Base64UrlString::new("AQEBAQEBAQEBAQEBAQEBAQ").unwrap(),
             challenge: arkret_wire::Base64UrlString::new(
                 "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio",
             )
@@ -609,7 +609,7 @@ mod tests {
                 "authority_branch",
                 "backup_id",
                 "challenge",
-                "challenge_id",
+                "challenge_token",
                 "context",
                 "expires_at",
                 "issued_at",

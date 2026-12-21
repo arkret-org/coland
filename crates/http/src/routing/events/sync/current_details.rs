@@ -915,7 +915,7 @@ pub(super) async fn frame(
         sidecar_admissions: None,
         kind: AccountSubscribeFrameKind::Delta,
         cursor: Some(cursor),
-        realms: Some(AccountSubscribeRealms { entries }),
+        realms_page: Some(AccountSubscribeRealms { entries }),
         to_device: None,
         device_lists: None,
         account_data: None,

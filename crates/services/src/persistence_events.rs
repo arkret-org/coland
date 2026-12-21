@@ -783,23 +783,23 @@ impl crate::events::MlsKeyPackageMaintenancePort for PersistenceMlsKeyPackageMai
     async fn peer_claim(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
     ) -> crate::ServiceResult<Option<crate::events::PeerKeyPackageClaimLedgerState>> {
         Ok(self
             .0
             .mls_key_packages()
-            .get_peer_claim(source_id, claim_request_id)
+            .get_peer_claim(source_id, claim_request_token)
             .await?)
     }
     async fn realm_claim_source(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
     ) -> crate::ServiceResult<Option<coland_storage::RealmKeyPackageClaimSource>> {
         Ok(self
             .0
             .mls_key_packages()
-            .realm_claim_source(source_id, claim_request_id)
+            .realm_claim_source(source_id, claim_request_token)
             .await?)
     }
     async fn retain_realm_claim_source_result(
@@ -840,24 +840,24 @@ impl crate::events::MlsKeyPackageMaintenancePort for PersistenceMlsKeyPackageMai
     }
     async fn peer_claim_original(
         &self,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
     ) -> crate::ServiceResult<Option<arkret_models_crypto::KeyPackagesClaimRequestBody>> {
         Ok(self
             .0
             .mls_key_packages()
-            .peer_claim_original(claim_request_id, request_digest)
+            .peer_claim_original(claim_request_token, request_digest)
             .await?)
     }
     async fn realm_claim_issuer_resolution(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
     ) -> crate::ServiceResult<Option<arkret_models_identity::AuthenticatedServiceResolution>> {
         Ok(self
             .0
             .mls_key_packages()
-            .realm_claim_issuer_resolution(source_id, claim_request_id)
+            .realm_claim_issuer_resolution(source_id, claim_request_token)
             .await?)
     }
     async fn peer_claim_by_claim_id(
@@ -925,7 +925,7 @@ impl crate::events::MlsKeyPackageMaintenancePort for PersistenceMlsKeyPackageMai
     async fn attach_peer_claim_terminal_receipt(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
         terminal_receipt: &Value,
         updated_at: i64,
@@ -935,7 +935,7 @@ impl crate::events::MlsKeyPackageMaintenancePort for PersistenceMlsKeyPackageMai
             .mls_key_packages()
             .attach_peer_claim_terminal_receipt(
                 source_id,
-                claim_request_id,
+                claim_request_token,
                 request_digest,
                 terminal_receipt,
                 updated_at,
@@ -945,7 +945,7 @@ impl crate::events::MlsKeyPackageMaintenancePort for PersistenceMlsKeyPackageMai
     async fn attach_peer_claim_consume_receipt(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
         consume_receipt: &Value,
         now_unix_ms: i64,
@@ -955,7 +955,7 @@ impl crate::events::MlsKeyPackageMaintenancePort for PersistenceMlsKeyPackageMai
             .mls_key_packages()
             .attach_peer_claim_consume_receipt(
                 source_id,
-                claim_request_id,
+                claim_request_token,
                 request_digest,
                 consume_receipt,
                 now_unix_ms,
@@ -965,7 +965,7 @@ impl crate::events::MlsKeyPackageMaintenancePort for PersistenceMlsKeyPackageMai
     async fn transition_peer_claim_consumed(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
         expected_outcome: &Value,
         consume_receipt: &Value,
@@ -976,7 +976,7 @@ impl crate::events::MlsKeyPackageMaintenancePort for PersistenceMlsKeyPackageMai
             .mls_key_packages()
             .transition_peer_claim_consumed(
                 source_id,
-                claim_request_id,
+                claim_request_token,
                 request_digest,
                 expected_outcome,
                 consume_receipt,
@@ -993,7 +993,7 @@ impl crate::events::MlsKeyPackageMaintenancePort for PersistenceMlsKeyPackageMai
             .mls_key_packages()
             .transition_peer_claim_terminal(coland_storage::PeerClaimTerminalTransition {
                 source_id: transition.source_id,
-                claim_request_id: transition.claim_request_id,
+                claim_request_token: transition.claim_request_token,
                 request_digest: transition.request_digest,
                 expected_outcome: transition.expected_outcome,
                 terminal_state: transition.terminal_state,

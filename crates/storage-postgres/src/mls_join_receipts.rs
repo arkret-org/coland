@@ -130,19 +130,19 @@ pub(crate) async fn stage(
         if saved["commitment"] != json!(command.commitment) || row.payload["receipt"].is_null() {
             return Err(conflict().into());
         }
-        let claim_request_id = &command.claim_request_id;
-        let attempts = sql_query("SELECT jsonb_build_object('id',a.claim_request_id,'negative',
+        let claim_request_token = &command.claim_request_token;
+        let attempts = sql_query("SELECT jsonb_build_object('id',a.claim_request_token,'negative',
                     (p.state='claim_failed' AND p.terminal_receipt->>'terminal_state'='never_claimed'
                       AND p.terminal_receipt->>'request_digest'=o.request_digest),'closed',p.updated_at)
                     AS payload FROM mls_join_receipt_attempts a LEFT JOIN ordinary_keypackage_claim_sources o
-                    ON o.source_id=a.issuer_station_id AND o.claim_request_id=a.claim_request_id
-                    LEFT JOIN peer_keypackage_claims p ON p.source_id=o.source_id AND p.claim_request_id=o.claim_request_id AND p.request_digest=o.request_digest
-                    WHERE a.issuer_station_id=$1 AND a.admission_id=$2 ORDER BY a.registered_at DESC,a.claim_request_id DESC")
+                    ON o.source_id=a.issuer_station_id AND o.claim_request_token=a.claim_request_token
+                    LEFT JOIN peer_keypackage_claims p ON p.source_id=o.source_id AND p.claim_request_token=o.claim_request_token AND p.request_digest=o.request_digest
+                    WHERE a.issuer_station_id=$1 AND a.admission_id=$2 ORDER BY a.registered_at DESC,a.claim_request_token DESC")
                     .bind::<Text,_>(r.issuer_station_id.as_str()).bind::<Text,_>(&r.admission_id)
                     .get_results::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
         if attempts
             .iter()
-            .any(|a| a.payload["id"] == claim_request_id.as_str())
+            .any(|a| a.payload["id"] == claim_request_token.as_str())
         {
             let receipt = serde_json::from_value(row.payload["receipt"].clone())
                 .map_err(PersistenceError::database)?;
@@ -239,9 +239,9 @@ pub(crate) async fn stage(
                 .bind::<Jsonb,_>(json!(command)).bind::<Jsonb,_>(&evidence).bind::<Jsonb,_>(json!(admission_receipt))
                 .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     }
-    sql_query("INSERT INTO mls_join_receipt_attempts(issuer_station_id,admission_id,claim_request_id,checked_evidence)
+    sql_query("INSERT INTO mls_join_receipt_attempts(issuer_station_id,admission_id,claim_request_token,checked_evidence)
                 VALUES ($1,$2,$3,$4)").bind::<Text,_>(r.issuer_station_id.as_str()).bind::<Text,_>(&r.admission_id)
-                .bind::<Text,_>(command.claim_request_id.as_str()).bind::<Jsonb,_>(&evidence).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+                .bind::<Text,_>(command.claim_request_token.as_str()).bind::<Jsonb,_>(&evidence).execute(&mut *conn).await.map_err(PersistenceError::database)?;
     if let Some(row) = original {
         let receipt = serde_json::from_value(row.payload["receipt"].clone())
             .map_err(PersistenceError::database)?;
@@ -275,6 +275,21 @@ impl crate::PgAuthorityCommitStore {
         join: &arkret_wire::StreamCommitId,
         sign: &(dyn Fn(&[u8]) -> coland_storage::PersistenceResult<String> + Sync),
     ) -> coland_storage::PersistenceResult<arkret_wire::MlsJoinClaimTerminalReceipt> {
+        self.resolve_join_result(station, method, realm, admission_id, join, None, sign)
+            .await?
+            .ok_or_else(|| PersistenceError::Conflict("join is pending".into()))
+    }
+
+    pub(crate) async fn resolve_join_result(
+        &self,
+        station: &arkret_wire::DidCoreId,
+        method: &arkret_wire::DidUrl,
+        realm: &arkret_wire::RealmId,
+        admission_id: &str,
+        join: &arkret_wire::StreamCommitId,
+        query: Option<&arkret_wire::MlsJoinFinalityRequestBody>,
+        sign: impl Fn(&[u8]) -> coland_storage::PersistenceResult<String> + Sync + Send,
+    ) -> coland_storage::PersistenceResult<Option<arkret_wire::MlsJoinClaimTerminalReceipt>> {
         use arkret_wire::{MlsJoinClaimTerminalOutcome, MlsJoinClaimTerminalReceipt};
         use diesel_async::AsyncConnection as _;
         let mut conn = crate::pg_conn(&self.pool).await?;
@@ -284,7 +299,7 @@ impl crate::PgAuthorityCommitStore {
                 .filter(|a| &a.service_id == station)
                 .ok_or_else(|| refused("only the current governor can certify a terminal"))?;
             let row = sql_query(
-                "SELECT jsonb_build_object('receipt',a.receipt,'delegation',a.delegation,
+                "SELECT jsonb_build_object('receipt',a.receipt,'claim',a.claim_attestation,
                      'add',a.winning_add,'certificate',a.terminal_receipt,'generation',a.terminal_generation,
                      'add_commit',added.commit_id,'remove_commit',removed.commit_id) AS payload
                  FROM mls_join_activations a
@@ -307,16 +322,45 @@ impl crate::PgAuthorityCommitStore {
             if &receipt.reservation.realm_id != realm || authority.generation < receipt.reservation.governance_generation {
                 return Err(refused("wrong governance cut"));
             }
-            let (terminal_outcome, winner, binding) = match (
-                row.payload["add_commit"].as_str(), row.payload["remove_commit"].as_str(),
-            ) {
-                (Some(id), None) => (MlsJoinClaimTerminalOutcome::AdmittedAdd, id, &row.payload["add"]["binding"]),
-                (None, Some(id)) => (MlsJoinClaimTerminalOutcome::CompensatedTimeoutRemove, id, &row.payload["delegation"]),
-                (None, None) if row.payload["add_commit"].is_null() && row.payload["remove_commit"].is_null() => {
-                    return Err(refused("fulfilment is pending"));
+            let reservation=&receipt.reservation;
+            receipt.validate_linkage().map_err(PersistenceError::database)?;
+            let binding=if let Some(request)=query {
+                request.validate().map_err(PersistenceError::database)?;
+                let proof=&request.claim_attestation;
+                if request.admission_id!=reservation.admission_id || &request.join_commit_id!=join
+                    || reservation.timeout_authorization.is_none()
+                    || proof.source_station_id!=reservation.issuer_station_id
+                    || proof.actor_id!=reservation.target.actor_id || proof.endpoint!=reservation.target.endpoint
+                    || proof.authorization_event_ref!=reservation.target.authorization_event_ref
+                    || proof.intended_scope!=reservation.effective_scope
+                    || proof.mls_group_id!=reservation.effective_scope.canonical_mls_group_id().map_err(PersistenceError::database)?
+                    || proof.requester_actor_id!=reservation.committer.actor_id
+                    || proof.leaf_allocation_digest.is_some()
+                    || proof.claimed_at<receipt.receipt.issued_at || proof.claimed_at>=reservation.expires_at {
+                    return Err(refused("claim differs from reservation"));
                 }
-                _ => return Err(refused("expected exactly one accepted terminal Commit")),
+                let value=json!(proof);
+                if !row.payload["claim"].is_null() && row.payload["claim"]!=value {return Err(refused("different winning claim"));}
+                value
+            }else{row.payload["claim"].clone()};
+            let winner=match (row.payload["add_commit"].as_str(),row.payload["remove_commit"].as_str()){
+                (Some(id),None)=>(MlsJoinClaimTerminalOutcome::AdmittedAdd,id.to_owned()),
+                (None,Some(id))=>(MlsJoinClaimTerminalOutcome::CompensatedTimeoutRemove,id.to_owned()),
+                (None,None)=>{
+                    if !row.payload["add"].is_null(){return Err(refused("missing winning commit"));}
+                    let Some(member)=sql_query("SELECT jsonb_build_object('id',m.current_commit_id) AS payload
+                        FROM member_state_current_states m JOIN stream_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id
+                        JOIN stream_commits j ON j.commit_id=$3 AND j.realm_id=m.realm_id
+                        WHERE m.realm_id=$1 AND m.member_id=$2 AND c.stream_position>j.stream_position AND c.stream_key=j.stream_key")
+                        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(reservation.target.actor_id.to_string())
+                        .bind::<Text,_>(join.as_str()).get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional()? else{return Ok(None);};
+                    let id=member.payload["id"].as_str().ok_or_else(||refused("missing replacement Commit"))?;
+                    let frozen=row.payload["certificate"]["winning_terminal_commit_id"].as_str().unwrap_or(id);
+                    (MlsJoinClaimTerminalOutcome::Superseded,frozen.to_owned())
+                },
+                _=>return Err(refused("conflicting terminal commits")),
             };
+            let (terminal_outcome,winner)=winner;
             let winning_terminal_commit_id = arkret_wire::StreamCommitId::new(winner.to_owned())
                 .map_err(PersistenceError::database)?;
             let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
@@ -347,7 +391,7 @@ impl crate::PgAuthorityCommitStore {
                     if &old.governor_service_id != station {
                         return Err(refused("frozen terminal belongs to another authority"));
                     }
-                    return Ok(old);
+                    return Ok(Some(old));
                 }
             }
             // After handoff only the signer changes. The winner is immutable.
@@ -373,7 +417,7 @@ impl crate::PgAuthorityCommitStore {
             .execute(&mut *conn)
             .await
             .map_err(PersistenceError::database)?;
-            Ok(terminal)
+            Ok(Some(terminal))
         })
         .await
         .map_err(PgTransactionError::into_persistence)
@@ -406,12 +450,12 @@ impl crate::PgAuthorityCommitStore {
                  FROM mls_join_receipt_journals j
                  JOIN mls_join_receipt_attempts a USING (issuer_station_id,admission_id)
                  JOIN ordinary_keypackage_claim_sources s
-                    ON s.source_id=j.issuer_station_id AND s.claim_request_id=a.claim_request_id
+                    ON s.source_id=j.issuer_station_id AND s.claim_request_token=a.claim_request_token
                     AND s.request_digest=a.claim_attestation->>'request_digest'
                     AND s.request_body->'mls_join_admission_receipt'=j.receipt
                     AND s.request_body->>'target_membership_commit_id'=$5
                  LEFT JOIN keypackage_claim_sources h
-                    ON h.source_id=s.source_id AND h.claim_request_id=s.claim_request_id
+                    ON h.source_id=s.source_id AND h.claim_request_token=s.claim_request_token
                     AND h.request_digest=s.request_digest
                  WHERE j.issuer_station_id=$1 AND j.admission_id=$2
                     AND a.claim_attestation->>'claim_id'=$3

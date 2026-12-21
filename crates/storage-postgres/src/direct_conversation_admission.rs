@@ -701,7 +701,7 @@ pub(crate) async fn peer_mls_admission_snapshot(
          LEFT JOIN keypackage_claim_welcome_bindings b ON b.claim_id=att.claim_id \
            AND b.welcome_id=att.welcome_id AND b.commit_event_ref=a.commit_event_ref \
          LEFT JOIN peer_keypackage_claims c ON \
-           (b.claim_id IS NOT NULL AND c.source_id=b.source_id AND c.claim_request_id=b.claim_request_id) \
+           (b.claim_id IS NOT NULL AND c.source_id=b.source_id AND c.claim_request_token=b.claim_request_token) \
            OR (b.claim_id IS NULL AND EXISTS( \
              SELECT 1 FROM jsonb_array_elements(c.outcome->'claims') claim(value) \
              WHERE claim.value->>'claim_id'=att.claim_id))) \

@@ -103,7 +103,7 @@ pub(super) async fn claim(
     if body.service_binding.destination_id != destination
         && state
             .mls_key_packages()
-            .peer_claim_original(body.claim_request_id.as_str(), &digest)
+            .peer_claim_original(body.claim_request_token.as_str(), &digest)
             .await
             .map_err(|error| AppError::internal(error.to_string()))?
             .is_none()
@@ -119,7 +119,7 @@ pub(super) async fn claim(
         .mls_key_packages()
         .realm_claim_source(
             body.service_binding.source_id.as_str(),
-            body.claim_request_id.as_str(),
+            body.claim_request_token.as_str(),
         )
         .await
         .map_err(claim_error)?
@@ -134,7 +134,7 @@ pub(super) async fn claim(
     let original = arkret_canonical::canonical_json_bytes(&peer)
         .map_err(|error| AppError::internal(error.to_string()))?;
     let query_body = PeerKeyPackagesClaimQueryRequestBody {
-        claim_request_id: body.claim_request_id.clone(),
+        claim_request_token: body.claim_request_token.clone(),
         request_digest: arkret_wire::Hash::new(digest.clone())
             .map_err(|error| AppError::internal(error.to_string()))?,
     };
@@ -190,7 +190,7 @@ pub(super) async fn claim(
                     &destination,
                     "/_arkret/peer/keys/keypackages/claim",
                     &original,
-                    Some(body.claim_request_id.as_str()),
+                    Some(body.claim_request_token.as_str()),
                 )
                 .await?
             }
@@ -230,7 +230,7 @@ pub(super) async fn capture_source_result(
         .mls_key_packages()
         .realm_claim_source(
             request.service_binding.source_id.as_str(),
-            request.claim_request_id.as_str(),
+            request.claim_request_token.as_str(),
         )
         .await
         .map_err(claim_error)?
@@ -303,7 +303,7 @@ pub(super) async fn capture_source_result(
             .mls_key_packages()
             .realm_claim_issuer_resolution(
                 request.service_binding.source_id.as_str(),
-                request.claim_request_id.as_str(),
+                request.claim_request_token.as_str(),
             )
             .await
             .map_err(claim_error)?

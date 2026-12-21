@@ -198,6 +198,7 @@ async fn postgres_adapter_guards_repair_device_snapshots_atomically() {
         .admit_founding_device(&persistence)
         .await
         .expect("accepted PCR genesis");
+    source.register_private_owner(&persistence).await.unwrap();
     let second = source
         .admit_accepted_device(&persistence, [97; 32])
         .await
@@ -902,13 +903,13 @@ async fn postgres_oversized_realm_snapshot_rejects_the_commit_without_writes() {
 
     // Grow an already-authoritative typed row -- the bootstrap Realm profile,
     // still covered by the StreamCommit that installed it -- until the closed
-    // signed snapshot is necessarily larger than 8 MiB. The next admission
+    // row violates the single-entry limit. The next admission
     // must measure the full post-commit durable cut and roll the whole
     // transaction back.
     let mut conn = pool.get().await.unwrap();
     let grown = diesel::sql_query(
         "UPDATE realm_bootstrap_current_states \
-         SET value = jsonb_set(value, '{name}', to_jsonb(repeat('x', $2::int))) \
+         SET value = jsonb_set(value, '{title}', to_jsonb(repeat('x', $2::int))) \
          WHERE realm_id = $1 AND state_family = 'realm_profile'",
     )
     .bind::<Text, _>(realm_id.as_str())
@@ -936,7 +937,7 @@ async fn postgres_oversized_realm_snapshot_rejects_the_commit_without_writes() {
     assert!(matches!(error, PersistenceError::Conflict(_)), "{error:?}");
     assert_eq!(
         error.conflict_code(),
-        Some(coland_storage::ConflictCode::SnapshotCapacityExceeded)
+        Some(coland_storage::ConflictCode::StateEntryLimitExceeded)
     );
     assert_event_and_commit_absent(&pool, event_id, commit_id).await;
 }
@@ -1478,13 +1479,30 @@ fn event_derived_realm_id(seed: &[u8]) -> String {
     arkret_identifiers::RealmId::from_event_id(&event_id).to_string()
 }
 
+async fn register_contract_accounts(pool: &PgPool, namespace: &str, owner: &str) {
+    use diesel::sql_types::Text;
+    use diesel_async::RunQueryDsl;
+    let mut conn = pool.get().await.unwrap();
+    for station in [format!("{owner}-station"), "-other-station".to_owned()] {
+        diesel::sql_query(
+            "INSERT INTO accounts(principal_id,station_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+        )
+        .bind::<Text, _>(format!("ak:did_core:web:{namespace}{owner}.example"))
+        .bind::<Text, _>(format!("ak:did_core:web:{namespace}{station}.example"))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn postgres_adapter_satisfies_shared_idempotency_contract() {
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
     let pool = database.pool();
     let _db_guard = DB_GUARD.lock().await;
-    let store = PgIdempotencyStore { pool };
     let namespace = format!("postgres-contract-{}", uuid::Uuid::now_v7());
+    register_contract_accounts(&pool, &namespace, "").await;
+    let store = PgIdempotencyStore { pool };
     assert_idempotency_store_contract(&store, &namespace).await;
 }
 
@@ -1493,8 +1511,9 @@ async fn postgres_adapter_satisfies_mimi_consent_correlation_contract() {
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
     let pool = database.pool();
     let _db_guard = DB_GUARD.lock().await;
-    let store = PgMimiConsentCorrelationStore { pool };
     let namespace = format!("postgres-mimi-consent-{}", uuid::Uuid::now_v7());
+    register_contract_accounts(&pool, &namespace, "-holder").await;
+    let store = PgMimiConsentCorrelationStore { pool };
     assert_mimi_consent_correlation_store_contract(&store, &namespace).await;
 }
 
@@ -1809,16 +1828,16 @@ async fn postgres_adapter_satisfies_last_resort_claim_ledger_contract() {
     assert_last_resort_claim_ledger_contract(&store, &accounts, &namespace, &device).await;
 
     let restarted_store = PgMlsKeyPackageStore { pool };
-    let claim_request_id = format!("local-last-resort:{namespace}-01");
+    let claim_request_token = format!("local-last-resort:{namespace}-01");
     let replayed = restarted_store
         .get_peer_claim(
             &format!("ak:did_core:web:{namespace}.example"),
-            &claim_request_id,
+            &claim_request_token,
         )
         .await
         .expect("reload last-resort ledger after store restart")
         .expect("last-resort ledger survives store restart");
-    assert_eq!(replayed.claim_request_id, claim_request_id);
+    assert_eq!(replayed.claim_request_token, claim_request_token);
     assert_eq!(replayed.state, "consumed");
     assert_eq!(
         replayed.consume_receipt,
@@ -1878,7 +1897,7 @@ async fn postgres_adapter_satisfies_last_resort_claim_ledger_contract() {
 
     let concurrent = PeerKeyPackageClaimLedgerRecord {
         source_id: format!("ak:did_core:web:{namespace}.example"),
-        claim_request_id: format!("local-last-resort:{namespace}-concurrent"),
+        claim_request_token: format!("local-last-resort:{namespace}-concurrent"),
         request_digest: "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
             .to_owned(),
         key_package_use: "last_resort".to_owned(),
@@ -1996,7 +2015,7 @@ async fn keypackage_revocation_closes_active_ledgers_atomically(
     );
     assert_eq!(
         store
-            .get_peer_claim(&active.source_id, &active.claim_request_id)
+            .get_peer_claim(&active.source_id, &active.claim_request_token)
             .await
             .unwrap()
             .as_ref(),
@@ -2005,7 +2024,7 @@ async fn keypackage_revocation_closes_active_ledgers_atomically(
     let revoked = store.try_claim(revoke()).await.unwrap().unwrap();
     assert_eq!(revoked.claimed_by_mls_group_id.as_deref(), Some("revoked"));
     let closed = store
-        .get_peer_claim(&active.source_id, &active.claim_request_id)
+        .get_peer_claim(&active.source_id, &active.claim_request_token)
         .await
         .unwrap()
         .unwrap();
@@ -2017,7 +2036,7 @@ async fn keypackage_revocation_closes_active_ledgers_atomically(
     assert_eq!(closed.request_digest, active.request_digest);
     assert_eq!(
         store
-            .get_peer_claim(&consumed.source_id, &consumed.claim_request_id)
+            .get_peer_claim(&consumed.source_id, &consumed.claim_request_token)
             .await
             .unwrap()
             .unwrap(),
@@ -2025,7 +2044,7 @@ async fn keypackage_revocation_closes_active_ledgers_atomically(
     );
     assert_eq!(
         store
-            .get_peer_claim(&expired.source_id, &expired.claim_request_id)
+            .get_peer_claim(&expired.source_id, &expired.claim_request_token)
             .await
             .unwrap()
             .unwrap(),
@@ -2035,7 +2054,7 @@ async fn keypackage_revocation_closes_active_ledgers_atomically(
         store
             .attach_peer_claim_consume_receipt(
                 &active.source_id,
-                &active.claim_request_id,
+                &active.claim_request_token,
                 &active.request_digest,
                 &serde_json::json!({"receipt":"too-late"}),
                 13_000
@@ -2068,9 +2087,19 @@ async fn postgres_account_data_cas_treats_an_absent_key_as_revision_zero() {
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
     let pool = database.pool();
     let _db_guard = DB_GUARD.lock().await;
+    let actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+        arkret_wire::DidCoreId::new("ak:did_core:web:postgres-cas.example").unwrap(),
+        arkret_wire::DidCoreId::new("ak:did_core:web:storage-contract.example").unwrap(),
+    ))
+    .to_string();
+    let actor = actor.as_str();
+    {
+        use diesel_async::RunQueryDsl;
+        let mut conn = pool.get().await.unwrap();
+        diesel::sql_query("INSERT INTO accounts(principal_id,station_id) VALUES ('ak:did_core:web:postgres-cas.example','ak:did_core:web:storage-contract.example') ON CONFLICT DO NOTHING").execute(&mut *conn).await.unwrap();
+    }
     let store = PgAccountDataStore { pool };
     let key = format!("client.postgres-cas.{}", uuid::Uuid::now_v7());
-    let actor = "did:web:postgres-cas.example";
     let invalid_create = AccountDataRecord {
         actor: actor.to_owned(),
         account_data_key: key.clone(),

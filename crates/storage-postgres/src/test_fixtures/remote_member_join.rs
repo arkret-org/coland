@@ -24,7 +24,6 @@ pub async fn prepare_remote_member_join(
     let mut forward = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
         PeerAuthorityForwardEventRequestBody {
             session_anchor_at: None,
-            claim_issuer_resolution: None,
             endpoint_auth_bundles: Vec::new(),
             branch: AuthorityForwardBranch::AuthorityForward,
             event_submission: submission.clone(),

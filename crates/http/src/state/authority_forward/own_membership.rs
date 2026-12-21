@@ -72,7 +72,6 @@ pub(super) async fn confirm(
     };
     if sub.approval_signatures.is_some()
         || sub.mls_join_admission_receipt.is_some()
-        || sub.mls_join_timeout_compensation.is_some()
         || !matches!(
             GenesisGovernance::from_genesis(&located.bundle.genesis_event).map_err(wire_refusal)?,
             GenesisGovernance::Collaboration

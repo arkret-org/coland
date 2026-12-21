@@ -275,7 +275,7 @@ pub(crate) async fn install_sidecar_commit(
         || payload.base_epoch() != prior.epoch
         || payload.next_epoch() != installation.epoch
         || binding.key_access_revision() != prior.current_key_access_revision
-        || payload.covers_key_access_revision() != prior.current_key_access_revision
+        || payload.covered_key_access_revision() != prior.current_key_access_revision
         || !installation.member_principals.contains(&event.actor_id)
     {
         return Err(fail());
@@ -337,7 +337,7 @@ pub(crate) async fn install_sidecar_commit(
     let next = MlsGroupValue {
         current_mls_commit_event_ref: event.event_id.clone(),
         epoch: installation.epoch,
-        covered_key_access_revision: payload.covers_key_access_revision(),
+        covered_key_access_revision: payload.covered_key_access_revision(),
         public_tree_ref: payload.ratchet_tree_ref().clone(),
         ..prior
     };
@@ -670,7 +670,7 @@ async fn install_authorized_mls_group(
                 ));
             }
             if binding.key_access_revision() != group.current_key_access_revision
-                || payload.covers_key_access_revision() != group.current_key_access_revision
+                || payload.covered_key_access_revision() != group.current_key_access_revision
             {
                 return Err(binding_mismatch(
                     "the Commit binding does not name the scope's current key-access revision",
@@ -707,7 +707,7 @@ async fn install_authorized_mls_group(
             MlsGroupValue {
                 current_mls_commit_event_ref: event.event_id.clone(),
                 epoch: payload.next_epoch(),
-                covered_key_access_revision: payload.covers_key_access_revision(),
+                covered_key_access_revision: payload.covered_key_access_revision(),
                 public_tree_ref: payload.ratchet_tree_ref().clone(),
                 ..group.clone()
             }
@@ -1355,7 +1355,7 @@ async fn queue_one_replicated_welcome(
     let genesis =
         serde_json::from_value(genesis.payload.clone()).map_err(PersistenceError::database)?;
     if proof.source_station_id.as_str() != claim.source_id
-        || proof.claim_request_id.as_str() != claim.claim_request_id
+        || proof.claim_request_token.as_str() != claim.claim_request_token
         || proof.request_digest.as_str() != claim.request_digest
     {
         return Err(binding_mismatch(
@@ -1366,8 +1366,8 @@ async fn queue_one_replicated_welcome(
     // already closed batch or replace an entry with another signed claim from H.
     let original = sql_query("SELECT EXISTS(SELECT 1 FROM jsonb_array_elements(outcome->'claims') e
             WHERE e->>'claim_id'=$4 AND e->'claim_attestation'=$5) AS present
-        FROM peer_keypackage_claims WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3 FOR UPDATE")
-        .bind::<Text,_>(&claim.source_id).bind::<Text,_>(&claim.claim_request_id).bind::<Text,_>(&claim.request_digest)
+        FROM peer_keypackage_claims WHERE source_id=$1 AND claim_request_token=$2 AND request_digest=$3 FOR UPDATE")
+        .bind::<Text,_>(&claim.source_id).bind::<Text,_>(&claim.claim_request_token).bind::<Text,_>(&claim.request_digest)
         .bind::<Text,_>(proof.claim_id.as_str()).bind::<Jsonb,_>(serde_json::json!(proof))
         .get_result::<crate::ExistsRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if !original.is_some_and(|row| row.present) {
@@ -1377,11 +1377,11 @@ async fn queue_one_replicated_welcome(
     }
     let digest = arkret_canonical::canonical_sha256(proof).map_err(PersistenceError::database)?;
     let kept = sql_query("INSERT INTO mls_recipient_claim_winners AS w
-        (source_id,claim_request_id,claim_id,claim_digest,commit_event_ref) VALUES($1,$2,$3,$4,$5)
+        (source_id,claim_request_token,claim_id,claim_digest,commit_event_ref) VALUES($1,$2,$3,$4,$5)
         ON CONFLICT(claim_id) DO UPDATE SET claim_id=EXCLUDED.claim_id
-        WHERE (w.source_id,w.claim_request_id,w.claim_digest,w.commit_event_ref)=
-              (EXCLUDED.source_id,EXCLUDED.claim_request_id,EXCLUDED.claim_digest,EXCLUDED.commit_event_ref)")
-        .bind::<Text,_>(&claim.source_id).bind::<Text,_>(&claim.claim_request_id)
+        WHERE (w.source_id,w.claim_request_token,w.claim_digest,w.commit_event_ref)=
+              (EXCLUDED.source_id,EXCLUDED.claim_request_token,EXCLUDED.claim_digest,EXCLUDED.commit_event_ref)")
+        .bind::<Text,_>(&claim.source_id).bind::<Text,_>(&claim.claim_request_token)
         .bind::<Text,_>(proof.claim_id.as_str()).bind::<Text,_>(&digest).bind::<Text,_>(event.event_id.as_str())
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     if kept != 1 {
@@ -1437,7 +1437,7 @@ async fn is_frozen_recovery_claim(
     }
     let origin = serde_json::json!({
         "source_id": claim.source_id,
-        "claim_request_id": claim.claim_request_id,
+        "claim_request_token": claim.claim_request_token,
         "request_digest": claim.request_digest,
     });
     let held = sql_query(
@@ -1493,7 +1493,7 @@ pub(crate) async fn bind_claim_welcome_in_connection(
         #[diesel(sql_type = Text)]
         source_id: String,
         #[diesel(sql_type = Text)]
-        claim_request_id: String,
+        claim_request_token: String,
         #[diesel(sql_type = Text)]
         welcome_id: String,
         #[diesel(sql_type = Text)]
@@ -1506,12 +1506,12 @@ pub(crate) async fn bind_claim_welcome_in_connection(
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     sql_query(
         "INSERT INTO keypackage_claim_welcome_bindings \
-         (claim_id,source_id,claim_request_id,welcome_id,welcome_digest,commit_event_ref) \
+         (claim_id,source_id,claim_request_token,welcome_id,welcome_digest,commit_event_ref) \
          VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
     )
     .bind::<Text, _>(welcome.keypackage_claim_ref.as_str())
     .bind::<Text, _>(&claim.source_id)
-    .bind::<Text, _>(&claim.claim_request_id)
+    .bind::<Text, _>(&claim.claim_request_token)
     .bind::<Text, _>(welcome.welcome_id.as_str())
     .bind::<Text, _>(digest.as_str())
     .bind::<Text, _>(welcome.commit_event_ref.as_str())
@@ -1519,7 +1519,7 @@ pub(crate) async fn bind_claim_welcome_in_connection(
     .await
     .map_err(PersistenceError::database)?;
     let bound = sql_query(
-        "SELECT source_id,claim_request_id,welcome_id,welcome_digest,commit_event_ref \
+        "SELECT source_id,claim_request_token,welcome_id,welcome_digest,commit_event_ref \
          FROM keypackage_claim_welcome_bindings WHERE claim_id=$1",
     )
     .bind::<Text, _>(welcome.keypackage_claim_ref.as_str())
@@ -1529,7 +1529,7 @@ pub(crate) async fn bind_claim_welcome_in_connection(
     .map_err(PersistenceError::database)?;
     let same = bound.is_some_and(|row| {
         row.source_id == claim.source_id
-            && row.claim_request_id == claim.claim_request_id
+            && row.claim_request_token == claim.claim_request_token
             && row.welcome_id == welcome.welcome_id.as_str()
             && row.welcome_digest == digest.as_str()
             && row.commit_event_ref == welcome.commit_event_ref.as_str()
@@ -1699,8 +1699,8 @@ pub(crate) async fn require_native_welcome_target(
             ));
         }
     };
-    let package=sql_query("SELECT p.keypackage_ref,p.effective_scope,l.claim_expires_at_unix_ms FROM peer_keypackage_claims l JOIN mls_key_packages p ON p.id=l.keypackage_id WHERE l.source_id=$1 AND l.claim_request_id=$2 AND l.request_digest=$3")
-        .bind::<Text,_>(&claim.source_id).bind::<Text,_>(&claim.claim_request_id).bind::<Text,_>(&claim.request_digest)
+    let package=sql_query("SELECT p.keypackage_ref,p.effective_scope,l.claim_expires_at_unix_ms FROM peer_keypackage_claims l JOIN mls_key_packages p ON p.id=l.keypackage_id WHERE l.source_id=$1 AND l.claim_request_token=$2 AND l.request_digest=$3")
+        .bind::<Text,_>(&claim.source_id).bind::<Text,_>(&claim.claim_request_token).bind::<Text,_>(&claim.request_digest)
         .get_result::<Package>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(package) = package else {
         if native || welcome.applet_device_scope_guard.is_some() {
@@ -1840,7 +1840,7 @@ async fn require_realm_source_claim(
         #[diesel(sql_type = Text)]
         source_id: String,
         #[diesel(sql_type = Text)]
-        claim_request_id: String,
+        claim_request_token: String,
     }
     let event = &transaction.event;
     let delivery = &welcome.delivery;
@@ -1848,7 +1848,7 @@ async fn require_realm_source_claim(
     // recipient ledger or an inference from Welcome wire fields. The held
     // Realm cut precedes this source row lock, as in source-result retention.
     let sources = sql_query(
-        "SELECT source_id,claim_request_id FROM realm_keypackage_claim_sources \
+        "SELECT source_id,claim_request_token FROM realm_keypackage_claim_sources \
          WHERE governing_realm_id=$1 AND result @> $2 LIMIT 2 FOR SHARE",
     )
     .bind::<Text, _>(
@@ -1871,7 +1871,7 @@ async fn require_realm_source_claim(
     // Reuse the original-method history and receipt verification. A cached
     // unsigned expiry or a producer's assertion is not sufficient evidence.
     let original = crate::boxed_future(|| {
-        crate::realm_claim_source::read(conn, &source.source_id, &source.claim_request_id)
+        crate::realm_claim_source::read(conn, &source.source_id, &source.claim_request_token)
     })
     .await?
     .ok_or_else(|| failed_precondition("Realm Add original claim source disappeared"))?;
@@ -1989,10 +1989,10 @@ async fn require_live_claim(
 ) -> PersistenceResult<arkret_canonical::Timestamp> {
     let row = sql_query(
         "SELECT request_digest,state,claim_expires_at_unix_ms FROM peer_keypackage_claims \
-         WHERE source_id=$1 AND claim_request_id=$2 FOR UPDATE",
+         WHERE source_id=$1 AND claim_request_token=$2 FOR UPDATE",
     )
     .bind::<Text, _>(&claim.source_id)
-    .bind::<Text, _>(&claim.claim_request_id)
+    .bind::<Text, _>(&claim.claim_request_token)
     .get_result::<ClaimLedgerRow>(&mut *conn)
     .await
     .optional()

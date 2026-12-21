@@ -1,15 +1,35 @@
 use super::*;
 
 impl AuthorityCommitApplication {
-    pub async fn escrow_join_compensation(
+    pub async fn due_join_timeouts(
         &self,
-        submission: &arkret_wire::EventAdmissionSubmission,
-        history: &arkret_models_identity::AuthenticatedServiceResolution,
         local: &arkret_wire::DidCoreId,
-    ) -> ServiceResult<arkret_wire::StreamCommit> {
+        after: &str,
+    ) -> ServiceResult<
+        Vec<(
+            arkret_wire::ActorId,
+            arkret_wire::RealmId,
+            arkret_wire::MlsJoinTimeoutCompensation,
+        )>,
+    > {
+        Ok(self.store().due_join_timeouts(local, after).await?)
+    }
+
+    pub async fn resolve_join_finality(
+        &self,
+        request: &arkret_wire::MlsJoinFinalityRequestBody,
+        local: &DidCoreId,
+        method: &DidUrl,
+        key: &SigningKey,
+    ) -> ServiceResult<arkret_wire::MlsJoinFinalityResponseBody> {
+        use ed25519_dalek::Signer as _;
         Ok(self
             .store()
-            .escrow_join_compensation(submission, history, local)
+            .resolve_join_finality(request, local, method, &|bytes| {
+                Ok(arkret_canonical::base64url_encode(
+                    key.sign(bytes).to_bytes(),
+                ))
+            })
             .await?)
     }
 

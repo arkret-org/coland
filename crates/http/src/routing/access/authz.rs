@@ -1,7 +1,7 @@
 //! Authorization HTTP surface.
 //!
 //! Surfaces:
-//! - `GET  /_arkret/self/authz/effective-grants/resolve`  — direct grants visible to a subject
+//! - `POST /_arkret/self/authz/effective-grants/resolve`  — direct grants visible to a subject
 //!
 //! Read the visible grants from their durable typed current results at one cut.
 
@@ -119,14 +119,20 @@ async fn effective_grants(
 ) -> coland_http::result::JsonResult<EffectiveGrantSnapshot> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let service_read = req.headers().contains_key("source-service-id");
-    let session_actor = if service_read {
+    let (session_actor, device_id, session_id) = if service_read {
         let service =
             crate::routing::extensions::applet_bridge::verify_self_service_grant_read(state, req)
                 .await?;
-        ActorId::service(service.service_id)
+        (ActorId::service(service.service_id), None, None)
     } else {
         let session = aa.authenticated_session(state, req).await?;
-        crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?
+        (
+            crate::routing::identity::session_actor::session_actor_from_credential(
+                state, &session,
+            )?,
+            session.human_device_id().cloned(),
+            Some(session.token_hash.clone()),
+        )
     };
     if req.uri().query().is_some() {
         return Err(AppError::param_invalid(
@@ -139,7 +145,41 @@ async fn effective_grants(
         .map_err(|_| AppError::param_invalid("invalid effective grant selection"))?;
     let realm_id = body.realm_id;
     let subject_actor = effective_grants_subject(body.subject_actor_id, &session_actor)?;
-    let evaluated_at = body.evaluation_at.unwrap_or_else(now);
+    use crate::routing::collection_cursor;
+    let limit = body.limit.unwrap_or(100);
+    if !(1..=200).contains(&limit) {
+        return Err(AppError::param_invalid("invalid grant page limit"));
+    }
+    let selection = serde_json::json!([
+        "effective_grants",
+        realm_id,
+        subject_actor,
+        body.evaluation_at,
+        limit,
+        session_id
+    ]);
+    let context = arkret_server::CursorBindingContext::new(
+        session_actor.to_string(),
+        device_id,
+        state.service_core_id(),
+        arkret_server::cursor_filter_digest(&selection).map_err(collection_cursor::cursor_error)?,
+    );
+    let marker = collection_cursor::resolve::<(String, String, usize)>(
+        state,
+        body.cursor.as_deref(),
+        &context,
+    )
+    .await?;
+    let invalid = || crate::app_error!(CursorInvalid, "grant selection has changed");
+    let (evaluated_at, start, expected, expiry) = match marker {
+        Some(((at, digest, start), expiry)) => (
+            at.parse().map_err(|_| invalid())?,
+            start,
+            Some(digest),
+            Some(expiry),
+        ),
+        None => (body.evaluation_at.unwrap_or_else(now), 0, None, None),
+    };
     let caller_can_query_subject = effective_grants_subject_allowed(
         &subject_actor,
         &session_actor,
@@ -153,17 +193,58 @@ async fn effective_grants(
     let authorization =
         crate::authz::actor_realm_authorization(state, &realm_id, &subject_actor, evaluated_at)
             .await?;
-    let grants = authorization
+    let mut grants = authorization
         .grants
         .into_iter()
         .map(EffectiveCapabilityGrantView::from)
         .collect::<Vec<_>>();
+    grants.sort_by(|a, b| a.grant.id.as_str().cmp(b.grant.id.as_str()));
     let state_digest = coland_storage::effective_capability_grant_state_digest(&grants)
         .map_err(|error| AppError::internal(format!("effective grant digest failed: {error}")))?;
+    if expected
+        .as_deref()
+        .is_some_and(|id| id != state_digest.as_str() || start >= grants.len())
+    {
+        return Err(invalid());
+    }
+    let mut end = start;
+    // Reserve the maximum cursor, digest and response framing before filling a page.
+    let mut bytes = 8192usize;
+    for grant in grants.iter().skip(start).take(usize::from(limit)) {
+        let len = serde_json::to_vec(grant)
+            .map_err(|e| AppError::internal(e.to_string()))?
+            .len()
+            + 1;
+        if bytes + len > 8 * 1024 * 1024 {
+            break;
+        }
+        bytes += len;
+        end += 1;
+    }
+    let has_more = end < grants.len();
+    if has_more && end == start {
+        return Err(AppError::internal("oversize effective grant"));
+    }
+    let next_cursor = if has_more {
+        Some(
+            collection_cursor::issue(
+                state,
+                context,
+                (evaluated_at.to_string(), state_digest.as_str(), end),
+                expiry,
+                session_id,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     coland_http::result::json_ok(EffectiveGrantSnapshot {
-        grants,
+        grants: grants.drain(start..end).collect(),
         state_digest,
         evaluated_at,
+        next_cursor,
+        has_more,
     })
 }
 

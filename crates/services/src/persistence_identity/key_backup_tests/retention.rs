@@ -423,7 +423,7 @@ fn unlock_issuance(
         .unwrap()
     };
     let challenge = arkret_models_crypto::KeysBackupsUnlockChallenge {
-        challenge_id: random(),
+        challenge_token: random(),
         challenge: random(),
 
         operation: arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_COMMAND_UNLOCK_V1.into(),
@@ -480,7 +480,7 @@ async fn unlock_issuance_freezes_complete_request_across_retry_and_reopen() {
         first
     );
     let replay = unlock_issuance(&fixture, &package, at, Some(history.clone()));
-    assert_ne!(replay["challenge_id"], first["challenge_id"]);
+    assert_ne!(replay["challenge_token"], first["challenge_token"]);
     let reopened = service(database.pool());
     assert_eq!(
         reopened
@@ -550,5 +550,5 @@ async fn unlock_issuance_cannot_rebind_history_after_old_challenge_expires() {
             .unwrap(),
         renewed
     );
-    assert_ne!(renewed["challenge_id"], first["challenge_id"]);
+    assert_ne!(renewed["challenge_token"], first["challenge_token"]);
 }

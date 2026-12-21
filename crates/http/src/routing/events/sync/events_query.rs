@@ -554,7 +554,7 @@ fn snapshot_head_requires_one_closed_stream_selector() {
 pub(super) async fn realm_state_snapshot_head(
     depot: &mut Depot,
     req: &mut Request,
-) -> coland_http::result::GuardedJsonResult<arkret_wire::RealmStateSnapshot> {
+) -> coland_http::result::GuardedJsonResult<serde_json::Value> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     if req.uri().query().is_some() {
         return Err(coland_http::error::AppError::param_invalid(
@@ -565,6 +565,7 @@ pub(super) async fn realm_state_snapshot_head(
         .parse_json()
         .await
         .map_err(|_| coland_http::error::AppError::param_invalid("invalid snapshot selector"))?;
+    let signatures = body.include_authority_signatures.unwrap_or(false);
     let stream = body.stream_ref;
     if stream.realm_id().is_none() {
         return Err(coland_http::error::AppError::param_invalid(
@@ -574,8 +575,10 @@ pub(super) async fn realm_state_snapshot_head(
     if let Ok(device) = depot
         .get_typed::<crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice>(
     ) {
-        return crate::routing::realm_state_snapshot::native_snapshot(state, device, &stream, None)
-            .await;
+        return crate::routing::realm_state_snapshot::native_snapshot(
+            state, device, &stream, None, None, signatures,
+        )
+        .await;
     }
     let session = authenticated_session(state, req)
         .await
@@ -600,7 +603,7 @@ pub(super) async fn realm_state_snapshot_head(
         .map_err(|error| coland_http::error::AppError::internal(error.to_string()))?
     {
         return crate::routing::realm_state_snapshot::private_snapshot(
-            state, &session, account, &stream, None,
+            state, &session, account, &stream, None, None, signatures,
         )
         .await;
     }
@@ -633,7 +636,17 @@ pub(super) async fn realm_state_snapshot_head(
     crate::routing::realm_state_snapshot::require_visible_stream(&manifest, &stream)?;
     let input = coland_storage::AccountContentDeliveryInput::snapshot(&manifest);
     let guard = super::content_delivery_guard(state, &session, &input).await?;
-    coland_http::result::guarded_json_ok(manifest, guard)
+    coland_http::result::guarded_json_ok(
+        crate::routing::realm_state_snapshot::page_response(
+            state,
+            &manifest,
+            None,
+            signatures,
+            serde_json::json!(["self", session.token_hash]),
+        )
+        .await?,
+        guard,
+    )
 }
 
 #[cfg_attr(
@@ -645,26 +658,29 @@ pub(super) async fn realm_state_snapshot_head(
 pub(super) async fn realm_state_snapshot_by_ref(
     depot: &mut Depot,
     req: &mut Request,
-) -> coland_http::result::GuardedJsonResult<arkret_wire::RealmStateSnapshot> {
+) -> coland_http::result::GuardedJsonResult<serde_json::Value> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let snapshot_id = req
         .param::<String>("snapshot_id")
         .and_then(|value| arkret_wire::RealmSnapshotId::new(value).ok())
         .ok_or_else(|| coland_http::error::AppError::param_invalid("invalid snapshot_id"))?;
-    // By-reference reads always return the original signed snapshot. Accept
-    // the registered optional signature request, while excluding undeclared
-    // and repeated query members.
-    if let Some(query) = req.uri().query() {
-        let mut members = url::form_urlencoded::parse(query.as_bytes());
-        if !matches!(
-            members.next(),
-            Some((name, value)) if name == "include_authority_signatures"
-                && matches!(value.as_ref(), "true" | "false")
-        ) || members.next().is_some()
-        {
-            return Err(coland_http::error::AppError::param_invalid(
-                "unexpected snapshot query",
-            ));
+    let mut cursor = None;
+    let mut signatures = None;
+    for (key, value) in
+        url::form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes())
+    {
+        match key.as_ref() {
+            "cursor" if cursor.is_none() && !value.is_empty() => cursor = Some(value.into_owned()),
+            "include_authority_signatures"
+                if signatures.is_none() && matches!(value.as_ref(), "true" | "false") =>
+            {
+                signatures = Some(value == "true")
+            }
+            _ => {
+                return Err(coland_http::error::AppError::param_invalid(
+                    "invalid snapshot query",
+                ));
+            }
         }
     }
     if let Ok(device) = depot
@@ -677,6 +693,8 @@ pub(super) async fn realm_state_snapshot_by_ref(
             device,
             &stream,
             Some(&snapshot_id),
+            cursor.as_deref(),
+            signatures.unwrap_or(false),
         )
         .await;
     }
@@ -715,6 +733,8 @@ pub(super) async fn realm_state_snapshot_by_ref(
             account,
             &stream,
             Some(&snapshot_id),
+            cursor.as_deref(),
+            signatures.unwrap_or(false),
         )
         .await;
     }
@@ -743,7 +763,17 @@ pub(super) async fn realm_state_snapshot_by_ref(
             &snapshot,
         )
         .await?;
-        return coland_http::result::guarded_json_ok(snapshot, Some(guard));
+        return coland_http::result::guarded_json_ok(
+            crate::routing::realm_state_snapshot::page_response(
+                state,
+                &snapshot,
+                cursor.as_deref(),
+                signatures.unwrap_or(false),
+                serde_json::json!(["self", session.token_hash]),
+            )
+            .await?,
+            Some(guard),
+        );
     }
     if is_realm_deleted(state, &realm_id).await {
         return Err(denied());
@@ -763,5 +793,15 @@ pub(super) async fn realm_state_snapshot_by_ref(
     crate::routing::realm_state_snapshot::require_visible_stream(&snapshot, &stream)?;
     let input = coland_storage::AccountContentDeliveryInput::snapshot(&snapshot);
     let guard = super::content_delivery_guard(state, &session, &input).await?;
-    coland_http::result::guarded_json_ok(snapshot, guard)
+    coland_http::result::guarded_json_ok(
+        crate::routing::realm_state_snapshot::page_response(
+            state,
+            &snapshot,
+            cursor.as_deref(),
+            signatures.unwrap_or(false),
+            serde_json::json!(["self", session.token_hash]),
+        )
+        .await?,
+        guard,
+    )
 }

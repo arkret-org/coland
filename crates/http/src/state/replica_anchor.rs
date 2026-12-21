@@ -103,8 +103,8 @@ async fn verify_native_genesis_producer(
 
 const BOOTSTRAP_PATH: &str = "/_arkret/peer/realm-joins/bootstrap";
 const SCAN_PATH: &str = "/_arkret/peer/streams/scan";
-/// A signed snapshot is held to 8 MiB inline; the bundle and heads ride along.
-const BOOTSTRAP_MAX_BYTES: usize = 12 * 1024 * 1024;
+/// Every response, including the evidence-bearing manifest, is bounded.
+const BOOTSTRAP_MAX_BYTES: usize = 8 * 1024 * 1024;
 const SCAN_MAX_BYTES: usize = 16 * 1024 * 1024;
 const SCAN_PAGE_LIMIT: u16 = 128;
 /// How often the pending anchors a restart or an unreachable governing
@@ -748,6 +748,9 @@ async fn prepare_history_original(
         })
         .ok_or("missing current member join")?;
     let request = PeerRealmJoinBootstrapRequestBody {
+        snapshot_id: None,
+        cursor: None,
+        governance_generation: None,
         request_id: RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7()))
             .map_err(temporary)?,
         realm_id: realm_id.clone(),
@@ -764,8 +767,9 @@ async fn prepare_history_original(
         BOOTSTRAP_MAX_BYTES,
     )
     .await?;
-    let outcome: PeerRealmJoinBootstrapResponseBody =
-        serde_json::from_slice(&body).map_err(temporary)?;
+    let outcome = collect_bootstrap(state, governor, &request, &body)
+        .await
+        .map_err(temporary)?;
     let history = &outcome.snapshot;
     request
         .validate_history_snapshot(history)
@@ -907,6 +911,9 @@ async fn verified_account_snapshot(
     .await
     .map_err(|error| error.message)?;
     let request = PeerRealmJoinBootstrapRequestBody {
+        snapshot_id: None,
+        cursor: None,
+        governance_generation: None,
         content_intent: None,
         history_stream_ref: None,
         request_id: RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7()))
@@ -923,8 +930,9 @@ async fn verified_account_snapshot(
         BOOTSTRAP_MAX_BYTES,
     )
     .await?;
-    let outcome: PeerRealmJoinBootstrapResponseBody =
-        serde_json::from_slice(&body).map_err(temporary)?;
+    let outcome = collect_bootstrap(state, &governance, &request, &body)
+        .await
+        .map_err(temporary)?;
     if outcome.request_id != request.request_id || outcome.snapshot.realm_id != *realm_id {
         return Err("bootstrap answer does not bind the Account Snapshot request".to_owned());
     }
@@ -1203,6 +1211,9 @@ pub(crate) async fn foreign_content_ceiling(
     };
     for intent in &home.intents {
         let query = PeerRealmJoinBootstrapRequestBody {
+            snapshot_id: None,
+            cursor: None,
+            governance_generation: None,
             request_id: RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7()))
                 .map_err(temporary)?,
             realm_id: home.realm.clone(),
@@ -1305,6 +1316,9 @@ pub(crate) async fn verify_foreign_project_history(
     };
     let denied = || crate::error::AppError::capability_denied("Agent history is unavailable");
     let request = PeerRealmJoinBootstrapRequestBody {
+        snapshot_id: None,
+        cursor: None,
+        governance_generation: None,
         realm_id: query
             .scan
             .stream_ref
@@ -1344,8 +1358,9 @@ pub(crate) async fn verify_foreign_project_history(
         BOOTSTRAP_MAX_BYTES,
     )
     .await?;
-    let outcome: PeerRealmJoinBootstrapResponseBody =
-        serde_json::from_slice(&body).map_err(|_| unavailable())?;
+    let outcome = collect_bootstrap(state, governor, &request, &body)
+        .await
+        .map_err(|_| unavailable())?;
     if outcome.request_id != request.request_id {
         return Err(unavailable());
     }
@@ -1788,6 +1803,9 @@ async fn anchor_stream_with_forward_source(
     let realm_id = &anchor.realm_id;
     let join = &anchor.join_commit;
     let request = PeerRealmJoinBootstrapRequestBody {
+        snapshot_id: None,
+        cursor: None,
+        governance_generation: None,
         content_intent: None,
         history_stream_ref: None,
         request_id: RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7()))
@@ -1807,8 +1825,9 @@ async fn anchor_stream_with_forward_source(
     if let Some((session, event)) = forward_source {
         require_forward_source(state, session, event, located).await?;
     }
-    let outcome: PeerRealmJoinBootstrapResponseBody =
-        serde_json::from_slice(&body).map_err(temporary)?;
+    let outcome = collect_bootstrap(state, governance, &request, &body)
+        .await
+        .map_err(temporary)?;
     if outcome.request_id != request.request_id || outcome.snapshot.realm_id != *realm_id {
         return Err("bootstrap answer does not bind the request".to_owned());
     }
@@ -2884,4 +2903,41 @@ async fn store_scanned(
         prefix = commit.stream_position <= anchored.stream_position,
         "held Realm replica filled one position");
     Ok(())
+}
+
+async fn collect_bootstrap(
+    state: &AppState,
+    governor: &DidCoreId,
+    request: &PeerRealmJoinBootstrapRequestBody,
+    bytes: &[u8],
+) -> Result<PeerRealmJoinBootstrapResponseBody, String> {
+    use arkret_models_kernel::governance::realm_join_intake::{
+        PeerBootstrapFirst, PeerBootstrapPage,
+    };
+    let first: PeerBootstrapFirst = serde_json::from_slice(bytes).map_err(temporary)?;
+    if first.request_id != request.request_id
+        || first.snapshot.manifest.realm_id != request.realm_id
+    {
+        return Err("unbound peer manifest".into());
+    }
+    let generation = first.snapshot.manifest.governance_generation;
+    let mut assembly = first.snapshot.start().map_err(temporary)?;
+    while let Some((id, token)) = assembly.continuation().map_err(temporary)? {
+        let mut next = request.clone();
+        next.snapshot_id = Some(id.clone());
+        next.cursor = Some(token.to_owned());
+        next.governance_generation = Some(generation);
+        let bytes = post_peer(state, governor, BOOTSTRAP_PATH, &next, BOOTSTRAP_MAX_BYTES).await?;
+        let page: PeerBootstrapPage = serde_json::from_slice(&bytes).map_err(temporary)?;
+        if page.request_id != request.request_id {
+            return Err("unbound peer snapshot page".into());
+        }
+        assembly.push(page.snapshot_page).map_err(temporary)?;
+    }
+    Ok(PeerRealmJoinBootstrapResponseBody {
+        request_id: first.request_id,
+        authority_bundle: first.authority_bundle,
+        producer_signer_fact: first.producer_signer_fact,
+        snapshot: assembly.finish().map_err(temporary)?,
+    })
 }

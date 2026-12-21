@@ -62,11 +62,3 @@ pub async fn settle(config: &AppConfig, db: Db, path: &str) -> anyhow::Result<se
         .await?;
     Ok(serde_json::to_value(input.terminal)?)
 }
-
-/// H recovers C's frozen issuance evidence locally. Only G may confirm J.
-pub async fn escrow(config: &AppConfig, db: Db, path: &str) -> anyhow::Result<serde_json::Value> {
-    let input: arkret_wire::EventAdmissionSubmission =
-        serde_json::from_reader(std::fs::File::open(path).context("open join escrow")?)?;
-    let (state, _) = super::operator::load_existing_state(config, db).await?;
-    Ok(serde_json::to_value(state.escrow_join(input).await?)?)
-}

@@ -34,14 +34,14 @@ pub(crate) async fn read(
     source: &str,
     id: &str,
 ) -> PersistenceResult<Option<RealmKeyPackageClaimSource>> {
-    let row = sql_query("SELECT governing_realm_id,request_digest,request_body,result,issuer_histories FROM realm_keypackage_claim_sources WHERE source_id=$1 AND claim_request_id=$2")
+    let row = sql_query("SELECT governing_realm_id,request_digest,request_body,result,issuer_histories FROM realm_keypackage_claim_sources WHERE source_id=$1 AND claim_request_token=$2")
         .bind::<Text,_>(source).bind::<Text,_>(id).get_result::<Row>(&mut *conn)
         .await.optional().map_err(PersistenceError::database)?;
     let Some(row) = row else { return Ok(None) };
     let request: Request = serde_json::from_value(row.request_body).map_err(invalid)?;
     request.validate_shape().map_err(invalid)?;
     if request.service_binding.source_id.as_str() != source
-        || request.claim_request_id.as_str() != id
+        || request.claim_request_token.as_str() != id
         || request
             .requester_actor_id
             .as_ref()
@@ -121,7 +121,7 @@ async fn validate_result(
 ) -> PersistenceResult<()> {
     result.validate_shape().map_err(invalid)?;
     let digest = arkret_canonical::canonical_sha256(request).map_err(invalid)?;
-    if result.claim_request_id != request.claim_request_id
+    if result.claim_request_token != request.claim_request_token
         || matches!(result.state, State::Unknown | State::Pending)
     {
         return Err(invalid("unresolved or unrelated result"));
@@ -306,7 +306,7 @@ pub(crate) async fn retain(
     let original = read(
         conn,
         request.service_binding.source_id.as_str(),
-        request.claim_request_id.as_str(),
+        request.claim_request_token.as_str(),
     )
     .await?
     .ok_or_else(|| invalid("original was not durably registered"))?;
@@ -356,8 +356,8 @@ pub(crate) async fn retain(
             return Err(invalid("claim original cannot change"));
         }
     }
-    sql_query("UPDATE realm_keypackage_claim_sources SET result=$3,issuer_histories=$4 WHERE source_id=$1 AND claim_request_id=$2")
-        .bind::<Text,_>(request.service_binding.source_id.as_str()).bind::<Text,_>(request.claim_request_id.as_str())
+    sql_query("UPDATE realm_keypackage_claim_sources SET result=$3,issuer_histories=$4 WHERE source_id=$1 AND claim_request_token=$2")
+        .bind::<Text,_>(request.service_binding.source_id.as_str()).bind::<Text,_>(request.claim_request_token.as_str())
         .bind::<Jsonb,_>(json!(result)).bind::<Jsonb,_>(json!(histories)).execute(conn).await.map_err(PersistenceError::database)?;
     Ok(result.clone())
 }
@@ -366,7 +366,7 @@ pub(crate) async fn validate_archive(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
 ) -> PersistenceResult<()> {
-    let rows = sql_query("SELECT jsonb_build_object('source',source_id,'id',claim_request_id) AS payload FROM realm_keypackage_claim_sources WHERE governing_realm_id=$1")
+    let rows = sql_query("SELECT jsonb_build_object('source',source_id,'id',claim_request_token) AS payload FROM realm_keypackage_claim_sources WHERE governing_realm_id=$1")
         .bind::<Text,_>(realm.as_str()).load::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     for row in rows {
         read(

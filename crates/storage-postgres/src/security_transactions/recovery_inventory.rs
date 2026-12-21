@@ -205,7 +205,7 @@ pub(super) async fn claim_commits(
         return Ok(None);
     };
     let source_id = field(source, "source_id")?;
-    let request_id = field(source, "claim_request_id")?;
+    let request_id = field(source, "claim_request_token")?;
     let key = crate::mls_group_current_states::scope_key(scope)?;
     let mut events = BTreeSet::new();
     for entry in &outcome.claims {
@@ -215,9 +215,9 @@ pub(super) async fn claim_commits(
             "SELECT to_jsonb(commit_event_ref) AS payload FROM mls_roster_add_claims
             WHERE scope_key=$1 AND claim_id=$2 AND claim_attestation=$3
             UNION SELECT to_jsonb(commit_event_ref) FROM mls_recipient_claim_winners
-            WHERE source_id=$4 AND claim_request_id=$5 AND claim_id=$2 AND claim_digest=$6
+            WHERE source_id=$4 AND claim_request_token=$5 AND claim_id=$2 AND claim_digest=$6
             UNION SELECT to_jsonb(commit_event_ref) FROM keypackage_claim_welcome_bindings
-            WHERE source_id=$4 AND claim_request_id=$5 AND claim_id=$2",
+            WHERE source_id=$4 AND claim_request_token=$5 AND claim_id=$2",
         )
         .bind::<Text, _>(&key)
         .bind::<Text, _>(proof.claim_id.as_str())
@@ -481,15 +481,15 @@ async fn verified_allocation(
     source: &Value,
 ) -> PersistenceResult<Option<arkret_models_crypto::KeyPackagesClaimResponseBody>> {
     let source_id = field(source, "source_id")?;
-    let request_id = field(source, "claim_request_id")?;
+    let request_id = field(source, "claim_request_token")?;
     let request_digest = field(source, "request_digest")?;
     let batch = sql_query("SELECT jsonb_build_object('outcome', l.outcome,
             'history', COALESCE(h.resolution, i.claim_issuer_resolution, o.claim_issuer_resolution)) AS payload
         FROM peer_keypackage_claims l
-        LEFT JOIN keypackage_claim_sources i USING(source_id,claim_request_id,request_digest)
-        LEFT JOIN ordinary_keypackage_claim_sources o USING(source_id,claim_request_id,request_digest)
-        LEFT JOIN realm_claim_issuer_histories h ON h.source_id=l.source_id AND h.claim_request_id=l.claim_request_id
-        WHERE l.source_id=$1 AND l.claim_request_id=$2 AND l.request_digest=$3 AND l.outcome IS NOT NULL")
+        LEFT JOIN keypackage_claim_sources i USING(source_id,claim_request_token,request_digest)
+        LEFT JOIN ordinary_keypackage_claim_sources o USING(source_id,claim_request_token,request_digest)
+        LEFT JOIN realm_claim_issuer_histories h ON h.source_id=l.source_id AND h.claim_request_token=l.claim_request_token
+        WHERE l.source_id=$1 AND l.claim_request_token=$2 AND l.request_digest=$3 AND l.outcome IS NOT NULL")
         .bind::<Text,_>(source_id).bind::<Text,_>(request_id).bind::<Text,_>(request_digest)
         .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(batch) = batch else { return Ok(None) };
@@ -503,7 +503,7 @@ async fn verified_allocation(
         .map_err(invalid)?;
     let receipt = &outcome.claim_receipt;
     if receipt.source_id.as_str() != source_id
-        || receipt.claim_request_id.as_str() != request_id
+        || receipt.claim_request_token.as_str() != request_id
         || receipt.request_digest.as_str() != request_digest
         || &crate::realm_claim_history::verified_command(conn, &outcome)
             .await?

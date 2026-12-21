@@ -2187,6 +2187,7 @@ async fn revalidate_projection_inputs_in_connection(
             ));
         };
         let (stream, revision) = match entry {
+            Entry::MessageRevision(row) => (&request.stream_ref, &row.revision),
             Entry::Relation(row) => (&request.stream_ref, &row.revision),
             Entry::StrandWatch(row) => (&request.stream_ref, &row.revision),
             Entry::MemberJoinOrigin(row) => (&request.stream_ref, &row.revision),
@@ -2838,8 +2839,8 @@ pub(crate) async fn welcome_eligible(
            SELECT 1 FROM member_state_current_states m
            JOIN keypackage_claim_welcome_bindings b ON b.claim_id=$4 AND b.welcome_id=$5
              AND b.commit_event_ref=$6 AND b.welcome_digest=$7
-           JOIN peer_keypackage_claims l USING(source_id,claim_request_id)
-           LEFT JOIN realm_claim_issuer_histories h USING(source_id,claim_request_id)
+           JOIN peer_keypackage_claims l USING(source_id,claim_request_token)
+           LEFT JOIN realm_claim_issuer_histories h USING(source_id,claim_request_token)
            CROSS JOIN LATERAL jsonb_array_elements(COALESCE(l.outcome,h.closed_claim_outcome)->'claims') c
            WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join'
              AND member_join_eligible(m.realm_id,m.member_id,m.current_commit_id)

@@ -130,7 +130,8 @@ async fn require_known_context(
         "SELECT EXISTS (
             SELECT 1 FROM realm_state_snapshot_issuances issued
             JOIN realm_state_snapshots s ON s.snapshot_id=issued.snapshot_id
-            CROSS JOIN LATERAL jsonb_array_elements(s.snapshot_json->'current_state_entries') entry
+            JOIN realm_state_snapshot_pages pg ON pg.snapshot_id=s.snapshot_id
+            CROSS JOIN LATERAL jsonb_array_elements(pg.entries) entry
             CROSS JOIN LATERAL jsonb_array_elements(s.snapshot_json->'visible_stream_heads') head
             WHERE s.realm_id=$1 AND issued.account_id=$2 AND head->'stream_ref'=$3
               AND (entry->'revision'->>'stream_position')::bigint <= (head->>'stream_position')::bigint

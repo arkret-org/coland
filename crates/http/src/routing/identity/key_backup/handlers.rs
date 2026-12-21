@@ -626,9 +626,9 @@ pub(super) async fn unlock_key_backup(
         }
     };
     let authority_id = match &account_proof.authority {
-        arkret_models_crypto::KeyBackupUnlockAuthority::CurrentDevice { challenge_id, .. } => {
-            challenge_id.as_str()
-        }
+        arkret_models_crypto::KeyBackupUnlockAuthority::CurrentDevice {
+            challenge_token, ..
+        } => challenge_token.as_str(),
         arkret_models_crypto::KeyBackupUnlockAuthority::RecoverySession {
             recovery_session_id,
         } => recovery_session_id.as_str(),
@@ -703,7 +703,7 @@ pub(super) async fn delete_key_backup(
     let _ = arkret_identifiers::BackupId::new(backup_id.clone())
         .map_err(|error| AppError::param_invalid(format!("backup_id is invalid: {error}")))?;
     // spec `keys_backups_delete_request_body` (additionalProperties: false):
-    // `{request_id, challenge_id, proof, reason?}` travels in the JSON body,
+    // `{request_id, challenge_token, proof, reason?}` travels in the JSON body,
     // never a header.
     let body = req
         .parse_json::<KeysBackupsDeleteRequestBody>()

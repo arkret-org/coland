@@ -662,12 +662,9 @@ pub(crate) async fn approval_accounts(
             .load::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
         // The current projection was read successfully. A vote bound to a
         // different Commit cannot satisfy the current approval requirement.
-        let row = rows.pop().ok_or_else(|| {
-            refused(
-                "approval_required",
-                "approval Policy is no longer current",
-            )
-        })?;
+        let row = rows
+            .pop()
+            .ok_or_else(|| refused("approval_required", "approval Policy is no longer current"))?;
         if !rows.is_empty() {
             return Err(refused(
                 "signature_invalid",

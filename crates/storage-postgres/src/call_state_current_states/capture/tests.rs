@@ -516,7 +516,7 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
         match mutation {
             "wrong_call" => changed.call_id = CallId::from_event_id(&row(&fixture, 1).0.event_id),
             "wrong_start" => changed.recording_start_event_id = row(&fixture, 1).0.event_id,
-            "wrong_label" => changed.encryption.exporter_label = "ak.rtc-transcript-key/v1".into(),
+            "wrong_label" => changed.encryption.exporter_label = "ak.rtc-transcript-key-v1".into(),
             "wrong_size" => changed.size_bytes += 1,
             _ => {
                 changed.encryption.nonce_prefix =

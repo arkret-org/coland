@@ -24,7 +24,6 @@ async fn source(
     let (info, tree) = prepared.group.public_group_state_bytes().unwrap();
     let mut request = PeerAuthorityForwardEventRequestBody {
         session_anchor_at: None,
-        claim_issuer_resolution: None,
         endpoint_auth_bundles: Vec::new(),
         branch: AuthorityForwardBranch::AuthorityForward,
         event_submission: EventAdmissionSubmission::new(event.clone()),

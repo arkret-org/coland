@@ -227,7 +227,7 @@ pub(super) async fn require_current_claim_generation(
     {
         let original = sql_query(
             "SELECT receipt->'reservation' AS payload
-            FROM mls_join_activations WHERE realm_id=$1 AND join_commit_id=$2",
+            FROM mls_join_activations WHERE realm_id=$1 AND join_commit_id=$2 FOR UPDATE",
         )
         .bind::<Text, _>(realm.as_str())
         .bind::<Text, _>(join.as_str())
@@ -247,7 +247,8 @@ pub(super) async fn require_current_claim_generation(
                 && approved.authorization_event_ref == sender.key.authorization_ref.event_id
                 && matches!(&approved.endpoint, EndpointId::Device { device_id } if device_id == &sender.device_id)
         });
-        if reservation.post_join_claim_max_count != Some(1)
+        if reservation.timeout_authorization.is_none()
+            || reservation.post_join_claim_max_count != Some(1)
             || reservation.effective_scope != proof.intended_scope
             || reservation
                 .effective_scope
@@ -290,7 +291,7 @@ pub(super) async fn require_current_claim_generation(
         let now = arkret_canonical::Timestamp::now().max(transaction.commit.committed_at);
         if now >= proof.expires_at || now >= reservation.expires_at {
             return Err(failed_precondition(
-                "first Add requires live escrow and claim",
+                "first Add requires a live reservation and claim",
             ));
         }
         let binding = serde_json::json!({
@@ -303,18 +304,15 @@ pub(super) async fn require_current_claim_generation(
             "binding": binding,
         });
         let changed = sql_query(
-            "UPDATE mls_join_activations a SET winning_add=$3
-             WHERE realm_id=$1 AND join_commit_id=$2
-               AND (winning_add IS NULL OR winning_add=$3)
-               AND delegation IS NOT NULL AND delegation @> $4 AND claim_attestation=$5
-               AND NOT EXISTS (SELECT 1 FROM membership_compensation_evidence m
-                   WHERE m.delegation_id=a.delegation_id)",
+            "UPDATE mls_join_activations SET winning_add=$3,claim_attestation=$4,claim_issuer_resolution=$5
+             WHERE realm_id=$1 AND join_commit_id=$2 AND winning_add IS NULL
+               AND delegation IS NULL AND terminal_receipt IS NULL",
         )
         .bind::<Text, _>(realm.as_str())
         .bind::<Text, _>(join.as_str())
         .bind::<Jsonb, _>(winner)
-        .bind::<Jsonb, _>(binding)
         .bind::<Jsonb, _>(serde_json::json!(proof))
+        .bind::<Jsonb, _>(serde_json::to_value(&source.claim_issuer_resolution).map_err(PersistenceError::database)?)
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;

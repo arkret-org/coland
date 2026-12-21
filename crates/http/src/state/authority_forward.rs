@@ -374,23 +374,7 @@ pub(crate) async fn admit_forwarded_event(
     let event = &request.event_submission.event;
     super::authority_agent_pcr_genesis::refuse_standalone_birth(event)?;
     request.validate().map_err(wire_refusal)?;
-    if let Some(claim) = request
-        .event_submission
-        .post_join_claim_attestation
-        .as_deref()
-    {
-        // The authenticated claimant H can only supplement an existing J.
-        // Never route these bytes through Event acceptance or generic replay.
-        require_federated_scope(state, event).await?;
-        if claim.source_station_id != peer.source_service_id {
-            return Err(ServiceError::protocol(
-                ErrorCode::CapabilityDenied,
-                "different claim source",
-            ));
-        }
-    } else {
-        require_native_origin(state, peer, event).await?;
-    }
+    require_native_origin(state, peer, event).await?;
     let stream = event.stream_ref().map_err(wire_refusal)?;
     if state
         .authority_commits()
@@ -401,26 +385,6 @@ pub(crate) async fn admit_forwarded_event(
             "{}: stream is frozen due to persisted federation equivocation evidence",
             coland_storage::ConflictCode::ForkQuarantine
         )));
-    }
-    if let Some(history) = request.claim_issuer_resolution.as_deref() {
-        if state
-            .authority_commits()
-            .committed_event(&event.event_id)
-            .await?
-            .is_none()
-        {
-            return Err(ServiceError::SchemaViolation(
-                "first admission cannot include escrow".into(),
-            ));
-        }
-        let commit = state
-            .authority_commits()
-            .escrow_join_compensation(&request.event_submission, history, &state.service_core_id())
-            .await?;
-        return Ok(AuthoritySubmitResponseBody::Accepted {
-            status: arkret_wire::AuthorityCommitStatus::Duplicate,
-            commit,
-        });
     }
     if request.is_organization_pcr_genesis_candidate() {
         return super::authority_organization_pcr_genesis::admit_forwarded(state, peer, request)
@@ -1575,7 +1539,6 @@ async fn forward_self_event_inner(
     let mut service_resolutions = Vec::new();
     let mut request = PeerAuthorityForwardEventRequestBody {
         session_anchor_at: session.and_then(crate::routing::session_budget::anchor),
-        claim_issuer_resolution: None,
         endpoint_auth_bundles: Vec::new(),
         branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
         event_submission: inner,

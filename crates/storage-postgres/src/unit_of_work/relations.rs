@@ -28,21 +28,7 @@ fn relation_current_state_mutation(
     }
 }
 
-fn relation_domain_matches_value(
-    domain: &arkret_models_collaboration::objects::relation::RelationPrimaryConflictDomain,
-    relation: &arkret_models_collaboration::objects::relation::Relation,
-) -> bool {
-    domain.relation_kind == relation.relation_kind
-        && domain.from_ref == relation.from_ref
-        && match domain.domain_kind {
-            arkret_models_collaboration::objects::relation::RelationPrimaryConflictDomainKind::Tuple => {
-                domain.to_ref.as_ref() == Some(&relation.to_ref)
-            }
-            arkret_models_collaboration::objects::relation::RelationPrimaryConflictDomainKind::From => {
-                domain.to_ref.is_none()
-            }
-        }
-}
+use crate::relation_current_states::relation_domain_matches_value;
 
 pub(super) fn relation_revision_matches(
     row: &RelationCurrentStateRow,

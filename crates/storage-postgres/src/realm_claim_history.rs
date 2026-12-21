@@ -27,11 +27,11 @@ struct RealmRow {
 
 pub(crate) async fn original(
     conn: &mut AsyncPgConnection,
-    claim_request_id: &str,
+    claim_request_token: &str,
     request_digest: &str,
 ) -> PersistenceResult<Option<arkret_models_crypto::KeyPackagesClaimRequestBody>> {
-    let rows = sql_query("SELECT request_body AS payload FROM keypackage_claim_sources WHERE claim_request_id=$1 AND request_digest=$2 UNION SELECT request_body AS payload FROM realm_keypackage_claim_sources WHERE claim_request_id=$1 AND request_digest=$2 UNION SELECT request_body AS payload FROM ordinary_keypackage_claim_sources WHERE claim_request_id=$1 AND request_digest=$2 LIMIT 2")
-        .bind::<Text,_>(claim_request_id).bind::<Text,_>(request_digest)
+    let rows = sql_query("SELECT request_body AS payload FROM keypackage_claim_sources WHERE claim_request_token=$1 AND request_digest=$2 UNION SELECT request_body AS payload FROM realm_keypackage_claim_sources WHERE claim_request_token=$1 AND request_digest=$2 UNION SELECT request_body AS payload FROM ordinary_keypackage_claim_sources WHERE claim_request_token=$1 AND request_digest=$2 LIMIT 2")
+        .bind::<Text,_>(claim_request_token).bind::<Text,_>(request_digest)
         .get_results::<crate::JsonPayloadRow>(conn).await.map_err(PersistenceError::database)?;
     if rows.len() > 1 {
         return Err(invalid("ambiguous original request"));
@@ -42,7 +42,7 @@ pub(crate) async fn original(
     let request: arkret_models_crypto::KeyPackagesClaimRequestBody =
         serde_json::from_value(row.payload).map_err(invalid)?;
     request.validate_shape().map_err(invalid)?;
-    if request.claim_request_id.as_str() != claim_request_id
+    if request.claim_request_token.as_str() != claim_request_token
         || arkret_canonical::canonical_sha256(&request).map_err(invalid)? != request_digest
     {
         return Err(invalid("original request digest mismatch"));
@@ -58,7 +58,7 @@ pub(crate) async fn verified_command(
     let receipt = &outcome.claim_receipt;
     let request = original(
         conn,
-        receipt.claim_request_id.as_str(),
+        receipt.claim_request_token.as_str(),
         receipt.request_digest.as_str(),
     )
     .await?
@@ -70,10 +70,10 @@ pub(crate) async fn verified_command(
 pub(crate) async fn lock_mutation(
     conn: &mut AsyncPgConnection,
     source_id: &str,
-    claim_request_id: &str,
+    claim_request_token: &str,
 ) -> PersistenceResult<()> {
-    let row=sql_query("SELECT governing_realm_id AS realm_id FROM keypackage_claim_sources WHERE source_id=$1 AND claim_request_id=$2 AND governing_realm_id IS NOT NULL")
-        .bind::<Text,_>(source_id).bind::<Text,_>(claim_request_id)
+    let row=sql_query("SELECT governing_realm_id AS realm_id FROM keypackage_claim_sources WHERE source_id=$1 AND claim_request_token=$2 AND governing_realm_id IS NOT NULL")
+        .bind::<Text,_>(source_id).bind::<Text,_>(claim_request_token)
         .get_result::<RealmRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if let Some(row) = row {
         let realm = arkret_wire::RealmId::new(row.realm_id).map_err(invalid)?;
@@ -94,15 +94,15 @@ pub(crate) async fn retain(
     // Ordinary budget-only failures remain eligible for normal expiry pruning.
     let request = &admission.request;
     let original = serde_json::to_value(request).map_err(invalid)?;
-    sql_query("INSERT INTO keypackage_claim_sources(source_id,claim_request_id,request_digest,request_body,governing_realm_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
+    sql_query("INSERT INTO keypackage_claim_sources(source_id,claim_request_token,request_digest,request_body,governing_realm_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
         .bind::<Text,_>(&attempt.ledger.source_id)
-        .bind::<Text,_>(&attempt.ledger.claim_request_id)
+        .bind::<Text,_>(&attempt.ledger.claim_request_token)
         .bind::<Text,_>(&attempt.ledger.request_digest)
         .bind::<Jsonb,_>(&original)
         .bind::<Nullable<Text>,_>(request.target_actor_id.as_ref().and_then(|actor|actor.as_realm_actor_id()).map(|actor|actor.realm_id.as_str()))
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
-    let retained = sql_query("SELECT request_body AS payload FROM keypackage_claim_sources WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3")
-        .bind::<Text,_>(&attempt.ledger.source_id).bind::<Text,_>(&attempt.ledger.claim_request_id)
+    let retained = sql_query("SELECT request_body AS payload FROM keypackage_claim_sources WHERE source_id=$1 AND claim_request_token=$2 AND request_digest=$3")
+        .bind::<Text,_>(&attempt.ledger.source_id).bind::<Text,_>(&attempt.ledger.claim_request_token)
         .bind::<Text,_>(&attempt.ledger.request_digest)
         .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if retained.is_none_or(|row| row.payload != original) {
@@ -125,8 +125,8 @@ pub(crate) async fn retain(
     )
     .map_err(invalid)?;
     if admission.request.target_actor_id.is_none() {
-        sql_query("UPDATE keypackage_claim_sources SET claim_issuer_resolution=$3 WHERE source_id=$1 AND claim_request_id=$2")
-            .bind::<Text,_>(&attempt.ledger.source_id).bind::<Text,_>(&attempt.ledger.claim_request_id)
+        sql_query("UPDATE keypackage_claim_sources SET claim_issuer_resolution=$3 WHERE source_id=$1 AND claim_request_token=$2")
+            .bind::<Text,_>(&attempt.ledger.source_id).bind::<Text,_>(&attempt.ledger.claim_request_token)
             .bind::<Jsonb,_>(serde_json::to_value(resolution).map_err(invalid)?)
             .execute(conn).await.map_err(PersistenceError::database)?;
         return Ok(());
@@ -155,10 +155,10 @@ pub(crate) async fn retain(
         receipt.claimed_at,
     )
     .await?;
-    sql_query("INSERT INTO realm_claim_issuer_histories(realm_id,source_id,claim_request_id,resolution) VALUES($1,$2,$3,$4)")
+    sql_query("INSERT INTO realm_claim_issuer_histories(realm_id,source_id,claim_request_token,resolution) VALUES($1,$2,$3,$4)")
         .bind::<Text,_>(admission.request.intended_scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
         .bind::<Text,_>(&attempt.ledger.source_id)
-        .bind::<Text,_>(&attempt.ledger.claim_request_id)
+        .bind::<Text,_>(&attempt.ledger.claim_request_token)
         .bind::<Jsonb,_>(serde_json::to_value(resolution).map_err(invalid)?)
         .execute(conn).await.map_err(PersistenceError::database)?;
     Ok(())
@@ -167,10 +167,10 @@ pub(crate) async fn retain(
 pub(crate) async fn read(
     conn: &mut AsyncPgConnection,
     source_id: &str,
-    claim_request_id: &str,
+    claim_request_token: &str,
 ) -> PersistenceResult<Option<AuthenticatedServiceResolution>> {
-    let row = sql_query("SELECT h.resolution,COALESCE(c.outcome,h.closed_claim_outcome) AS outcome FROM realm_claim_issuer_histories h JOIN peer_keypackage_claims c ON c.source_id=h.source_id AND c.claim_request_id=h.claim_request_id WHERE h.source_id=$1 AND h.claim_request_id=$2")
-        .bind::<Text,_>(source_id).bind::<Text,_>(claim_request_id)
+    let row = sql_query("SELECT h.resolution,COALESCE(c.outcome,h.closed_claim_outcome) AS outcome FROM realm_claim_issuer_histories h JOIN peer_keypackage_claims c ON c.source_id=h.source_id AND c.claim_request_token=h.claim_request_token WHERE h.source_id=$1 AND h.claim_request_token=$2")
+        .bind::<Text,_>(source_id).bind::<Text,_>(claim_request_token)
         .get_result::<History>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(row) = row else { return Ok(None) };
     let outcome: arkret_models_crypto::KeyPackagesClaimResponseBody =
@@ -180,7 +180,7 @@ pub(crate) async fn read(
     let request = verified_command(conn, &outcome).await?;
     let receipt = &outcome.claim_receipt;
     if receipt.source_id.as_str() != source_id
-        || receipt.claim_request_id.as_str() != claim_request_id
+        || receipt.claim_request_token.as_str() != claim_request_token
         || request.target_actor_id.is_none()
         || resolution.service_kind != "station"
     {

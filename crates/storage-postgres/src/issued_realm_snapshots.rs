@@ -213,7 +213,9 @@ impl PgIssuedRealmSnapshotArchive {
                 return Ok(None);
             };
             let snapshot: arkret_wire::RealmStateSnapshot =
-                serde_json::from_value(row.snapshot_json).map_err(PersistenceError::database)?;
+                crate::issued_realm_snapshots::load_pages(&mut *conn, row.snapshot_json)
+                    .await
+                    .map_err(PersistenceError::database)?;
             if snapshot.snapshot_id != *snapshot_id
                 || &snapshot.realm_id != realm_id
                 || derived_snapshot_id(&snapshot)? != *snapshot_id
@@ -260,7 +262,9 @@ impl PgIssuedRealmSnapshotArchive {
                 return Ok(None);
             };
             let snapshot: arkret_wire::RealmStateSnapshot =
-                serde_json::from_value(row.snapshot_json).map_err(PersistenceError::database)?;
+                crate::issued_realm_snapshots::load_pages(&mut *conn, row.snapshot_json)
+                    .await
+                    .map_err(PersistenceError::database)?;
             if snapshot.snapshot_id != *snapshot_id
                 || &snapshot.realm_id != realm_id
                 || derived_snapshot_id(&snapshot)? != *snapshot_id
@@ -306,7 +310,9 @@ pub(crate) async fn retained_project_history_candidate(
     .map_err(PersistenceError::database)?;
     let Some(row) = row else { return Ok(None) };
     let snapshot: arkret_wire::RealmStateSnapshot =
-        serde_json::from_value(row.snapshot_json).map_err(PersistenceError::database)?;
+        crate::issued_realm_snapshots::load_pages(&mut *conn, row.snapshot_json)
+            .await
+            .map_err(PersistenceError::database)?;
     snapshot
         .validate_purpose()
         .map_err(PersistenceError::database)?;
@@ -397,6 +403,7 @@ async fn store_actor_issuance(
             "snapshot_ref_conflicts_with_issued_object".to_owned(),
         ));
     }
+    store_pages(conn, snapshot).await?;
     sql_query(
         "INSERT INTO realm_state_snapshot_issuances (snapshot_id, account_id) \
          VALUES ($1,$2) ON CONFLICT (snapshot_id, account_id) DO NOTHING",
@@ -472,7 +479,9 @@ pub(crate) async fn issue_actor_head_in_connection(
     let mut issued = None;
     for candidate in candidates {
         let existing: arkret_wire::RealmStateSnapshot =
-            serde_json::from_value(candidate.snapshot_json).map_err(PersistenceError::database)?;
+            crate::issued_realm_snapshots::load_pages(&mut *conn, candidate.snapshot_json)
+                .await
+                .map_err(PersistenceError::database)?;
         if !coland_storage::signed_snapshot_matches_material(&existing, material)
             || existing.signature.verification_method != signed.signature.verification_method
             || derived_snapshot_id(&existing)? != existing.snapshot_id
@@ -683,10 +692,11 @@ async fn guard_account_pin_originals(
     }
     let observations = sql_query(
         "SELECT s.snapshot_json->'visible_stream_heads' AS heads, s.snapshot_json->'retention_and_history_floor' AS floors, \
-         jsonb_path_query_array(s.snapshot_json, '$.current_state_entries[*] ? (@.selector.kind == \"pin\")') AS pins \
+         jsonb_path_query_array(pg.entries, '$[*] ? (@.selector.kind == \"pin\")') AS pins \
          FROM realm_state_snapshot_issuances i JOIN realm_state_snapshots s ON s.snapshot_id=i.snapshot_id \
+         JOIN realm_state_snapshot_pages pg ON pg.snapshot_id=s.snapshot_id \
          WHERE i.account_id=$1 AND s.realm_id=$2 AND s.governance_generation=$3 \
-         AND s.snapshot_json->>'snapshot_kind'='full_recovery' AND s.snapshot_json->'current_state_entries' @> '[{\"selector\":{\"kind\":\"pin\"}}]'::jsonb"
+         AND s.snapshot_json->>'snapshot_kind'='full_recovery' AND pg.entries @> '[{\"selector\":{\"kind\":\"pin\"}}]'::jsonb"
     ).bind::<Text,_>(account_key(account)?).bind::<Text,_>(snapshot.realm_id.as_str())
      .bind::<super::BigInt,_>(i64::try_from(snapshot.governance_generation).map_err(PersistenceError::database)?)
      .load::<PriorPins>(conn).await.map_err(PersistenceError::database)?;
@@ -1215,7 +1225,9 @@ pub(crate) async fn served_current_snapshot(
             .is_some_and(|basis| basis.other_reader || basis.pending);
     for row in rows {
         let snapshot: arkret_wire::RealmStateSnapshot =
-            serde_json::from_value(row.snapshot_json).map_err(PersistenceError::database)?;
+            crate::issued_realm_snapshots::load_pages(&mut *conn, row.snapshot_json)
+                .await
+                .map_err(PersistenceError::database)?;
         // The archived original belongs to this Account. Another hosted
         // reader's Pin rows cannot replace it, even at an identical cut.
         let same_account_cut = shared_pin_incomplete
@@ -2223,7 +2235,7 @@ pub(crate) async fn freeze_window(
                     .load::<SnapshotJsonRow>(&mut *conn)
                     .await?;
                     for candidate in candidates {
-                        let snapshot: arkret_wire::RealmStateSnapshot = match serde_json::from_value(candidate.snapshot_json) {
+                        let snapshot: arkret_wire::RealmStateSnapshot = match crate::issued_realm_snapshots::load_pages(&mut *conn,candidate.snapshot_json).await {
                             Ok(snapshot)=>snapshot,
                             Err(_) if owner.is_some()=>continue,
                             Err(error)=>return Err(PersistenceError::database(error).into()),
@@ -2409,7 +2421,7 @@ pub(crate) async fn freeze_window(
                     .load::<SnapshotJsonRow>(&mut *conn)
                     .await?;
                     for candidate in candidates {
-                        let snapshot: arkret_wire::RealmStateSnapshot = match serde_json::from_value(candidate.snapshot_json) {
+                        let snapshot: arkret_wire::RealmStateSnapshot = match crate::issued_realm_snapshots::load_pages(&mut *conn,candidate.snapshot_json).await {
                             Ok(snapshot)=>snapshot,
                             Err(_) if owner.is_some()=>continue,
                             Err(error)=>return Err(PersistenceError::database(error).into()),
@@ -2570,7 +2582,9 @@ pub(crate) async fn account_window_basis(
             return Ok(None);
         }
         let snapshot: arkret_wire::RealmStateSnapshot =
-            serde_json::from_value(row.snapshot_json).map_err(PersistenceError::database)?;
+            crate::issued_realm_snapshots::load_pages(&mut *conn, row.snapshot_json)
+                .await
+                .map_err(PersistenceError::database)?;
         let Some(anchor) = snapshot
             .visible_stream_heads
             .iter()
@@ -2691,7 +2705,9 @@ pub(crate) async fn issued_snapshot_stream(
         return Ok(None);
     };
     let snapshot: arkret_wire::RealmStateSnapshot =
-        serde_json::from_value(row.snapshot_json).map_err(PersistenceError::database)?;
+        crate::issued_realm_snapshots::load_pages(&mut *conn, row.snapshot_json)
+            .await
+            .map_err(PersistenceError::database)?;
     if snapshot.snapshot_id != *snapshot_id || derived_snapshot_id(&snapshot)? != *snapshot_id {
         return Err(PersistenceError::Internal("snapshot index mismatch".into()));
     }
@@ -2956,7 +2972,7 @@ mod tests {
     }
 
     #[test]
-    fn complete_signed_body_over_eight_mib_is_rejected_whole() {
+    fn oversized_row_cannot_be_signed_even_if_manifest_is_small() {
         let base = signed_snapshot();
         let sized = |payload: usize| {
             let material = coland_storage::RealmStateSnapshotMaterial {
@@ -2981,27 +2997,10 @@ mod tests {
                 &ed25519_dalek::SigningKey::from_bytes(&[0x73; 32]),
                 base.created_at,
             )
-            .unwrap()
         };
-        let probe = sized(0);
-        let overhead = arkret_canonical::canonical_json_bytes(&probe)
-            .unwrap()
-            .len();
-        let exact = sized(coland_storage::MAX_INLINE_REALM_STATE_SNAPSHOT_BYTES - overhead);
-        assert_eq!(
-            arkret_canonical::canonical_json_bytes(&exact)
-                .unwrap()
-                .len(),
-            coland_storage::MAX_INLINE_REALM_STATE_SNAPSHOT_BYTES,
-        );
-        coland_storage::enforce_inline_realm_state_snapshot_capacity(&exact).unwrap();
-        let over = sized(coland_storage::MAX_INLINE_REALM_STATE_SNAPSHOT_BYTES - overhead + 1);
-        let error =
-            coland_storage::enforce_inline_realm_state_snapshot_capacity(&over).unwrap_err();
-        assert_eq!(
-            error.conflict_code(),
-            Some(coland_storage::ConflictCode::SnapshotCapacityExceeded),
-        );
+        let small = sized(0).unwrap();
+        coland_storage::enforce_inline_realm_state_snapshot_capacity(&small).unwrap();
+        assert!(sized(1_048_576).is_err());
     }
 
     async fn wait_for_session_lock(
@@ -3376,6 +3375,7 @@ mod tests {
         .execute(&mut conn)
         .await
         .unwrap();
+        store_pages(&mut conn, &handoff).await.unwrap();
         assert!(
             read(&alice, &handoff.realm_id, &handoff.snapshot_id)
                 .await
@@ -3393,4 +3393,62 @@ mod tests {
             Some(handoff),
         );
     }
+}
+
+pub(crate) async fn store_pages(
+    conn: &mut AsyncPgConnection,
+    snapshot: &arkret_wire::RealmStateSnapshot,
+) -> PersistenceResult<()> {
+    for (index, entries) in snapshot
+        .compact_pages()
+        .map_err(PersistenceError::database)?
+        .into_iter()
+        .enumerate()
+    {
+        let changed=sql_query("INSERT INTO realm_state_snapshot_pages(snapshot_id,page_index,entries)
+            VALUES ($1,$2,$3) ON CONFLICT (snapshot_id,page_index) DO UPDATE SET entries=EXCLUDED.entries
+            WHERE realm_state_snapshot_pages.entries=EXCLUDED.entries")
+            .bind::<Text,_>(snapshot.snapshot_id.as_str())
+            .bind::<diesel::sql_types::Integer,_>(index as i32)
+            .bind::<Jsonb,_>(serde_json::to_value(entries).map_err(PersistenceError::database)?)
+            .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        if changed != 1 {
+            return Err(PersistenceError::Conflict(
+                "conflicting snapshot page".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn load_pages(
+    conn: &mut AsyncPgConnection,
+    body: Value,
+) -> PersistenceResult<arkret_wire::RealmStateSnapshot> {
+    let manifest: arkret_wire::SnapshotManifest =
+        serde_json::from_value(body).map_err(PersistenceError::database)?;
+    let id = manifest.snapshot_id.clone();
+    let count = manifest.page_digests.len();
+    // This is a local assembly. The marker never leaves storage.
+    let mut assembly = arkret_wire::SnapshotFirst {
+        manifest,
+        page: None,
+        next_cursor: Some("ak:cursor:AA".into()),
+    }
+    .start()
+    .map_err(PersistenceError::database)?;
+    for index in 0..count {
+        let row=sql_query("SELECT entries AS payload FROM realm_state_snapshot_pages WHERE snapshot_id=$1 AND page_index=$2")
+            .bind::<Text,_>(id.as_str()).bind::<diesel::sql_types::Integer,_>(index as i32)
+            .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        assembly
+            .push(arkret_wire::SnapshotPage {
+                snapshot_id: id.clone(),
+                page_index: index as u16,
+                entries: serde_json::from_value(row.payload).map_err(PersistenceError::database)?,
+                next_cursor: (index + 1 < count).then(|| "ak:cursor:AA".into()),
+            })
+            .map_err(PersistenceError::database)?;
+    }
+    assembly.finish().map_err(PersistenceError::database)
 }

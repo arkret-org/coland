@@ -252,11 +252,11 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             let original = sql_query(
                 "UPDATE ordinary_keypackage_claim_sources
             SET claim_issuer_resolution=COALESCE(claim_issuer_resolution,$4)
-            WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3
+            WHERE source_id=$1 AND claim_request_token=$2 AND request_digest=$3
             RETURNING claim_issuer_resolution AS payload",
             )
             .bind::<Text, _>(receipt.source_id.as_str())
-            .bind::<Text, _>(outcome.claim_request_id.as_str())
+            .bind::<Text, _>(outcome.claim_request_token.as_str())
             .bind::<Text, _>(receipt.request_digest.as_str())
             .bind::<Jsonb, _>(serde_json::to_value(history).map_err(PersistenceError::database)?)
             .get_result::<crate::JsonPayloadRow>(&mut *conn)
@@ -297,24 +297,24 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
     > {
         let mut conn = pg_conn(&self.pool).await?;
         sql_query("WITH due AS (
-            SELECT source_id, claim_request_id FROM peer_keypackage_claims
+            SELECT source_id, claim_request_token FROM peer_keypackage_claims
             WHERE keypackage_id IS NOT NULL AND key_package_use='single_use'
               AND outcome IS NOT NULL AND state IN ('claimed','revoked','expired','consumed')
               AND claim_expires_at_unix_ms<=extract(epoch FROM clock_timestamp())*1000
               AND (finality_retry_at IS NULL OR finality_retry_at<=clock_timestamp())
-              AND (source_id,claim_request_id)>($1,$2)
-            ORDER BY source_id,claim_request_id LIMIT 16 FOR UPDATE SKIP LOCKED
+              AND (source_id,claim_request_token)>($1,$2)
+            ORDER BY source_id,claim_request_token LIMIT 16 FOR UPDATE SKIP LOCKED
         ), reserved AS (
             UPDATE peer_keypackage_claims p SET
               finality_retry_at=clock_timestamp()+interval '1 minute'*(1<<p.finality_retry_exponent),
               finality_retry_exponent=least(5,p.finality_retry_exponent+1)
-            FROM due WHERE (p.source_id,p.claim_request_id)=(due.source_id,due.claim_request_id)
+            FROM due WHERE (p.source_id,p.claim_request_token)=(due.source_id,due.claim_request_token)
             RETURNING p.*
         )
         SELECT jsonb_build_array(l.outcome,COALESCE((SELECT jsonb_agg(e->'claim_id') FROM jsonb_array_elements(l.outcome->'claims') e
-            WHERE NOT EXISTS(SELECT 1 FROM keypackage_claim_welcome_bindings b WHERE b.claim_id=e->>'claim_id' AND b.source_id=l.source_id AND b.claim_request_id=l.claim_request_id)
-              AND NOT EXISTS(SELECT 1 FROM mls_claim_entry_finalities f WHERE f.source_id=l.source_id AND f.claim_request_id=l.claim_request_id AND f.claim_id=e->>'claim_id')), '[]'::jsonb))
-            AS payload FROM reserved l ORDER BY source_id,claim_request_id").bind::<Text,_>(after.0).bind::<Text,_>(after.1)
+            WHERE NOT EXISTS(SELECT 1 FROM keypackage_claim_welcome_bindings b WHERE b.claim_id=e->>'claim_id' AND b.source_id=l.source_id AND b.claim_request_token=l.claim_request_token)
+              AND NOT EXISTS(SELECT 1 FROM mls_claim_entry_finalities f WHERE f.source_id=l.source_id AND f.claim_request_token=l.claim_request_token AND f.claim_id=e->>'claim_id')), '[]'::jsonb))
+            AS payload FROM reserved l ORDER BY source_id,claim_request_token").bind::<Text,_>(after.0).bind::<Text,_>(after.1)
             .get_results::<crate::JsonPayloadRow>(&mut conn).await.map_err(PersistenceError::database)?.into_iter()
             .map(|r|serde_json::from_value(r.payload).map_err(PersistenceError::database)).collect()
     }
@@ -326,12 +326,12 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
     ) -> PersistenceResult<()> {
         let mut conn = pg_conn(&self.pool).await?;
         let original = &proof.claim_attestation;
-        sql_query("INSERT INTO mls_claim_entry_finalities(source_id,claim_request_id,claim_id,proof,governance_resolution,authority_bundle)
-            SELECT l.source_id,l.claim_request_id,$3,$4,$5,$6 FROM peer_keypackage_claims l CROSS JOIN LATERAL jsonb_array_elements(l.outcome->'claims') e
-            WHERE l.source_id=$1 AND l.claim_request_id=$2 AND l.keypackage_id IS NOT NULL AND l.key_package_use='single_use'
+        sql_query("INSERT INTO mls_claim_entry_finalities(source_id,claim_request_token,claim_id,proof,governance_resolution,authority_bundle)
+            SELECT l.source_id,l.claim_request_token,$3,$4,$5,$6 FROM peer_keypackage_claims l CROSS JOIN LATERAL jsonb_array_elements(l.outcome->'claims') e
+            WHERE l.source_id=$1 AND l.claim_request_token=$2 AND l.keypackage_id IS NOT NULL AND l.key_package_use='single_use'
             AND l.request_digest=$7 AND e->'claim_attestation'=$4->'claim_attestation' AND e->>'claim_id'=$3
             ON CONFLICT DO NOTHING")
-            .bind::<Text,_>(original.source_station_id.as_str()).bind::<Text,_>(original.claim_request_id.as_str())
+            .bind::<Text,_>(original.source_station_id.as_str()).bind::<Text,_>(original.claim_request_token.as_str())
             .bind::<Text,_>(original.claim_id.as_str()).bind::<Jsonb,_>(serde_json::json!(proof)).bind::<Jsonb,_>(serde_json::json!(history))
             .bind::<Jsonb,_>(authority).bind::<Text,_>(original.request_digest.as_str()).execute(&mut conn).await.map_err(PersistenceError::database)?;
         Ok(())
@@ -416,11 +416,11 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         let mut conn = pg_conn(&self.pool).await?;
         let rows = sql_query("WITH sources AS (
             SELECT c.outcome, s.claim_issuer_resolution AS history, s.request_body FROM peer_keypackage_claims c
-            JOIN ordinary_keypackage_claim_sources s USING(source_id,claim_request_id,request_digest)
+            JOIN ordinary_keypackage_claim_sources s USING(source_id,claim_request_token,request_digest)
             UNION ALL
             SELECT c.outcome, COALESCE(h.resolution,s.claim_issuer_resolution), s.request_body FROM peer_keypackage_claims c
-            JOIN keypackage_claim_sources s USING(source_id,claim_request_id,request_digest)
-            LEFT JOIN realm_claim_issuer_histories h USING(source_id,claim_request_id)
+            JOIN keypackage_claim_sources s USING(source_id,claim_request_token,request_digest)
+            LEFT JOIN realm_claim_issuer_histories h USING(source_id,claim_request_token)
             UNION ALL
             SELECT s.result->'claim_outcome', h.value, s.request_body FROM realm_keypackage_claim_sources s
             CROSS JOIN LATERAL jsonb_array_elements(s.issuer_histories) h
@@ -446,10 +446,10 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
     async fn realm_claim_source(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
     ) -> PersistenceResult<Option<coland_storage::RealmKeyPackageClaimSource>> {
         let mut conn = pg_conn(&self.pool).await?;
-        crate::realm_claim_source::read(&mut conn, source_id, claim_request_id).await
+        crate::realm_claim_source::read(&mut conn, source_id, claim_request_token).await
     }
     async fn retain_realm_claim_source_result(
         &self,
@@ -496,19 +496,19 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
     }
     async fn peer_claim_original(
         &self,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
     ) -> PersistenceResult<Option<arkret_models_crypto::KeyPackagesClaimRequestBody>> {
         let mut conn = pg_conn(&self.pool).await?;
-        crate::realm_claim_history::original(&mut conn, claim_request_id, request_digest).await
+        crate::realm_claim_history::original(&mut conn, claim_request_token, request_digest).await
     }
     async fn realm_claim_issuer_resolution(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
     ) -> PersistenceResult<Option<arkret_models_identity::AuthenticatedServiceResolution>> {
         let mut conn = pg_conn(&self.pool).await?;
-        crate::realm_claim_history::read(&mut conn, source_id, claim_request_id).await
+        crate::realm_claim_history::read(&mut conn, source_id, claim_request_token).await
     }
 
     async fn consume_for_applet_device(
@@ -862,7 +862,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                      SET state = 'consumed', consume_receipt = $2, consume_request_digest = $4, updated_at = $3 / 1000 \
                      WHERE keypackage_id = $1 AND ((NOT $8 AND key_package_use = 'single_use' AND state = 'claimed') OR ($8 AND key_package_use = 'last_resort' AND state = 'last_resort_claimed' AND claim_expires_at_unix_ms > $3 AND expires_at > $3 / 1000)) \
                      AND EXISTS (SELECT 1 FROM keypackage_claim_welcome_bindings b \
-                         WHERE b.source_id=p.source_id AND b.claim_request_id=p.claim_request_id \
+                         WHERE b.source_id=p.source_id AND b.claim_request_token=p.claim_request_token \
                          AND b.claim_id=$5 AND b.welcome_id=$6 AND b.welcome_digest=$7)",
                 )
                 .bind::<Text, _>(id)
@@ -910,12 +910,12 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
     async fn get_peer_claim(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
     ) -> PersistenceResult<Option<PeerKeyPackageClaimLedgerRecord>> {
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
-        load_peer_claim(&mut conn, source_id, claim_request_id).await
+        load_peer_claim(&mut conn, source_id, claim_request_token).await
     }
 
     async fn get_peer_claim_by_claim_id(
@@ -926,7 +926,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             .await
             .map_err(PersistenceError::database)?;
         let rows = sql_query(
-            "SELECT source_id, claim_request_id, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at \
+            "SELECT source_id, claim_request_token, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at \
              FROM peer_keypackage_claims \
              WHERE (outcome->'claims' @> jsonb_build_array(jsonb_build_object('claim_id', $1::text)) \
                     OR consume_receipt #>> '{recipient_durable_receipt,claim_id}' = $1) \
@@ -956,7 +956,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             #[diesel(sql_type = Text)]
             source_id: String,
             #[diesel(sql_type = Text)]
-            claim_request_id: String,
+            claim_request_token: String,
             #[diesel(sql_type = Text)]
             welcome_id: String,
             #[diesel(sql_type = Text)]
@@ -972,7 +972,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             .await
             .map_err(PersistenceError::database)?;
         let Some(row) = sql_query(
-            "SELECT claim_id,source_id,claim_request_id,welcome_id,welcome_digest,commit_event_ref,consume_receipt,consume_issuer_resolution \
+            "SELECT claim_id,source_id,claim_request_token,welcome_id,welcome_digest,commit_event_ref,consume_receipt,consume_issuer_resolution \
              FROM keypackage_claim_welcome_bindings WHERE claim_id=$1",
         )
         .bind::<Text, _>(claim_id)
@@ -1001,7 +1001,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             consume_issuer_resolution,
             claim_id: row.claim_id,
             source_id: row.source_id,
-            claim_request_id: row.claim_request_id,
+            claim_request_token: row.claim_request_token,
             welcome_id: row.welcome_id,
             welcome_digest: row.welcome_digest,
             commit_event_ref: row.commit_event_ref,
@@ -1016,7 +1016,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             .await
             .map_err(PersistenceError::database)?;
         sql_query(
-            "SELECT source_id, claim_request_id, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at \
+            "SELECT source_id, claim_request_token, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at \
              FROM peer_keypackage_claims WHERE key_package_use = 'single_use' AND keypackage_id = $1",
         )
         .bind::<Text, _>(keypackage_id)
@@ -1035,13 +1035,13 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             .await
             .map_err(PersistenceError::database)?;
         let source_id = attempt.ledger.source_id.clone();
-        let claim_request_id = attempt.ledger.claim_request_id.clone();
+        let claim_request_token = attempt.ledger.claim_request_token.clone();
         let result = conn
             .transaction::<_, PgTransactionError, _>(async move |conn| {
                 if let Some(existing) = load_peer_claim(
                     conn,
                     &attempt.ledger.source_id,
-                    &attempt.ledger.claim_request_id,
+                    &attempt.ledger.claim_request_token,
                 )
                 .await?
                     && (existing.state != "pending" || existing.request_digest != attempt.ledger.request_digest) {
@@ -1075,7 +1075,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                 sql_query("SELECT id FROM mls_key_packages WHERE id=$1 FOR UPDATE")
                     .bind::<Text,_>(attempt.keypackage_id).execute(&mut *conn).await?;
                 crate::devices::lock_delivery_order_in_transaction(conn).await?;
-                if let Some(existing) = load_peer_claim(conn, &attempt.ledger.source_id, &attempt.ledger.claim_request_id).await?
+                if let Some(existing) = load_peer_claim(conn, &attempt.ledger.source_id, &attempt.ledger.claim_request_token).await?
                     && (existing.state != "pending" || existing.request_digest != attempt.ledger.request_digest) {
                         return Ok(PeerKeyPackageClaimAttemptResult::Existing(Box::new(existing)));
                     }
@@ -1201,7 +1201,9 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         match result {
             Ok(result) => Ok(result),
             Err(error) => {
-                if let Some(existing) = self.get_peer_claim(&source_id, &claim_request_id).await?
+                if let Some(existing) = self
+                    .get_peer_claim(&source_id, &claim_request_token)
+                    .await?
                     && existing.state != "pending"
                 {
                     Ok(PeerKeyPackageClaimAttemptResult::Existing(Box::new(
@@ -1225,7 +1227,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             crate::realm_claim_history::lock_mutation(
                 conn,
                 &record.source_id,
-                &record.claim_request_id,
+                &record.claim_request_token,
             )
             .await?;
             let inserted = insert_peer_claim(&mut *conn, record)
@@ -1234,13 +1236,14 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             if inserted > 0 {
                 return Ok(PeerKeyPackageClaimLedgerWriteResult::Inserted);
             }
-            let existing = load_peer_claim(&mut *conn, &record.source_id, &record.claim_request_id)
-                .await?
-                .ok_or_else(|| {
-                    PersistenceError::Internal(
-                        "peer KeyPackage claim ledger conflict row disappeared".to_owned(),
-                    )
-                })?;
+            let existing =
+                load_peer_claim(&mut *conn, &record.source_id, &record.claim_request_token)
+                    .await?
+                    .ok_or_else(|| {
+                        PersistenceError::Internal(
+                            "peer KeyPackage claim ledger conflict row disappeared".to_owned(),
+                        )
+                    })?;
             Ok(PeerKeyPackageClaimLedgerWriteResult::Existing(Box::new(
                 existing,
             )))
@@ -1252,7 +1255,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
     async fn attach_peer_claim_terminal_receipt(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
         terminal_receipt: &Value,
         updated_at: i64,
@@ -1261,19 +1264,19 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             .await
             .map_err(PersistenceError::database)?;
         conn.transaction::<_,PgTransactionError,_>(async |conn| {
-        crate::realm_claim_history::lock_mutation(conn,source_id,claim_request_id).await?;
+        crate::realm_claim_history::lock_mutation(conn,source_id,claim_request_token).await?;
         let result=sql_query(
             "UPDATE peer_keypackage_claims \
              SET terminal_receipt = COALESCE(terminal_receipt, $4), \
                  updated_at = CASE WHEN terminal_receipt IS NULL THEN $5 ELSE updated_at END \
-             WHERE source_id = $1 AND claim_request_id = $2 \
+             WHERE source_id = $1 AND claim_request_token = $2 \
                AND request_digest = $3 AND state IN ('expired', 'revoked') \
-             RETURNING source_id, claim_request_id, request_digest, key_package_use, keypackage_id, \
+             RETURNING source_id, claim_request_token, request_digest, key_package_use, keypackage_id, \
                outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, \
                expires_at, state, updated_at",
         )
         .bind::<Text, _>(source_id)
-        .bind::<Text, _>(claim_request_id)
+        .bind::<Text, _>(claim_request_token)
         .bind::<Text, _>(request_digest)
         .bind::<Jsonb, _>(terminal_receipt)
         .bind::<BigInt, _>(updated_at)
@@ -1289,7 +1292,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
     async fn attach_peer_claim_consume_receipt(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
         consume_receipt: &Value,
         now_unix_ms: i64,
@@ -1298,24 +1301,24 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             .await
             .map_err(PersistenceError::database)?;
         conn.transaction::<_,PgTransactionError,_>(async |conn| {
-        crate::realm_claim_history::lock_mutation(conn,source_id,claim_request_id).await?;
+        crate::realm_claim_history::lock_mutation(conn,source_id,claim_request_token).await?;
         let result=sql_query(
             "WITH expired_last_resort AS ( \
                UPDATE peer_keypackage_claims \
                SET state = 'expired', updated_at = $5 / 1000 \
-               WHERE source_id = $1 AND claim_request_id = $2 AND request_digest = $3 \
+               WHERE source_id = $1 AND claim_request_token = $2 AND request_digest = $3 \
                  AND state = 'last_resort_claimed' \
                  AND (claim_expires_at_unix_ms IS NULL OR claim_expires_at_unix_ms <= $5) \
-               RETURNING claim_request_id \
+               RETURNING claim_request_token \
              ) \
              UPDATE peer_keypackage_claims SET state = 'consumed', consume_receipt = $4, updated_at = $5 / 1000 \
-             WHERE source_id = $1 AND claim_request_id = $2 AND request_digest = $3 \
+             WHERE source_id = $1 AND claim_request_token = $2 AND request_digest = $3 \
                AND state IN ('claimed', 'last_resort_claimed') \
                AND claim_expires_at_unix_ms > $5 \
-             RETURNING source_id, claim_request_id, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at",
+             RETURNING source_id, claim_request_token, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at",
         )
         .bind::<Text, _>(source_id)
-        .bind::<Text, _>(claim_request_id)
+        .bind::<Text, _>(claim_request_token)
         .bind::<Text, _>(request_digest)
         .bind::<Jsonb, _>(consume_receipt)
         .bind::<BigInt, _>(now_unix_ms)
@@ -1331,7 +1334,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
     async fn transition_peer_claim_consumed(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
         expected_outcome: &Value,
         consume_receipt: &Value,
@@ -1341,19 +1344,19 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             .await
             .map_err(PersistenceError::database)?;
         conn.transaction::<_,PgTransactionError,_>(async |conn| {
-        crate::realm_claim_history::lock_mutation(conn,source_id,claim_request_id).await?;
+        crate::realm_claim_history::lock_mutation(conn,source_id,claim_request_token).await?;
         let result=sql_query(
             "UPDATE peer_keypackage_claims \
              SET state = 'consumed', consume_receipt = $5, updated_at = $6 / 1000 \
-             WHERE source_id = $1 AND claim_request_id = $2 \
+             WHERE source_id = $1 AND claim_request_token = $2 \
                AND request_digest = $3 AND outcome = $4 \
                AND state IN ('claimed', 'last_resort_claimed', 'expired') \
                AND (state <> 'expired' OR terminal_receipt IS NULL) \
                AND claim_expires_at_unix_ms > $6 \
-             RETURNING source_id, claim_request_id, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at",
+             RETURNING source_id, claim_request_token, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at",
         )
         .bind::<Text, _>(source_id)
-        .bind::<Text, _>(claim_request_id)
+        .bind::<Text, _>(claim_request_token)
         .bind::<Text, _>(request_digest)
         .bind::<Jsonb, _>(expected_outcome)
         .bind::<Jsonb, _>(consume_receipt)
@@ -1373,7 +1376,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
     ) -> PersistenceResult<Option<PeerKeyPackageClaimLedgerRecord>> {
         let PeerClaimTerminalTransition {
             source_id,
-            claim_request_id,
+            claim_request_token,
             request_digest,
             expected_outcome,
             terminal_state,
@@ -1387,18 +1390,18 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             .await
             .map_err(PersistenceError::database)?;
         conn.transaction::<_,PgTransactionError,_>(async |conn| {
-        crate::realm_claim_history::lock_mutation(conn,source_id,claim_request_id).await?;
+        crate::realm_claim_history::lock_mutation(conn,source_id,claim_request_token).await?;
         let result=sql_query(
             "UPDATE peer_keypackage_claims \
              SET state = $5, terminal_receipt = $6, updated_at = $7 / 1000 \
-             WHERE source_id = $1 AND claim_request_id = $2 \
+             WHERE source_id = $1 AND claim_request_token = $2 \
                AND request_digest = $3 AND outcome = $4 \
                AND (state IN ('claimed', 'last_resort_claimed') \
                     OR (state = $5 AND terminal_receipt IS NULL)) \
-             RETURNING source_id, claim_request_id, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at",
+             RETURNING source_id, claim_request_token, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at",
         )
         .bind::<Text, _>(source_id)
-        .bind::<Text, _>(claim_request_id)
+        .bind::<Text, _>(claim_request_token)
         .bind::<Text, _>(request_digest)
         .bind::<Jsonb, _>(expected_outcome)
         .bind::<Text, _>(terminal_state)
@@ -1418,7 +1421,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             .await
             .map_err(PersistenceError::database)?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            let candidates=sql_query("SELECT COALESCE(jsonb_agg(DISTINCT s.governing_realm_id) FILTER (WHERE s.governing_realm_id IS NOT NULL),'[]'::jsonb) AS payload FROM peer_keypackage_claims c JOIN keypackage_claim_sources s ON s.source_id=c.source_id AND s.claim_request_id=c.claim_request_id WHERE c.keypackage_id IS NOT NULL AND c.state='last_resort_claimed' AND c.claim_expires_at_unix_ms<=$1")
+            let candidates=sql_query("SELECT COALESCE(jsonb_agg(DISTINCT s.governing_realm_id) FILTER (WHERE s.governing_realm_id IS NOT NULL),'[]'::jsonb) AS payload FROM peer_keypackage_claims c JOIN keypackage_claim_sources s ON s.source_id=c.source_id AND s.claim_request_token=c.claim_request_token WHERE c.keypackage_id IS NOT NULL AND c.state='last_resort_claimed' AND c.claim_expires_at_unix_ms<=$1")
                 .bind::<BigInt,_>(now_unix_ms).get_result::<crate::JsonPayloadRow>(&mut *conn).await?;
             let realms:Vec<String>=serde_json::from_value(candidates.payload).map_err(PersistenceError::database)?;
             let mutable=crate::realm_management_archive::mutable_realms(conn,&realms).await?;
@@ -1428,7 +1431,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                  SET state = 'expired', updated_at = $1 / 1000 \
                  WHERE keypackage_id IS NOT NULL AND key_package_use = 'last_resort' \
                    AND state = 'last_resort_claimed' \
-                   AND claim_expires_at_unix_ms <= $1 AND NOT EXISTS(SELECT 1 FROM keypackage_claim_sources s WHERE s.source_id=peer_keypackage_claims.source_id AND s.claim_request_id=peer_keypackage_claims.claim_request_id AND s.governing_realm_id IS NOT NULL AND NOT(s.governing_realm_id=ANY($2)))",
+                   AND claim_expires_at_unix_ms <= $1 AND NOT EXISTS(SELECT 1 FROM keypackage_claim_sources s WHERE s.source_id=peer_keypackage_claims.source_id AND s.claim_request_token=peer_keypackage_claims.claim_request_token AND s.governing_realm_id IS NOT NULL AND NOT(s.governing_realm_id=ANY($2)))",
             )
             .bind::<BigInt, _>(now_unix_ms)
             .bind::<diesel::sql_types::Array<Text>,_>(&mutable)
@@ -1494,9 +1497,9 @@ async fn insert_peer_claim(
 ) -> Result<usize, horme::Error> {
     sql_query(
         "INSERT INTO peer_keypackage_claims \
-         (source_id, claim_request_id, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at) \
+         (source_id, claim_request_token, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
-         ON CONFLICT (source_id, claim_request_id) DO UPDATE SET \
+         ON CONFLICT (source_id, claim_request_token) DO UPDATE SET \
            state=EXCLUDED.state, terminal_receipt=EXCLUDED.terminal_receipt, updated_at=EXCLUDED.updated_at, \
            outcome=EXCLUDED.outcome, consume_receipt=EXCLUDED.consume_receipt, key_package_use=EXCLUDED.key_package_use \
          WHERE peer_keypackage_claims.request_digest=EXCLUDED.request_digest AND ( \
@@ -1511,7 +1514,7 @@ async fn insert_peer_claim(
                AND jsonb_array_length(peer_keypackage_claims.outcome->'claims')>1))))",
     )
     .bind::<Text, _>(&record.source_id)
-    .bind::<Text, _>(&record.claim_request_id)
+    .bind::<Text, _>(&record.claim_request_token)
     .bind::<Text, _>(&record.request_digest)
     .bind::<Text, _>(&record.key_package_use)
     .bind::<Nullable<Text>, _>(&record.keypackage_id)
@@ -1532,9 +1535,9 @@ async fn insert_peer_claim_strict(
 ) -> PersistenceResult<()> {
     let written = sql_query(
         "INSERT INTO peer_keypackage_claims \
-         (source_id, claim_request_id, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at) \
+         (source_id, claim_request_token, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
-         ON CONFLICT (source_id, claim_request_id) DO UPDATE SET \
+         ON CONFLICT (source_id, claim_request_token) DO UPDATE SET \
            key_package_use=EXCLUDED.key_package_use, keypackage_id=EXCLUDED.keypackage_id, \
            outcome=EXCLUDED.outcome, claim_expires_at_unix_ms=EXCLUDED.claim_expires_at_unix_ms, \
            expires_at=EXCLUDED.expires_at, state=EXCLUDED.state, updated_at=EXCLUDED.updated_at \
@@ -1542,7 +1545,7 @@ async fn insert_peer_claim_strict(
            AND peer_keypackage_claims.request_digest=EXCLUDED.request_digest",
     )
     .bind::<Text, _>(&record.source_id)
-    .bind::<Text, _>(&record.claim_request_id)
+    .bind::<Text, _>(&record.claim_request_token)
     .bind::<Text, _>(&record.request_digest)
     .bind::<Text, _>(&record.key_package_use)
     .bind::<Nullable<Text>, _>(&record.keypackage_id)
@@ -1567,15 +1570,15 @@ async fn insert_peer_claim_strict(
 async fn load_peer_claim(
     conn: &mut diesel_async::AsyncPgConnection,
     source_id: &str,
-    claim_request_id: &str,
+    claim_request_token: &str,
 ) -> PersistenceResult<Option<PeerKeyPackageClaimLedgerRecord>> {
     sql_query(
-        "SELECT source_id, claim_request_id, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at \
+        "SELECT source_id, claim_request_token, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at \
          FROM peer_keypackage_claims \
-         WHERE source_id = $1 AND claim_request_id = $2",
+         WHERE source_id = $1 AND claim_request_token = $2",
     )
     .bind::<Text, _>(source_id)
-    .bind::<Text, _>(claim_request_id)
+    .bind::<Text, _>(claim_request_token)
     .get_result::<PeerKeyPackageClaimPgRow>(conn)
     .await
     .optional()
@@ -1635,7 +1638,7 @@ pub(super) struct PeerKeyPackageClaimPgRow {
     #[diesel(sql_type = Text)]
     source_id: arkret_wire::DidCoreId,
     #[diesel(sql_type = Text)]
-    claim_request_id: String,
+    claim_request_token: String,
     #[diesel(sql_type = Text)]
     request_digest: String,
     #[diesel(sql_type = Text)]
@@ -1662,7 +1665,7 @@ impl From<PeerKeyPackageClaimPgRow> for PeerKeyPackageClaimLedgerRecord {
     fn from(row: PeerKeyPackageClaimPgRow) -> Self {
         Self {
             source_id: row.source_id.into_string(),
-            claim_request_id: row.claim_request_id,
+            claim_request_token: row.claim_request_token,
             request_digest: row.request_digest,
             key_package_use: row.key_package_use,
             keypackage_id: row.keypackage_id,

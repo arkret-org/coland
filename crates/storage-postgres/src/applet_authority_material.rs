@@ -358,6 +358,7 @@ pub(crate) async fn read(
             grant_id: id.clone(),
         };
         let present = ExactCurrentStateReadResponseBody::Present {
+            carrier_event_ref: None,
             attribution: None,
             governance_generation: generation,
             effective_stream_head: effective_head.clone(),

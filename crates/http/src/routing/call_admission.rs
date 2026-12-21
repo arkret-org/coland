@@ -507,7 +507,7 @@ async fn admission_at_authority(
         expires_at: (cut.evaluated_at + SignedDuration::from_secs(30))
             .min(request.invitation.expires_at),
         proof: CallInvitationAdmissionProof {
-            verification_method: method(state)?.to_string(),
+            verification_method: method(state)?,
             signature: String::new(),
         },
     };
@@ -761,7 +761,7 @@ pub(crate) async fn fresh_admission(
             located.authority.current_service_id(),
             outcome.authority_generation,
             outcome.evaluated_at,
-            &DidUrl::new(outcome.proof.verification_method.clone()).map_err(invalid)?,
+            &outcome.proof.verification_method,
             &outcome.proof.signature,
             &outcome.signature_input().map_err(invalid)?,
         )
@@ -801,7 +801,7 @@ pub(crate) async fn fresh_admission(
         &service,
         outcome.authority_generation,
         outcome.evaluated_at,
-        &DidUrl::new(outcome.proof.verification_method.clone()).map_err(invalid)?,
+        &outcome.proof.verification_method,
         &outcome.proof.signature,
         &outcome.signature_input().map_err(invalid)?,
     )

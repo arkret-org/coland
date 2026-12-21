@@ -35,6 +35,22 @@ fn corrupt(detail: impl Into<String>) -> PersistenceError {
     PersistenceError::Database(detail.into())
 }
 
+pub(crate) fn relation_domain_matches_value(
+    domain: &arkret_models_collaboration::objects::relation::RelationPrimaryConflictDomain,
+    relation: &arkret_models_collaboration::objects::relation::Relation,
+) -> bool {
+    domain.relation_kind == relation.relation_kind
+        && domain.from_ref == relation.from_ref
+        && match domain.domain_kind {
+            arkret_models_collaboration::objects::relation::RelationPrimaryConflictDomainKind::Tuple => {
+                domain.to_ref.as_ref() == Some(&relation.to_ref)
+            }
+            arkret_models_collaboration::objects::relation::RelationPrimaryConflictDomainKind::From => {
+                domain.to_ref.is_none()
+            }
+        }
+}
+
 fn decode_row(row: RelationCurrentStateReadRow) -> PersistenceResult<RelationCurrentStateRecord> {
     let realm_id = row
         .realm_id
@@ -54,6 +70,18 @@ fn decode_row(row: RelationCurrentStateReadRow) -> PersistenceResult<RelationCur
     }
     let relation = serde_json::from_value::<Relation>(row.value)
         .map_err(|error| corrupt(format!("stored Relation current value is invalid: {error}")))?;
+    // The capacity preflight reads the same rows before the mutation CAS.
+    // Preserve its domain and lifecycle errors even when this read fails first.
+    if relation.state.is_none() {
+        return Err(PersistenceError::Conflict(
+            "failed_precondition: stored Relation lifecycle is absent".to_owned(),
+        ));
+    }
+    if !relation_domain_matches_value(&domain, &relation) {
+        return Err(PersistenceError::SchemaViolation(
+            "Relation primary conflict domain does not match current value".to_owned(),
+        ));
+    }
     if relation
         .validate_current_for_domain(&realm_id, &domain)
         .is_err()
@@ -322,7 +350,17 @@ impl RelationCurrentStateStore for PgRelationCurrentStateStore {
         .load::<RelationCurrentStateReadRow>(&mut conn)
         .await
         .map_err(PersistenceError::database)?;
-        rows.into_iter().map(decode_row).collect()
+        // On restart there is no incoming mutation to reject. Any invalid
+        // persisted row is a database integrity failure for the reader.
+        rows.into_iter()
+            .map(|row| {
+                decode_row(row).map_err(|error| match error {
+                    PersistenceError::SchemaViolation(detail)
+                    | PersistenceError::Conflict(detail) => corrupt(detail),
+                    other => other,
+                })
+            })
+            .collect()
     }
 }
 

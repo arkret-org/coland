@@ -43,6 +43,25 @@ use crate::wire::{
 
 pub(crate) const TO_DEVICE_PAGE_LIMIT: usize = 100;
 const TO_DEVICE_DEFAULT_PAGE_LIMIT: usize = 20;
+
+fn delivery_page_limit(requested: Option<u32>) -> Result<usize, AppError> {
+    let limit = requested.map_or(TO_DEVICE_DEFAULT_PAGE_LIMIT, |v| v as usize);
+    if !(1..=TO_DEVICE_PAGE_LIMIT).contains(&limit) {
+        return Err(AppError::param_invalid("limit must be between 1 and 100"));
+    }
+    Ok(limit)
+}
+
+#[test]
+fn delivery_limit_is_shared_by_both_queues() {
+    assert_eq!(delivery_page_limit(None).unwrap(), 20);
+    for limit in [1, 20, 100] {
+        assert_eq!(delivery_page_limit(Some(limit)).unwrap(), limit as usize);
+    }
+    for limit in [0, 101, u32::MAX] {
+        assert!(delivery_page_limit(Some(limit)).is_err());
+    }
+}
 /// Default maximum enqueue TTL (`device-lifecycle.md` §7). This Station
 /// declares no service, Realm or profile bound that changes it.
 const DEVICE_MESSAGE_MAX_ENQUEUE_TTL_HOURS: i64 = 24;
@@ -914,11 +933,7 @@ async fn get_device_messages(
         },
         None => (0, None),
     };
-    let page_limit = match limit.into_inner() {
-        Some(0) => return Err(AppError::param_invalid("limit must be greater than zero")),
-        Some(limit) => (limit as usize).min(TO_DEVICE_PAGE_LIMIT),
-        None => TO_DEVICE_DEFAULT_PAGE_LIMIT,
-    };
+    let page_limit = delivery_page_limit(limit.into_inner())?;
     let selector = recipient_queue_selector(&session)?;
     // Retention keeps both queue branches until explicit cumulative ACK.
     // There is no durable historical-loss producer in this implementation.

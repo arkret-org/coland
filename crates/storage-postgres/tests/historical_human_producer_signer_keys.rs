@@ -91,7 +91,7 @@ async fn historical_human_true_signature_atomic_bootstrap_and_exact_coordinate()
             Some(fixture.pcr.unit.transactions[1].commit.committed_at)
         );
         assert_eq!(
-            result.key().unwrap().revision.commit_id,
+            result.key().unwrap().revision_anchor.commit_id,
             fixture.pcr.unit.transactions[1].commit.commit_id
         );
         assert_ne!(
@@ -353,8 +353,9 @@ async fn historical_human_locked_full_source_equality_rejects_resigned_substitut
             .unwrap();
         match variant {
             0 => {
-                fact.key.revision.stream_position += 1;
-                fact.key.revision.commit_id = arkret_wire::StreamCommitId::from_digest([0x9b; 32]);
+                fact.key.revision_anchor.stream_position += 1;
+                fact.key.revision_anchor.commit_id =
+                    arkret_wire::StreamCommitId::from_digest([0x9b; 32]);
             }
             1 => fact.key.governance_generation += 1,
             2 => fact.accepted_at += jiff::SignedDuration::from_secs(1),

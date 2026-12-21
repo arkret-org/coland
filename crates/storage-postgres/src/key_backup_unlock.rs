@@ -179,7 +179,7 @@ impl crate::key_backup::PgKeyBackupStore {
                         return Err(rejected("PCR history consumption differs from signed request").into());
                     }
                     crate::key_backup_history::verify_proof(conn, reader, proof, &accepted).await?;
-                    if !matches!(&proof.authority, arkret_models_crypto::KeyBackupUnlockAuthority::CurrentDevice { challenge_id, .. } if challenge_id.as_str() == id) {
+                    if !matches!(&proof.authority, arkret_models_crypto::KeyBackupUnlockAuthority::CurrentDevice { challenge_token, .. } if challenge_token.as_str() == id) {
                         return Err(rejected("PCR history authority differs from signed challenge").into());
                     }
                     true
@@ -635,7 +635,7 @@ pub(crate) async fn issue_unlock_in_connection(
     let owner: arkret_wire::AccountId = serde_json::from_value(challenge["account_id"].clone())
         .map_err(PersistenceError::database)?;
     crate::pcr_private_authority::require_active_account_owner(conn, &owner).await?;
-    let id = field(&challenge, "challenge_id")?.to_owned();
+    let id = field(&challenge, "challenge_token")?.to_owned();
     let backup_id = field(&challenge, "backup_id")?.to_owned();
     let device = field(&challenge, "requesting_device_id")?.to_owned();
     let account = arkret_canonical::canonical_json_string(&challenge["account_id"])

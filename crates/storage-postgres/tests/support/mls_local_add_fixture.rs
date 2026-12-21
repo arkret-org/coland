@@ -152,8 +152,8 @@ pub async fn add_for_identity(
             #[diesel(sql_type = Jsonb)]
             outcome: serde_json::Value,
         }
-        let stored = diesel::sql_query("SELECT outcome FROM peer_keypackage_claims WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3")
-            .bind::<Text,_>(&key.source_id).bind::<Text,_>(&key.claim_request_id).bind::<Text,_>(&key.request_digest)
+        let stored = diesel::sql_query("SELECT outcome FROM peer_keypackage_claims WHERE source_id=$1 AND claim_request_token=$2 AND request_digest=$3")
+            .bind::<Text,_>(&key.source_id).bind::<Text,_>(&key.claim_request_token).bind::<Text,_>(&key.request_digest)
             .get_result::<Batch>(&mut *pool.get().await.unwrap()).await.unwrap();
         Some(serde_json::from_value(stored.outcome).unwrap())
     } else {
@@ -172,7 +172,7 @@ pub async fn add_for_identity(
     let receipt = &batch.claim_receipt;
     let key = MlsWelcomeClaimLedgerKey {
         source_id: receipt.source_id.to_string(),
-        claim_request_id: receipt.claim_request_id.to_string(),
+        claim_request_token: receipt.claim_request_token.to_string(),
         request_digest: receipt.request_digest.to_string(),
     };
     let outcome = serde_json::to_value(&batch).unwrap();
@@ -188,10 +188,10 @@ pub async fn add_for_identity(
         }
         let stored = diesel::sql_query(
             "SELECT outcome FROM peer_keypackage_claims \
-             WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3",
+             WHERE source_id=$1 AND claim_request_token=$2 AND request_digest=$3",
         )
         .bind::<Text, _>(&key.source_id)
-        .bind::<Text, _>(&key.claim_request_id)
+        .bind::<Text, _>(&key.claim_request_token)
         .bind::<Text, _>(&key.request_digest)
         .get_result::<Outcome>(&mut *conn)
         .await
@@ -202,12 +202,12 @@ pub async fn add_for_identity(
         // outcome which the production unit independently reads and verifies.
         diesel::sql_query(
             "INSERT INTO peer_keypackage_claims \
-             (source_id,claim_request_id,request_digest,key_package_use,keypackage_id,outcome, \
+             (source_id,claim_request_token,request_digest,key_package_use,keypackage_id,outcome, \
               terminal_receipt,consume_receipt,claim_expires_at_unix_ms,expires_at,state,updated_at) \
              VALUES ($1,$2,$3,'single_use',NULL,$4,NULL,NULL,$5,$6,'claimed',$7)",
         )
         .bind::<Text, _>(&key.source_id)
-        .bind::<Text, _>(&key.claim_request_id)
+        .bind::<Text, _>(&key.claim_request_token)
         .bind::<Text, _>(&key.request_digest)
         .bind::<Jsonb, _>(&outcome)
         .bind::<BigInt, _>(receipt.expires_at.as_millisecond())

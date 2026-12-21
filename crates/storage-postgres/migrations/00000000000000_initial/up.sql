@@ -1556,6 +1556,13 @@ CREATE TABLE public.realm_state_snapshots (
     created_at timestamptz NOT NULL
 );
 
+CREATE TABLE public.realm_state_snapshot_pages (
+    snapshot_id text NOT NULL REFERENCES public.realm_state_snapshots(snapshot_id) ON DELETE CASCADE,
+    page_index integer NOT NULL CHECK (page_index BETWEEN 0 AND 4095),
+    entries jsonb NOT NULL CHECK (jsonb_typeof(entries)='array'),
+    PRIMARY KEY (snapshot_id, page_index)
+);
+
 CREATE INDEX realm_state_snapshots_latest_idx
     ON public.realm_state_snapshots (realm_id, governance_generation DESC, created_at DESC);
 
@@ -2688,7 +2695,7 @@ CREATE INDEX key_backups_device_idx ON public.key_backups USING btree (device_id
 -- key-management.md 7.8.1: the server-issued, durable, single-use delete
 -- challenge a high-risk key-backup DELETE must consume. The whole challenge is
 -- kept in `challenge` so the wire shape has one definition (the SDK type); the
--- columns beside it back the only two lookups -- by `challenge_id` when
+-- columns beside it back the only two lookups -- by `challenge_token` when
 -- verifying a DELETE, and by (principal_id, backup_id, request_id) when
 -- re-issuing. That triple is UNIQUE because 7.8.1 requires the same request_id
 -- to receive the same challenge while it is still valid, so a client retrying
@@ -2699,7 +2706,7 @@ CREATE TABLE public.key_backup_delete_challenges (
     active_series_id text NOT NULL,
     series_pointer_revision bigint NOT NULL CHECK (series_pointer_revision > 0),
     series_tail_mutation_revision bigint NOT NULL CHECK (series_tail_mutation_revision > 0),
-    challenge_id text NOT NULL,
+    challenge_token text NOT NULL,
     principal_id text NOT NULL CHECK (principal_id LIKE 'ak:did_core:%'),
     station_id text NOT NULL CHECK (station_id LIKE 'ak:did_core:%'),
     backup_id text NOT NULL,
@@ -2708,7 +2715,7 @@ CREATE TABLE public.key_backup_delete_challenges (
     issued_at timestamp with time zone NOT NULL,
     expires_at timestamp with time zone NOT NULL,
     consumed_at timestamp with time zone,
-    PRIMARY KEY (challenge_id),
+    PRIMARY KEY (challenge_token),
     CONSTRAINT key_backup_delete_challenges_request_key
         UNIQUE (principal_id, station_id, backup_id, request_id)
 );
@@ -2783,7 +2790,7 @@ CREATE INDEX content_keypackage_signature_history_actor
 -- table is neither a claim reservation nor a receipt or authority source.
 CREATE TABLE public.keypackage_claim_attempts (
     source_id text NOT NULL,
-    claim_request_id text NOT NULL,
+    claim_request_token text NOT NULL,
     request_digest text NOT NULL,
     requester_identity text NOT NULL CHECK (requester_identity ~ '^sha256:[0-9a-f]{64}$'),
     target_identity text NOT NULL CHECK (target_identity ~ '^sha256:[0-9a-f]{64}$'),
@@ -2791,7 +2798,7 @@ CREATE TABLE public.keypackage_claim_attempts (
     rejection_reason text CHECK (rejection_reason IS NULL OR rejection_reason='keypackage_claim_rate_limited'),
     attempted_at timestamptz NOT NULL,
     expires_at timestamptz NOT NULL CHECK (expires_at > attempted_at),
-    PRIMARY KEY (source_id,claim_request_id)
+    PRIMARY KEY (source_id,claim_request_token)
 );
 CREATE INDEX keypackage_claim_attempts_requester_idx ON public.keypackage_claim_attempts(requester_identity,attempted_at);
 CREATE INDEX keypackage_claim_attempts_target_idx ON public.keypackage_claim_attempts(target_identity,attempted_at);
@@ -2801,12 +2808,12 @@ CREATE INDEX keypackage_claim_attempts_expiry_idx ON public.keypackage_claim_att
 -- Preserve complete scope coordinates even when no package was allocated.
 CREATE TABLE public.keypackage_claim_sources (
     source_id text NOT NULL,
-    claim_request_id text NOT NULL,
+    claim_request_token text NOT NULL,
     request_digest text NOT NULL,
     request_body jsonb NOT NULL,
     governing_realm_id text,
     claim_issuer_resolution jsonb,
-    PRIMARY KEY (source_id, claim_request_id)
+    PRIMARY KEY (source_id, claim_request_token)
 );
 
 -- Home Account/Agent intents outlive dispatch and destination governance.
@@ -2814,7 +2821,7 @@ CREATE TABLE public.keypackage_claim_sources (
 CREATE TABLE ordinary_keypackage_claim_sources (
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  source_id TEXT NOT NULL,
- claim_request_id TEXT NOT NULL,
+ claim_request_token TEXT NOT NULL,
  actor_id JSONB NOT NULL CHECK(actor_id->>'kind'='account'),
  request_digest TEXT NOT NULL CHECK(request_digest ~ '^sha256:[0-9a-f]{64}$'),
  request_body JSONB NOT NULL CHECK(jsonb_typeof(request_body)='object'),
@@ -2822,7 +2829,7 @@ CREATE TABLE ordinary_keypackage_claim_sources (
  authorization_commit_id TEXT NOT NULL REFERENCES stream_commits(commit_id),
  claim_issuer_resolution jsonb,
  allocation_slot TEXT,
-    PRIMARY KEY(source_id,claim_request_id)
+    PRIMARY KEY(source_id,claim_request_token)
 );
 CREATE INDEX ordinary_keypackage_claim_sources_slot
  ON ordinary_keypackage_claim_sources(source_id,allocation_slot,recorded_at) WHERE allocation_slot IS NOT NULL;
@@ -2836,19 +2843,19 @@ CREATE INDEX ordinary_keypackage_claim_sources_authorization
 CREATE TABLE public.realm_keypackage_claim_sources (
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     source_id text NOT NULL,
-    claim_request_id text NOT NULL,
+    claim_request_token text NOT NULL,
     request_digest text NOT NULL,
     request_body jsonb NOT NULL,
     governing_realm_id text NOT NULL,
     result jsonb,
     issuer_histories jsonb NOT NULL DEFAULT '[]'::jsonb,
-    PRIMARY KEY (source_id, claim_request_id)
+    PRIMARY KEY (source_id, claim_request_token)
 );
 CREATE INDEX realm_keypackage_claim_sources_realm_idx ON public.realm_keypackage_claim_sources (governing_realm_id);
 
 CREATE TABLE public.peer_keypackage_claims (
     source_id text NOT NULL,
-    claim_request_id text NOT NULL,
+    claim_request_token text NOT NULL,
     request_digest text NOT NULL,
     key_package_use text NOT NULL,
     keypackage_id text,
@@ -2869,7 +2876,7 @@ CREATE TABLE public.peer_keypackage_claims (
          AND consume_receipt IS NULL AND claim_expires_at_unix_ms IS NOT NULL)),
     CONSTRAINT peer_keypackage_claims_deadline_check CHECK (key_package_use = 'none' OR claim_expires_at_unix_ms IS NOT NULL),
     CONSTRAINT peer_keypackage_claims_last_resort_state_check CHECK (state <> 'last_resort_claimed' OR key_package_use = 'last_resort'),
-    PRIMARY KEY (source_id, claim_request_id)
+    PRIMARY KEY (source_id, claim_request_token)
 );
 
 CREATE UNIQUE INDEX peer_keypackage_claims_single_use_keypackage_id_key ON public.peer_keypackage_claims USING btree (keypackage_id) WHERE key_package_use = 'single_use' AND keypackage_id IS NOT NULL;
@@ -2898,11 +2905,11 @@ CREATE TABLE public.mls_join_receipt_journals (
 CREATE TABLE public.mls_join_receipt_attempts (
     issuer_station_id text NOT NULL,
     admission_id text NOT NULL,
-    claim_request_id text NOT NULL,
+    claim_request_token text NOT NULL,
     checked_evidence jsonb NOT NULL,
     claim_attestation jsonb,
     registered_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY (issuer_station_id, claim_request_id),
+    PRIMARY KEY (issuer_station_id, claim_request_token),
     FOREIGN KEY (issuer_station_id, admission_id) REFERENCES public.mls_join_receipt_journals
 );
 
@@ -2918,22 +2925,22 @@ BEGIN
       FROM mls_join_receipt_attempts a
       JOIN mls_join_receipt_journals j USING (issuer_station_id,admission_id)
       JOIN ordinary_keypackage_claim_sources s
-        ON s.source_id=j.issuer_station_id AND s.claim_request_id=a.claim_request_id
+        ON s.source_id=j.issuer_station_id AND s.claim_request_token=a.claim_request_token
         AND s.request_body->'mls_join_admission_receipt'=j.receipt
-      WHERE a.issuer_station_id=NEW.source_id AND a.claim_request_id=NEW.claim_request_id
+      WHERE a.issuer_station_id=NEW.source_id AND a.claim_request_token=NEW.claim_request_token
         AND s.request_digest=NEW.request_digest;
     IF original IS NULL THEN
         RETURN NEW;
     END IF;
     proof := NEW.outcome #> '{claims,0,claim_attestation}';
     IF proof IS NULL OR jsonb_array_length(NEW.outcome->'claims') <> 1
-        OR proof->>'claim_request_id' IS DISTINCT FROM NEW.claim_request_id
+        OR proof->>'claim_request_token' IS DISTINCT FROM NEW.claim_request_token
         OR proof->>'request_digest' IS DISTINCT FROM NEW.request_digest
         OR proof->>'target_membership_commit_id' IS NULL THEN
         RAISE EXCEPTION 'one-use join claim lacks its bound attestation';
     END IF;
     UPDATE mls_join_receipt_attempts SET claim_attestation=proof
-        WHERE issuer_station_id=NEW.source_id AND claim_request_id=NEW.claim_request_id
+        WHERE issuer_station_id=NEW.source_id AND claim_request_token=NEW.claim_request_token
           AND (claim_attestation IS NULL OR claim_attestation=proof);
     IF NOT FOUND THEN
         RAISE EXCEPTION 'one-use join claim conflicts with its frozen attestation';
@@ -2957,9 +2964,10 @@ CREATE TABLE public.mls_join_activations (
     delegation jsonb,
     claim_attestation jsonb,
     claim_issuer_resolution jsonb,
-    CHECK ((delegation IS NULL) = (claim_attestation IS NULL)),
-    CHECK ((delegation IS NULL) = (claim_issuer_resolution IS NULL)),
-    winning_add jsonb CHECK (winning_add IS NULL OR delegation IS NOT NULL),
+    winning_add jsonb,
+    CHECK (winning_add IS NULL OR delegation IS NULL),
+    CHECK (winning_add IS NULL OR claim_attestation IS NOT NULL),
+    CHECK ((claim_attestation IS NULL) = (claim_issuer_resolution IS NULL)),
     terminal_receipt jsonb,
     terminal_generation bigint,
     CHECK ((terminal_receipt IS NULL) = (terminal_generation IS NULL)),
@@ -2978,12 +2986,12 @@ CREATE TABLE public.mls_leaf_allocations (
     authorization_event_ref text NOT NULL,
     predecessor jsonb NOT NULL CHECK (jsonb_typeof(predecessor)='object'),
     source_id text NOT NULL,
-    claim_request_id text NOT NULL,
+    claim_request_token text NOT NULL,
     claim_id text NOT NULL UNIQUE,
     allocation_digest text NOT NULL,
     PRIMARY KEY (realm_id, join_commit_id, target_actor_id, endpoint, authorization_event_ref, predecessor),
-    UNIQUE (source_id, claim_request_id),
-    FOREIGN KEY (source_id, claim_request_id) REFERENCES public.peer_keypackage_claims
+    UNIQUE (source_id, claim_request_token),
+    FOREIGN KEY (source_id, claim_request_token) REFERENCES public.peer_keypackage_claims
 );
 
 CREATE TABLE public.mls_post_join_allocations (
@@ -2993,10 +3001,10 @@ CREATE TABLE public.mls_post_join_allocations (
     endpoint jsonb NOT NULL,
     authorization_event_ref text NOT NULL,
     source_id text NOT NULL,
-    claim_request_id text NOT NULL,
+    claim_request_token text NOT NULL,
     receipt_digest text NOT NULL,
     PRIMARY KEY (realm_id, join_commit_id, target_actor_id, endpoint, authorization_event_ref),
-    UNIQUE (source_id, claim_request_id),
+    UNIQUE (source_id, claim_request_token),
     FOREIGN KEY (realm_id, join_commit_id) REFERENCES public.mls_join_winning_receipts
 );
 
@@ -3008,27 +3016,27 @@ CREATE TABLE public.mls_post_join_allocations (
 -- longer receive its Welcome. This row grants neither delivery nor consume.
 CREATE TABLE mls_recipient_claim_winners (
     source_id text NOT NULL,
-    claim_request_id text NOT NULL,
+    claim_request_token text NOT NULL,
     claim_id text PRIMARY KEY,
     claim_digest text NOT NULL,
     commit_event_ref text NOT NULL,
-    FOREIGN KEY (source_id, claim_request_id) REFERENCES public.peer_keypackage_claims
+    FOREIGN KEY (source_id, claim_request_token) REFERENCES public.peer_keypackage_claims
 );
 
 CREATE TABLE mls_claim_entry_finalities (
     source_id text NOT NULL,
-    claim_request_id text NOT NULL,
+    claim_request_token text NOT NULL,
     claim_id text NOT NULL,
     proof jsonb NOT NULL CHECK (jsonb_typeof(proof)='object'),
     governance_resolution jsonb NOT NULL,
     authority_bundle jsonb NOT NULL,
-    PRIMARY KEY (source_id, claim_request_id, claim_id),
-    FOREIGN KEY (source_id, claim_request_id) REFERENCES public.peer_keypackage_claims(source_id,claim_request_id)
+    PRIMARY KEY (source_id, claim_request_token, claim_id),
+    FOREIGN KEY (source_id, claim_request_token) REFERENCES public.peer_keypackage_claims(source_id,claim_request_token)
 );
 CREATE TABLE public.keypackage_claim_welcome_bindings (
     claim_id text PRIMARY KEY,
     source_id text NOT NULL,
-    claim_request_id text NOT NULL,
+    claim_request_token text NOT NULL,
     welcome_id text NOT NULL UNIQUE,
     welcome_digest text NOT NULL,
     commit_event_ref text NOT NULL,
@@ -3037,8 +3045,8 @@ CREATE TABLE public.keypackage_claim_welcome_bindings (
     consume_authority_ref jsonb,
     CHECK ((consume_receipt IS NULL) = (consume_issuer_resolution IS NULL)),
     CHECK (consume_receipt IS NOT NULL OR consume_authority_ref IS NULL),
-    FOREIGN KEY (source_id, claim_request_id)
-        REFERENCES public.peer_keypackage_claims (source_id, claim_request_id) ON DELETE CASCADE
+    FOREIGN KEY (source_id, claim_request_token)
+        REFERENCES public.peer_keypackage_claims (source_id, claim_request_token) ON DELETE CASCADE
 );
 
 
@@ -4628,7 +4636,10 @@ $$;
 -- `Z`), never jsonb's session-TimeZone-dependent offset rendering.
 CREATE FUNCTION project_account_global_cas() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM project_account_global_value(NEW.actor_id,'station_cas',NEW.account_data_key,to_jsonb(NEW),NEW.tombstone);
+    PERFORM project_account_global_value(NEW.actor_id,'station_cas',NEW.account_data_key,
+        jsonb_set(to_jsonb(NEW), '{updated_at}',
+            to_jsonb(to_char(NEW.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))),
+        NEW.tombstone);
     RETURN NEW;
 END;
 $$;
@@ -6671,7 +6682,7 @@ CREATE TABLE public.realm_actor_backup_recipients (
 CREATE TABLE public.realm_actor_backup_unlocks (
     realm_id text NOT NULL,
     actor_id jsonb NOT NULL,
-    challenge_id text PRIMARY KEY,
+    challenge_token text PRIMARY KEY,
     request_identity text NOT NULL,
     purpose text NOT NULL CHECK (purpose IN ('series_predecessor', 'archive_recovery')),
     effective_scope jsonb NOT NULL,
@@ -6759,11 +6770,11 @@ CREATE TABLE public.realm_actor_device_revoke_cleanup (
 CREATE TABLE public.realm_claim_issuer_histories (
     realm_id text NOT NULL,
     source_id text NOT NULL,
-    claim_request_id text NOT NULL,
+    claim_request_token text NOT NULL,
     resolution jsonb NOT NULL,
     closed_claim_outcome jsonb,
-    PRIMARY KEY (source_id, claim_request_id),
-    FOREIGN KEY (source_id, claim_request_id) REFERENCES peer_keypackage_claims(source_id,claim_request_id)
+    PRIMARY KEY (source_id, claim_request_token),
+    FOREIGN KEY (source_id, claim_request_token) REFERENCES peer_keypackage_claims(source_id,claim_request_token)
 );
 
 -- Portable immutable regular Account Device evidence for private Realm history.

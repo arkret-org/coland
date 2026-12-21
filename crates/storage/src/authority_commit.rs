@@ -47,7 +47,7 @@ pub fn clamp_monotonic_committed_at(
 pub struct DirectConversationPendingPeerClaimQuery {
     pub peer_id: String,
     pub original_request_body: String,
-    pub claim_request_id: String,
+    pub claim_request_token: String,
     pub request_digest: String,
 }
 
@@ -337,7 +337,6 @@ pub type MembershipCompensationSigner<'a> = &'a (
 pub struct MembershipCompensationActivation {
     pub join: CommittedEventRecord,
     pub receipt: arkret_wire::MlsJoinAdmissionReceipt,
-    pub delegation: arkret_wire::MlsJoinTimeoutCompensation,
 }
 
 pub type RealmStateSnapshotSigner<'a> = &'a (
@@ -438,8 +437,7 @@ pub const MAX_UNRESERVED_ISSUED_SNAPSHOTS_PER_ACCOUNT_COVERAGE: i64 = 8;
 /// each Account history stream to 40 within the reservation lifetime.
 pub const MAX_LIVE_WINDOW_RESERVATIONS_PER_ACCOUNT_STREAM: i64 = 32;
 
-/// Decision 0081 / 0068: the complete RFC 8785 canonical signed body is one
-/// inline object of at most 8 MiB. There is no page, chunk, or truncation.
+/// Maximum canonical manifest bytes. Transport must also bound the full response.
 pub const MAX_INLINE_REALM_STATE_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
 
 /// Reject the whole signed object when its canonical body exceeds the limit.
@@ -1387,7 +1385,7 @@ pub enum MlsRemovalTargetsRead {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MlsWelcomeClaimLedgerKey {
     pub source_id: String,
-    pub claim_request_id: String,
+    pub claim_request_token: String,
     pub request_digest: String,
 }
 
@@ -1635,7 +1633,7 @@ fn validate_mls_installation(
                 || base.current_mls_commit_event_ref != *payload.base_group_state_ref()
                 || base.epoch != payload.base_epoch()
                 || state.epoch != payload.next_epoch()
-                || payload.covers_key_access_revision() != binding.key_access_revision()
+                || payload.covered_key_access_revision() != binding.key_access_revision()
             {
                 return Err(mismatch());
             }
@@ -2080,7 +2078,7 @@ impl AccountContentDeliveryInput {
         frame: &arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame,
     ) -> PersistenceResult<Self> {
         let mut input = Self::default();
-        if let Some(realms) = &frame.realms {
+        if let Some(realms) = &frame.realms_page {
             for (id, detail) in &realms.entries {
                 if detail.unavailable.is_some() {
                     continue;

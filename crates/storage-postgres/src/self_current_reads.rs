@@ -584,6 +584,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         }
         let outcome = match selected {
             Some(current_state) => ExactCurrentStateReadResponseBody::Present {
+                carrier_event_ref: None,
                 attribution: None,
                 governance_generation: 0,
                 effective_stream_head,
@@ -653,6 +654,82 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         } => (generation, head),
     };
     let selector = match &request.selector {
+        ExactCurrentStateSelector::MessageRevision(selector) => {
+            use arkret_models_applet::exact_current_state::{
+                CurrentMessageRevision, MessageRevisionSelector,
+            };
+            use coland_storage::MemberCommittedEventRead as Read;
+            let MessageRevisionSelector::MessageRevision { message_id } = selector;
+            let hidden = || SelfExactCurrentRead::NotFound;
+            if head.stream_ref != request.stream_ref
+                || crate::message_revision_current_states::message_is_redacted(
+                    conn,
+                    &request_realm_id,
+                    message_id,
+                )
+                .await?
+            {
+                return Ok(hidden());
+            }
+            let Some(current)=sql_query("SELECT c.commit_json AS payload FROM message_revision_current_states m
+                JOIN stream_commits c ON c.realm_id=m.realm_id AND c.commit_id=m.current_commit_id AND c.stream_position=m.current_stream_position
+                WHERE m.realm_id=$1 AND m.message_id=$2")
+                .bind::<Text,_>(request_realm_id.as_str()).bind::<Text,_>(message_id.as_str())
+                .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional()? else {return Ok(hidden());};
+            let commit: arkret_wire::StreamCommit =
+                serde_json::from_value(current.payload).map_err(PersistenceError::database)?;
+            let read = crate::account_stream_scan::committed_event_for_member_in_connection;
+            // E0 establishes the accepted scope, not the caller's right to
+            // retrieve E0. Only the actual carrier must clear the read floor.
+            if crate::snapshot_disclosure_gate::message_creation_stream(
+                conn,
+                &request_realm_id,
+                message_id,
+            )
+            .await?
+                != request.stream_ref
+            {
+                return Ok(hidden());
+            }
+            let Read::Read(current) =
+                Box::pin(read(conn, &commit.event_ref, actor, issuer)).await?
+            else {
+                return Ok(hidden());
+            };
+            let arkret_wire::CommittedEventView::Full(full) = *current else {
+                return Ok(hidden());
+            };
+            if full.commit != commit || commit.stream_ref != request.stream_ref {
+                return Ok(hidden());
+            }
+            let value = serde_json::from_value(
+                serde_json::to_value(&full.event.payload).map_err(PersistenceError::database)?,
+            )
+            .map_err(PersistenceError::database)?;
+            let outcome = ExactCurrentStateReadResponseBody::Present {
+                governance_generation: generation,
+                effective_stream_head: head,
+                attribution: None,
+                current_state: ExactCurrentState::MessageRevision(CurrentMessageRevision {
+                    selector: selector.clone(),
+                    value,
+                    revision: CurrentRevision {
+                        commit_id: commit.commit_id.clone(),
+                        stream_position: commit.stream_position,
+                    },
+                }),
+                carrier_event_ref: Some(arkret_wire::CommittedEventRef {
+                    event_id: commit.event_ref,
+                    commit_id: commit.commit_id,
+                    stream_ref: commit.stream_ref,
+                    stream_position: commit.stream_position,
+                }),
+            };
+            outcome
+                .validate_for_request(request, generation)
+                .map_err(|e| corrupt(e.to_string()))?;
+            return Ok(SelfExactCurrentRead::Answer(outcome));
+        }
         ExactCurrentStateSelector::MemberJoinOrigin(selector) => {
             return Ok(Box::pin(crate::member_join_origin::exact(
                 conn,
@@ -732,6 +809,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                     .into());
                 }
                 ExactCurrentStateReadResponseBody::Present {
+                    carrier_event_ref: None,
                     attribution: None,
                     governance_generation: generation,
                     effective_stream_head: head.clone(),
@@ -823,6 +901,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 .map_err(PersistenceError::database)?;
             return Ok(SelfExactCurrentRead::Answer(
                 ExactCurrentStateReadResponseBody::Present {
+                    carrier_event_ref: None,
                     attribution: None,
                     governance_generation: generation,
                     effective_stream_head: CommitStreamHead {
@@ -862,6 +941,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
             .await?;
             let outcome = match result {
                 Some(row) => ExactCurrentStateReadResponseBody::Present {
+                    carrier_event_ref: None,
                     attribution: None,
                     governance_generation: generation,
                     effective_stream_head: head.clone(),
@@ -919,7 +999,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 SelfExactCurrentRead::NotFound=>return Ok(SelfExactCurrentRead::NotFound),
                 SelfExactCurrentRead::Unresolved(reason)=>return Ok(SelfExactCurrentRead::Unresolved(reason)),
                 SelfExactCurrentRead::Answer(WatchCellRead::NeverWritten{selector,governance_generation,stream_head,..})=>ExactCurrentStateReadResponseBody::NeverWritten{selector:arkret_models_applet::exact_current_state::NeverWrittenExactCurrentSelector::StrandWatch(selector),governance_generation,effective_stream_head:stream_head},
-                SelfExactCurrentRead::Answer(WatchCellRead::Current{current_state,governance_generation,stream_head,..})=>ExactCurrentStateReadResponseBody::Present{current_state:ExactCurrentState::StrandWatch(current_state),governance_generation,effective_stream_head:stream_head,attribution:None},
+                SelfExactCurrentRead::Answer(WatchCellRead::Current{current_state,governance_generation,stream_head,..})=>ExactCurrentStateReadResponseBody::Present {carrier_event_ref:None,current_state:ExactCurrentState::StrandWatch(current_state),governance_generation,effective_stream_head:stream_head,attribution:None},
             };
             outcome
                 .validate_for_request(request, generation)
@@ -1046,6 +1126,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
     };
     let _ = source_stream_ref;
     let outcome = ExactCurrentStateReadResponseBody::Present {
+        carrier_event_ref: None,
         attribution: None,
         governance_generation: generation,
         effective_stream_head: head,
@@ -1192,6 +1273,7 @@ async fn policy_exact_read(
         } => {
             let _ = source;
             ExactCurrentStateReadResponseBody::Present {
+                carrier_event_ref: None,
                 attribution: None,
                 governance_generation: generation,
                 effective_stream_head: *head,
@@ -1260,6 +1342,7 @@ async fn owned_agent_grant_read(
     };
     let generation = to_u64(tenure.generation, "governance generation")?;
     let outcome = ExactCurrentStateReadResponseBody::Present {
+        carrier_event_ref: None,
         attribution: None,
         governance_generation: generation,
         effective_stream_head: CommitStreamHead {
@@ -1336,6 +1419,7 @@ async fn moderation_state_read(
     };
     Ok(SelfExactCurrentRead::Answer(
         ExactCurrentStateReadResponseBody::Present {
+            carrier_event_ref: None,
             attribution: None,
             governance_generation: generation,
             effective_stream_head: head,

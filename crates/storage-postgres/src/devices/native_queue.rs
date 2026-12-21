@@ -30,7 +30,7 @@ struct MaterialRow {
     #[diesel(sql_type=Text)]
     source_id: String,
     #[diesel(sql_type=Text)]
-    claim_request_id: String,
+    claim_request_token: String,
     #[diesel(sql_type=Text)]
     request_digest: String,
     #[diesel(sql_type=Text)]
@@ -297,7 +297,7 @@ async fn material_deadline(
     welcome
         .validate_shape()
         .map_err(PersistenceError::database)?;
-    let row=sql_query("SELECT l.source_id,l.claim_request_id,l.request_digest,l.key_package_use,l.keypackage_id,l.outcome,l.state,l.expires_at,l.claim_expires_at_unix_ms,b.welcome_id,b.welcome_digest,b.commit_event_ref FROM keypackage_claim_welcome_bindings b JOIN peer_keypackage_claims l ON l.source_id=b.source_id AND l.claim_request_id=b.claim_request_id WHERE b.claim_id=$1 FOR SHARE OF l,b NOWAIT")
+    let row=sql_query("SELECT l.source_id,l.claim_request_token,l.request_digest,l.key_package_use,l.keypackage_id,l.outcome,l.state,l.expires_at,l.claim_expires_at_unix_ms,b.welcome_id,b.welcome_digest,b.commit_event_ref FROM keypackage_claim_welcome_bindings b JOIN peer_keypackage_claims l ON l.source_id=b.source_id AND l.claim_request_token=b.claim_request_token WHERE b.claim_id=$1 FOR SHARE OF l,b NOWAIT")
         .bind::<Text,_>(welcome.keypackage_claim_ref.as_str()).get_result::<MaterialRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(||denied("queued Welcome has no original claim binding"))?;
     let outcome: KeyPackagesClaimResponseBody =
@@ -328,7 +328,7 @@ async fn material_deadline(
     .await?;
     let request = crate::realm_claim_history::verified_command(conn, &outcome).await?;
     if row.source_id != outcome.claim_receipt.source_id.as_str()
-        || row.claim_request_id != outcome.claim_request_id.as_str()
+        || row.claim_request_token != outcome.claim_request_token.as_str()
         || row.request_digest != outcome.claim_receipt.request_digest.as_str()
         || row.welcome_id != welcome.welcome_id.as_str()
         || row.welcome_digest

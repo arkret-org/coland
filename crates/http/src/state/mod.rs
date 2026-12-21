@@ -19,6 +19,7 @@ mod test_station_routes;
 mod authority_bootstrap_validation;
 mod authority_call_deadline;
 pub use authority_call_deadline::spawn_call_deadline_worker;
+pub use authority_compensation::spawn_join_timeout_worker;
 mod authority_compensation;
 pub(crate) mod authority_consent;
 mod authority_contact;

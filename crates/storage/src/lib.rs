@@ -317,8 +317,9 @@ pub enum ConflictCode {
     /// A Realm membership edge is outside its registered FSM.
     InvalidMembershipTransition,
     /// The candidate durable Realm cut cannot be represented by the bounded
-    /// inline v1 snapshot.
+    /// paged v1 snapshot.
     SnapshotCapacityExceeded,
+    StateEntryLimitExceeded,
     /// A plaintext application body targets a scope with accepted MLS genesis.
     MlsActivationRequired,
     /// A second `ak.mls.genesis` targets a scope whose Genesis is accepted.
@@ -453,7 +454,7 @@ pub enum ConflictCode {
 
 impl ConflictCode {
     /// Every registered code, in the order the variants are declared.
-    pub const ALL: [Self; 108] = [
+    pub const ALL: [Self; 109] = [
         Self::AccountDeactivated,
         Self::AccountErased,
         Self::ApprovalNonceReused,
@@ -500,6 +501,7 @@ impl ConflictCode {
         Self::GateCheckFailed,
         Self::InvalidMembershipTransition,
         Self::SnapshotCapacityExceeded,
+        Self::StateEntryLimitExceeded,
         Self::MlsActivationRequired,
         Self::MlsActivationIrreversible,
         Self::GovernanceBindingMismatch,
@@ -645,6 +647,7 @@ impl ConflictCode {
             Self::InvalidMembershipTransition => {
                 arkret_wire::ReasonCode::INVALID_MEMBERSHIP_TRANSITION
             }
+            Self::StateEntryLimitExceeded => arkret_wire::ReasonCode::STATE_ENTRY_LIMIT_EXCEEDED,
             Self::SnapshotCapacityExceeded => "snapshot_capacity_exceeded",
             Self::MlsActivationRequired => arkret_wire::ReasonCode::MLS_ACTIVATION_REQUIRED,
             Self::MlsActivationIrreversible => arkret_wire::ReasonCode::MLS_ACTIVATION_IRREVERSIBLE,

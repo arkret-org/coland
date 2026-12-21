@@ -662,12 +662,6 @@ async fn activate_join(
     source: &arkret_wire::EventAdmissionSubmission,
     commit: &arkret_wire::StreamCommit,
 ) -> Result<Option<(arkret_wire::DidCoreId, arkret_wire::Hash)>, PgTransactionError> {
-    if source.mls_join_timeout_compensation.is_some() {
-        return Err(PersistenceError::Conflict(
-            "membership_compensation_conflict: escrow requires a previously accepted join".into(),
-        )
-        .into());
-    }
     let Some(receipt) = source
         .mls_join_admission_receipt
         .as_deref()

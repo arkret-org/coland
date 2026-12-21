@@ -249,6 +249,7 @@ pub(crate) struct DisclosureFacts {
     /// Content carriers withheld by retention or redaction at this same cut.
     pub(crate) withheld_content_commits: std::collections::BTreeSet<String>,
     /// Original accepted Message creation scopes, including revised carriers.
+    readable_targets: std::collections::BTreeSet<String>,
     pub(crate) message_streams: std::collections::BTreeMap<arkret_wire::MessageId, StreamRef>,
     pub(crate) call_creations: std::collections::BTreeMap<arkret_wire::CallId, CallCreationFact>,
     pub(crate) sidecar_floors: std::collections::BTreeMap<arkret_wire::RealmId, ReadableFloor>,
@@ -817,7 +818,9 @@ async fn prove_handoff_tenure_in_connection(
     let handoff: arkret_wire::RealmAuthorityHandoff =
         serde_json::from_value(row.handoff_json).map_err(rejected)?;
     let snapshot: arkret_wire::RealmStateSnapshot =
-        serde_json::from_value(row.snapshot_json).map_err(rejected)?;
+        crate::issued_realm_snapshots::load_pages(&mut *conn, row.snapshot_json)
+            .await
+            .map_err(rejected)?;
     handoff.validate_shape().map_err(rejected)?;
     if snapshot.snapshot_id != handoff.snapshot_ref
         || snapshot.realm_id != material.realm_id
@@ -1357,7 +1360,7 @@ async fn disclosure_facts_in_connection(
             }
         }
     }
-    let content_commits = material
+    let mut content_commits = material
         .current_state_entries
         .iter()
         .filter_map(|row| match row {
@@ -1369,6 +1372,34 @@ async fn disclosure_facts_in_connection(
             _ => None,
         })
         .collect::<Vec<_>>();
+    // Creation established scope above. Apply floor and retention to the
+    // latest carrier only. This grants no access to a pre-floor original.
+    let mut targets = Vec::new();
+    for (id, stream) in &message_streams {
+        let StreamRef::Realm { realm_id: source } = stream else {
+            continue;
+        };
+        let Some(floor) = (if source == realm_id {
+            caller_floor.as_ref()
+        } else {
+            sidecar_floors.get(source)
+        }) else {
+            continue;
+        };
+        let Some(row)=sql_query("SELECT to_jsonb(r.commit_id) AS payload
+            FROM message_revision_current_states m
+            JOIN stream_commits r ON r.realm_id=m.realm_id AND r.commit_id=m.current_commit_id AND r.stream_position=m.current_stream_position
+            WHERE m.realm_id=$1 AND m.message_id=$2 AND r.stream_position >= $3 AND r.stream_ref=$4
+            AND NOT EXISTS (SELECT 1 FROM object_redaction_current_states o WHERE o.realm_id=m.realm_id AND o.target_ref=m.message_id)")
+            .bind::<Text,_>(realm_id.as_str()).bind::<Text,_>(id.as_str())
+            .bind::<diesel::sql_types::BigInt,_>(i64::try_from(floor.oldest_position).map_err(PersistenceError::database)?)
+            .bind::<diesel::sql_types::Jsonb,_>(serde_json::to_value(stream).map_err(PersistenceError::database)?)
+            .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)? else {continue};
+        let carrier: String =
+            serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
+        content_commits.push(carrier.clone());
+        targets.push((id.to_string(), carrier));
+    }
     let withheld_content_commits =
         crate::committed_disclosure::withheld_commit_ids_in_connection(conn, &content_commits)
             .await?;
@@ -1383,7 +1414,12 @@ async fn disclosure_facts_in_connection(
         )
     })
     .await?;
+    let readable_targets = targets
+        .into_iter()
+        .filter_map(|(id, carrier)| (!withheld_content_commits.contains(&carrier)).then_some(id))
+        .collect();
     Ok(DisclosureFacts {
+        readable_targets,
         readable_pin_notes,
         withheld_content_commits,
         message_streams,
@@ -1406,7 +1442,7 @@ struct MessageCreationScopeRow {
     stream_ref: serde_json::Value,
 }
 
-async fn message_creation_stream(
+pub(crate) async fn message_creation_stream(
     conn: &mut AsyncPgConnection,
     realm_id: &RealmId,
     message_id: &arkret_wire::MessageId,
@@ -2920,7 +2956,7 @@ fn disclose_proved_rows(
             CurrentState::Value {
                 selector: CurrentSelector::MessageReactions { target_ref },
                 ..
-            } if !visible_messages.contains(target_ref)
+            } if redacted.contains(target_ref.as_str()) || (!visible_messages.contains(target_ref) && !facts.readable_targets.contains(target_ref))
         )
     });
     let mut stream_floors = vec![StreamHistoryFloor {
@@ -3246,6 +3282,7 @@ mod tests {
         };
         let facts = DisclosureFacts {
             readable_pin_notes: Default::default(),
+            readable_targets: Default::default(),
             withheld_content_commits: Default::default(),
             message_streams: [(
                 MessageId::from_event_id(&event_id(0x33)),
@@ -3328,6 +3365,7 @@ mod tests {
         material.visible_stream_heads[0].commit_id = StreamCommitId::from_digest([14; 32]);
         let facts = DisclosureFacts {
             readable_pin_notes: Default::default(),
+            readable_targets: Default::default(),
             withheld_content_commits: Default::default(),
             message_streams: [
                 (
@@ -3784,7 +3822,21 @@ mod tests {
                 "value": {"target_ref": event_target}
             }]}),
         ));
-        assert!(disclose_to_account(event_subject, &founder, &facts).is_err());
+        // Cropping an Event does not retract the logical Message sharing
+        // its digest. The signed disclosure retains only the Event selector.
+        let disclosed = disclose_to_account(event_subject, &founder, &facts).unwrap();
+        let subjects = disclosed
+            .current_state_entries
+            .iter()
+            .filter_map(|row| match row {
+                CurrentState::Value {
+                    selector: CurrentSelector::ObjectRedaction { target_ref },
+                    ..
+                } => Some(target_ref.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(subjects, vec![event_target.as_str()]);
     }
 
     #[test]
@@ -4079,8 +4131,8 @@ mod tests {
     fn bootstrap_join_changes_only_its_own_stream_floor_and_content_interval() {
         let (caller, material, facts) = fixture();
         let mut disclosed = disclose_to_account(material, &caller, &facts).unwrap();
-        let stream = StreamRef::Realm {
-            realm_id: RealmId::from_event_id(&event_id(0x51)),
+        let stream = StreamRef::RealmControl {
+            realm_id: disclosed.realm_id.clone(),
         };
         disclosed
             .visible_stream_heads

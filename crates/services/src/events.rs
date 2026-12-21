@@ -1210,7 +1210,7 @@ pub struct PeerKeyPackageClaimCommand<'a> {
 
 pub struct PeerClaimTerminalTransitionCommand<'a> {
     pub source_id: &'a str,
-    pub claim_request_id: &'a str,
+    pub claim_request_token: &'a str,
     pub request_digest: &'a str,
     pub expected_outcome: &'a Value,
     pub terminal_state: &'a str,
@@ -1281,22 +1281,22 @@ pub trait MlsKeyPackageMaintenancePort: Send + Sync {
     async fn peer_claim(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
     ) -> ServiceResult<Option<PeerKeyPackageClaimLedgerState>>;
     async fn realm_claim_issuer_resolution(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
     ) -> ServiceResult<Option<arkret_models_identity::AuthenticatedServiceResolution>>;
     async fn peer_claim_original(
         &self,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
     ) -> ServiceResult<Option<arkret_models_crypto::KeyPackagesClaimRequestBody>>;
     async fn realm_claim_source(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
     ) -> ServiceResult<Option<coland_storage::RealmKeyPackageClaimSource>>;
     async fn retain_realm_claim_source_result(
         &self,
@@ -1343,7 +1343,7 @@ pub trait MlsKeyPackageMaintenancePort: Send + Sync {
     async fn attach_peer_claim_terminal_receipt(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
         terminal_receipt: &Value,
         updated_at: i64,
@@ -1351,7 +1351,7 @@ pub trait MlsKeyPackageMaintenancePort: Send + Sync {
     async fn attach_peer_claim_consume_receipt(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
         consume_receipt: &Value,
         now_unix_ms: i64,
@@ -1359,7 +1359,7 @@ pub trait MlsKeyPackageMaintenancePort: Send + Sync {
     async fn transition_peer_claim_consumed(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
         expected_outcome: &Value,
         consume_receipt: &Value,
@@ -1481,10 +1481,10 @@ impl MlsKeyPackageService {
     pub async fn realm_claim_source(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
     ) -> ServiceResult<Option<coland_storage::RealmKeyPackageClaimSource>> {
         self.key_packages
-            .realm_claim_source(source_id, claim_request_id)
+            .realm_claim_source(source_id, claim_request_token)
             .await
     }
     pub async fn retain_realm_claim_source_result(
@@ -1519,20 +1519,20 @@ impl MlsKeyPackageService {
     }
     pub async fn peer_claim_original(
         &self,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
     ) -> ServiceResult<Option<arkret_models_crypto::KeyPackagesClaimRequestBody>> {
         self.key_packages
-            .peer_claim_original(claim_request_id, request_digest)
+            .peer_claim_original(claim_request_token, request_digest)
             .await
     }
     pub async fn peer_claim(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
     ) -> ServiceResult<Option<PeerKeyPackageClaimLedgerState>> {
         self.key_packages
-            .peer_claim(source_id, claim_request_id)
+            .peer_claim(source_id, claim_request_token)
             .await
     }
     /// The ledger row that issued the exact `KeypackageClaimId` a Welcome
@@ -1540,10 +1540,10 @@ impl MlsKeyPackageService {
     pub async fn realm_claim_issuer_resolution(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
     ) -> ServiceResult<Option<arkret_models_identity::AuthenticatedServiceResolution>> {
         self.key_packages
-            .realm_claim_issuer_resolution(source_id, claim_request_id)
+            .realm_claim_issuer_resolution(source_id, claim_request_token)
             .await
     }
     pub async fn peer_claim_by_claim_id(
@@ -1583,7 +1583,7 @@ impl MlsKeyPackageService {
     pub async fn attach_peer_claim_terminal_receipt(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
         terminal_receipt: &Value,
         updated_at: i64,
@@ -1591,7 +1591,7 @@ impl MlsKeyPackageService {
         self.key_packages
             .attach_peer_claim_terminal_receipt(
                 source_id,
-                claim_request_id,
+                claim_request_token,
                 request_digest,
                 terminal_receipt,
                 updated_at,
@@ -1601,7 +1601,7 @@ impl MlsKeyPackageService {
     pub async fn attach_peer_claim_consume_receipt(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
         consume_receipt: &Value,
         now_unix_ms: i64,
@@ -1609,7 +1609,7 @@ impl MlsKeyPackageService {
         self.key_packages
             .attach_peer_claim_consume_receipt(
                 source_id,
-                claim_request_id,
+                claim_request_token,
                 request_digest,
                 consume_receipt,
                 now_unix_ms,
@@ -1627,7 +1627,7 @@ impl MlsKeyPackageService {
     pub async fn transition_peer_claim_consumed(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
         expected_outcome: &Value,
         consume_receipt: &Value,
@@ -1636,7 +1636,7 @@ impl MlsKeyPackageService {
         self.key_packages
             .transition_peer_claim_consumed(
                 source_id,
-                claim_request_id,
+                claim_request_token,
                 request_digest,
                 expected_outcome,
                 consume_receipt,

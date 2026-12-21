@@ -126,7 +126,7 @@ fn challenge_proof(
         "policy_digest": policy_digest(state),
         "created_at": arkret_canonical::format_timestamp_canonical(created_at),
         "challenge_kind": "captcha",
-        "challenge_id": "chg_01HXY9PM0AB6Y7VN2C7M4WG5KQ",
+        "challenge_token": "chg_01HXY9PM0AB6Y7VN2C7M4WG5KQ",
         "proofs": [{
             "kind": "detached_jws",
             "verification_method": format!("{CAPTCHA_PROVIDER_DID}#challenge-1"),
@@ -715,7 +715,7 @@ fn a_gate_proof_whose_kind_contradicts_the_gate_is_refused() {
         proof["issuer_id"] = json!("ak:did_core:web:issuer.example");
         proof["claims"] = json!(["employee"]);
         proof.as_object_mut().unwrap().remove("challenge_kind");
-        proof.as_object_mut().unwrap().remove("challenge_id");
+        proof.as_object_mut().unwrap().remove("challenge_token");
     });
 }
 
@@ -728,7 +728,7 @@ fn a_gate_proof_in_the_pre_ruling_private_shape_is_refused() {
         *proof = json!({
             "gate_id": "g-captcha",
             "challenge_proof": {
-                "challenge_id": "chg_01HXY9PM0AB6Y7VN2C7M4WG5KQ",
+                "challenge_token": "chg_01HXY9PM0AB6Y7VN2C7M4WG5KQ",
                 "issued_by": CAPTCHA_PROVIDER_DID,
                 "challenge_kind": "captcha",
                 "issued_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),

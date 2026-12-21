@@ -120,7 +120,7 @@ pub(crate) async fn prepare_context_in_connection(
     let payload = &accepted.payload;
     if accepted.event_id != fact.key.authorization_ref.event_id
         || accepted.source_commit_id != fact.key.authorization_ref.commit_id
-        || cut.authority.authority_commit_id != fact.key.revision.commit_id
+        || cut.authority.authority_commit_id != fact.key.revision_anchor.commit_id
         || cut.authority.current_generation != Some(payload.authorized_device_generation)
     {
         return Err(denied("forward source differs from its exact native revision").into());
@@ -169,7 +169,7 @@ impl PreparedForwardDeviceSource {
             destination_service_id: destination.clone(),
             forward_body_digest: body_digest.clone(),
             authorization_ref: fact.key.authorization_ref.clone(),
-            revision: fact.key.revision.clone(),
+            revision: fact.key.revision_anchor.clone(),
             governance_generation: fact.key.governance_generation,
             accepted_at: fact.accepted_at,
         };

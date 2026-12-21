@@ -34,7 +34,7 @@ impl PreparedClaim {
         scope: &ScopeRef,
     ) -> KeyPackagesClaimRequestBody {
         let mut request = self.admission.request.clone();
-        request.claim_request_id = random();
+        request.claim_request_token = random();
         request.service_binding.destination_id = target.station_id.clone();
         request.target_account_id = Some(target.clone());
         request.target_device_ids = vec![device.clone()];
@@ -182,7 +182,7 @@ async fn exercise_origin(pool: &PgPool, request: &KeyPackagesClaimRequestBody) {
     let digest = arkret_canonical::canonical_sha256(request).unwrap();
     assert!(
         store
-            .peer_claim_original(request.claim_request_id.as_str(), &digest)
+            .peer_claim_original(request.claim_request_token.as_str(), &digest)
             .await
             .unwrap()
             .is_none()
@@ -213,7 +213,7 @@ async fn exercise_origin(pool: &PgPool, request: &KeyPackagesClaimRequestBody) {
         let redirected_digest = arkret_canonical::canonical_sha256(&redirected).unwrap();
         assert!(
             store
-                .peer_claim_original(redirected.claim_request_id.as_str(), &redirected_digest)
+                .peer_claim_original(redirected.claim_request_token.as_str(), &redirected_digest)
                 .await
                 .unwrap()
                 .is_none()
@@ -222,7 +222,7 @@ async fn exercise_origin(pool: &PgPool, request: &KeyPackagesClaimRequestBody) {
             store
                 .get_peer_claim(
                     redirected.service_binding.source_id.as_str(),
-                    redirected.claim_request_id.as_str()
+                    redirected.claim_request_token.as_str()
                 )
                 .await
                 .unwrap()
@@ -239,7 +239,7 @@ async fn exercise_origin(pool: &PgPool, request: &KeyPackagesClaimRequestBody) {
     );
     assert!(
         store
-            .peer_claim_original(request.claim_request_id.as_str(), &digest)
+            .peer_claim_original(request.claim_request_token.as_str(), &digest)
             .await
             .unwrap()
             .is_none()
@@ -259,7 +259,7 @@ async fn exercise_origin(pool: &PgPool, request: &KeyPackagesClaimRequestBody) {
     );
     assert!(
         store
-            .peer_claim_original(request.claim_request_id.as_str(), &digest)
+            .peer_claim_original(request.claim_request_token.as_str(), &digest)
             .await
             .unwrap()
             .is_none()
@@ -288,7 +288,7 @@ async fn exercise_origin(pool: &PgPool, request: &KeyPackagesClaimRequestBody) {
             .unwrap()
     );
     let archived = store
-        .peer_claim_original(request.claim_request_id.as_str(), &digest)
+        .peer_claim_original(request.claim_request_token.as_str(), &digest)
         .await
         .unwrap()
         .unwrap();
@@ -313,7 +313,7 @@ async fn exercise_origin(pool: &PgPool, request: &KeyPackagesClaimRequestBody) {
         store
             .get_peer_claim(
                 request.service_binding.source_id.as_str(),
-                request.claim_request_id.as_str()
+                request.claim_request_token.as_str()
             )
             .await
             .unwrap()
@@ -325,9 +325,9 @@ async fn exercise_origin(pool: &PgPool, request: &KeyPackagesClaimRequestBody) {
         payload: serde_json::Value,
     }
     let mut conn = pool.get().await.unwrap();
-    let row = diesel::sql_query("SELECT jsonb_build_object('actor',s.actor_id,'authorization',e.envelope->>'event_id','authorization_state',e.state,'commit',c.commit_json->>'event_id','counter_count',(SELECT count(*) FROM keypackage_claim_attempts t WHERE t.source_id=s.source_id AND t.claim_request_id=s.claim_request_id)) AS payload FROM ordinary_keypackage_claim_sources s JOIN canonical_events e ON e.pk=s.authorization_event_pk JOIN stream_commits c ON c.commit_id=s.authorization_commit_id WHERE s.source_id=$1 AND s.claim_request_id=$2")
+    let row = diesel::sql_query("SELECT jsonb_build_object('actor',s.actor_id,'authorization',e.envelope->>'event_id','authorization_state',e.state,'commit',c.commit_json->>'event_id','counter_count',(SELECT count(*) FROM keypackage_claim_attempts t WHERE t.source_id=s.source_id AND t.claim_request_token=s.claim_request_token)) AS payload FROM ordinary_keypackage_claim_sources s JOIN canonical_events e ON e.pk=s.authorization_event_pk JOIN stream_commits c ON c.commit_id=s.authorization_commit_id WHERE s.source_id=$1 AND s.claim_request_token=$2")
         .bind::<diesel::sql_types::Text, _>(request.service_binding.source_id.as_str())
-        .bind::<diesel::sql_types::Text, _>(request.claim_request_id.as_str())
+        .bind::<diesel::sql_types::Text, _>(request.claim_request_token.as_str())
         .get_result::<NativeRow>(&mut *conn).await.unwrap();
     let PeerKeyPackageRequesterAuthorization::Device {
         device_authorize_event_id,
@@ -430,7 +430,7 @@ async fn prepare(
         leaf_allocation: None,
         mls_join_admission_receipt: None,
         target_membership_commit_id: None,
-        claim_request_id: random(),
+        claim_request_token: random(),
         target_account_id: Some(account.clone()),
         target_actor_id: None,
         requester_account_id: Some(account.clone()),
@@ -502,7 +502,7 @@ async fn prepare(
         endpoint_bundle_id: None,
         issuer_station_id: account.station_id.clone(),
         source_station_id: account.station_id.clone(),
-        claim_request_id: request.claim_request_id.clone(),
+        claim_request_token: request.claim_request_token.clone(),
         request_digest: digest.clone(),
         claim_id: KeypackageClaimId::new(claim_id.clone()).unwrap(),
         intended_scope: scope.clone(),
@@ -548,7 +548,7 @@ async fn prepare(
         last_resort: None,
     }];
     let mut receipt = PeerKeyPackageClaimReceipt {
-        claim_request_id: request.claim_request_id.clone(),
+        claim_request_token: request.claim_request_token.clone(),
         request_digest: digest.clone(),
         claims_digest: Hash::new(arkret_canonical::canonical_sha256(&claims).unwrap()).unwrap(),
         source_id: account.station_id.clone(),
@@ -565,14 +565,14 @@ async fn prepare(
     );
     let outcome = KeyPackagesClaimResponseBody {
         endpoint_auth_bundles: Vec::new(),
-        claim_request_id: request.claim_request_id.clone(),
+        claim_request_token: request.claim_request_token.clone(),
         claims,
         claim_receipt: receipt,
     };
     outcome.validate_shape().unwrap();
     let ledger = PeerKeyPackageClaimLedgerRecord {
         source_id: account.station_id.to_string(),
-        claim_request_id: request.claim_request_id.to_string(),
+        claim_request_token: request.claim_request_token.to_string(),
         request_digest: digest.to_string(),
         key_package_use: "single_use".into(),
         keypackage_id: Some(row.id.clone()),
@@ -785,7 +785,7 @@ pub(super) async fn recover(
     candidate.record_attempt(&store).await;
     let racing_origin = candidate.remote_intent(&target, &device, &head.event.scope_ref);
     let id = candidate.row.id.clone();
-    let request_id = candidate.ledger.claim_request_id.clone();
+    let request_id = candidate.ledger.claim_request_token.clone();
     let request_digest = candidate.ledger.request_digest.clone();
     let source = candidate.ledger.source_id.clone();
     let mut holder = pool.get().await.unwrap();
@@ -865,7 +865,7 @@ pub(super) async fn recover(
     assert!(
         store
             .peer_claim_original(
-                racing_origin.claim_request_id.as_str(),
+                racing_origin.claim_request_token.as_str(),
                 &arkret_canonical::canonical_sha256(&racing_origin).unwrap()
             )
             .await
@@ -884,7 +884,7 @@ pub(super) async fn recover(
     );
     let archived = store
         .peer_claim_original(
-            retained_origin.claim_request_id.as_str(),
+            retained_origin.claim_request_token.as_str(),
             &arkret_canonical::canonical_sha256(&retained_origin).unwrap(),
         )
         .await

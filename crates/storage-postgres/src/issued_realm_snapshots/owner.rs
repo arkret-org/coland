@@ -567,7 +567,10 @@ pub(crate) async fn originals(
             .load::<ReservedSnapshotRow>(held.connection()).await.map_err(PersistenceError::database)?;
         let mut checked = std::collections::BTreeSet::new();
         for row in reservations {
-            let Ok(signed) = serde_json::from_value::<RealmStateSnapshot>(row.snapshot_json) else {
+            let Ok(signed) =
+                crate::issued_realm_snapshots::load_pages(held.connection(), row.snapshot_json)
+                    .await
+            else {
                 continue;
             };
             if !checked.insert(signed.snapshot_id.clone()) {
@@ -990,8 +993,10 @@ pub(crate) async fn by_ref(
         held.finish().await?;
         return Ok(None);
     };
-    let snapshot: RealmStateSnapshot = serde_json::from_value(row.snapshot_json)
-        .map_err(|_| undisclosable("invalid retained snapshot"))?;
+    let snapshot: RealmStateSnapshot =
+        crate::issued_realm_snapshots::load_pages(held.connection(), row.snapshot_json)
+            .await
+            .map_err(|_| undisclosable("invalid retained snapshot"))?;
     if &snapshot.snapshot_id != id || &snapshot.realm_id != private_realm {
         return Err(undisclosable("stored history coordinates differ"));
     }
@@ -1204,8 +1209,10 @@ pub(crate) async fn guard_frame(
             .load::<SnapshotJsonRow>(held.connection()).await.map_err(PersistenceError::database)?;
             let mut found = false;
             for row in rows {
-                let signed: RealmStateSnapshot = serde_json::from_value(row.snapshot_json)
-                    .map_err(PersistenceError::database)?;
+                let signed: RealmStateSnapshot =
+                    crate::issued_realm_snapshots::load_pages(held.connection(), row.snapshot_json)
+                        .await
+                        .map_err(PersistenceError::database)?;
                 retained(held.connection(), reader, &signed, issuer).await?;
                 for h in signed.visible_stream_heads {
                     if !heads.contains(&h) {
@@ -1255,8 +1262,10 @@ pub(crate) async fn guard_frame(
                .bind::<Text,_>(cursor).bind::<Text,_>(account_key(reader.account())?).bind::<Text,_>(crate::authority_commit::stream_key(&window.stream_ref)?)
                .bind::<Text,_>(basis.snapshot_ref.as_str()).bind::<crate::BigInt,_>(arkret_canonical::Timestamp::now().as_millisecond()).bind::<Text,_>(private_realm.as_str())
                .get_result::<SnapshotJsonRow>(held.connection()).await.optional().map_err(PersistenceError::database)?.ok_or_else(rejected)?;
-            let old: RealmStateSnapshot = serde_json::from_value(row.snapshot_json)
-                .map_err(|_| undisclosable("invalid retained snapshot"))?;
+            let old: RealmStateSnapshot =
+                crate::issued_realm_snapshots::load_pages(held.connection(), row.snapshot_json)
+                    .await
+                    .map_err(|_| undisclosable("invalid retained snapshot"))?;
             retained(held.connection(), reader, &old, issuer).await?;
             let signed = old.history_basis.as_ref().ok_or_else(rejected)?;
             if signed.stream_ref != window.stream_ref

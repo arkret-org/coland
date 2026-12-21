@@ -20,174 +20,6 @@ fn inconsistent() -> PersistenceError {
     )
 }
 
-pub(super) async fn escrow(
-    conn: &mut AsyncPgConnection,
-    submission: &arkret_wire::EventAdmissionSubmission,
-    history: &arkret_models_identity::AuthenticatedServiceResolution,
-    local: &arkret_wire::DidCoreId,
-) -> Result<arkret_wire::StreamCommit, PgTransactionError> {
-    submission.validate().map_err(|_| inconsistent())?;
-    let claim = submission
-        .post_join_claim_attestation
-        .as_deref()
-        .ok_or_else(inconsistent)?;
-    let comp = submission
-        .mls_join_timeout_compensation
-        .as_deref()
-        .ok_or_else(inconsistent)?;
-    let receipt = submission
-        .mls_join_admission_receipt
-        .as_deref()
-        .ok_or_else(inconsistent)?;
-    let reservation = &receipt.reservation;
-    let mut original = submission.clone();
-    original.mls_join_timeout_compensation = None;
-    original.post_join_claim_attestation = None;
-    let digest = arkret_canonical::canonical_sha256(&original).map_err(invalid)?;
-    let realm = &comp.realm_id;
-    let join = &comp.join_commit_id;
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
-    let authority = locked_authority(conn, realm)
-        .await?
-        .filter(|a| &a.service_id == local)
-        .ok_or_else(inconsistent)?;
-    let row = sql_query(
-        "SELECT jsonb_build_object('delegation',a.delegation,'commit',c.commit_json,
-            'claim',a.claim_attestation,'history',a.claim_issuer_resolution,'won',a.winning_add IS NOT NULL,'current',m.current_commit_id) AS payload
-         FROM mls_join_activations a
-         JOIN stream_commits c ON c.commit_id=a.join_commit_id AND c.realm_id=a.realm_id
-         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
-         LEFT JOIN member_state_current_states m ON m.realm_id=a.realm_id AND m.member_id=$5 AND m.membership='join'
-         WHERE a.realm_id=$1 AND a.join_commit_id=$2 AND a.submission_digest=$3 AND e.envelope=$4
-         FOR UPDATE OF a",
-    )
-    .bind::<Text,_>(realm.as_str())
-    .bind::<Text,_>(join.as_str())
-    .bind::<Text,_>(&digest)
-    .bind::<Jsonb,_>(serde_json::to_value(&submission.event).map_err(invalid)?)
-    .bind::<Text,_>(reservation.target.actor_id.to_string())
-    .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional()?.ok_or_else(inconsistent)?.payload;
-    let commit: arkret_wire::StreamCommit =
-        decode_json(row["commit"].clone(), "membership Commit")?;
-    let value = serde_json::to_value(comp).map_err(invalid)?;
-    let proof = serde_json::to_value(claim).map_err(invalid)?;
-    if !row["delegation"].is_null() {
-        if row["delegation"] != value
-            || row["claim"] != proof
-            || row["history"] != serde_json::to_value(history).map_err(invalid)?
-        {
-            return Err(inconsistent().into());
-        }
-        return Ok(commit);
-    }
-    if row["won"] == true
-        || row["current"].as_str() != Some(join.as_str())
-        || authority.generation != reservation.governance_generation
-        || commit.commit_id != *join
-        || commit.event_ref != submission.event.event_id
-    {
-        return Err(inconsistent().into());
-    }
-    let fact = crate::producer_signer_keys::producer_source_for_commit_in_connection(
-        conn,
-        &submission.event,
-        &commit,
-    )
-    .await?
-    .ok_or_else(inconsistent)?;
-    fact.validate_commit_binding(
-        &CommittedEventFullView {
-            event: submission.event.clone(),
-            commit: commit.clone(),
-        },
-        realm.digest_suite_code().digest_suite(),
-    )
-    .map_err(|_| inconsistent())?;
-    let signer = fact
-        .as_account_device()
-        .filter(|f| f.verification_method == comp.verification_method)
-        .ok_or_else(inconsistent)?;
-    let key: [u8; 32] =
-        arkret_canonical::base64url_decode(signer.key.public_key_base64url.as_str())
-            .map_err(invalid)?
-            .try_into()
-            .map_err(|_| inconsistent())?;
-    let scope = crate::mls_group_current_states::scope_key(&reservation.effective_scope)?;
-    let group = crate::mls_group_current_states::locked_group(conn, &scope)
-        .await?
-        .ok_or_else(inconsistent)?;
-    if group.value.current_mls_commit_event_ref != reservation.base_group_state_ref
-        || group.value.epoch != reservation.previous_epoch
-        || group.value.current_key_access_revision != reservation.key_access_revision
-    {
-        return Err(inconsistent().into());
-    }
-    let group_id = reservation
-        .effective_scope
-        .canonical_mls_group_id()
-        .map_err(invalid)?;
-    let leaves = arkret_mls::MlsPublicGroupTracker::restore(
-        &group.public_state,
-        group_id.as_str(),
-        group.value.epoch,
-    )
-    .and_then(|tracker| tracker.leaves())
-    .map_err(invalid)?;
-    let occupied = leaves
-        .iter()
-        .map(|leaf| u64::from(leaf.leaf_index))
-        .collect::<std::collections::BTreeSet<_>>();
-    let vacant = (0..=occupied.len() as u64)
-        .find(|i| !occupied.contains(i))
-        .ok_or_else(inconsistent)?;
-    let index = u32::try_from(vacant).map_err(|_| inconsistent())?;
-    comp.verify_remove_proposal(index)
-        .map_err(|_| inconsistent())?;
-    #[derive(QueryableByName)]
-    struct Cut {
-        #[diesel(sql_type=Timestamptz)]
-        committed_at: arkret_canonical::Timestamp,
-    }
-    let cut = sql_query("SELECT committed_at FROM stream_commits WHERE stream_key=$1 ORDER BY stream_position DESC LIMIT 1")
-        .bind::<Text,_>(stream_key(&commit.stream_ref)?)
-        .get_result::<Cut>(&mut *conn).await?;
-    let now = arkret_canonical::Timestamp::now().max(cut.committed_at);
-    arkret_identity::mls_join_delegation::verify_mls_join_delegation_author(submission, &key, now)
-        .map_err(|_| inconsistent())?;
-    let issuer = &reservation
-        .target
-        .actor_id
-        .as_account_id()
-        .ok_or_else(inconsistent)?
-        .station_id;
-    if claim.claimed_at < commit.committed_at {
-        return Err(inconsistent().into());
-    }
-    comp.verify_post_join_claim(receipt, &commit.commit_id, claim, now)
-        .map_err(|_| inconsistent())?;
-    arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation(
-        claim, issuer, history,
-    )
-    .map_err(|_| inconsistent())?;
-    crate::realm_management_archive::require_unfrozen(conn, realm).await?;
-    let updated = sql_query(
-        "UPDATE mls_join_activations SET delegation=$3,delegation_id=$4,claim_attestation=$5,claim_issuer_resolution=$6
-        WHERE realm_id=$1 AND join_commit_id=$2 AND delegation IS NULL AND winning_add IS NULL",
-    )
-    .bind::<Text, _>(realm.as_str())
-    .bind::<Text, _>(join.as_str())
-    .bind::<Jsonb, _>(value)
-    .bind::<Text, _>(arkret_canonical::canonical_sha256(comp).map_err(invalid)?)
-    .bind::<Jsonb,_>(proof)
-    .bind::<Jsonb,_>(serde_json::to_value(history).map_err(invalid)?)
-    .execute(&mut *conn)
-    .await?;
-    if updated != 1 {
-        return Err(inconsistent().into());
-    }
-    Ok(commit)
-}
-
 pub(super) async fn activation(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
@@ -197,18 +29,19 @@ pub(super) async fn activation(
     struct Row {
         #[diesel(sql_type=Jsonb)]
         receipt: Value,
-        #[diesel(sql_type=Jsonb)]
-        delegation: Value,
+        #[diesel(sql_type=Text)]
+        receipt_digest: String,
         #[diesel(sql_type=Jsonb)]
         envelope: Value,
         #[diesel(sql_type=Jsonb)]
         commit_json: Value,
     }
     let source = sql_query(
-        "SELECT a.receipt,a.delegation,e.envelope,c.commit_json FROM mls_join_activations a
+        "SELECT a.receipt,w.receipt_digest,e.envelope,c.commit_json FROM mls_join_activations a
+        JOIN mls_join_winning_receipts w ON w.realm_id=a.realm_id AND w.join_commit_id=a.join_commit_id
         JOIN stream_commits c ON c.commit_id=a.join_commit_id AND c.realm_id=a.realm_id
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
-        WHERE a.realm_id=$1 AND a.join_commit_id=$2 AND a.delegation IS NOT NULL AND a.winning_add IS NULL",
+        WHERE a.realm_id=$1 AND a.join_commit_id=$2 AND a.winning_add IS NULL AND a.delegation IS NULL",
     )
     .bind::<Text, _>(realm.as_str())
     .bind::<Text, _>(join.as_str())
@@ -218,9 +51,16 @@ pub(super) async fn activation(
     .map_err(PersistenceError::database)?;
     source
         .map(|row| {
+            if arkret_canonical::canonical_sha256(&row.receipt)
+                .map_err(PersistenceError::database)?
+                != row.receipt_digest
+            {
+                return Err(PersistenceError::Conflict(
+                    "membership_compensation_conflict: frozen receipt differs".into(),
+                ));
+            }
             Ok(MembershipCompensationActivation {
                 receipt: decode_json(row.receipt, "admission receipt")?,
-                delegation: decode_json(row.delegation, "activated delegation")?,
                 join: coland_storage::CommittedEventRecord {
                     event: decode_json(row.envelope, "original member Event")?,
                     commit: decode_json(row.commit_json, "original membership Commit")?,
@@ -291,7 +131,7 @@ async fn executor(
             else {
                 return Err(inconsistent());
             };
-            if history.service_kind != "station" {
+            if executor_service_id != local || history.service_kind != "station" {
                 return Err(inconsistent());
             }
             let document = arkret_identity::authenticated_service_document_at(
@@ -416,7 +256,11 @@ pub(super) async fn commit(
             commit,
         });
     }
-    crate::realm_management_archive::require_unfrozen(conn, &comp.realm_id).await?;
+    crate::realm_management_archive::require_unfrozen(
+        conn,
+        &event.require_realm_id().map_err(invalid)?,
+    )
+    .await?;
     let join = &comp.join_commit_id;
     let activation = activation(
         conn,
@@ -460,8 +304,19 @@ pub(super) async fn commit(
         arkret_canonical::Timestamp::now(),
         Some(head_committed_at),
     )?;
-    if head_committed_at.max(arkret_canonical::Timestamp::now()) < comp.expires_at
-        || comp != &activation.delegation
+    let reservation = &activation.receipt.reservation;
+    comp.validate_shape().map_err(invalid)?;
+    activation.receipt.validate_linkage().map_err(invalid)?;
+    reservation
+        .verify_member_event(&activation.join.event)
+        .map_err(invalid)?;
+    if reservation.timeout_authorization.is_none()
+        || reservation.post_join_claim_max_count != Some(1)
+        || comp.checked_at < reservation.expires_at
+        || comp.checked_at > at
+        || comp.governance_generation != authority.generation
+        || !matches!(source, MembershipCompensationExecutorSource::Station(_))
+        || event.executed_by.as_ref() != Some(&ActorId::service(local.clone()))
         || event
             .producer_proof
             .as_ref()
@@ -491,6 +346,37 @@ pub(super) async fn commit(
         .bind::<Text,_>(scope).bind::<BigInt,_>(position).bind::<Jsonb,_>(serde_json::to_value(&target_subject).map_err(invalid)?)
         .get_result::<Cut>(&mut *conn).await?;
     if !cut.eligible {
+        return Err(inconsistent().into());
+    }
+    let group = crate::mls_group_current_states::locked_group(
+        conn,
+        &crate::mls_group_current_states::scope_key(&reservation.effective_scope)?,
+    )
+    .await?
+    .ok_or_else(inconsistent)?;
+    let group_id = reservation
+        .effective_scope
+        .canonical_mls_group_id()
+        .map_err(invalid)?;
+    let leaves = arkret_mls::MlsPublicGroupTracker::restore(
+        &group.public_state,
+        group_id.as_str(),
+        group.value.epoch,
+    )
+    .and_then(|tracker| tracker.leaves())
+    .map_err(invalid)?;
+    if group.value.current_mls_commit_event_ref != comp.group_state_event_id
+        || leaves.iter().any(|leaf| leaf.actor_id == target_subject)
+    {
+        return Err(inconsistent().into());
+    }
+    // Serialize across every Add path and this one-use consumption of J.
+    let changed = sql_query("UPDATE mls_join_activations SET delegation=$3,delegation_id=$4
+        WHERE realm_id=$1 AND join_commit_id=$2 AND winning_add IS NULL AND delegation IS NULL AND terminal_receipt IS NULL")
+        .bind::<Text,_>(reservation.realm_id.as_str()).bind::<Text,_>(join.as_str())
+        .bind::<Jsonb,_>(serde_json::to_value(comp).map_err(invalid)?)
+        .bind::<Text,_>(&compensation_id).execute(&mut *conn).await?;
+    if changed != 1 {
         return Err(inconsistent().into());
     }
     let opening = MembershipCompensationOpening {

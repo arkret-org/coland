@@ -1119,22 +1119,26 @@ impl crate::identity::KeyBackupPort for PersistenceKeyBackups {
 
     async fn delete_challenge(
         &self,
-        challenge_id: &str,
+        challenge_token: &str,
     ) -> crate::ServiceResult<Option<coland_storage::KeyBackupDeleteChallengeRecord>> {
-        Ok(self.0.key_backups().delete_challenge(challenge_id).await?)
+        Ok(self
+            .0
+            .key_backups()
+            .delete_challenge(challenge_token)
+            .await?)
     }
 
     async fn consume_delete_challenge(
         &self,
         gate: &coland_storage::KeyBackupDeleteGate,
-        challenge_id: &str,
+        challenge_token: &str,
         backup: Value,
         now: arkret_canonical::Timestamp,
     ) -> crate::ServiceResult<bool> {
         Ok(self
             .0
             .key_backups()
-            .consume_delete_challenge(gate, challenge_id, backup, now)
+            .consume_delete_challenge(gate, challenge_token, backup, now)
             .await?)
     }
 

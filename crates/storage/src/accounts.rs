@@ -70,7 +70,7 @@ pub enum ActorPrivateAccountDataOutcome {
 /// Trait for actor-private account data storage.
 ///
 /// `account_data_key` is the canonical wire key (e.g. `ak.contacts.actor.<did>`,
-/// `ak.contacts.realm.<realm_id>`, `ak.read_receipt.preferences`). The
+/// `ak.contacts.realm.<realm_id>`, `ak.read_receipt.preference`). The
 /// payload is opaque to the server — no schema validation runs here; the
 /// client owns canonical encoding and (where applicable) encryption.
 ///

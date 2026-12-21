@@ -28,7 +28,7 @@ struct ClaimSource {
     #[diesel(sql_type = Text)]
     source_id: String,
     #[diesel(sql_type = Text)]
-    claim_request_id: String,
+    claim_request_token: String,
     #[diesel(sql_type = Text)]
     request_digest: String,
     #[diesel(sql_type = Jsonb)]
@@ -80,7 +80,7 @@ async fn claims(
         // Current authorization is not substituted for the archived original.
         request.validate_shape().map_err(unavailable)?;
         if request.service_binding.source_id.as_str() != row.source_id
-            || request.claim_request_id.as_str() != row.claim_request_id
+            || request.claim_request_token.as_str() != row.claim_request_token
             || arkret_canonical::canonical_sha256(&request).map_err(unavailable)?
                 != row.request_digest
             || (kind == "outgoing_claim"
@@ -98,11 +98,11 @@ async fn claims(
             conn,
             episode,
             kind,
-            (&row.source_id, &row.claim_request_id),
+            (&row.source_id, &row.claim_request_token),
             Some(&request.intended_scope),
             json!({
                 "source_id": row.source_id,
-                "claim_request_id": row.claim_request_id,
+                "claim_request_token": row.claim_request_token,
                 "request_digest": row.request_digest,
             }),
         )
@@ -150,10 +150,10 @@ pub(super) async fn retain(
         });
         put(conn, episode, "admission", &key, Some(&scope), locator).await?;
     }
-    let outgoing = sql_query("SELECT source_id,claim_request_id,request_digest,request_body FROM ordinary_keypackage_claim_sources WHERE actor_id=$1")
+    let outgoing = sql_query("SELECT source_id,claim_request_token,request_digest,request_body FROM ordinary_keypackage_claim_sources WHERE actor_id=$1")
         .bind::<Jsonb,_>(&actor_json).get_results::<ClaimSource>(&mut *conn).await.map_err(PersistenceError::database)?;
     claims(conn, episode, "outgoing_claim", outgoing).await?;
-    let incoming = sql_query("SELECT source_id,claim_request_id,request_digest,request_body FROM keypackage_claim_sources WHERE request_body->'target_account_id'=$1 OR request_body->'target_actor_id'=$2")
+    let incoming = sql_query("SELECT source_id,claim_request_token,request_digest,request_body FROM keypackage_claim_sources WHERE request_body->'target_account_id'=$1 OR request_body->'target_actor_id'=$2")
         .bind::<Jsonb,_>(&account_json).bind::<Jsonb,_>(&actor_json).get_results::<ClaimSource>(&mut *conn).await.map_err(PersistenceError::database)?;
     claims(conn, episode, "incoming_claim", incoming).await?;
     // A source may have been signed before a crash that prevented transport

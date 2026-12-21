@@ -38,7 +38,7 @@ fn proof(
     let mut proof = AccountKeyBackupUnlockProof {
         schema: SchemaId::KEY_BACKUP_UNLOCK_PROOF_V1.into(),
         authority: KeyBackupUnlockAuthority::CurrentDevice {
-            challenge_id: challenge.challenge_id.clone(),
+            challenge_token: challenge.challenge_token.clone(),
         },
         account_id: challenge.account_id.clone(),
         requesting_device_id: challenge.requesting_device_id.clone(),
@@ -94,9 +94,9 @@ async fn consume(
                 proof: Box::new(proof.clone()),
             },
             authority_id: match &proof.authority {
-                KeyBackupUnlockAuthority::CurrentDevice { challenge_id, .. } => {
-                    challenge_id.as_str()
-                }
+                KeyBackupUnlockAuthority::CurrentDevice {
+                    challenge_token, ..
+                } => challenge_token.as_str(),
                 _ => unreachable!(),
             },
             backup: serde_json::to_value(package).unwrap(),
@@ -125,7 +125,7 @@ pub(super) async fn exercise(
     recovery_source::refuse_ordinary(pool, &reader).await;
     let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let challenge = KeysBackupsUnlockChallenge {
-        challenge_id: random(),
+        challenge_token: random(),
         challenge: random(),
 
         operation: arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_COMMAND_UNLOCK_V1.into(),
@@ -159,7 +159,7 @@ pub(super) async fn exercise(
         serde_json::to_value(&challenge).unwrap()
     );
     let mut retry = challenge.clone();
-    retry.challenge_id = random();
+    retry.challenge_token = random();
     retry.challenge = random();
 
     assert_eq!(
@@ -290,7 +290,7 @@ pub(super) async fn exercise(
     new_challenge.requesting_device_id = new_reader.device_id.clone();
     new_challenge.request_id =
         arkret_wire::RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7())).unwrap();
-    new_challenge.challenge_id = random();
+    new_challenge.challenge_token = random();
     new_challenge.challenge = random();
 
     let new_challenge = store
@@ -317,7 +317,7 @@ pub(super) async fn exercise(
     // IP limit and the 64/day object bucket. Outstanding challenges stay bounded.
     for index in 0..65 {
         let mut fresh = new_challenge.clone();
-        fresh.challenge_id = random();
+        fresh.challenge_token = random();
         fresh.challenge = random();
 
         fresh.request_id =
@@ -470,7 +470,7 @@ pub(super) async fn exercise(
     replacement_challenge.requesting_device_id = replacement;
     replacement_challenge.request_id =
         arkret_wire::RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7())).unwrap();
-    replacement_challenge.challenge_id = random();
+    replacement_challenge.challenge_token = random();
     replacement_challenge.challenge = random();
 
     replacement_challenge.issued_at =

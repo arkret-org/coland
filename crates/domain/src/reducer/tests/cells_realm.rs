@@ -1155,11 +1155,10 @@ fn a_subject_keyed_facet_keeps_its_values_isolated_by_realm() {
 
 fn base_search_policy() -> Value {
     serde_json::json!({
-        "enabled_profile_refs": ["ak.profile.search.blind_index.v1"],
+        "enabled_profile_refs": ["ak.profile.search.client_index.v1"],
         "allowed_service_ids": ["ak:did_core:web:search.example"],
-        "data_classes": ["blind_tokens"],
+        "data_classes": ["encrypted_index"],
         "revocation_behavior": "fail_closed",
-        "leakage_class": "deterministic_token",
         "index_retention_ms": 86_400_000u64,
     })
 }
@@ -1208,61 +1207,25 @@ fn realm_search_policy_accepts_wrapped_valid_policy_and_projects_inner_value() {
 }
 
 #[test]
-fn realm_search_policy_forward_private_requires_matching_leakage_class() {
-    let mut policy = base_search_policy();
-    policy["enabled_profile_refs"] = serde_json::json!(["ak.profile.search.forward_private.v1"]);
-    policy.as_object_mut().unwrap().remove("leakage_class");
-    assert_search_policy_rejected(
-        policy,
-        "search_policy_forward_private_leakage_class_required",
-    );
-}
-
-#[test]
-fn realm_search_policy_forward_private_requires_token_rotation_cadence() {
-    let mut policy = base_search_policy();
-    policy["enabled_profile_refs"] = serde_json::json!([
-        "ak.profile.search.blind_index.v1",
-        "ak.profile.search.forward_private.v1"
-    ]);
-    policy["leakage_class"] = serde_json::json!("forward_private");
-    assert_search_policy_rejected(
-        policy,
-        "search_policy_forward_private_token_rotation_required",
-    );
-}
-
-#[test]
-fn realm_search_policy_forward_private_requires_blind_index_profile() {
-    let mut policy = base_search_policy();
-    policy["enabled_profile_refs"] = serde_json::json!(["ak.profile.search.forward_private.v1"]);
-    policy["leakage_class"] = serde_json::json!("forward_private");
-    policy["token_rotation_cadence_ms"] = serde_json::json!(3_600_000u64);
-    assert_search_policy_rejected(policy, "search_policy_forward_private_blind_index_required");
-}
-
-#[test]
-fn realm_search_policy_rejects_invalid_data_class() {
-    let mut policy = base_search_policy();
-    policy["data_classes"] = serde_json::json!(["private_plaintext"]);
-    assert_search_policy_rejected(policy, "search_policy_data_class_invalid");
-}
-
-#[test]
-fn realm_search_policy_rejects_missing_revocation_behavior() {
-    let mut policy = base_search_policy();
-    policy
-        .as_object_mut()
-        .unwrap()
-        .remove("revocation_behavior");
-    assert_search_policy_rejected(policy, "search_policy_revocation_behavior_missing");
-}
-
-#[test]
-fn realm_search_policy_rejects_access_hiding_until_supported_profile_exists() {
-    let mut policy = base_search_policy();
-    policy["leakage_class"] = serde_json::json!("access_hiding");
-    assert_search_policy_rejected(policy, "search_policy_access_hiding_unsupported");
+fn realm_search_policy_rejects_retired_server_queries() {
+    for (field, value) in [
+        (
+            "enabled_profile_refs",
+            serde_json::json!(["ak.profile.search.blind_index.v1"]),
+        ),
+        (
+            "enabled_profile_refs",
+            serde_json::json!(["ak.profile.search.forward_private.v1"]),
+        ),
+        ("data_classes", serde_json::json!(["blind_tokens"])),
+        ("data_classes", serde_json::json!(["private_plaintext"])),
+        ("leakage_class", serde_json::json!("access_hiding")),
+        ("token_rotation_cadence_ms", serde_json::json!(1000)),
+    ] {
+        let mut policy = base_search_policy();
+        policy[field] = value;
+        assert_search_policy_rejected(policy, "search_policy_invalid");
+    }
 }
 
 // ── 2026-08-01 policy bundle component set ──

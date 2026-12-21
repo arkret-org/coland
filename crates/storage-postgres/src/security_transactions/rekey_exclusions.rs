@@ -478,8 +478,8 @@ pub(crate) async fn guard_transition(
                     continue;
                 };
                 let outcome = sql_query("SELECT outcome AS payload FROM peer_keypackage_claims
-                    WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3 AND outcome IS NOT NULL")
-                    .bind::<Text,_>(&claim.source_id).bind::<Text,_>(&claim.claim_request_id).bind::<Text,_>(&claim.request_digest)
+                    WHERE source_id=$1 AND claim_request_token=$2 AND request_digest=$3 AND outcome IS NOT NULL")
+                    .bind::<Text,_>(&claim.source_id).bind::<Text,_>(&claim.claim_request_token).bind::<Text,_>(&claim.request_digest)
                     .get_result::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
                 let outcome: arkret_models_crypto::KeyPackagesClaimResponseBody =
                     serde_json::from_value(outcome.payload).map_err(PersistenceError::database)?;

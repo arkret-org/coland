@@ -441,8 +441,6 @@ async fn admit_mls_event_inner(
             recovery_policy_approval: None,
             mls_group_state_material: None,
             mls_join_admission_receipt: None,
-            post_join_claim_attestation: None,
-            mls_join_timeout_compensation: None,
             event: event.clone(),
             approval_signatures: native_request
                 .as_ref()
@@ -989,7 +987,7 @@ async fn prepare_commit(
             && extension.base_group_state_ref() == Some(&group.current_mls_commit_event_ref)
             && previous_epoch == group.epoch
             && epoch == payload.next_epoch()
-            && payload.covers_key_access_revision() == extension.key_access_revision()
+            && payload.covered_key_access_revision() == extension.key_access_revision()
             && arkret_mls::verify_next_epoch_governance_binding(&group_id, group.epoch, &extension)
                 .is_ok()
         {
@@ -999,7 +997,7 @@ async fn prepare_commit(
     }
     if previous_epoch != group.epoch
         || epoch != payload.next_epoch()
-        || payload.covers_key_access_revision() != group.current_key_access_revision
+        || payload.covered_key_access_revision() != group.current_key_access_revision
     {
         return Err(binding_mismatch(
             "the Commit does not advance the current group by one covering epoch",
@@ -1279,7 +1277,7 @@ pub(super) async fn resolve_claim(
     let receipt = &outcome.claim_receipt;
     outcome.validate_shape().map_err(schema)?;
     if receipt.source_id.as_str() != row.source_id
-        || receipt.claim_request_id.as_str() != row.claim_request_id
+        || receipt.claim_request_token.as_str() != row.claim_request_token
         || receipt.request_digest.as_str() != row.request_digest
     {
         return Err(failed_precondition(
@@ -1288,7 +1286,7 @@ pub(super) async fn resolve_claim(
     }
     let original = state
         .mls_key_packages()
-        .peer_claim_original(&row.claim_request_id, &row.request_digest)
+        .peer_claim_original(&row.claim_request_token, &row.request_digest)
         .await?
         .ok_or_else(|| failed_precondition("the original participant command is absent"))?;
     if original.service_binding.source_id != receipt.source_id
@@ -1329,7 +1327,7 @@ pub(super) async fn resolve_claim(
         }
         state
             .mls_key_packages()
-            .realm_claim_issuer_resolution(&row.source_id, &row.claim_request_id)
+            .realm_claim_issuer_resolution(&row.source_id, &row.claim_request_token)
             .await?
             .ok_or_else(|| failed_precondition("original claim issuer history is absent"))?
     } else {
@@ -1423,7 +1421,7 @@ pub(super) async fn resolve_claim(
     Ok((
         MlsWelcomeClaimLedgerKey {
             source_id: row.source_id,
-            claim_request_id: row.claim_request_id,
+            claim_request_token: row.claim_request_token,
             request_digest: row.request_digest,
         },
         record,

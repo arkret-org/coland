@@ -83,6 +83,10 @@ fn guarded_unit_error(error: coland_services::ServiceError) -> SubmitOneError {
                 arkret_wire::ErrorCode::CALL_ALREADY_ANSWERED,
             ),
             Some(ConflictCode::DuplicateConflict) => (StatusCode::CONFLICT, "duplicate_conflict"),
+            Some(ConflictCode::StateEntryLimitExceeded) => (
+                StatusCode::CONFLICT,
+                arkret_wire::ReasonCode::STATE_ENTRY_LIMIT_EXCEEDED,
+            ),
             Some(ConflictCode::SnapshotCapacityExceeded) => (
                 StatusCode::CONFLICT,
                 arkret_wire::ReasonCode::SNAPSHOT_CAPACITY_EXCEEDED,

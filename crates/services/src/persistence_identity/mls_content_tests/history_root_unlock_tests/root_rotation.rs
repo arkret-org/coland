@@ -310,7 +310,7 @@ pub(super) async fn exercise(
             .any(|row| row["backup_id"] == replacement.backup_id.as_str())
     );
     let challenge = KeysBackupsUnlockChallenge {
-        challenge_id: random(),
+        challenge_token: random(),
         challenge: random(),
 
         operation: arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_COMMAND_UNLOCK_V1.into(),

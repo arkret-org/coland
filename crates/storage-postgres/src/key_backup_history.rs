@@ -302,11 +302,11 @@ pub(crate) async fn verify_proof(
     backup: &KeyBackup,
 ) -> PersistenceResult<()> {
     proof.validate().map_err(denied)?;
-    let KeyBackupUnlockAuthority::CurrentDevice { challenge_id } = &proof.authority else {
+    let KeyBackupUnlockAuthority::CurrentDevice { challenge_token } = &proof.authority else {
         return Err(denied("requires current Device PoP"));
     };
     let stored = sql_query("SELECT challenge AS payload FROM key_backup_unlock_authorities WHERE authority_id=$1 AND kind='current_device'")
-        .bind::<Text,_>(challenge_id.as_str()).get_result::<JsonPayloadRow>(&mut *conn)
+        .bind::<Text,_>(challenge_token.as_str()).get_result::<JsonPayloadRow>(&mut *conn)
         .await.optional().map_err(PersistenceError::database)?.ok_or_else(|| denied("challenge unavailable"))?;
     let challenge: KeysBackupsUnlockChallenge =
         serde_json::from_value(stored.payload).map_err(PersistenceError::database)?;
@@ -579,11 +579,14 @@ pub(crate) async fn delivery(
     let (backup, expires) =
         qualify_request(held.connection(), reader, history, &proof.backup_id).await?;
     verify_proof(held.connection(), reader, proof, &backup).await?;
-    let KeyBackupUnlockAuthority::CurrentDevice { challenge_id, .. } = &proof.authority else {
+    let KeyBackupUnlockAuthority::CurrentDevice {
+        challenge_token, ..
+    } = &proof.authority
+    else {
         return Err(denied("Device PoP"));
     };
     let delivered = sql_query("SELECT to_jsonb(e) AS payload FROM key_backup_unlock_entries e WHERE authority_id=$1 AND backup_id=$2 AND request_digest=$3 AND holder=$4 AND consumed_at IS NOT NULL FOR SHARE")
-        .bind::<Text,_>(challenge_id.as_str()).bind::<Text,_>(proof.backup_id.as_str())
+        .bind::<Text,_>(challenge_token.as_str()).bind::<Text,_>(proof.backup_id.as_str())
         .bind::<Text,_>(proof_digest(proof)?).bind::<Text,_>(holder)
         .get_result::<JsonPayloadRow>(held.connection()).await.optional().map_err(PersistenceError::database)?;
     if delivered.is_none() {

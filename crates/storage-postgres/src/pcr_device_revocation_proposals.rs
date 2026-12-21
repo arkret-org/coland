@@ -161,7 +161,12 @@ pub(crate) async fn project_revoke_proposal_in_connection(
     let tag_id = format!("{}:0", event.event_id);
     let position = i64::try_from(commit.stream_position)
         .map_err(|_| invalid("revoke proposal position overflow"))?;
-    sql_query(
+    crate::unit_of_work::advisory_lock(
+        conn,
+        format!("pcr-proposals:{}:{}", event_realm_id, typed.device_id),
+    )
+    .await?;
+    let inserted = sql_query(
         "INSERT INTO pcr_device_revocation_proposals \
          (realm_id,device_id,tag_id,event_id,commit_id,stream_position,payload) \
          VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
@@ -193,6 +198,40 @@ pub(crate) async fn project_revoke_proposal_in_connection(
     {
         return Err(PersistenceError::Conflict(
             "device_revocation_proposal_duplicate_conflict".to_owned(),
+        ));
+    }
+    // Replays validate the stored identity above but cannot consume another
+    // slot or re-suspend a device after a rejected command.
+    if inserted == 0 {
+        return Ok(());
+    }
+    #[derive(QueryableByName)]
+    struct Pending {
+        #[diesel(sql_type = BigInt)]
+        count: i64,
+    }
+    let pending = sql_query(
+        "SELECT count(*) AS count FROM pcr_device_revocation_proposals r \
+         WHERE r.realm_id=$1 AND r.device_id=$2 AND NOT EXISTS ( \
+            SELECT 1 FROM security_transactions t WHERE t.kind='security_rotation' \
+            AND t.principal_id=$3 AND t.station_id=$4 \
+            AND t.prepared_plan->'revoke_unit'->'request'->'event'->>'event_id'=r.event_id \
+            AND t.revoke_proposal->>'proposal_event_id'=r.event_id \
+            AND t.revoke_proposal->>'covering_commit_id'=r.commit_id \
+            AND t.revoke_command_outcome->>'proposal_event_id'=r.event_id \
+            AND t.revoke_command_outcome->>'covering_commit_id'=r.commit_id \
+            AND t.revoke_command_outcome->>'outcome' IN ('accepted','rejected'))",
+    )
+    .bind::<Text, _>(event_realm_id.as_str())
+    .bind::<Text, _>(typed.device_id.as_str())
+    .bind::<Text, _>(account.principal_id.as_str())
+    .bind::<Text, _>(account.station_id.as_str())
+    .get_result::<Pending>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    if pending.count > 32 {
+        return Err(PersistenceError::Conflict(
+            "state_entry_limit_exceeded".to_owned(),
         ));
     }
     crate::endpoint_authority::suspend(conn, event, account, &typed.device_id, commit.committed_at)

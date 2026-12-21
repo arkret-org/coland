@@ -191,7 +191,7 @@ pub(super) async fn issue_key_backup_delete_challenge(
     let issued_at =
         arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let challenge = KeysBackupsDeleteChallenge {
-        challenge_id: random_base64url(16),
+        challenge_token: random_base64url(16),
         // One exact 32-byte server challenge supplies all random freshness.
         challenge: random_base64url(32),
         operation: KEY_BACKUP_DELETE_OPERATION.to_owned(),
@@ -214,7 +214,7 @@ pub(super) async fn issue_key_backup_delete_challenge(
         .validate_at(issued_at)
         .map_err(|error| AppError::internal(error.to_string()))?;
     let record = coland_services::identity::KeyBackupDeleteChallengeRecord {
-        challenge_id: challenge.challenge_id.as_str().to_owned(),
+        challenge_token: challenge.challenge_token.as_str().to_owned(),
         account_id: challenge.account_id.clone(),
         backup_id: challenge.backup_id.as_str().to_owned(),
         request_id: challenge.request_id.as_str().to_owned(),
@@ -280,7 +280,7 @@ pub(super) fn require_high_risk_delete_proof(
 
 /// The verified challenge an erase command is authorized against.
 pub(super) struct AuthorizedKeyBackupDelete {
-    pub(super) challenge_id: String,
+    pub(super) challenge_token: String,
     pub(super) gate: coland_storage::KeyBackupDeleteGate,
     pub(super) proof_branch: &'static str,
 }
@@ -378,7 +378,7 @@ pub(super) async fn authorize_key_backup_delete(
     }
 
     Ok(AuthorizedKeyBackupDelete {
-        challenge_id: challenge.challenge_id.as_str().to_owned(),
+        challenge_token: challenge.challenge_token.as_str().to_owned(),
         gate: coland_storage::KeyBackupDeleteGate {
             basis: coland_storage::KeyBackupPointerBasis {
                 account_id: challenge.account_id,
@@ -407,7 +407,7 @@ pub(super) async fn consume_key_backup_delete_challenge(
 ) -> Result<(), AppError> {
     let consumed = state
         .key_backups()
-        .consume_delete_challenge(&authorized.gate, &authorized.challenge_id, backup, now)
+        .consume_delete_challenge(&authorized.gate, &authorized.challenge_token, backup, now)
         .await
         .map_err(|error| {
             if error.conflict_code() == Some(coland_storage::ConflictCode::BackupRevisionStale) {
@@ -452,7 +452,7 @@ async fn load_valid_challenge(
 ) -> Result<KeysBackupsDeleteChallenge, AppError> {
     let record = state
         .key_backups()
-        .delete_challenge(body.challenge_id.as_str())
+        .delete_challenge(body.challenge_token.as_str())
         .await
         .map_err(|error| AppError::internal(format!("delete challenge lookup failed: {error}")))?
         .ok_or_else(|| AppError::capability_denied("key backup delete challenge is unknown"))?;
@@ -1285,7 +1285,8 @@ mod high_risk_online_delete_tests {
 
     fn challenge_fixture(policy_commit: Option<&str>) -> KeysBackupsDeleteChallenge {
         KeysBackupsDeleteChallenge {
-            challenge_id: Base64UrlString::new("delchal_0196419b000070008000000000000400").unwrap(),
+            challenge_token: Base64UrlString::new("delchal_0196419b000070008000000000000400")
+                .unwrap(),
             challenge: Base64UrlString::new(arkret_canonical::base64url_encode([5u8; 32])).unwrap(),
             operation: KEY_BACKUP_DELETE_OPERATION.to_owned(),
             account_id: arkret_wire::AccountId::new(

@@ -28,7 +28,7 @@ pub(super) fn claim_outcome(
     )
     .unwrap();
     let request: PeerKeyPackagesClaimFields = signed_request.map_or_else(|| serde_json::from_value(serde_json::json!({
-        "claim_request_id":request_id,"requester_account_id":controller,"intended_scope":scope,
+        "claim_request_token":request_id,"requester_account_id":controller,"intended_scope":scope,
         "mls_group_id":scope.canonical_mls_group_id().unwrap(),"claim_kind":"realm_membership",
         "required_capabilities":package.capabilities,"expires_at":arkret_canonical::format_timestamp_canonical(expires_at),
         "target_agent_id":agent.principal_id,"target_agent_verification_method":method,"target_agent_key_authorize_event_id":authorization,
@@ -81,7 +81,7 @@ pub(super) fn claim_outcome(
     };
     record.validate_shape().unwrap();
     let mut receipt = PeerKeyPackageClaimReceipt {
-        claim_request_id: request_id.clone(),
+        claim_request_token: request_id.clone(),
         request_digest,
         claims_digest: arkret_wire::Hash::new(
             arkret_canonical::canonical_sha256(&[&record]).unwrap(),
@@ -106,7 +106,7 @@ pub(super) fn claim_outcome(
     .unwrap();
     let outcome = KeyPackagesClaimResponseBody {
         endpoint_auth_bundles: Vec::new(),
-        claim_request_id: request_id.clone(),
+        claim_request_token: request_id.clone(),
         claims: vec![record],
         claim_receipt: receipt,
     };

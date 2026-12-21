@@ -573,7 +573,7 @@ fn fixture_stored_service_identity(
     signing_seed: [u8; 32],
 ) -> StoredDidCoreIdentity {
     let prepared = fixture_prepared_service_inception(config, signing_seed);
-    stored_identity_for_inception(state,signing_seed,&prepared)
+    stored_identity_for_inception(state, signing_seed, &prepared)
 }
 
 /// Materialize the same service document that was accepted for the fixture.

@@ -125,7 +125,6 @@ async fn foreign_request(
 
     let unsigned = arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody {
         session_anchor_at: None,
-        claim_issuer_resolution: None,
         endpoint_auth_bundles: Vec::new(),
         service_resolutions: Vec::new(),
         branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
@@ -2583,7 +2582,6 @@ fn accepted_own_leave_scenario(
             let forward = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
                 arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody {
                     session_anchor_at: None,
-                    claim_issuer_resolution: None,
                     endpoint_auth_bundles: terminal
                         .forwarded_producer_evidence
                         .as_ref()

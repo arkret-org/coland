@@ -411,7 +411,7 @@ impl SnapshotPort for PgAuthorityCommitStore {
         &self,
         realm_id: &arkret_wire::RealmId,
     ) -> PersistenceResult<Option<arkret_wire::RealmStateSnapshot>> {
-        let mut conn = crate::pg_db(&self.pool);
+        let mut conn = crate::pg_conn(&self.pool).await?;
         let row = sql_query(
             "SELECT snapshot_json FROM realm_state_snapshots snapshot WHERE realm_id = $1 \
              AND NOT EXISTS (SELECT 1 FROM realm_state_snapshot_issuances issued \
@@ -423,7 +423,11 @@ impl SnapshotPort for PgAuthorityCommitStore {
         .await
         .optional()
         .map_err(PersistenceError::database)?;
-        row.map(|row| decode_json(row.snapshot_json, "RealmStateSnapshot"))
-            .transpose()
+        match row {
+            Some(row) => crate::issued_realm_snapshots::load_pages(&mut conn, row.snapshot_json)
+                .await
+                .map(Some),
+            None => Ok(None),
+        }
     }
 }

@@ -238,7 +238,8 @@ pub(super) async fn owned_consumer_device_flow(mut input: Box<OwnedConsumerDevic
             "/_arkret/self/device-messages?limit=1",
             &input.delivery,
         ))
-        .await.expect("two visible Welcomes require a continuation cursor");
+        .await
+        .expect("two visible Welcomes require a continuation cursor");
         let path = format!("/_arkret/self/device-messages?limit=1&cursor={cursor}");
         let later_cursor =
             Box::pin(owned_consumer_exact_welcome_cursor(&http, &path, &later)).await;
@@ -318,7 +319,12 @@ async fn owned_consumer_device_messages_scenario(input: &OwnedConsumerDeviceFlow
             .is_some_and(|token| !token.is_empty())
     );
     assert_eq!(actual.has_more, actual.next_cursor.is_some());
-    assert!(actual.next_cursor.as_ref().is_none_or(|cursor| !cursor.is_empty()));
+    assert!(
+        actual
+            .next_cursor
+            .as_ref()
+            .is_none_or(|cursor| !cursor.is_empty())
+    );
     Box::pin(owned_consumer_device_messages_refusal(
         input, realm, &http, path, false,
     ))

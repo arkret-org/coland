@@ -48,7 +48,7 @@ pub(super) async fn claim_owned_welcome_package(
         leaf_allocation: None,
         mls_join_admission_receipt: None,
         target_membership_commit_id: None,
-        claim_request_id: request_id.clone(),
+        claim_request_token: request_id.clone(),
         target_account_id: None,
         target_actor_id: None,
         requester_account_id: Some(controller.clone()),
@@ -131,7 +131,7 @@ pub(super) async fn claim_owned_welcome_package(
     );
     let ledger = coland_storage::PeerKeyPackageClaimLedgerRecord {
         source_id: controller.station_id.to_string(),
-        claim_request_id: request_id.to_string(),
+        claim_request_token: request_id.to_string(),
         request_digest: command_digest,
         key_package_use: "single_use".into(),
         keypackage_id: Some(package.keypackage_id.clone()),
@@ -596,7 +596,7 @@ pub(super) async fn owned_consumer_queue_later_welcome(
         delivery: delivery.clone(),
         claim: Some(coland_storage::MlsWelcomeClaimLedgerKey {
             source_id: ledger.source_id.clone(),
-            claim_request_id: ledger.claim_request_id.clone(),
+            claim_request_token: ledger.claim_request_token.clone(),
             request_digest: ledger.request_digest.clone(),
         }),
         applet_device_scope_guard: None,

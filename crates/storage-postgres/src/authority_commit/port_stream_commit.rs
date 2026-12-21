@@ -229,21 +229,89 @@ impl StreamCommitPort for PgAuthorityCommitStore {
         .transpose()
     }
 
-    async fn escrow_join_compensation(
+    async fn due_join_timeouts(
         &self,
-        submission: &arkret_wire::EventAdmissionSubmission,
-        history: &arkret_models_identity::AuthenticatedServiceResolution,
         local: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<arkret_wire::StreamCommit> {
-        let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_, PgTransactionError, _>(async |conn| {
-            Box::pin(membership_compensation::escrow(
-                conn, submission, history, local,
-            ))
-            .await
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
+        after: &str,
+    ) -> coland_storage::PersistenceResult<
+        Vec<(
+            arkret_wire::ActorId,
+            arkret_wire::RealmId,
+            arkret_wire::MlsJoinTimeoutCompensation,
+        )>,
+    > {
+        let mut conn = crate::pg_conn(&self.pool).await?;
+        let now =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+        let rows=sql_query("SELECT jsonb_build_array(a.receipt#>'{reservation,target,actor_id}',a.realm_id,a.join_commit_id,r.generation,
+            g.value->'current_mls_commit_event_id') AS payload
+            FROM mls_join_activations a JOIN realm_authorities r ON r.realm_id=a.realm_id
+            JOIN member_state_current_states m ON m.realm_id=a.realm_id AND m.current_commit_id=a.join_commit_id AND m.membership='join'
+            JOIN mls_group_current_states g ON g.realm_id=a.realm_id AND g.value->'effective_scope'=a.receipt#>'{reservation,effective_scope}'
+            WHERE r.service_id=$1 AND a.winning_add IS NULL AND a.delegation IS NULL AND a.terminal_receipt IS NULL
+            AND a.receipt#>>'{reservation,timeout_authorization}'='leave_if_no_admitted_add_and_no_active_leaf'
+            AND (a.receipt#>>'{reservation,expires_at}')::timestamptz<=$2 AND a.join_commit_id>$3
+            ORDER BY a.join_commit_id LIMIT 32")
+            .bind::<Text,_>(local.as_str()).bind::<Timestamptz,_>(now).bind::<Text,_>(after)
+            .load::<crate::JsonPayloadRow>(&mut conn).await.map_err(PersistenceError::database)?;
+        rows.into_iter()
+            .map(|row| {
+                let (actor, realm, join_commit_id, governance_generation, group_state_event_id) =
+                    serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
+                Ok((
+                    actor,
+                    realm,
+                    arkret_wire::MlsJoinTimeoutCompensation {
+                        join_commit_id,
+                        governance_generation,
+                        group_state_event_id,
+                        checked_at: now,
+                        admitted_add_count: 0,
+                        active_leaf_count: 0,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    async fn resolve_join_finality(
+        &self,
+        request: &arkret_wire::MlsJoinFinalityRequestBody,
+        local: &arkret_wire::DidCoreId,
+        method: &arkret_wire::DidUrl,
+        sign: &(
+             dyn for<'bytes> Fn(&'bytes [u8]) -> coland_storage::PersistenceResult<String> + Sync
+         ),
+    ) -> coland_storage::PersistenceResult<arkret_wire::MlsJoinFinalityResponseBody> {
+        use arkret_wire::MlsJoinFinalityResponseBody as Outcome;
+        let realm = request
+            .claim_attestation
+            .intended_scope
+            .as_realm_scope()
+            .ok_or_else(|| PersistenceError::NotFound("join unavailable".into()))?;
+        let result = match self
+            .resolve_join_result(
+                local,
+                method,
+                realm,
+                &request.admission_id,
+                &request.join_commit_id,
+                Some(request),
+                sign,
+            )
+            .await?
+        {
+            Some(receipt) => Outcome::Terminal {
+                terminal_receipt: Box::new(receipt),
+            },
+            None => Outcome::Pending {
+                pending: arkret_wire::ClaimFinalityPending,
+            },
+        };
+        result
+            .validate_for_request(request)
+            .map_err(PersistenceError::database)?;
+        Ok(result)
     }
 
     async fn compensation_activation(

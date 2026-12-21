@@ -474,14 +474,14 @@ impl FoundingPort for PgAuthorityCommitStore {
             #[diesel(sql_type = Text)]
             original_request_body: String,
             #[diesel(sql_type = Text)]
-            claim_request_id: String,
+            claim_request_token: String,
             #[diesel(sql_type = Text)]
             request_digest: String,
         }
         let mut conn = pg_conn(&self.pool).await?;
         let row = sql_query(
             "SELECT o.peer_id, o.payload_json AS original_request_body, \
-                    c.claim_request_id, c.request_digest \
+                    c.claim_request_token, c.request_digest \
              FROM direct_conversation_group_states g \
              JOIN federation_outbox fan \
                ON fan.endpoint='/_arkret/peer/events' \
@@ -491,7 +491,7 @@ impl FoundingPort for PgAuthorityCommitStore {
                ON c.outcome #>> '{claims,0,claim_id}' \
                   =fan.payload_json::jsonb #>> '{replications,0,welcomes,0,keypackage_claim_id}' \
              JOIN federation_outbox o \
-               ON o.idempotency_key=c.claim_request_id \
+               ON o.idempotency_key=c.claim_request_token \
               AND o.endpoint='/_arkret/peer/keys/keypackages/claim' \
               AND o.peer_id=fan.peer_id \
               AND o.peer_id=c.outcome->'claim_receipt'->>'destination_id' \
@@ -507,7 +507,7 @@ impl FoundingPort for PgAuthorityCommitStore {
             |row| coland_storage::DirectConversationPendingPeerClaimQuery {
                 peer_id: row.peer_id,
                 original_request_body: row.original_request_body,
-                claim_request_id: row.claim_request_id,
+                claim_request_token: row.claim_request_token,
                 request_digest: row.request_digest,
             },
         ))

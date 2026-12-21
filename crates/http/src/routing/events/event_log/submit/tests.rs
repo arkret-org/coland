@@ -6,7 +6,7 @@ fn identity_creation_control_proof_rejects_retired_challenge_members() {
         arkret_wire::Did::new("did:web:station.example").unwrap(),
     );
     let original = serde_json::to_value(&fixture.unit.submission).unwrap();
-    for name in ["issued_at", "expires_at", "challenge", "challenge_id"] {
+    for name in ["issued_at", "expires_at", "challenge", "challenge_token"] {
         let mut altered = original.clone();
         altered["identity_creation_control_proof"][name] =
             serde_json::json!("2026-12-01T00:00:00.000Z");

@@ -516,7 +516,7 @@ fn non_governance_receiver_verifies_original_human_fact_and_legacy_is_unavailabl
         // using the same key with another historical revision is not a substitute.
         let mut substitutions = Vec::new();
         let mut changed = fact.clone();
-        changed.key.revision.stream_position += 1;
+        changed.key.revision_anchor.stream_position += 1;
         substitutions.push(changed);
         let mut changed = fact.clone();
         changed.key.governance_generation += 1;

@@ -53,7 +53,7 @@ pub(super) async fn collect(
         LEFT JOIN agent_origin_forward_evidence a ON a.evidence_ref=s.source->>'evidence_ref'
             AND a.event_id=s.source->>'event_id'
         LEFT JOIN ordinary_keypackage_claim_sources o ON o.source_id=s.source->>'source_id'
-            AND o.claim_request_id=s.source->>'claim_request_id' AND o.request_digest=s.source->>'request_digest'
+            AND o.claim_request_token=s.source->>'claim_request_token' AND o.request_digest=s.source->>'request_digest'
         LEFT JOIN canonical_events e ON e.pk=o.authorization_event_pk
         WHERE s.effective_scope=$2"))
         .bind::<Text,_>(replacement.authorization_event_ref.as_str()).bind::<Jsonb,_>(json!(scope))

@@ -58,7 +58,7 @@ async fn account_detail_unavailable_realm_does_not_block_an_independent_window()
         .unwrap();
     let frame = result.expect("one unavailable Realm must not starve another");
     frame.validate().unwrap();
-    let entries = &frame.realms.as_ref().unwrap().entries;
+    let entries = &frame.realms_page.as_ref().unwrap().entries;
     let unavailable = &entries[broken
         .event
         .require_realm_id()
@@ -108,7 +108,7 @@ async fn account_detail_unavailable_realm_does_not_block_an_independent_window()
         .unwrap();
     restored.validate().unwrap();
     assert!(
-        restored.realms.unwrap().entries[broken.event.require_realm_id().unwrap().as_str()]
+        restored.realms_page.unwrap().entries[broken.event.require_realm_id().unwrap().as_str()]
             .current
             .is_some()
     );
@@ -308,7 +308,7 @@ async fn accepted_leave_preserves_the_ordinary_unavailable_continuation() {
             .unwrap();
         frame.validate().unwrap();
         let value = serde_json::to_value(&frame).unwrap();
-        let code = &value["realms"][realm
+        let code = &value["realms_page"][realm
             .head
             .event
             .require_realm_id()
@@ -1077,7 +1077,7 @@ async fn sync_snapshot_excludes_public_realms_without_exact_account_membership()
     state.realm_directory().upsert(roster_realm(true, false));
     insert_projected_membership(&state, ROSTER_ACTOR, "join");
     let detail = |frame| {
-        serde_json::to_value(frame).unwrap()["realms"]
+        serde_json::to_value(frame).unwrap()["realms_page"]
             .get(ROSTER_REALM)
             .cloned()
     };
@@ -2626,7 +2626,7 @@ async fn selected_unreadable_realm_is_an_explicit_unavailable_detail() {
     frame.validate().unwrap();
     assert!(frame.cursor.is_some());
     assert_eq!(
-        serde_json::to_value(&frame.realms.unwrap().entries[realm]).unwrap(),
+        serde_json::to_value(&frame.realms_page.unwrap().entries[realm]).unwrap(),
         json!({"unavailable": {"error_code": "not_found"}})
     );
 }
@@ -2655,7 +2655,7 @@ async fn first_detail_continuation_starts_an_account_baseline_after_retention_ad
     .unwrap();
     let detail = build_sync_snapshot(&state, Some(&session), &body, &SyncCursor::default()).await;
     detail.validate().unwrap();
-    assert!(detail.realms.is_some());
+    assert!(detail.realms_page.is_some());
     let filter = sync_filter_value(body.filter.as_ref());
     let after = parse_and_validate_sync_cursor(
         detail

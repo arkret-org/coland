@@ -243,7 +243,7 @@ impl Member {
     async fn claim(&self, state: &AppState, body: &KeyPackagesClaimRequestBody) -> Response {
         let mut response = TestClient::post("http://server/_arkret/self/keys/keypackages/claim")
             .add_header("authorization", format!("Bearer {}", self.token), true)
-            .add_header("idempotency-key", body.claim_request_id.as_str(), true)
+            .add_header("idempotency-key", body.claim_request_token.as_str(), true)
             .add_header("content-type", "application/json", true)
             .body(arkret_canonical::canonical_json_bytes(body).expect("canonical claim"))
             .send(&service(state.clone()))
@@ -597,14 +597,14 @@ fn claim_request(
     target: &Member,
     station: &arkret_wire::DidCoreId,
     grant: &arkret_wire::MlsLeafAllocation,
-    claim_request_id: [u8; 16],
+    claim_request_token: [u8; 16],
     lifetime: jiff::SignedDuration,
 ) -> KeyPackagesClaimRequestBody {
     let signed_at =
         arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut body: KeyPackagesClaimRequestBody = serde_json::from_value(json!({
-        "claim_request_id": base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(claim_request_id),
+        "claim_request_token": base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(claim_request_token),
         "target_account_id": target.account,
         "target_device_ids": [target.device],
         "requester_account_id": requester.account,
@@ -770,7 +770,7 @@ async fn assert_closed_upload_boundary(
 async fn upload_durable_cut(database_url: &str) -> anyhow::Result<Value> {
     let (client, connection) = tokio_postgres::connect(database_url, tokio_postgres::NoTls).await?;
     let driver = tokio::spawn(connection);
-    let cut: String = client.query_one("SELECT jsonb_build_object('inventory', (SELECT COALESCE(jsonb_agg(to_jsonb(k) ORDER BY id), '[]'::jsonb) FROM mls_key_packages k), 'claims', (SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY source_id, claim_request_id), '[]'::jsonb) FROM peer_keypackage_claims c), 'bindings', (SELECT COALESCE(jsonb_agg(to_jsonb(b)), '[]'::jsonb) FROM keypackage_claim_welcome_bindings b), 'welcomes', (SELECT COALESCE(jsonb_agg(to_jsonb(w)), '[]'::jsonb) FROM mls_welcome_deliveries w))::text", &[]).await?.get(0);
+    let cut: String = client.query_one("SELECT jsonb_build_object('inventory', (SELECT COALESCE(jsonb_agg(to_jsonb(k) ORDER BY id), '[]'::jsonb) FROM mls_key_packages k), 'claims', (SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY source_id, claim_request_token), '[]'::jsonb) FROM peer_keypackage_claims c), 'bindings', (SELECT COALESCE(jsonb_agg(to_jsonb(b)), '[]'::jsonb) FROM keypackage_claim_welcome_bindings b), 'welcomes', (SELECT COALESCE(jsonb_agg(to_jsonb(w)), '[]'::jsonb) FROM mls_welcome_deliveries w))::text", &[]).await?.get(0);
     drop(client);
     driver.await??;
     Ok(serde_json::from_str(&cut)?)
@@ -1180,7 +1180,7 @@ async fn mls_lifecycle_body() {
         delivery: welcome.clone(),
         claim: Some(MlsWelcomeClaimLedgerKey {
             source_id: ledger.source_id.clone(),
-            claim_request_id: ledger.claim_request_id.clone(),
+            claim_request_token: ledger.claim_request_token.clone(),
             request_digest: ledger.request_digest.clone(),
         }),
         applet_device_scope_guard: None,
@@ -1295,7 +1295,7 @@ async fn mls_lifecycle_body() {
                 arkret_wire::DomainSeparationId::MLS_RECIPIENT_DURABLE_RECEIPT_V1.to_owned(),
             )
             .unwrap(),
-            claim_request_id: request.claim_request_id.clone(),
+            claim_request_token: request.claim_request_token.clone(),
             keypackage_ref: arkret_wire::NonEmptyString::new(claim.keypackage_ref.clone()).unwrap(),
             recipient: arkret_models_crypto::RecipientMlsDurableSigner::Device {
                 recipient_account_id: bob.account.clone(),

@@ -46,7 +46,7 @@ fn own_claim_intent(fixture: &Fixture) -> KeyPackagesClaimRequestBody {
     };
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut request: KeyPackagesClaimRequestBody = serde_json::from_value(json!({
-        "claim_request_id": arkret_canonical::base64url_encode(rand::random::<[u8; 24]>()),
+        "claim_request_token": arkret_canonical::base64url_encode(rand::random::<[u8; 24]>()),
         "target_account_id": history.account,
         "target_device_ids": [history.founding_device_id],
         "requester_account_id": history.account,
@@ -1366,9 +1366,12 @@ async fn assert_recovery_original_has_immutable_signer(slot: usize) {
     assert_eq!(bundle.bundle.account_id, *account);
     assert_eq!(returned, selector);
     assert_eq!(key.authorization_ref, coordinate(authorization));
-    assert_eq!(key.revision.commit_id, authorization.commit.commit_id);
     assert_eq!(
-        key.revision.stream_position,
+        key.revision_anchor.commit_id,
+        authorization.commit.commit_id
+    );
+    assert_eq!(
+        key.revision_anchor.stream_position,
         authorization.commit.stream_position
     );
     assert_eq!(key.governance_generation, 0);

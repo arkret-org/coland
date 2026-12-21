@@ -1,4 +1,4 @@
-//! Large active Reaction shapes use the original atomic snapshot budget.
+//! Large active Reaction shapes use the compact single-row budget.
 
 use coland_storage::{AuthorityCommitTransaction, ConflictCode, EventCommitRequest};
 
@@ -128,7 +128,7 @@ async fn active_capacity_case() {
             Err(error) => {
                 assert_eq!(
                     error.conflict_code(),
-                    Some(ConflictCode::SnapshotCapacityExceeded),
+                    Some(ConflictCode::StateEntryLimitExceeded),
                     "{error}"
                 );
                 assert_eq!(
@@ -156,7 +156,7 @@ async fn active_capacity_case() {
             Err(error) => {
                 assert_eq!(
                     error.conflict_code(),
-                    Some(ConflictCode::SnapshotCapacityExceeded),
+                    Some(ConflictCode::StateEntryLimitExceeded),
                     "{error}"
                 );
                 assert_eq!(write_summary(&pool, &previous, &target).await, before);
@@ -189,7 +189,7 @@ async fn active_capacity_case() {
     );
     assert_eq!(retained["commit_id"], json!(previous.commit.commit_id));
     eprintln!(
-        "[reaction-capacity] active_keys={active} complete_signed_bytes={}",
+        "[reaction-capacity] active_keys={active} manifest_bytes={}",
         bytes.len()
     );
     let before = write_summary(&pool, &previous, &target).await;

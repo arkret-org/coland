@@ -481,7 +481,7 @@ async fn account_frame_delivery_guard(
         if entry.audience_state != projected {
             return Err(denied());
         }
-        if frame.realms.is_some()
+        if frame.realms_page.is_some()
             || frame.to_device.is_some()
             || frame.device_lists.is_some()
             || frame.account_data.is_some()
@@ -529,7 +529,7 @@ pub(super) fn account_frame_input(
             crate::error::AppError::capability_denied("current content delivery is unavailable")
         })?;
     if session.agent_session().is_some() {
-        if frame.realms.is_some()
+        if frame.realms_page.is_some()
             || frame.realm_invalidations.is_some()
             || frame.baseline.is_some()
             || frame.notifications.is_some()

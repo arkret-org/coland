@@ -332,8 +332,8 @@ pub(crate) async fn require_owned_controller_source(
         .map_err(invalid)?;
     authorization.validate_wire_constraints().map_err(invalid)?;
     let revision = sql_query("SELECT e.envelope,c.commit_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE c.realm_id=$1 AND c.commit_id=$2 AND c.stream_position=$3 AND c.stream_ref=$4")
-        .bind::<Text,_>(controller_pcr.as_str()).bind::<Text,_>(key.revision.commit_id.as_str())
-        .bind::<BigInt,_>(i64::try_from(key.revision.stream_position).map_err(invalid)?)
+        .bind::<Text,_>(controller_pcr.as_str()).bind::<Text,_>(key.revision_anchor.commit_id.as_str())
+        .bind::<BigInt,_>(i64::try_from(key.revision_anchor.stream_position).map_err(invalid)?)
         .bind::<Jsonb,_>(json!(key.authorization_ref.stream_ref)).get_result::<AuthorizationSource>(&mut *conn)
         .await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| denied("owned current original PCR revision is unavailable"))?;
@@ -349,9 +349,9 @@ pub(crate) async fn require_owned_controller_source(
             .map_err(coland_storage::PersistenceError::wire_validation)?
             != *controller_pcr
         || revision_commit.event_ref != revision_event.event_id
-        || revision_commit.commit_id != key.revision.commit_id
+        || revision_commit.commit_id != key.revision_anchor.commit_id
         || revision_commit.stream_ref != key.authorization_ref.stream_ref
-        || revision_commit.stream_position != key.revision.stream_position
+        || revision_commit.stream_position != key.revision_anchor.stream_position
         || revision_commit.stream_position < authorization_commit.stream_position
         || revision_commit.governance_generation != key.governance_generation
         || revision_commit.committed_at > commit.committed_at

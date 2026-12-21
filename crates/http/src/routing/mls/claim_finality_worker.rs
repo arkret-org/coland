@@ -77,7 +77,7 @@ async fn maintain_claims(state: &AppState) {
                 break;
             }
             let r = &batch.claim_receipt;
-            cursor = (r.source_id.to_string(), r.claim_request_id.to_string());
+            cursor = (r.source_id.to_string(), r.claim_request_token.to_string());
             if batch.validate_shape().is_err() {
                 continue;
             }
@@ -103,7 +103,7 @@ async fn maintain_claims(state: &AppState) {
                     &|kind, at, destination| {
                         build_peer_claim_terminal_receipt(
                             state,
-                            r.claim_request_id.clone(),
+                            r.claim_request_token.clone(),
                             r.request_digest.clone(),
                             kind,
                             None,

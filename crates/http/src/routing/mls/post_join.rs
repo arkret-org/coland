@@ -235,7 +235,7 @@ pub(super) async fn issue_receipt(
     let roster = super::mls_roster_read::reservation_roster(state, r).await?;
     let result = {
         let commitment = &command.commitment;
-        if !(22..=128).contains(&command.claim_request_id.as_str().len()) {
+        if !(22..=128).contains(&command.claim_request_token.as_str().len()) {
             return Err(peer_claim_schema_violation("invalid claim request id"));
         }
         authorize_allocation(

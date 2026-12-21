@@ -220,6 +220,7 @@ pub(crate) async fn exact(
         value,
     });
     Ok(SelfExactCurrentRead::Answer(Outcome::Present {
+        carrier_event_ref: None,
         governance_generation: generation,
         effective_stream_head: head,
         current_state,

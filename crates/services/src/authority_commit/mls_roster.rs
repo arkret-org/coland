@@ -1067,7 +1067,7 @@ mod tests {
             endpoint_bundle_id: Some(fixture.endpoint_auth_bundle.endpoint_bundle_id.clone()),
             issuer_station_id: station.clone(),
             source_station_id: station.clone(),
-            claim_request_id: Base64UrlString::new("0123456789012345678901").unwrap(),
+            claim_request_token: Base64UrlString::new("0123456789012345678901").unwrap(),
             request_digest: Hash::new(arkret_canonical::sha256_digest(b"original request"))
                 .unwrap(),
             claim_id,

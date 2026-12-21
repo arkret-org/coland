@@ -187,7 +187,7 @@ pub(crate) async fn record_native_claim(
         authorization_event_ref: claim.authorization_event_ref.clone(),
         signature_key_base64url: claim.leaf_signature_key_base64url.to_string(),
     };
-    let origin = serde_json::json!({"source_id":claim.source_station_id,"claim_request_id":claim.claim_request_id,"request_digest":claim.request_digest});
+    let origin = serde_json::json!({"source_id":claim.source_station_id,"claim_request_token":claim.claim_request_token,"request_digest":claim.request_digest});
     retain(
         conn,
         &claim.intended_scope,

@@ -936,8 +936,8 @@ fn registration_outcome(
             domain: None,
             audience: None,
             proof_purpose: None,
-            signature: None,
-            jws: Some("eyJhbGciOiJFZDI1NTE5In0..contract-fixture".to_owned()),
+            signature: Some("A".repeat(86)),
+            jws: None,
         },
     };
     receipt.registration_receipt_id = receipt
@@ -1115,9 +1115,17 @@ pub async fn assert_mimi_consent_correlation_store_contract(
         "{{\"principal_id\":\"ak:did_core:web:{namespace}-holder.example\",\"station_id\":\"ak:did_core:web:{namespace}-other-station.example\"}}"
     );
     store
-        .put(&competing)
+        .put(&first)
         .await
-        .expect("record competing MIMI correlation");
+        .expect("replay the exact MIMI correlation");
+    assert_eq!(
+        store
+            .put(&competing)
+            .await
+            .expect_err("reject a different holder for the same consent")
+            .conflict_code(),
+        Some(crate::ConflictCode::DuplicateConflict)
+    );
     assert_eq!(
         store
             .get(&consent_id)
@@ -1295,7 +1303,11 @@ fn canonical_wire_event_record(
         scope_ref,
         actor_id.clone(),
         actor_id.clone(),
-        serde_json::json!({"body": "contract", "sequence": sequence}),
+        if event_kind == arkret_wire::EventKind::MessageCreate.as_str() {
+            serde_json::json!({"strand_id":"ak:strand:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19","track_name":"discussion","content":{"kind":"ak.content.text","body":format!("contract {sequence}")}})
+        } else {
+            serde_json::json!({"body": "contract", "sequence": sequence})
+        },
         now,
     )
     .expect("contract wire event");
@@ -3362,7 +3374,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
 
     let ledger = |suffix: &str, welcome: &str| PeerKeyPackageClaimLedgerRecord {
         source_id: format!("ak:did_core:web:{namespace}.example"),
-        claim_request_id: format!("local-last-resort:{namespace}-{suffix}"),
+        claim_request_token: format!("local-last-resort:{namespace}-{suffix}"),
         request_digest: format!("sha256:{:0>64}", suffix),
         key_package_use: "last_resort".to_owned(),
         state: "last_resort_claimed".to_owned(),
@@ -3427,14 +3439,14 @@ pub async fn assert_last_resort_claim_ledger_contract(
     );
     assert_eq!(
         store
-            .get_peer_claim(&first.source_id, &first.claim_request_id)
+            .get_peer_claim(&first.source_id, &first.claim_request_token)
             .await
             .expect("reload first last-resort claim"),
         Some(first.clone())
     );
     assert_eq!(
         store
-            .get_peer_claim(&second.source_id, &second.claim_request_id)
+            .get_peer_claim(&second.source_id, &second.claim_request_token)
             .await
             .expect("reload second last-resort claim"),
         Some(second.clone())
@@ -3443,14 +3455,14 @@ pub async fn assert_last_resort_claim_ledger_contract(
     let (left, right) = tokio::join!(
         store.attach_peer_claim_consume_receipt(
             &first.source_id,
-            &first.claim_request_id,
+            &first.claim_request_token,
             &first.request_digest,
             &concurrent_receipt,
             11_000,
         ),
         store.attach_peer_claim_consume_receipt(
             &first.source_id,
-            &first.claim_request_id,
+            &first.claim_request_token,
             &first.request_digest,
             &concurrent_receipt,
             12_000,
@@ -3462,7 +3474,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
     ];
     assert_eq!(attached.iter().filter(|record| record.is_some()).count(), 1);
     let replayed = store
-        .get_peer_claim(&first.source_id, &first.claim_request_id)
+        .get_peer_claim(&first.source_id, &first.claim_request_token)
         .await
         .expect("reload concurrent last-resort consume winner")
         .expect("consume winner is durable");
@@ -3472,7 +3484,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
         store
             .attach_peer_claim_consume_receipt(
                 &second.source_id,
-                &second.claim_request_id,
+                &second.claim_request_token,
                 &second.request_digest,
                 &serde_json::json!({"receipt": "too-late"}),
                 20_900,
@@ -3482,7 +3494,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
             .is_none()
     );
     let expired = store
-        .get_peer_claim(&second.source_id, &second.claim_request_id)
+        .get_peer_claim(&second.source_id, &second.claim_request_token)
         .await
         .expect("reload expired last-resort audit")
         .expect("expired last-resort audit remains durable");
@@ -3531,7 +3543,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
     let recovered = store
         .transition_peer_claim_consumed(
             &delayed_source.source_id,
-            &delayed_source.claim_request_id,
+            &delayed_source.claim_request_token,
             &delayed_source.request_digest,
             delayed_outcome,
             &delayed_receipt,
@@ -3549,7 +3561,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
         store
             .transition_peer_claim_consumed(
                 &delayed_source.source_id,
-                &delayed_source.claim_request_id,
+                &delayed_source.claim_request_token,
                 &delayed_source.request_digest,
                 delayed_outcome,
                 &serde_json::json!({"receipt": "drift"}),
@@ -3574,7 +3586,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
         store
             .transition_peer_claim_terminal(PeerClaimTerminalTransition {
                 source_id: &terminal_source.source_id,
-                claim_request_id: &terminal_source.claim_request_id,
+                claim_request_token: &terminal_source.claim_request_token,
                 request_digest: &terminal_source.request_digest,
                 expected_outcome: &serde_json::json!({"response": {"claims": ["drift"]}}),
                 terminal_state: "revoked",
@@ -3589,7 +3601,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
     let terminal = store
         .transition_peer_claim_terminal(PeerClaimTerminalTransition {
             source_id: &terminal_source.source_id,
-            claim_request_id: &terminal_source.claim_request_id,
+            claim_request_token: &terminal_source.claim_request_token,
             request_digest: &terminal_source.request_digest,
             expected_outcome: terminal_outcome,
             terminal_state: "revoked",
@@ -3608,7 +3620,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
         store
             .transition_peer_claim_terminal(PeerClaimTerminalTransition {
                 source_id: &terminal_source.source_id,
-                claim_request_id: &terminal_source.claim_request_id,
+                claim_request_token: &terminal_source.claim_request_token,
                 request_digest: &terminal_source.request_digest,
                 expected_outcome: terminal_outcome,
                 terminal_state: "revoked",
@@ -3622,7 +3634,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
     let terminal_winner = store
         .get_peer_claim(
             &terminal_source.source_id,
-            &terminal_source.claim_request_id,
+            &terminal_source.claim_request_token,
         )
         .await
         .expect("reload terminal source winner")

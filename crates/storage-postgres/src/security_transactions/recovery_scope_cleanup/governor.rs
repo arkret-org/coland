@@ -419,11 +419,11 @@ pub(in super::super) async fn scope_admissions_closed(
     let account = actor
         .as_account_id()
         .ok_or_else(|| unavailable("missing subject"))?;
-    let rows=sql_query("SELECT DISTINCT jsonb_build_object('source_id',source_id,'claim_request_id',claim_request_id,
+    let rows=sql_query("SELECT DISTINCT jsonb_build_object('source_id',source_id,'claim_request_token',claim_request_token,
         'request_digest',request_digest) AS payload FROM (
-        SELECT source_id,claim_request_id,request_digest,request_body FROM keypackage_claim_sources
-        UNION ALL SELECT source_id,claim_request_id,request_digest,request_body FROM ordinary_keypackage_claim_sources
-        UNION ALL SELECT source_id,claim_request_id,request_digest,request_body FROM realm_keypackage_claim_sources
+        SELECT source_id,claim_request_token,request_digest,request_body FROM keypackage_claim_sources
+        UNION ALL SELECT source_id,claim_request_token,request_digest,request_body FROM ordinary_keypackage_claim_sources
+        UNION ALL SELECT source_id,claim_request_token,request_digest,request_body FROM realm_keypackage_claim_sources
         ) src WHERE request_body->'intended_scope'=$1 AND (request_body->'target_account_id'=$2 OR request_body->'requester_account_id'=$2)")
         .bind::<Jsonb,_>(json!(scope)).bind::<Jsonb,_>(json!(account))
         .get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;

@@ -52,7 +52,7 @@ pub(crate) async fn retain_recovery_unit_in_connection(
     let key = ResolvedSignerKey {
         public_key_base64url: public_key,
         authorization_ref: authorization_ref.clone(),
-        revision: CurrentRevision {
+        revision_anchor: CurrentRevision {
             commit_id: authorize.commit.commit_id.clone(),
             stream_position: authorize.commit.stream_position,
         },

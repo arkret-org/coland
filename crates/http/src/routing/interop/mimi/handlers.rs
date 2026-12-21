@@ -43,6 +43,7 @@ pub(super) async fn mimi_key_material(
 ) -> coland_http::result::GuardedJsonResult<
     arkret_models_crypto::PeerKeyPackagesClaimQueryResponseBody,
 > {
+    mimi_required_header(req, "idempotency-key")?;
     let room = arkret_wire::MimiRoomUri::new(mimi_required_header(req, "mimi-room-uri")?)
         .map_err(|_| mimi_signature_error_invalid("MIMI-Room-URI is invalid"))?;
     // The native claim authenticates Provider, Room and Station together.
@@ -66,6 +67,7 @@ pub(super) async fn mimi_room_update(
     depot: &mut Depot,
     req: &mut Request,
 ) -> JsonResult<MimiRoomUpdateResponseBody> {
+    mimi_required_header(req, "idempotency-key")?;
     let state = depot.get_typed::<AppState>().expect("state injected");
     let room_id = strand_id.into_inner();
     let body = typed_body_value(body.into_inner(), "mimi room update")?;
@@ -232,6 +234,7 @@ pub(super) async fn mimi_room_message(
     depot: &mut Depot,
     req: &mut Request,
 ) -> JsonResult<MimiSubmitMessageResponseBody> {
+    mimi_required_header(req, "idempotency-key")?;
     let state = depot.get_typed::<AppState>().expect("state injected");
     let room_id = strand_id.into_inner();
     let body = body.into_inner();
@@ -493,6 +496,7 @@ pub(super) async fn verify_mimi_consent_write_authority(
     ),
     AppError,
 > {
+    mimi_required_header(req, "idempotency-key")?;
     let source_id = verify_mimi_source_service_signature(state, req, None).await?;
     if request_has_bearer_session(req) {
         let session = aa.authenticated_session(state, req).await?;

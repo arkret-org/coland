@@ -246,7 +246,7 @@ pub(super) async fn verify_key_backup_unlock_proof(
     }
     let method = typed.signature_proof.verification_method.as_str();
     let key = match &typed.authority {
-        KeyBackupUnlockAuthority::CurrentDevice { challenge_id } => {
+        KeyBackupUnlockAuthority::CurrentDevice { challenge_token } => {
             if session.session_grant.as_ref().is_some_and(|grant| {
                 grant.credential_class
                     == arkret_models_identity::SessionGrantCredentialClass::RecoverySession
@@ -266,7 +266,7 @@ pub(super) async fn verify_key_backup_unlock_proof(
             .map_err(|error| AppError::capability_denied(error.to_string()))?;
             let stored = state
                 .key_backups()
-                .unlock_challenge(challenge_id.as_str())
+                .unlock_challenge(challenge_token.as_str())
                 .await
                 .map_err(|error| AppError::internal(error.to_string()))?
                 .ok_or_else(|| AppError::capability_denied("server unlock challenge is missing"))?;
@@ -440,7 +440,7 @@ pub(super) async fn issue_key_backup_unlock_challenge(
     let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let request_id = request.request_id;
     let challenge = arkret_models_crypto::KeysBackupsUnlockChallenge {
-        challenge_id: random(16),
+        challenge_token: random(16),
         challenge: random(32),
         operation: arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_COMMAND_UNLOCK_V1.to_owned(),
         account_id: arkret_wire::AccountId::new(

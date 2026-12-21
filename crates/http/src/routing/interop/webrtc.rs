@@ -1188,8 +1188,7 @@ async fn validate_token_join_context(
                     "voluntary intent proof must be omitted for an authenticated home issuer or unchanged active leg",
                 ));
             }
-            let method = DidUrl::new(proof.verification_method.clone())
-                .map_err(|e| AppError::param_invalid(e.to_string()))?;
+            let method = proof.verification_method.clone();
             let did = arkret_identity::verification_method_did(method.as_str())
                 .map_err(|e| AppError::param_invalid(e.to_string()))?;
             if arkret_wire::project_did_to_core_id(&did).ok().as_ref()

@@ -102,7 +102,7 @@ use super::{PersistenceResult, Value, async_trait};
 ///
 /// `challenge` holds the whole serialized challenge so the wire shape keeps one
 /// definition (the SDK type) instead of a column per member; the columns beside
-/// it are exactly the ones the two lookups need — by `challenge_id` to verify a
+/// it are exactly the ones the two lookups need — by `challenge_token` to verify a
 /// DELETE, and by `(account_id, backup_id, request_id)` to re-issue the same
 /// challenge while it is still valid.
 ///
@@ -110,7 +110,7 @@ use super::{PersistenceResult, Value, async_trait};
 /// transaction as the delete it authorizes, so a replay finds it consumed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyBackupDeleteChallengeRecord {
-    pub challenge_id: String,
+    pub challenge_token: String,
     pub account_id: arkret_wire::AccountId,
     pub backup_id: String,
     pub request_id: String,
@@ -383,7 +383,7 @@ pub trait KeyBackupStore: Send + Sync {
     /// backup" so each is reported as its own failure.
     async fn delete_challenge(
         &self,
-        challenge_id: &str,
+        challenge_token: &str,
     ) -> PersistenceResult<Option<KeyBackupDeleteChallengeRecord>>;
 
     /// Recheck current authority, delete the exact backup snapshot and consume
@@ -392,7 +392,7 @@ pub trait KeyBackupStore: Send + Sync {
     async fn consume_delete_challenge(
         &self,
         gate: &KeyBackupDeleteGate,
-        challenge_id: &str,
+        challenge_token: &str,
         backup: Value,
         now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool>;

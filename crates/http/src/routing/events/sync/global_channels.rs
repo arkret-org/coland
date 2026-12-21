@@ -258,8 +258,8 @@ pub(crate) async fn read(
                     if deleted {
                         cas.removals.push(StationCasAccountDataRemoval {
                             account_data_key: key.to_owned(),
-                            entry_id: payload
-                                .get("entry_id")
+                            dismiss_entry_key: payload
+                                .get("dismiss_entry_key")
                                 .and_then(Value::as_str)
                                 .map(str::to_owned),
                             expected_entry_revision: payload

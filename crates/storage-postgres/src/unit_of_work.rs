@@ -54,17 +54,152 @@ struct ContactMirrorCommitRow {
     target_holder_principal_id: String,
 }
 
-const MAX_INLINE_REALM_STATE_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
+#[derive(Default)]
+struct CapacityChange {
+    joins: std::collections::BTreeSet<String>,
+    moderated: std::collections::BTreeSet<String>,
+    ordinary_growth: bool,
+    before: u64,
+}
 
-fn enforce_inline_snapshot_capacity(
-    snapshot: &arkret_wire::RealmStateSnapshot,
-) -> PersistenceResult<()> {
-    let bytes =
-        arkret_canonical::canonical_json_bytes(snapshot).map_err(PersistenceError::database)?;
-    if bytes.len() > MAX_INLINE_REALM_STATE_SNAPSHOT_BYTES {
-        return Err(PersistenceError::Conflict(
-            "snapshot_capacity_exceeded: candidate Realm snapshot exceeds 8 MiB".to_owned(),
-        ));
+impl CapacityChange {
+    fn observe(&mut self, event: &arkret_wire::Event) {
+        use arkret_wire::EventKind as K;
+        let text = |key: &str| event.payload.get(key).and_then(|v| v.as_str());
+        self.ordinary_growth |= !matches!(
+            event.kind,
+            K::RealmArchive
+                | K::RealmFreeze
+                | K::Redaction
+                | K::MessageRedact
+                | K::RelationTombstone
+                | K::ContactTombstone
+                | K::RealmTombstone
+                | K::CapabilityRevoke
+                | K::DeviceRevoke
+                | K::AgentKeyRevoke
+                | K::InviteRevoke
+                | K::RealmInviteLinkRevoke
+                | K::SpaceArchive
+                | K::SpaceTombstone
+                | K::StrandArchive
+        ) && !(event.kind == K::MemberState
+            && matches!(text("membership"), Some("leave" | "ban")));
+        if event.kind != K::CallState {
+            return;
+        }
+        let Some(id) = text("call_id") else { return };
+        if event
+            .payload
+            .get("roster_delta")
+            .is_some_and(|v| v["operation"] == "join")
+        {
+            self.joins.insert(id.to_owned());
+        }
+        if event
+            .payload
+            .get("moderation_delta")
+            .is_some_and(|v| v["operation"] == "stop_track" || v["removal"]["action"] == "ban")
+        {
+            self.moderated.insert(id.to_owned());
+        }
+    }
+}
+
+fn check_entry_count(value: &serde_json::Value, field: &str) -> PersistenceResult<()> {
+    let entries = value[field].as_array().ok_or_else(|| {
+        PersistenceError::Database(format!("invalid current state collection {field}"))
+    })?;
+    if entries.len() > 4096 {
+        return Err(conflict("state_entry_limit_exceeded"));
+    }
+    Ok(())
+}
+
+fn measured_weight(
+    realm: &arkret_wire::RealmId,
+    rows: &[arkret_wire::CurrentState],
+    private: bool,
+    change: &CapacityChange,
+) -> PersistenceResult<u64> {
+    use arkret_wire::CurrentSelector as S;
+    use arkret_wire::CurrentState::Value;
+    let live = rows
+        .iter()
+        .filter_map(
+            |Value {
+                 selector, value, ..
+             }| match selector {
+                S::CallState { call_id }
+                    if !matches!(
+                        value["to"].as_str(),
+                        Some("ended" | "missed" | "cancelled" | "failed")
+                    ) =>
+                {
+                    Some(call_id.as_str())
+                }
+                _ => None,
+            },
+        )
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut ordinary = 0u64;
+    for row in rows {
+        let Value {
+            selector, value, ..
+        } = row;
+        match selector {
+            S::Pin { .. } | S::MessageReactions { .. } => check_entry_count(value, "entries")?,
+            S::SidecarExchangeControls { .. } => check_entry_count(value, "assertions")?,
+            _ => {}
+        }
+        let compact = row
+            .compact_for_realm(realm)
+            .map_err(PersistenceError::database)?;
+        let size = arkret_canonical::canonical_json_bytes(&compact)
+            .map_err(PersistenceError::database)?
+            .len();
+        let limit = match selector {
+            S::CallRoster { call_id } if change.joins.contains(call_id.as_str()) => {
+                if value["entries"].as_array().is_none_or(|v| v.len() > 1000) {
+                    return Err(conflict("state_entry_limit_exceeded"));
+                }
+                4_100_000
+            }
+            S::CallModeration { call_id }
+                if change.joins.contains(call_id.as_str())
+                    || change.moderated.contains(call_id.as_str()) =>
+            {
+                350_000
+            }
+            S::CallRoster { .. } | S::CallModeration { .. } => 4_190_000,
+            _ => 1_048_576,
+        };
+        if size > limit {
+            return Err(conflict("state_entry_limit_exceeded"));
+        }
+        match selector {
+            S::RealmArchive | S::RealmFreeze | S::RealmTombstone if !private => continue,
+            S::CallState { call_id }
+            | S::CallModeration { call_id }
+            | S::CallRoster { call_id }
+                if live.contains(call_id.as_str()) =>
+            {
+                continue;
+            }
+            _ => ordinary += size as u64 + 1,
+        }
+    }
+    arkret_wire::snapshot_weight(
+        ordinary,
+        u8::try_from(live.len()).unwrap_or(u8::MAX),
+        private,
+    )
+    .map_err(|_| conflict("snapshot_capacity_exceeded"))
+}
+
+fn check_growth(change: &CapacityChange, after: u64) -> PersistenceResult<()> {
+    if change.ordinary_growth && after > change.before && after > arkret_wire::NORMAL_STATE_WEIGHT {
+        return Err(conflict("snapshot_capacity_exceeded"));
     }
     Ok(())
 }
@@ -72,8 +207,7 @@ fn enforce_inline_snapshot_capacity(
 async fn enforce_realm_snapshot_capacity_in_connection(
     conn: &mut AsyncPgConnection,
     realm_id: &arkret_wire::RealmId,
-    verification_method: &arkret_wire::DidUrl,
-    created_at: arkret_canonical::Timestamp,
+    change: &CapacityChange,
 ) -> PersistenceResult<()> {
     let material = realm_state_snapshot_material_in_connection(conn, realm_id)
         .await?
@@ -82,24 +216,18 @@ async fn enforce_realm_snapshot_capacity_in_connection(
                 "accepted Realm has no durable authority snapshot material".to_owned(),
             )
         })?;
-    let snapshot = arkret_wire::RealmStateSnapshot {
-        purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
-        history_basis: None,
-        snapshot_id: arkret_wire::RealmSnapshotId::from_digest([0; 32]),
-        realm_id: material.realm_id.clone(),
-        governance_generation: material.governance_generation,
-        visible_stream_heads: material.visible_stream_heads,
-        current_state_entries: material.current_state_entries,
-        retention_and_history_floor: material.retention_and_history_floor,
-        created_at: arkret_canonical::normalize_timestamp_canonical(created_at),
-        signature: arkret_wire::DetachedObjectSignature {
-            verification_method: verification_method.clone(),
-            created_at: arkret_canonical::normalize_timestamp_canonical(created_at),
-            signature: arkret_wire::Base64UrlString::new("A".repeat(86))
-                .map_err(|error| PersistenceError::Internal(error.to_string()))?,
+    let private = crate::sidecar_authority_cut::private_id(
+        conn,
+        &arkret_wire::ScopeRef::Realm {
+            realm_id: realm_id.clone(),
         },
-    };
-    enforce_inline_snapshot_capacity(&snapshot)
+    )
+    .await?
+    .is_some();
+    check_growth(
+        change,
+        measured_weight(realm_id, &material.current_state_entries, private, change)?,
+    )
 }
 
 #[cfg(test)]
@@ -156,24 +284,57 @@ mod snapshot_capacity_tests {
 
     #[test]
     fn exact_snapshot_capacity_is_accepted_and_one_byte_more_is_rejected() {
-        let base = arkret_canonical::canonical_json_bytes(&snapshot(0))
-            .unwrap()
-            .len();
-        let exact_payload = MAX_INLINE_REALM_STATE_SNAPSHOT_BYTES - base;
-        let exact = snapshot(exact_payload);
+        let s = snapshot(0);
+        let base = arkret_canonical::canonical_json_bytes(
+            &s.current_state_entries[0]
+                .compact_for_realm(&s.realm_id)
+                .unwrap(),
+        )
+        .unwrap()
+        .len();
+        let measure = |len| {
+            measured_weight(
+                &s.realm_id,
+                &snapshot(len).current_state_entries,
+                false,
+                &CapacityChange::default(),
+            )
+        };
+        assert_eq!(measure(1_048_576 - base).unwrap(), 4 * 1_048_577);
         assert_eq!(
-            arkret_canonical::canonical_json_bytes(&exact)
-                .unwrap()
-                .len(),
-            MAX_INLINE_REALM_STATE_SNAPSHOT_BYTES
+            measure(1_048_577 - base).unwrap_err().conflict_code(),
+            Some(coland_storage::ConflictCode::StateEntryLimitExceeded)
         );
-        enforce_inline_snapshot_capacity(&exact).unwrap();
+    }
 
-        let error = enforce_inline_snapshot_capacity(&snapshot(exact_payload + 1)).unwrap_err();
-        assert_eq!(
-            error.conflict_code(),
-            Some(coland_storage::ConflictCode::SnapshotCapacityExceeded)
-        );
+    #[test]
+    fn collection_limit_is_independent_of_bytes() {
+        for field in ["entries", "assertions"] {
+            let mut value = serde_json::json!({(field): vec![0; 4096]});
+            check_entry_count(&value, field).unwrap();
+            value[field].as_array_mut().unwrap().push(0.into());
+            assert_eq!(
+                check_entry_count(&value, field)
+                    .unwrap_err()
+                    .conflict_code(),
+                Some(coland_storage::ConflictCode::StateEntryLimitExceeded)
+            );
+        }
+    }
+
+    #[test]
+    fn growth_is_relative_to_locked_cut() {
+        let ceiling = 1984 * 4_194_303u64;
+        let mut change = CapacityChange {
+            ordinary_growth: true,
+            ..Default::default()
+        };
+        check_growth(&change, ceiling).unwrap();
+        assert!(check_growth(&change, ceiling + 1).is_err());
+        change.before = ceiling + 2;
+        check_growth(&change, ceiling + 1).unwrap();
+        change.ordinary_growth = false;
+        check_growth(&change, arkret_wire::MAX_STATE_WEIGHT).unwrap();
     }
 }
 
@@ -391,28 +552,37 @@ pub(crate) async fn commit_batch_in_connection(
 
     let mut snapshot_contexts = std::collections::BTreeMap::new();
     for request in &request.events {
-        snapshot_contexts.insert(
-            request
-                .authority_commit
-                .event
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?,
-            (
-                request
-                    .authority_commit
-                    .commit
-                    .signature
-                    .verification_method
-                    .clone(),
-                request.authority_commit.commit.committed_at,
-            ),
-        );
+        let event = &request.authority_commit.event;
+        snapshot_contexts
+            .entry(
+                event
+                    .require_realm_id()
+                    .map_err(PersistenceError::wire_validation)?,
+            )
+            .or_insert_with(CapacityChange::default)
+            .observe(event);
     }
     // One Realm-wide lock makes capacity measurement part of the same
     // serialization boundary even when concurrent commits target different
     // Sidecar streams.
-    for realm_id in snapshot_contexts.keys() {
+    for (realm_id, change) in &mut snapshot_contexts {
         advisory_lock(conn, format!("realm-snapshot-capacity:{realm_id}")).await?;
+        if let Some(old) = realm_state_snapshot_material_in_connection(conn, realm_id).await? {
+            let private = crate::sidecar_authority_cut::private_id(
+                conn,
+                &arkret_wire::ScopeRef::Realm {
+                    realm_id: realm_id.clone(),
+                },
+            )
+            .await?
+            .is_some();
+            change.before = measured_weight(
+                realm_id,
+                &old.current_state_entries,
+                private,
+                &CapacityChange::default(),
+            )?;
+        }
     }
     if let Some(mapping) = &request.mimi_mapping {
         let [slot] = request.events.as_slice() else {
@@ -493,14 +663,8 @@ pub(crate) async fn commit_batch_in_connection(
             return Err(conflict("duplicate_conflict").into());
         }
     }
-    for (realm_id, (verification_method, created_at)) in snapshot_contexts {
-        enforce_realm_snapshot_capacity_in_connection(
-            conn,
-            &realm_id,
-            &verification_method,
-            created_at,
-        )
-        .await?;
+    for (realm_id, change) in snapshot_contexts {
+        enforce_realm_snapshot_capacity_in_connection(conn, &realm_id, &change).await?;
     }
 
     crate::mls_group_current_states::require_live_claim_deadlines(
@@ -1254,6 +1418,59 @@ mod membership;
 pub(crate) use membership::commit_parent_membership_current_states;
 use membership::prepare_parent_membership_transaction;
 mod relations;
+
+pub(crate) async fn redact_relation(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    commit: &arkret_wire::StreamCommit,
+    target: &str,
+) -> PersistenceResult<()> {
+    let realm = event
+        .require_realm_id()
+        .map_err(PersistenceError::wire_validation)?;
+    let missing = || PersistenceError::NotFound("relation creation unavailable".into());
+    let source = arkret_wire::EventId::new(target.replacen("ak:relation:", "ak:event:", 1))
+        .map_err(|_| missing())?;
+    if arkret_wire::RelationId::from_event_id(&source).as_str() != target {
+        return Err(missing());
+    }
+    let row=sql_query("SELECT CASE WHEN e.kind='ak.relation.create' THEN e.envelope#>'{payload,primary_conflict_domain}'
+         ELSE e.envelope#>'{payload,new_primary_conflict_domain}' END AS payload
+         FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk
+         WHERE e.realm_id=$1 AND e.id=$2 AND e.state='committed' AND e.kind IN ('ak.relation.create','ak.relation.replace')
+         AND c.stream_ref=$3 AND c.stream_position<$4")
+         .bind::<Text,_>(realm.as_str()).bind::<diesel::sql_types::Binary,_>(crate::ids::parse_event_id(source.as_str()).ok_or_else(missing)?.to_vec())
+         .bind::<Jsonb,_>(serde_json::to_value(&commit.stream_ref).map_err(PersistenceError::database)?)
+         .bind::<BigInt,_>(i64::try_from(commit.stream_position).map_err(PersistenceError::database)?)
+         .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(missing)?;
+    let key = arkret_canonical::canonical_json_string(&row.payload)
+        .map_err(PersistenceError::database)?;
+    let old = lock_relation_domain(conn, &realm, &key)
+        .await?
+        .ok_or_else(missing)?;
+    if old.relation_id != target || old.state != "active" {
+        return Ok(());
+    }
+    let mut value: arkret_wire::relation::Relation =
+        serde_json::from_value(old.value).map_err(PersistenceError::database)?;
+    if value.id.as_ref().map(|id| id.as_str()) != Some(target) {
+        return Err(missing());
+    }
+    value.state = Some(arkret_wire::RelationState::Tombstoned);
+    value.state_changed_at = Some(commit.committed_at);
+    value.updated_at = Some(commit.committed_at);
+    value.updated_by = Some(event.actor_id.clone());
+    store_relation_current(
+        conn,
+        &realm,
+        &key,
+        &row.payload,
+        &value,
+        commit,
+        commit.committed_at,
+    )
+    .await
+}
 
 pub(crate) use relations::commit_relation_current_state_in_connection;
 use relations::{

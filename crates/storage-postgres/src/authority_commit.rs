@@ -944,10 +944,6 @@ pub(crate) const SNAPSHOT_CURRENT_SQL: &str = "SELECT result.*, \
                 current_commit_id, current_stream_position, value \
            FROM realm_set_default_strand_current_states WHERE realm_id = $1 \
          UNION ALL \
-         SELECT 'message_revision'::text AS selector_kind, to_jsonb(message_id) AS selector_subject, \
-                current_commit_id, current_stream_position, value \
-           FROM message_revision_current_states WHERE realm_id = $1 \
-         UNION ALL \
          SELECT 'mls_group'::text AS selector_kind, value->'effective_scope' AS selector_subject, \
                 current_commit_id, current_stream_position, value \
            FROM mls_group_current_states WHERE realm_id = $1 \
@@ -1216,15 +1212,6 @@ pub(crate) async fn realm_state_snapshot_material_in_connection(
                     })?,
                 },
                 ("strand_watch", Some(subject)) => serde_json::from_value(subject).map_err(PersistenceError::database)?,
-                ("message_revision", Some(message_id)) => {
-                    arkret_wire::CurrentSelector::MessageRevision {
-                        message_id: serde_json::from_value(message_id).map_err(|error| {
-                            PersistenceError::Internal(format!(
-                                "stored Message revision selector identity is invalid: {error}"
-                            ))
-                        })?,
-                    }
-                }
                 ("mls_group", Some(scope_ref)) => arkret_wire::CurrentSelector::MlsGroup {
                     scope_ref: serde_json::from_value(scope_ref).map_err(|error| {
                         PersistenceError::Internal(format!(
@@ -1473,8 +1460,30 @@ pub(crate) async fn realm_state_snapshot_material_in_connection(
     let mut keyed_entries = current_state_entries
         .into_iter()
         .map(|entry| {
-            let key = arkret_canonical::canonical_json_bytes(&entry)
+            let compact = entry
+                .compact_for_realm(realm_id)
                 .map_err(PersistenceError::database)?;
+            let arkret_wire::CurrentState::Value { selector, .. } = compact;
+            let json = serde_json::to_value(&selector).map_err(PersistenceError::database)?;
+            let kind = json["kind"]
+                .as_str()
+                .ok_or_else(|| PersistenceError::Internal("missing selector kind".into()))?;
+            let stream = if kind.starts_with("realm_actor_") {
+                arkret_wire::StreamRef::RealmControl {
+                    realm_id: realm_id.clone(),
+                }
+            } else {
+                arkret_wire::StreamRef::Realm {
+                    realm_id: realm_id.clone(),
+                }
+            };
+            let key = (
+                arkret_canonical::canonical_json_bytes(&stream)
+                    .map_err(PersistenceError::database)?,
+                kind.to_owned(),
+                arkret_canonical::canonical_json_bytes(&json)
+                    .map_err(PersistenceError::database)?,
+            );
             Ok((key, entry))
         })
         .collect::<PersistenceResult<Vec<_>>>()?;
@@ -3714,6 +3723,7 @@ impl PgAuthorityCommitStore {
             .bind::<Timestamptz, _>(snapshot.created_at)
             .execute(&mut *conn)
             .await?;
+            crate::issued_realm_snapshots::store_pages(conn,snapshot).await?;
             sql_query(
                 "INSERT INTO realm_authority_handoffs \
                  (handoff_id, realm_id, from_generation, to_generation, from_service_id, to_service_id, handoff_json) \

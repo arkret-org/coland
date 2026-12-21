@@ -1485,12 +1485,12 @@ pub trait KeyBackupPort: Send + Sync {
     ) -> ServiceResult<coland_storage::KeyBackupDeleteChallengeRecord>;
     async fn delete_challenge(
         &self,
-        challenge_id: &str,
+        challenge_token: &str,
     ) -> ServiceResult<Option<coland_storage::KeyBackupDeleteChallengeRecord>>;
     async fn consume_delete_challenge(
         &self,
         gate: &coland_storage::KeyBackupDeleteGate,
-        challenge_id: &str,
+        challenge_token: &str,
         backup: Value,
         now: Timestamp,
     ) -> ServiceResult<bool>;
@@ -1777,9 +1777,9 @@ impl KeyBackupService {
 
     pub async fn delete_challenge(
         &self,
-        challenge_id: &str,
+        challenge_token: &str,
     ) -> ServiceResult<Option<coland_storage::KeyBackupDeleteChallengeRecord>> {
-        self.backups.delete_challenge(challenge_id).await
+        self.backups.delete_challenge(challenge_token).await
     }
 
     /// Delete the exact authorized backup and consume its challenge atomically.
@@ -1787,12 +1787,12 @@ impl KeyBackupService {
     pub async fn consume_delete_challenge(
         &self,
         gate: &coland_storage::KeyBackupDeleteGate,
-        challenge_id: &str,
+        challenge_token: &str,
         backup: Value,
         now: Timestamp,
     ) -> ServiceResult<bool> {
         self.backups
-            .consume_delete_challenge(gate, challenge_id, backup, now)
+            .consume_delete_challenge(gate, challenge_token, backup, now)
             .await
     }
 

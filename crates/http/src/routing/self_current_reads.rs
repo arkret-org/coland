@@ -272,25 +272,26 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
                     },
                     ..Default::default()
                 };
-                let guard =
-                    match crate::routing::events::sync::content_delivery_guard(state, &session, &input)
-                        .await
-                    {
-                        Ok(guard) => guard,
-                        Err(error) if error.code == ErrorCode::RevisionUnavailable && retries > 0 => {
-                            retries -= 1;
-                            continue;
-                        }
-                        Err(error) if error.code == ErrorCode::RevisionUnavailable => {
-                            return render_unresolved(
-                                res,
-                                ErrorCode::RevisionUnavailable,
-                                ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
-                                "exact delivery cut cannot be confirmed",
-                            );
-                        }
-                        Err(_) => return not_found(res),
-                    };
+                let guard = match crate::routing::events::sync::content_delivery_guard(
+                    state, &session, &input,
+                )
+                .await
+                {
+                    Ok(guard) => guard,
+                    Err(error) if error.code == ErrorCode::RevisionUnavailable && retries > 0 => {
+                        retries -= 1;
+                        continue;
+                    }
+                    Err(error) if error.code == ErrorCode::RevisionUnavailable => {
+                        return render_unresolved(
+                            res,
+                            ErrorCode::RevisionUnavailable,
+                            ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
+                            "exact delivery cut cannot be confirmed",
+                        );
+                    }
+                    Err(_) => return not_found(res),
+                };
                 no_store(res);
                 let Ok(response) = coland_http::result::guarded_json_ok(outcome, guard) else {
                     return;

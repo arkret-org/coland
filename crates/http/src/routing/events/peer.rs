@@ -1522,7 +1522,8 @@ pub(in crate::routing) async fn authenticated_peer_context(
             .map_err(|error| AppError::json_invalid(error.to_string()))?
             .to_vec();
         let request_hash = arkret_canonical::sha256_digest(&body).as_str().to_owned();
-        let verified = req.extensions()
+        let verified = req
+            .extensions()
             .get::<crate::routing::federation::VerifiedPeerKeyDigest>()
             .ok_or_else(|| AppError::internal("verified peer key state is absent"))?;
         let now = arkret_canonical::Timestamp::now();

@@ -13,7 +13,7 @@ struct Evidence {
     #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
     consume_request_digest: Option<String>,
     #[diesel(sql_type = Text)]
-    claim_request_id: String,
+    claim_request_token: String,
     #[diesel(sql_type = Text)]
     keypackage_ref: String,
     #[diesel(sql_type = Jsonb)]
@@ -582,10 +582,10 @@ pub(crate) async fn consumed_endpoint_in_connection(
         } => ("", verification_method.as_str()),
     };
     let evidence = diesel::sql_query("SELECT convert_from(w.delivery_canonical_json,'UTF8')::jsonb AS delivery, \
-        p.consume_receipt AS receipt,p.consume_request_digest,p.claim_request_id,k.keypackage_ref,b.consume_issuer_resolution \
+        p.consume_receipt AS receipt,p.consume_request_digest,p.claim_request_token,k.keypackage_ref,b.consume_issuer_resolution \
         FROM mls_key_packages k JOIN accounts a ON a.principal_id=k.owner_actor_id->'account_id'->>'principal_id' AND a.station_id=k.owner_actor_id->'account_id'->>'station_id' \
         JOIN peer_keypackage_claims p ON p.keypackage_id=k.id \
-        JOIN keypackage_claim_welcome_bindings b ON b.source_id=p.source_id AND b.claim_request_id=p.claim_request_id \
+        JOIN keypackage_claim_welcome_bindings b ON b.source_id=p.source_id AND b.claim_request_token=p.claim_request_token \
         JOIN mls_welcome_provenance w ON w.claim_id=b.claim_id AND w.welcome_id=b.welcome_id AND w.commit_event_ref=b.commit_event_ref \
         JOIN mls_roster_add_claims a_claim ON a_claim.claim_id=w.claim_id \
             AND a_claim.scope_key=w.scope_key AND a_claim.commit_event_ref=w.commit_event_ref AND a_claim.claim_attestation->>'issuer_station_id'=w.recipient_station_id \
@@ -662,7 +662,7 @@ pub(crate) async fn consumed_endpoint_in_connection(
                 == delivery
                     .durable_receipt_digest()
                     .map_err(PersistenceError::database)?
-            && durable.claim_request_id.as_str() == evidence.claim_request_id
+            && durable.claim_request_token.as_str() == evidence.claim_request_token
             && evidence.consume_request_digest.as_deref() == Some(receipt.request_digest.as_str())
             && durable.keypackage_ref.as_str() == evidence.keypackage_ref
             && durable.recipient_id == account.station_id

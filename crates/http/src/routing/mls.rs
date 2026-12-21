@@ -358,6 +358,7 @@ pub(crate) fn peer_router() -> Router {
                 .post(recovery_scope_cleanup::reconcile_peer),
         )
         .push(Router::with_path("keys/keypackage-claims/resolve").post(peer_query_keypackage_claim))
+        .push(Router::with_path("mls/join-finality/resolve").post(peer_join_finality))
         .push(Router::with_path("mls/claim-finality/resolve").post(peer_claim_finality))
         .push(
             Router::with_path("mls/roster-authority/resolve")
@@ -1150,14 +1151,14 @@ async fn peer_claim_keypackage_with_room(
     .map_err(|error| AppError::internal(error.to_string()))?;
     let source_id = body.service_binding.source_id.to_string();
     let query = PeerKeyPackagesClaimQueryRequestBody {
-        claim_request_id: body.claim_request_id.clone(),
+        claim_request_token: body.claim_request_token.clone(),
         request_digest: digest,
     };
     // Source/transport and canonical bytes are authenticated above. Existing
     // ledger identity is resolved before the original execution window.
     if state
         .mls_key_packages()
-        .peer_claim(&source_id, body.claim_request_id.as_str())
+        .peer_claim(&source_id, body.claim_request_token.as_str())
         .await
         .map_err(|error| AppError::internal(error.to_string()))?
         .is_some_and(|row| {
@@ -1174,7 +1175,7 @@ async fn peer_claim_keypackage_with_room(
         Err(error) => {
             if state
                 .mls_key_packages()
-                .peer_claim(&source_id, body.claim_request_id.as_str())
+                .peer_claim(&source_id, body.claim_request_token.as_str())
                 .await
                 .map_err(|failure| AppError::internal(failure.to_string()))?
                 .is_some()
@@ -1219,14 +1220,14 @@ async fn claim_keypackage_at_destination_with_room(
     let body_value = serde_json::to_value(body)
         .map_err(|error| AppError::internal(format!("KeyPackage claim serialize: {error}")))?;
     let source_id = body.service_binding.source_id.as_str().to_owned();
-    let claim_request_id = body.claim_request_id.as_str();
+    let claim_request_token = body.claim_request_token.as_str();
     let request_digest = arkret_canonical::canonical_sha256(&body_value)
         .map_err(|error| AppError::internal(format!("peer claim digest: {error}")))?;
     authorization.validate_request(&request_digest)?;
     revoke_expired_peer_claims(state).await?;
     if let Some(existing) = state
         .mls_key_packages()
-        .peer_claim(&source_id, claim_request_id)
+        .peer_claim(&source_id, claim_request_token)
         .await
         .map_err(|error| AppError::internal(format!("peer claim ledger lookup: {error}")))?
     {
@@ -1531,7 +1532,7 @@ async fn claim_keypackage_at_destination_with_room(
         })?;
         let ledger = PeerKeyPackageClaimLedgerRecord {
             source_id: source_id.clone(),
-            claim_request_id: claim_request_id.to_owned(),
+            claim_request_token: claim_request_token.to_owned(),
             request_digest: request_digest.clone(),
             key_package_use: if is_last_resort {
                 "last_resort"
@@ -1605,7 +1606,7 @@ async fn claim_keypackage_at_destination_with_room(
         {
             let pending = PeerKeyPackageClaimLedgerRecord {
                 source_id: source_id.clone(),
-                claim_request_id: claim_request_id.to_owned(),
+                claim_request_token: claim_request_token.to_owned(),
                 request_digest: request_digest.clone(),
                 key_package_use: "none".into(),
                 state: "pending".into(),
@@ -1703,12 +1704,15 @@ async fn query_claim_ledger(
     let mut source_id = source_id;
     let mut record = state
         .mls_key_packages()
-        .peer_claim(&source_id, body.claim_request_id.as_str())
+        .peer_claim(&source_id, body.claim_request_token.as_str())
         .await
         .map_err(|error| AppError::internal(format!("peer claim query ledger: {error}")))?;
     if let Some(original) = state
         .mls_key_packages()
-        .peer_claim_original(body.claim_request_id.as_str(), body.request_digest.as_str())
+        .peer_claim_original(
+            body.claim_request_token.as_str(),
+            body.request_digest.as_str(),
+        )
         .await
         .map_err(|error| AppError::internal(format!("peer claim query original: {error}")))?
         && let Some(requester) = original
@@ -1745,13 +1749,13 @@ async fn query_claim_ledger(
         source_id = original_source.to_string();
         record = state
             .mls_key_packages()
-            .peer_claim(&source_id, body.claim_request_id.as_str())
+            .peer_claim(&source_id, body.claim_request_token.as_str())
             .await
             .map_err(|error| AppError::internal(format!("peer claim recovered ledger: {error}")))?;
     }
     let Some(mut record) = record else {
         return json_ok(PeerKeyPackagesClaimQueryResponseBody {
-            claim_request_id: body.claim_request_id,
+            claim_request_token: body.claim_request_token,
             state: PeerKeyPackagesClaimQueryState::Unknown,
             claim_outcome: None,
             consume_receipt: None,
@@ -1777,13 +1781,13 @@ async fn query_claim_ledger(
             .mls_admission()
             .freeze_claim_closure(
                 &source_id,
-                body.claim_request_id.as_str(),
+                body.claim_request_token.as_str(),
                 body.request_digest.as_str(),
                 &state.service_core_id(),
                 &|kind, at, destination| {
                     build_peer_claim_terminal_receipt(
                         state,
-                        body.claim_request_id.clone(),
+                        body.claim_request_token.clone(),
                         body.request_digest.clone(),
                         kind,
                         None,
@@ -1798,7 +1802,7 @@ async fn query_claim_ledger(
             .map_err(|e| AppError::internal(e.to_string()))?;
         record = state
             .mls_key_packages()
-            .peer_claim(&source_id, body.claim_request_id.as_str())
+            .peer_claim(&source_id, body.claim_request_token.as_str())
             .await
             .map_err(|e| AppError::internal(e.to_string()))?
             .ok_or_else(|| AppError::internal("claim ledger is unavailable"))?;
@@ -1810,7 +1814,7 @@ async fn query_claim_ledger(
     {
         let receipt = build_peer_claim_terminal_receipt(
             state,
-            body.claim_request_id.clone(),
+            body.claim_request_token.clone(),
             body.request_digest.clone(),
             KeyPackageClaimTerminalState::NeverClaimed,
             None,
@@ -1891,7 +1895,7 @@ async fn query_claim_ledger(
         };
         let receipt = build_peer_claim_terminal_receipt(
             state,
-            body.claim_request_id.clone(),
+            body.claim_request_token.clone(),
             body.request_digest.clone(),
             terminal_state,
             Some(refs),
@@ -1907,7 +1911,7 @@ async fn query_claim_ledger(
             .mls_key_packages()
             .attach_peer_claim_terminal_receipt(
                 &source_id,
-                body.claim_request_id.as_str(),
+                body.claim_request_token.as_str(),
                 body.request_digest.as_str(),
                 &receipt_value,
                 now().as_second(),
@@ -1937,7 +1941,7 @@ async fn query_claim_ledger(
         ));
     }
     let outcome = PeerKeyPackagesClaimQueryResponseBody {
-        claim_request_id: body.claim_request_id,
+        claim_request_token: body.claim_request_token,
         state: state_value,
         claim_outcome: if matches!(
             state_value,
@@ -2026,9 +2030,9 @@ async fn verify_peer_claim_source_attestation(
             "request service_binding must equal the authenticated HTTP service coordinates",
         ));
     }
-    if peer_required_header(req, "idempotency-key")? != body.claim_request_id.as_str() {
+    if peer_required_header(req, "idempotency-key")? != body.claim_request_token.as_str() {
         return Err(peer_claim_schema_violation(
-            "Idempotency-Key must equal claim_request_id",
+            "Idempotency-Key must equal claim_request_token",
         ));
     }
     body.validate_shape()
@@ -2474,7 +2478,7 @@ async fn prepare_peer_claim_outcome(
         None
     };
     let mut receipt = PeerKeyPackageClaimReceipt {
-        claim_request_id: body.claim_request_id.clone(),
+        claim_request_token: body.claim_request_token.clone(),
         request_digest: Hash::new(request_digest.to_owned())
             .map_err(|error| AppError::internal(format!("request digest invalid: {error}")))?,
         claims_digest: Hash::new(arkret_canonical::sha256_digest([])).expect("SHA-256 digest"),
@@ -2532,7 +2536,7 @@ async fn prepare_peer_claim_outcome(
     };
     Ok(KeyPackagesClaimResponseBody {
         endpoint_auth_bundles,
-        claim_request_id: body.claim_request_id.clone(),
+        claim_request_token: body.claim_request_token.clone(),
         claims,
         claim_receipt: receipt,
     })
@@ -2547,7 +2551,7 @@ async fn record_peer_claim_failed(
     let timestamp = now().as_second();
     let terminal_receipt = build_peer_claim_terminal_receipt(
         state,
-        body.claim_request_id.clone(),
+        body.claim_request_token.clone(),
         Hash::new(request_digest.to_owned()).map_err(|error| {
             AppError::internal(format!("peer claim request digest invalid: {error}"))
         })?,
@@ -2560,7 +2564,7 @@ async fn record_peer_claim_failed(
     )?;
     let record = PeerKeyPackageClaimLedgerRecord {
         source_id: source_id.to_owned(),
-        claim_request_id: body.claim_request_id.as_str().to_owned(),
+        claim_request_token: body.claim_request_token.as_str().to_owned(),
         request_digest: request_digest.to_owned(),
         key_package_use: "none".to_owned(),
         state: "claim_failed".to_owned(),
@@ -2592,7 +2596,7 @@ async fn record_peer_claim_failed(
 
 fn build_peer_claim_terminal_receipt(
     state: &AppState,
-    claim_request_id: arkret_wire::Base64UrlString,
+    claim_request_token: arkret_wire::Base64UrlString,
     request_digest: Hash,
     terminal_state: KeyPackageClaimTerminalState,
     keypackage_refs: Option<Vec<String>>,
@@ -2609,7 +2613,7 @@ fn build_peer_claim_terminal_receipt(
             arkret_wire::DomainSeparationId::KEYPACKAGE_CLAIM_TERMINAL_RECEIPT_V1,
         )
         .expect("terminal receipt domain is non-empty"),
-        claim_request_id,
+        claim_request_token,
         request_digest,
         terminal_state,
         keypackage_refs,
@@ -2690,7 +2694,7 @@ fn peer_claim_schema_violation(message: impl Into<String>) -> AppError {
 }
 
 fn peer_claim_duplicate_conflict() -> AppError {
-    AppError::conflict("claim_request_id is already bound to another request")
+    AppError::conflict("claim_request_token is already bound to another request")
         .with_wire_code("duplicate_conflict")
 }
 
@@ -2734,7 +2738,7 @@ async fn claim_keypackage(
         let header_values = req.headers().get_all("idempotency-key");
         let mut header_values = header_values.iter();
         if header_values.next().and_then(|value| value.to_str().ok())
-            != Some(body.claim_request_id.as_str())
+            != Some(body.claim_request_token.as_str())
             || header_values.next().is_some()
         {
             return Err(peer_claim_failed());
@@ -2771,7 +2775,7 @@ async fn claim_keypackage(
     };
     let peer_outcome = KeyPackagesClaimResponseBody {
         endpoint_auth_bundles: outcome.endpoint_auth_bundles.clone(),
-        claim_request_id: outcome.claim_request_id.clone(),
+        claim_request_token: outcome.claim_request_token.clone(),
         claims: outcome.claims.clone(),
         claim_receipt: outcome.claim_receipt.clone(),
     };
@@ -2863,7 +2867,7 @@ async fn claim_keypackage_session(
     revoke_expired_peer_claims(state).await?;
     if let Some(existing) = state
         .mls_key_packages()
-        .peer_claim(local_service_id, body.claim_request_id.as_str())
+        .peer_claim(local_service_id, body.claim_request_token.as_str())
         .await
         .map_err(|error| AppError::internal(format!("self claim replay ledger: {error}")))?
     {
@@ -2977,7 +2981,7 @@ async fn claim_keypackage_session(
             &target.base_url,
             destination,
             "/_arkret/peer/keys/keypackages/claim",
-            body.claim_request_id.as_str(),
+            body.claim_request_token.as_str(),
             &payload,
         )
         .await
@@ -3139,7 +3143,7 @@ async fn query_own_keypackage_claim(
         .ok_or_else(keypackage_claim_unknown)?;
     let original = state
         .mls_key_packages()
-        .peer_claim_original(&row.claim_request_id, &row.request_digest)
+        .peer_claim_original(&row.claim_request_token, &row.request_digest)
         .await
         .map_err(|_| keypackage_claim_unknown())?
         .ok_or_else(keypackage_claim_unknown)?;
@@ -3151,7 +3155,7 @@ async fn query_own_keypackage_claim(
             .mls_key_packages()
             .realm_claim_issuer_resolution(
                 outcome.claim_receipt.source_id.as_str(),
-                outcome.claim_request_id.as_str(),
+                outcome.claim_request_token.as_str(),
             )
             .await
             .map_err(|_| keypackage_claim_unknown())?
@@ -3225,7 +3229,7 @@ async fn require_relay_source(
     let digest = arkret_canonical::canonical_sha256(request).map_err(|error| error.to_string())?;
     let retained = state
         .mls_key_packages()
-        .peer_claim_original(request.claim_request_id.as_str(), &digest)
+        .peer_claim_original(request.claim_request_token.as_str(), &digest)
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "source successor lacks the imported original request".to_owned())?;
@@ -3267,7 +3271,7 @@ pub(crate) async fn capture_relayed_keypackage_claim_outcome(
         serde_json::from_str(response_body).map_err(|error| error.to_string())?;
     if request.requester_actor_id.is_some() {
         let query = PeerKeyPackagesClaimQueryResponseBody {
-            claim_request_id: request.claim_request_id.clone(),
+            claim_request_token: request.claim_request_token.clone(),
             state: PeerKeyPackagesClaimQueryState::Claimed,
             claim_outcome: Some(
                 serde_json::from_value(serde_json::to_value(&outcome).map_err(|e| e.to_string())?)
@@ -3353,7 +3357,7 @@ pub(crate) async fn capture_relayed_keypackage_claim_outcome(
         .any(|claim| claim.last_resort == Some(true));
     let record = PeerKeyPackageClaimLedgerRecord {
         source_id: request.service_binding.source_id.to_string(),
-        claim_request_id: request.claim_request_id.as_str().to_owned(),
+        claim_request_token: request.claim_request_token.as_str().to_owned(),
         request_digest,
         key_package_use: if is_last_resort {
             "last_resort"
@@ -3475,7 +3479,7 @@ pub(crate) async fn capture_relayed_keypackage_claim_query(
                     && request.target_agent_id.as_ref() == Some(recipient_agent_id)
             }
         };
-        if consume.recipient_durable_receipt.claim_request_id != request.claim_request_id
+        if consume.recipient_durable_receipt.claim_request_token != request.claim_request_token
             || consume.recipient_durable_receipt.recipient_id
                 != outcome.claim_receipt.destination_id
             || consume.recipient_durable_receipt.claim_id.as_str() != claim.claim_id
@@ -3563,7 +3567,7 @@ pub(crate) async fn capture_relayed_keypackage_claim_query(
             .mls_key_packages()
             .transition_peer_claim_consumed(
                 request.service_binding.source_id.as_str(),
-                request.claim_request_id.as_str(),
+                request.claim_request_token.as_str(),
                 &request_digest,
                 &outcome_value,
                 &consume_value,
@@ -3576,7 +3580,7 @@ pub(crate) async fn capture_relayed_keypackage_claim_query(
                 .mls_key_packages()
                 .peer_claim(
                     request.service_binding.source_id.as_str(),
-                    request.claim_request_id.as_str(),
+                    request.claim_request_token.as_str(),
                 )
                 .await
                 .map_err(|error| error.to_string())?
@@ -3606,9 +3610,9 @@ pub(crate) async fn capture_relayed_keypackage_claim_query(
         .as_ref()
         .ok_or_else(|| "terminal claim query omitted its signed receipt".to_owned())?;
     require_relay_source(state, &request).await?;
-    if query.claim_request_id != request.claim_request_id
+    if query.claim_request_token != request.claim_request_token
         || terminal.validate_shape().is_err()
-        || terminal.claim_request_id != request.claim_request_id
+        || terminal.claim_request_token != request.claim_request_token
         || terminal.request_digest.as_str() != request_digest
         || terminal.source_id != request.service_binding.source_id
         || terminal.destination_id != request.service_binding.destination_id
@@ -3700,7 +3704,7 @@ pub(crate) async fn capture_relayed_keypackage_claim_query(
         serde_json::to_value(terminal).map_err(|error| error.to_string())?;
     let record = PeerKeyPackageClaimLedgerRecord {
         source_id: state.service_id().clone(),
-        claim_request_id: request.claim_request_id.as_str().to_owned(),
+        claim_request_token: request.claim_request_token.as_str().to_owned(),
         request_digest,
         key_package_use: "none".to_owned(),
         state: state_name.to_owned(),
@@ -3731,7 +3735,7 @@ pub(crate) async fn capture_relayed_keypackage_claim_query(
             .transition_peer_claim_terminal(
                 coland_services::events::PeerClaimTerminalTransitionCommand {
                     source_id: state.service_id(),
-                    claim_request_id: request.claim_request_id.as_str(),
+                    claim_request_token: request.claim_request_token.as_str(),
                     request_digest: &record.request_digest,
                     expected_outcome,
                     terminal_state: state_name,
@@ -3747,7 +3751,7 @@ pub(crate) async fn capture_relayed_keypackage_claim_query(
         }
         if let Some(existing) = state
             .mls_key_packages()
-            .peer_claim(state.service_id(), request.claim_request_id.as_str())
+            .peer_claim(state.service_id(), request.claim_request_token.as_str())
             .await
             .map_err(|error| error.to_string())?
         {
@@ -4034,7 +4038,7 @@ async fn receipt_matches_welcome_binding(
     }
     let ledger = state
         .mls_key_packages()
-        .peer_claim(&binding.source_id, &binding.claim_request_id)
+        .peer_claim(&binding.source_id, &binding.claim_request_token)
         .await
         .map_err(|error| AppError::internal(format!("consume claim ledger: {error}")))?
         .ok_or_else(|| AppError::internal("the bound claim has no ledger row"))?;
@@ -4098,7 +4102,7 @@ async fn receipt_matches_welcome_binding(
                     == Some(agent_key_authorize_event_id)
         }
     };
-    if receipt.claim_request_id != outcome.claim_request_id
+    if receipt.claim_request_token != outcome.claim_request_token
         || receipt.keypackage_ref.as_str() != record.keypackage_ref
         || !endpoint_matches
         || receipt.effective_scope != request.intended_scope
@@ -5223,7 +5227,7 @@ async fn keypackage_claim_record(
             .transpose()?,
         issuer_station_id: receipt.destination_id.clone(),
         source_station_id: receipt.source_id.clone(),
-        claim_request_id: request.claim_request_id.clone(),
+        claim_request_token: request.claim_request_token.clone(),
         request_digest: receipt.request_digest.clone(),
         claim_id: arkret_wire::KeypackageClaimId::new(claim_id.clone())
             .map_err(|_| peer_claim_failed())?,
@@ -5336,7 +5340,7 @@ mod trust_binding_tests {
                 .unwrap(),
         };
         let mut body: KeyPackagesClaimRequestBody = serde_json::from_value(serde_json::json!({
-            "claim_request_id": URL_SAFE_NO_PAD.encode([71_u8; 16]),
+            "claim_request_token": URL_SAFE_NO_PAD.encode([71_u8; 16]),
             "target_account_id": {
                 "principal_id": "ak:did_core:web:claim-target.example",
                 "station_id": destination.clone()
@@ -5668,7 +5672,7 @@ mod trust_binding_tests {
     fn claim_failed_query_rejects_a_contradictory_existing_winner() {
         let expected = PeerKeyPackageClaimLedgerRecord {
             source_id: "ak:did_core:web:source.example".to_owned(),
-            claim_request_id: "AAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+            claim_request_token: "AAAAAAAAAAAAAAAAAAAAAA".to_owned(),
             request_digest:
                 "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
             key_package_use: "none".to_owned(),
@@ -5808,4 +5812,48 @@ mod trust_binding_tests {
         };
         assert!(!claim_record_names_reader(&agent_record, &replaced));
     }
+}
+
+#[cfg_attr(feature="openapi",salvo::oapi::endpoint(operation_id="ak.peer.mls.join_finality.read.resolve",request_body=serde_json::Value,tags("mls.rs")))]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
+async fn peer_join_finality(depot: &mut Depot, req: &mut Request) -> JsonResult<serde_json::Value> {
+    let state = depot.get_typed::<AppState>().expect("state injected");
+    let peer = crate::routing::events::peer::authenticated_peer_context(state, req, true).await?;
+    let hidden = || crate::error::AppError::not_found("join unavailable");
+    let query = req
+        .parse_json::<arkret_wire::MlsJoinFinalityRequestBody>()
+        .await
+        .map_err(|_| hidden())?;
+    query.validate().map_err(|_| hidden())?;
+    let claim = &query.claim_attestation;
+    let home = &claim
+        .actor_id
+        .as_account_id()
+        .ok_or_else(hidden)?
+        .station_id;
+    if peer.source_service_id != claim.source_station_id || home != &claim.issuer_station_id {
+        return Err(hidden());
+    }
+    let history =
+        crate::routing::identity::agents::evidence::fetch_service_resolution(state, home, None)
+            .await
+            .map_err(|_| hidden())?;
+    arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation(
+        claim, home, &history,
+    )
+    .map_err(|_| hidden())?;
+    let method = state
+        .service_verification_method("station-signing")
+        .map_err(|_| hidden())?;
+    let result = state
+        .authority_commits()
+        .resolve_join_finality(
+            &query,
+            &state.service_core_id(),
+            &method,
+            state.station_signing_key().as_ref(),
+        )
+        .await
+        .map_err(|_| hidden())?;
+    coland_http::result::json_ok(serde_json::to_value(result).map_err(|_| hidden())?)
 }

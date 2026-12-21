@@ -491,8 +491,8 @@ pub(crate) async fn prepare_source(
     let source_id = request.service_binding.source_id.as_str();
     let digest = arkret_canonical::canonical_sha256(request).map_err(denied)?;
     let body = serde_json::to_value(request).map_err(denied)?;
-    let prior = sql_query("SELECT jsonb_build_object('digest',request_digest,'body',request_body,'realm',governing_realm_id) AS payload FROM realm_keypackage_claim_sources WHERE source_id=$1 AND claim_request_id=$2")
-        .bind::<Text,_>(source_id).bind::<Text,_>(request.claim_request_id.as_str())
+    let prior = sql_query("SELECT jsonb_build_object('digest',request_digest,'body',request_body,'realm',governing_realm_id) AS payload FROM realm_keypackage_claim_sources WHERE source_id=$1 AND claim_request_token=$2")
+        .bind::<Text,_>(source_id).bind::<Text,_>(request.claim_request_token.as_str())
         .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if let Some(prior) = prior {
         if prior.payload["digest"].as_str() != Some(&digest)
@@ -528,8 +528,8 @@ pub(crate) async fn prepare_source(
             "fresh outbound claim has no current issuing tenure and time window",
         ));
     }
-    sql_query("INSERT INTO realm_keypackage_claim_sources(source_id,claim_request_id,request_digest,request_body,governing_realm_id) VALUES($1,$2,$3,$4,$5)")
-        .bind::<Text,_>(source_id).bind::<Text,_>(request.claim_request_id.as_str())
+    sql_query("INSERT INTO realm_keypackage_claim_sources(source_id,claim_request_token,request_digest,request_body,governing_realm_id) VALUES($1,$2,$3,$4,$5)")
+        .bind::<Text,_>(source_id).bind::<Text,_>(request.claim_request_token.as_str())
         .bind::<Text,_>(digest).bind::<Jsonb,_>(body)
         .bind::<Text,_>(source.authority.realm_id.as_str())
         .execute(conn).await.map_err(PersistenceError::database)?;
@@ -795,7 +795,7 @@ async fn freeze_leaf_allocation(
     let inserted = sql_query(
         "INSERT INTO mls_leaf_allocations
         (realm_id,join_commit_id,target_actor_id,endpoint,authorization_event_ref,predecessor,
-         source_id,claim_request_id,claim_id,allocation_digest)
+         source_id,claim_request_token,claim_id,allocation_digest)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING",
     )
     .bind::<Text, _>(realm.as_str())
@@ -805,7 +805,7 @@ async fn freeze_leaf_allocation(
     .bind::<Text, _>(grant.target.authorization_event_ref.as_str())
     .bind::<Jsonb, _>(reference)
     .bind::<Text, _>(&attempt.ledger.source_id)
-    .bind::<Text, _>(&attempt.ledger.claim_request_id)
+    .bind::<Text, _>(&attempt.ledger.claim_request_token)
     .bind::<Text, _>(&record.claim_id)
     .bind::<Text, _>(arkret_canonical::canonical_sha256(grant).map_err(denied)?)
     .execute(&mut *conn)
@@ -845,7 +845,7 @@ pub(crate) async fn freeze_post_join_allocation(
         .as_ref()
         .ok_or_else(|| denied("missing accepted join"))?;
     let inserted = sql_query("INSERT INTO mls_post_join_allocations
-        (realm_id,join_commit_id,target_actor_id,endpoint,authorization_event_ref,source_id,claim_request_id,receipt_digest)
+        (realm_id,join_commit_id,target_actor_id,endpoint,authorization_event_ref,source_id,claim_request_token,receipt_digest)
         SELECT realm_id,join_commit_id,$4,$5,$6,$7,$8,receipt_digest FROM mls_join_winning_receipts
         WHERE realm_id=$1 AND join_commit_id=$2 AND receipt_digest=$3 AND recipient_station_id=$9
         ON CONFLICT DO NOTHING")
@@ -853,7 +853,7 @@ pub(crate) async fn freeze_post_join_allocation(
         .bind::<Jsonb,_>(serde_json::to_value(&r.target.actor_id).map_err(denied)?)
         .bind::<Jsonb,_>(serde_json::to_value(&r.target.endpoint).map_err(denied)?)
         .bind::<Text,_>(r.target.authorization_event_ref.as_str()).bind::<Text,_>(&attempt.ledger.source_id)
-        .bind::<Text,_>(&attempt.ledger.claim_request_id)
+        .bind::<Text,_>(&attempt.ledger.claim_request_token)
         .bind::<Text,_>(admission.request.service_binding.destination_id.as_str())
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     if inserted != 1 {
@@ -873,7 +873,7 @@ pub(crate) async fn require_admission(
     };
     let request = &admission.request;
     request.validate_shape().map_err(denied)?;
-    if request.claim_request_id.as_str() != attempt.ledger.claim_request_id
+    if request.claim_request_token.as_str() != attempt.ledger.claim_request_token
         || request.service_binding.source_id.as_str() != attempt.ledger.source_id
         || request.mls_group_id.as_str() != attempt.mls_group_id
         || request
@@ -1286,7 +1286,7 @@ pub(crate) fn require_outcome(
     .map_err(denied)?;
     outcome_matches_row(&outcome, row)?;
     if outcome.claim_receipt.request_digest.as_str() != attempt.ledger.request_digest
-        || outcome.claim_request_id != admission.request.claim_request_id
+        || outcome.claim_request_token != admission.request.claim_request_token
         || outcome.claim_receipt.source_id != admission.request.service_binding.source_id
         || outcome.claim_receipt.destination_id != admission.request.service_binding.destination_id
         || outcome.validate_for_request(&admission.request).is_err()
@@ -1338,15 +1338,15 @@ pub(crate) async fn require_stored_outcome(
         .flatten();
     let ledger = if let Some(source) = source {
         use arkret_models_crypto::PeerKeyPackagesClaimQueryState;
-        let locked = sql_query("SELECT request_body AS payload FROM realm_keypackage_claim_sources WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3 FOR SHARE NOWAIT")
+        let locked = sql_query("SELECT request_body AS payload FROM realm_keypackage_claim_sources WHERE source_id=$1 AND claim_request_token=$2 AND request_digest=$3 FOR SHARE NOWAIT")
             .bind::<Text,_>(outcome.claim_receipt.source_id.as_str())
-            .bind::<Text,_>(outcome.claim_request_id.as_str())
+            .bind::<Text,_>(outcome.claim_request_token.as_str())
             .bind::<Text,_>(outcome.claim_receipt.request_digest.as_str())
             .get_result::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
         let stored = crate::realm_claim_source::read(
             conn,
             outcome.claim_receipt.source_id.as_str(),
-            outcome.claim_request_id.as_str(),
+            outcome.claim_request_token.as_str(),
         )
         .await?
         .ok_or_else(|| denied("Realm source ledger absent"))?;
@@ -1378,9 +1378,9 @@ pub(crate) async fn require_stored_outcome(
             claim_expires_at_unix_ms: Some(original.claim_receipt.expires_at.as_millisecond()),
         }
     } else {
-        sql_query("SELECT outcome AS payload,state,expires_at,claim_expires_at_unix_ms FROM peer_keypackage_claims WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3 FOR SHARE NOWAIT")
+        sql_query("SELECT outcome AS payload,state,expires_at,claim_expires_at_unix_ms FROM peer_keypackage_claims WHERE source_id=$1 AND claim_request_token=$2 AND request_digest=$3 FOR SHARE NOWAIT")
         .bind::<Text,_>(outcome.claim_receipt.source_id.as_str())
-        .bind::<Text,_>(outcome.claim_request_id.as_str())
+        .bind::<Text,_>(outcome.claim_request_token.as_str())
         .bind::<Text,_>(outcome.claim_receipt.request_digest.as_str())
         .get_result::<DeliveryLedger>(&mut *conn).await.map_err(PersistenceError::database)?
     };

@@ -275,14 +275,14 @@ mod key_package_lifecycle_tests {
 
 /// Durable terminal result for a peer KeyPackage claim request.
 ///
-/// `(source_id, claim_request_id)` is the protocol idempotency key.
+/// `(source_id, claim_request_token)` is the protocol idempotency key.
 /// `request_digest` prevents a caller from reusing that key for a different
 /// canonical request. `outcome` is the exact serialized success response and
 /// is absent for the opaque `claim_failed` terminal state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PeerKeyPackageClaimLedgerRecord {
     pub source_id: String,
-    pub claim_request_id: String,
+    pub claim_request_token: String,
     pub request_digest: String,
     /// Durable use class of the claimed KeyPackage (`single_use`,
     /// `last_resort`, or `none` for an opaque failure/remote mirror without a
@@ -319,7 +319,7 @@ pub struct RealmKeyPackageClaimSource {
 pub struct MlsWelcomeClaimBinding {
     pub claim_id: String,
     pub source_id: String,
-    pub claim_request_id: String,
+    pub claim_request_token: String,
     pub welcome_id: String,
     /// `sha256` of the JCS bytes of the complete delivery, proof included.
     pub welcome_digest: String,
@@ -448,7 +448,7 @@ pub struct PeerKeyPackageClaimAttempt<'a> {
 
 pub struct PeerClaimTerminalTransition<'a> {
     pub source_id: &'a str,
-    pub claim_request_id: &'a str,
+    pub claim_request_token: &'a str,
     pub request_digest: &'a str,
     pub expected_outcome: &'a Value,
     pub terminal_state: &'a str,
@@ -935,7 +935,7 @@ pub trait MlsKeyPackageStore: Send + Sync {
     async fn get_peer_claim(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
     ) -> PersistenceResult<Option<PeerKeyPackageClaimLedgerRecord>>;
     async fn advance_mls_admission_clocks(
         &self,
@@ -1001,7 +1001,7 @@ pub trait MlsKeyPackageStore: Send + Sync {
     /// A match is not permission to disclose the result.
     async fn peer_claim_original(
         &self,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
     ) -> PersistenceResult<Option<arkret_models_crypto::KeyPackagesClaimRequestBody>>;
     /// Register an outbound Realm Device command under its current authority
@@ -1023,7 +1023,7 @@ pub trait MlsKeyPackageStore: Send + Sync {
     async fn realm_claim_source(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
     ) -> PersistenceResult<Option<RealmKeyPackageClaimSource>>;
     /// Retain an independently verified destination result under the current
     /// requester Realm lock. Exact retry returns the first durable bytes.
@@ -1039,7 +1039,7 @@ pub trait MlsKeyPackageStore: Send + Sync {
     async fn realm_claim_issuer_resolution(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
     ) -> PersistenceResult<Option<arkret_models_identity::AuthenticatedServiceResolution>>;
     async fn get_peer_claim_by_claim_id(
         &self,
@@ -1076,7 +1076,7 @@ pub trait MlsKeyPackageStore: Send + Sync {
     async fn attach_peer_claim_terminal_receipt(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
         terminal_receipt: &Value,
         updated_at: i64,
@@ -1084,7 +1084,7 @@ pub trait MlsKeyPackageStore: Send + Sync {
     async fn attach_peer_claim_consume_receipt(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
         consume_receipt: &Value,
         now_unix_ms: i64,
@@ -1095,7 +1095,7 @@ pub trait MlsKeyPackageStore: Send + Sync {
     async fn transition_peer_claim_consumed(
         &self,
         source_id: &str,
-        claim_request_id: &str,
+        claim_request_token: &str,
         request_digest: &str,
         expected_outcome: &Value,
         consume_receipt: &Value,

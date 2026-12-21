@@ -136,7 +136,9 @@ async fn covers_policy_history(
         return Ok(false);
     };
     let snapshot: RealmStateSnapshot =
-        serde_json::from_value(selected.doc).map_err(PersistenceError::database)?;
+        crate::issued_realm_snapshots::load_pages(&mut *conn, selected.doc)
+            .await
+            .map_err(PersistenceError::database)?;
     let head = u64::try_from(selected.head_pos).map_err(PersistenceError::database)?;
     let snapshot_pos = u64::try_from(selected.snapshot_pos).map_err(PersistenceError::database)?;
     if snapshot.require_full_recovery().is_err()

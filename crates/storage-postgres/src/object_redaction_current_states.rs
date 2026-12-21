@@ -67,14 +67,35 @@ pub(crate) async fn apply_cross_object_redaction(
             conn, event, commit, prepared,
         )
         .await?;
-        crate::scope_access::ensure_scope_target(
+        if !target.starts_with("ak:relation:") && !target.starts_with("ak:space:") {
+            crate::scope_access::ensure_scope_target(
+                conn,
+                &event_realm_id,
+                &event.scope_ref,
+                &target,
+                before,
+            )
+            .await?;
+        }
+    }
+    if target.starts_with("ak:message:") {
+        return Err(schema_violation("Message requires ak.message.redact"));
+    }
+    if target.starts_with("ak:space:") {
+        let space = arkret_wire::SpaceId::new(&target).map_err(schema_violation)?;
+        diesel::sql_query("SELECT value AS payload FROM space_current_states WHERE realm_id=$1 AND space_id=$2 AND current_stream_position<$3 FOR UPDATE")
+            .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(&target).bind::<BigInt,_>(before)
+            .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
+            .ok_or_else(||PersistenceError::NotFound("Space unavailable".into()))?;
+        crate::space_current_states::require_no_live_dependents_in_connection(
             conn,
             &event_realm_id,
-            &event.scope_ref,
-            &target,
-            before,
+            &space,
         )
         .await?;
+    }
+    if target.starts_with("ak:relation:") {
+        crate::unit_of_work::redact_relation(conn, event, commit, &target).await?;
     }
     #[derive(diesel::QueryableByName)]
     struct Previous {
@@ -132,6 +153,23 @@ pub(crate) async fn apply_cross_object_redaction(
             })
         {
             return Err(schema_violation("Strand redaction requires Realm stream"));
+        }
+        let revision = arkret_wire::CurrentRevision {
+            commit_id: commit.commit_id.clone(),
+            stream_position: commit.stream_position,
+        };
+        let patch = serde_json::json!({"state":"redacted","state_changed_at":commit.committed_at,"updated_at":commit.committed_at,"updated_by":event.actor_id});
+        let changed=diesel::sql_query("UPDATE strand_current_states
+            SET value=value || $6, current_commit_id=$3,current_stream_position=$4,updated_at=$5,
+            calendar_schedule_source_value=CASE WHEN calendar_schedule_source_value IS NULL THEN NULL
+                ELSE calendar_schedule_source_value || jsonb_build_object('source',NULL,'metadata_context',NULL,'strand_revision',$7::jsonb) END
+            WHERE realm_id=$1 AND strand_id=$2 AND current_stream_position<$4 AND value->>'state' IN ('active','archived')")
+            .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(&target).bind::<Text,_>(commit.commit_id.as_str())
+            .bind::<BigInt,_>(before).bind::<Timestamptz,_>(commit.committed_at).bind::<Jsonb,_>(patch)
+            .bind::<Jsonb,_>(serde_json::to_value(revision).map_err(PersistenceError::database)?)
+            .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        if changed != 1 {
+            return Err(PersistenceError::Conflict("strand_already_terminal".into()));
         }
         // Shared by the governing transaction and verified replica replay.
         diesel::sql_query(

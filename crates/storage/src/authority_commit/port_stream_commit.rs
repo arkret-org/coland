@@ -52,12 +52,25 @@ pub trait StreamCommitPort: Send + Sync {
         event_id: &arkret_wire::EventId,
     ) -> PersistenceResult<Option<CommittedEventRecord>>;
 
-    async fn escrow_join_compensation(
+    async fn due_join_timeouts(
         &self,
-        submission: &arkret_wire::EventAdmissionSubmission,
-        history: &arkret_models_identity::AuthenticatedServiceResolution,
         local: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<arkret_wire::StreamCommit>;
+        after: &str,
+    ) -> PersistenceResult<
+        Vec<(
+            arkret_wire::ActorId,
+            arkret_wire::RealmId,
+            arkret_wire::MlsJoinTimeoutCompensation,
+        )>,
+    >;
+
+    async fn resolve_join_finality(
+        &self,
+        request: &arkret_wire::MlsJoinFinalityRequestBody,
+        local: &arkret_wire::DidCoreId,
+        method: &arkret_wire::DidUrl,
+        sign: &(dyn for<'bytes> Fn(&'bytes [u8]) -> PersistenceResult<String> + Sync),
+    ) -> PersistenceResult<arkret_wire::MlsJoinFinalityResponseBody>;
 
     async fn compensation_activation(
         &self,

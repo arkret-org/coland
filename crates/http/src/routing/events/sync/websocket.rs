@@ -704,7 +704,7 @@ async fn current_delivery(
                 .map(Delivery::Admit)
                 .map_err(|_| ErrorCode::CapabilityDenied);
             }
-            if let Some(realms) = &account_frame.realms {
+            if let Some(realms) = &account_frame.realms_page {
                 for (id, detail) in &realms.entries {
                     if detail.unavailable.is_some() {
                         continue;

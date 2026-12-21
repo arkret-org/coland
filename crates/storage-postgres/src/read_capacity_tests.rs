@@ -304,9 +304,9 @@ async fn per_stream_reads_stay_bounded_across_one_hundred_and_one_thousand_realm
          INSERT INTO stream_commits \
            (commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref, \
             event_pk,governance_generation,commit_json,committed_at) \
-         VALUES ('head-sparse-a','ak:realm:capacity-1','aa-sparse-stream','{}',7, \
+         VALUES ('head-sparse-a','ak:realm:capacity-1','aa-sparse-stream',jsonb_build_object('kind','realm','realm_id','ak:realm:capacity-1'),7, \
                  'head-unretained-a',NULL,0,'{}',now()), \
-                ('head-sparse-z','ak:realm:capacity-1','zzz-sparse-stream','{}',11, \
+                ('head-sparse-z','ak:realm:capacity-1','zzz-sparse-stream',jsonb_build_object('kind','realm','realm_id','ak:realm:capacity-1'),11, \
                  'head-unretained-z',NULL,0,'{}',now()); \
          ANALYZE stream_commits;",
     )
@@ -385,8 +385,8 @@ async fn seed_snapshot_families(conn: &mut AsyncPgConnection, first: i64, last: 
         ("schema_definition_current_states", "schema_id", format!("'schema-' || {key}"), format!("jsonb_build_object('$id','schema-' || {key},'type','object')")),
         ("pin_current_states", "pin_scope_key,pin_scope,source_stream_ref", format!("'pin-' || {key},jsonb_build_object('kind','strand','id','strand-' || {key}),jsonb_build_object('kind','realm','realm_id',{realm})"), "jsonb_build_object('entries',jsonb_build_array(jsonb_build_object('target_ref','message-' || m,'rank','a0')))".to_owned()),
         ("policy_current_states", "policy_id,current_event_id", format!("'policy-' || {key}, 'event-' || {key}"), "'{}'::jsonb".to_owned()),
-        ("sidecar_current_states", "source_realm_id,sidecar_id,controller_account_id,create_event_id,source_stream_ref", format!("'ak:realm:source-' || {key},'sidecar-' || {key},jsonb_build_object('principal_id','controller-' || {key},'station_id','station'),'sidecar-event-' || {key},jsonb_build_object('kind','realm','realm_id',{realm})"), format!("jsonb_build_object('id','sidecar-' || {key},'realm_id',{realm},'source_realm_id','ak:realm:source-' || {key},'controller_account_id',jsonb_build_object('principal_id','controller-' || {key},'station_id','station'))")),
-        ("sidecar_context_current_states", "sidecar_id,context_ref_digest,context_ref,version,predecessor_event_ref,attach_event_id,source_stream_ref", format!("'sidecar-' || {key},'context-' || {key},jsonb_build_object('kind','strand','strand_id','strand-' || {key}),1,NULL,'attach-event-' || {key},jsonb_build_object('kind','realm','realm_id','sidecar-' || {key})"), format!("jsonb_build_object('sidecar_id','sidecar-' || {key},'source_context_ref',jsonb_build_object('kind','strand','strand_id','strand-' || {key}),'version',1)")),
+        ("sidecar_current_states", "deposit_series_id,source_realm_id,sidecar_id,controller_account_id,create_event_id,source_stream_ref", format!("'series-' || {key},'ak:realm:source-' || {key},'ak:realm:sidecar-' || {key},jsonb_build_object('principal_id','controller-' || {key},'station_id','station'),'sidecar-event-' || {key},jsonb_build_object('kind','realm','realm_id','ak:realm:sidecar-' || {key})"), format!("jsonb_build_object('id','ak:realm:sidecar-' || {key},'realm_id','ak:realm:sidecar-' || {key},'source_realm_id','ak:realm:source-' || {key},'controller_account_id',jsonb_build_object('principal_id','controller-' || {key},'station_id','station'))")),
+        ("sidecar_context_current_states", "sidecar_id,context_ref_digest,context_ref,version,predecessor_event_ref,attach_event_id,source_stream_ref", format!("'ak:realm:sidecar-' || {key},'context-' || {key},jsonb_build_object('kind','strand','strand_id','strand-' || {key}),1,NULL,'attach-event-' || {key},jsonb_build_object('kind','realm','realm_id','ak:realm:sidecar-' || {key})"), format!("jsonb_build_object('sidecar_id','ak:realm:sidecar-' || {key},'source_context_ref',jsonb_build_object('kind','strand','strand_id','strand-' || {key}),'version',1)")),
         ("policy_action_current_states", "subject_kind,subject_id,action_key,current_event_id", format!("'realm_action','action-' || {key},'','action-event-' || {key}"), "'{}'::jsonb".to_owned()),
         ("strand_current_states", "strand_id,calendar_schedule_source_value", format!("'strand-' || {key},jsonb_build_object('effective_scope',jsonb_build_object('kind','realm','realm_id',{realm}),'source',NULL,'strand_revision',jsonb_build_object('commit_id',{commit},'stream_position',0),'metadata_context',NULL)"), format!("jsonb_build_object('id','strand-' || {key},'realm_id',{realm})")),
         ("rsvp_current_states", "event_ref,occurrence,responder_actor_id,source_stream_ref", format!("'strand-' || {key},'null'::jsonb,jsonb_build_object('actor',m),jsonb_build_object('kind','realm','realm_id',{realm})"), "jsonb_build_object('response','accepted')".to_owned()),
@@ -397,7 +397,7 @@ async fn seed_snapshot_families(conn: &mut AsyncPgConnection, first: i64, last: 
         ("mls_group_current_states", "scope_key,mls_group_id,public_state", format!("'scope-' || {key},'group-' || {key},'\\x00'::bytea"), format!("jsonb_build_object('effective_scope',jsonb_build_object('kind','realm','realm_id',{realm}),'covered_key_access_revision',0,'current_key_access_revision',0)")),
         ("object_redaction_current_states", "target_ref", "'target-' || m".to_owned(), "jsonb_build_object('assertions',jsonb_build_array(jsonb_build_object('tag_id','dot')))".to_owned()),
         ("message_reactions_current_states", "target_ref,source_stream_ref", format!("'target-' || m,jsonb_build_object('kind','realm','realm_id',{realm})"), "jsonb_build_object('entries','[]'::jsonb)".to_owned()),
-        ("sidecar_exchange_controls_current_states", "sidecar_id,context_ref_digest,context_ref,source_stream_ref", format!("'sidecar-' || {key},'context-' || {key},jsonb_build_object('kind','strand','strand_id','strand-' || {key}),jsonb_build_object('kind','realm','realm_id','sidecar-' || {key})"), "jsonb_build_object('assertions',jsonb_build_array(jsonb_build_object('tag_id','control-dot')))".to_owned()),
+        ("sidecar_exchange_controls_current_states", "sidecar_id,context_ref_digest,context_ref,source_stream_ref", format!("'ak:realm:sidecar-' || {key},'context-' || {key},jsonb_build_object('kind','strand','strand_id','strand-' || {key}),jsonb_build_object('kind','realm','realm_id','ak:realm:sidecar-' || {key})"), "jsonb_build_object('assertions',jsonb_build_array(jsonb_build_object('tag_id','control-dot')))".to_owned()),
         ("invite_lifecycle_current_states", "invite_id", format!("'invite-' || {key}"), "'\"pending\"'::jsonb".to_owned()),
         ("invite_live_target_current_states", "invitee_account_id", "jsonb_build_object('account',m)::text".to_owned(), format!("jsonb_build_object('create_event_id','create-' || {key})")),
         ("invite_directed_invitee_current_states", "invite_id", format!("'invite-' || {key}"), "jsonb_build_object('invitee_account_id',jsonb_build_object('account',m))".to_owned()),
@@ -413,7 +413,12 @@ async fn seed_snapshot_families(conn: &mut AsyncPgConnection, first: i64, last: 
         } else {
             (commit, "0")
         };
-        conn.batch_execute(&format!("INSERT INTO {table}(realm_id,{columns},current_commit_id,current_stream_position,value,updated_at) SELECT {realm},{expressions},{covering},{position},{value},now() {rows}"))
+        let (scope_column, scope_value) = if table.starts_with("sidecar_") {
+            ("".to_owned(), "".to_owned())
+        } else {
+            ("realm_id,".to_owned(), format!("{realm},"))
+        };
+        conn.batch_execute(&format!("INSERT INTO {table}({scope_column}{columns},current_commit_id,current_stream_position,value,updated_at) SELECT {scope_value}{expressions},{covering},{position},{value},now() {rows}"))
             .await.unwrap_or_else(|error| panic!("capacity seed {table}: {error}"));
     }
     conn.batch_execute(&format!(

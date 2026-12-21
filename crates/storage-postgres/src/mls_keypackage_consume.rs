@@ -36,7 +36,7 @@ struct Binding {
     #[diesel(sql_type=Text)]
     source_id: String,
     #[diesel(sql_type=Text)]
-    claim_request_id: String,
+    claim_request_token: String,
     #[diesel(sql_type=Text)]
     welcome_id: String,
     #[diesel(sql_type=Text)]
@@ -56,7 +56,7 @@ pub(super) async fn ordinary_winner(
     let row = sql_query(
         "SELECT jsonb_build_object('outcome',l.outcome,'commit',c.commit_json) AS payload
         FROM peer_keypackage_claims l
-        JOIN keypackage_claim_welcome_bindings b USING (source_id,claim_request_id)
+        JOIN keypackage_claim_welcome_bindings b USING (source_id,claim_request_token)
         JOIN canonical_events e ON e.envelope->>'event_id'=b.commit_event_ref
         JOIN stream_commits c ON c.event_pk=e.pk
         WHERE l.keypackage_id=$1 AND b.claim_id=$2 AND b.welcome_id=$3 AND b.welcome_digest=$4
@@ -218,9 +218,9 @@ async fn verified_original(
     let source = sql_query("SELECT jsonb_build_object(
             'history',b.consume_issuer_resolution,'tenure',b.consume_authority_ref) AS payload
         FROM keypackage_claim_welcome_bindings b
-        JOIN peer_keypackage_claims c USING(source_id,claim_request_id)
-        JOIN realm_claim_issuer_histories h USING(source_id,claim_request_id)
-        WHERE b.claim_id=$1 AND b.claim_request_id=$2 AND b.welcome_id=$3
+        JOIN peer_keypackage_claims c USING(source_id,claim_request_token)
+        JOIN realm_claim_issuer_histories h USING(source_id,claim_request_token)
+        WHERE b.claim_id=$1 AND b.claim_request_token=$2 AND b.welcome_id=$3
           AND b.welcome_digest=$4 AND b.consume_receipt=$5
           AND c.consume_receipt=b.consume_receipt AND c.consume_request_digest=$6
           AND c.state IN ('consumed','closed_consumed','closed_mixed')
@@ -230,7 +230,7 @@ async fn verified_original(
               WHERE entry->>'claim_id'=b.claim_id AND entry->>'keypackage_ref'=$9
               AND entry->'actor_id'=$10)")
         .bind::<Text,_>(request.claim_id.as_str())
-        .bind::<Text,_>(request.claim_request_id.as_str())
+        .bind::<Text,_>(request.claim_request_token.as_str())
         .bind::<Text,_>(request.welcome_ref.as_str())
         .bind::<Text,_>(request.welcome_digest.as_str())
         .bind::<Jsonb,_>(serde_json::to_value(receipt).map_err(PersistenceError::database)?)
@@ -268,15 +268,15 @@ pub(crate) async fn validate_archive(
     realm: &arkret_wire::RealmId,
 ) -> PersistenceResult<()> {
     let rows = sql_query("SELECT jsonb_build_object('receipt',c.consume_receipt,
-            'source',c.source_id,'request',c.claim_request_id) AS payload
+            'source',c.source_id,'request',c.claim_request_token) AS payload
         FROM peer_keypackage_claims c
-        LEFT JOIN keypackage_claim_sources s USING(source_id,claim_request_id)
-        LEFT JOIN realm_claim_issuer_histories h USING(source_id,claim_request_id)
+        LEFT JOIN keypackage_claim_sources s USING(source_id,claim_request_token)
+        LEFT JOIN realm_claim_issuer_histories h USING(source_id,claim_request_token)
         LEFT JOIN mls_key_packages k ON k.id=c.keypackage_id
         WHERE (s.governing_realm_id=$1 OR h.realm_id=$1 OR k.owner_actor_id#>>'{realm_actor_id,realm_id}'=$1)
         AND (c.consume_receipt IS NOT NULL OR c.state IN ('consumed','closed_consumed','closed_mixed')
           OR EXISTS(SELECT 1 FROM keypackage_claim_welcome_bindings b WHERE b.source_id=c.source_id
-              AND b.claim_request_id=c.claim_request_id AND b.consume_receipt IS NOT NULL))")
+              AND b.claim_request_token=c.claim_request_token AND b.consume_receipt IS NOT NULL))")
         .bind::<Text,_>(realm.as_str()).get_results::<JsonPayloadRow>(&mut *conn)
         .await.map_err(PersistenceError::database)?;
     for row in rows {
@@ -389,11 +389,11 @@ pub(crate) async fn consume(
             || package.effective_scope.as_ref()!=Some(scope) {
             return Err(conflict("consume package has another original endpoint or scope").into());
         }
-        let ledger=sql_query("SELECT l.source_id,l.claim_request_id,l.request_digest,l.key_package_use,l.keypackage_id,COALESCE(l.outcome,h.closed_claim_outcome) AS outcome,l.terminal_receipt,l.consume_receipt,l.claim_expires_at_unix_ms,l.expires_at,l.state,l.updated_at FROM peer_keypackage_claims l JOIN realm_claim_issuer_histories h USING(source_id,claim_request_id) JOIN keypackage_claim_welcome_bindings b ON b.source_id=l.source_id AND b.claim_request_id=l.claim_request_id WHERE b.claim_id=$1 FOR UPDATE OF l")
+        let ledger=sql_query("SELECT l.source_id,l.claim_request_token,l.request_digest,l.key_package_use,l.keypackage_id,COALESCE(l.outcome,h.closed_claim_outcome) AS outcome,l.terminal_receipt,l.consume_receipt,l.claim_expires_at_unix_ms,l.expires_at,l.state,l.updated_at FROM peer_keypackage_claims l JOIN realm_claim_issuer_histories h USING(source_id,claim_request_token) JOIN keypackage_claim_welcome_bindings b ON b.source_id=l.source_id AND b.claim_request_token=l.claim_request_token WHERE b.claim_id=$1 FOR UPDATE OF l")
             .bind::<Text,_>(body.claim_id.as_str()).get_result::<PeerKeyPackageClaimPgRow>(&mut *conn).await.optional()?
             .map(PeerKeyPackageClaimLedgerRecord::from).ok_or_else(||conflict("consume claim has no accepted Welcome ledger"))?;
-        let binding=sql_query("SELECT source_id,claim_request_id,welcome_id,welcome_digest,commit_event_ref FROM keypackage_claim_welcome_bindings WHERE claim_id=$1 AND source_id=$2 AND claim_request_id=$3 FOR SHARE")
-            .bind::<Text,_>(body.claim_id.as_str()).bind::<Text,_>(&ledger.source_id).bind::<Text,_>(&ledger.claim_request_id)
+        let binding=sql_query("SELECT source_id,claim_request_token,welcome_id,welcome_digest,commit_event_ref FROM keypackage_claim_welcome_bindings WHERE claim_id=$1 AND source_id=$2 AND claim_request_token=$3 FOR SHARE")
+            .bind::<Text,_>(body.claim_id.as_str()).bind::<Text,_>(&ledger.source_id).bind::<Text,_>(&ledger.claim_request_token)
             .get_result::<Binding>(&mut *conn).await.optional()?.ok_or_else(||conflict("the accepted Welcome binding changed"))?;
         let at=clock(conn).await?;
         let current=crate::boxed_future(||crate::realm_actor_device_authority::current_in_connection(conn,&authority.actor_id,&authority.device_id,at)).await?
@@ -404,16 +404,16 @@ pub(crate) async fn consume(
         }
         let outcome:arkret_models_crypto::KeyPackagesClaimResponseBody=serde_json::from_value(ledger.outcome.clone().ok_or_else(||conflict("consume has no original claim outcome"))?).map_err(PersistenceError::database)?;
         // This checks the complete allocation, claim proofs and exact claiming tenure.
-        crate::realm_claim_history::read(conn,&ledger.source_id,&ledger.claim_request_id)
+        crate::realm_claim_history::read(conn,&ledger.source_id,&ledger.claim_request_token)
             .await?.ok_or_else(||conflict("original claim issuer history is absent"))?;
 
         let claim=outcome.claims.iter().find(|claim|claim.claim_id==body.claim_id.as_str()).ok_or_else(||conflict("claim id is not in its original outcome"))?;
         if ledger.keypackage_id.as_deref()!=Some(package.id.as_str())
-            || outcome.claim_request_id.as_str()!=ledger.claim_request_id
+            || outcome.claim_request_token.as_str()!=ledger.claim_request_token
             || outcome.claim_receipt.source_id.as_str()!=ledger.source_id
             || outcome.claim_receipt.request_digest.as_str()!=ledger.request_digest
             || outcome.claim_receipt.destination_id!=receipt.recipient_id
-            || receipt.claim_request_id!=outcome.claim_request_id
+            || receipt.claim_request_token!=outcome.claim_request_token
             || claim.actor_id!=authority.actor_id
             || claim.device_id.as_ref()!=Some(&authority.device_id)
             || claim.device_authorize_event_id.as_ref()!=Some(&authority.authorization_ref.event_id)
@@ -507,8 +507,8 @@ pub(crate) async fn consume(
             .bind::<Jsonb,_>(serde_json::to_value(issuer_resolution).map_err(PersistenceError::database)?)
             .bind::<Jsonb,_>(&tenure).execute(&mut *conn).await?;
         if recorded!=1 {return Err(conflict("original per-entry consumption already changed").into());}
-        let count=sql_query("UPDATE peer_keypackage_claims SET state='consumed',consume_receipt=$3,consume_request_digest=$7,updated_at=$4 WHERE source_id=$1 AND claim_request_id=$2 AND state=$5 AND ($8 OR claim_expires_at_unix_ms>$6)")
-            .bind::<Text,_>(&binding.source_id).bind::<Text,_>(&binding.claim_request_id).bind::<Jsonb,_>(value).bind::<BigInt,_>(at.as_second())
+        let count=sql_query("UPDATE peer_keypackage_claims SET state='consumed',consume_receipt=$3,consume_request_digest=$7,updated_at=$4 WHERE source_id=$1 AND claim_request_token=$2 AND state=$5 AND ($8 OR claim_expires_at_unix_ms>$6)")
+            .bind::<Text,_>(&binding.source_id).bind::<Text,_>(&binding.claim_request_token).bind::<Jsonb,_>(value).bind::<BigInt,_>(at.as_second())
             .bind::<Text,_>(if reusable {"last_resort_claimed"}else{"claimed"}).bind::<BigInt,_>(at.as_millisecond()).bind::<Text,_>(&digest).bind::<Bool,_>(late_eligible).execute(&mut *conn).await?;
         if count!=1 {return Err(conflict("consume ledger CAS changed").into());}
         let consume_signing_key = verified_original(conn,&authority.realm_id,&signed).await?;

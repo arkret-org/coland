@@ -82,16 +82,16 @@ async fn require_slot_retry(
     request: &KeyPackagesClaimRequestBody,
     slot: &str,
 ) -> PersistenceResult<()> {
-    let prior = sql_query("SELECT jsonb_build_object('id', s.claim_request_id, 'state', p.state,
+    let prior = sql_query("SELECT jsonb_build_object('id', s.claim_request_token, 'state', p.state,
             'terminal', p.terminal_receipt, 'attempts', count(*) OVER (),
             'closed_at', p.updated_at) AS payload
         FROM ordinary_keypackage_claim_sources s LEFT JOIN peer_keypackage_claims p
-          USING (source_id, claim_request_id, request_digest)
-        WHERE s.source_id=$1 AND s.allocation_slot=$2 ORDER BY s.recorded_at DESC, s.claim_request_id DESC LIMIT 1")
+          USING (source_id, claim_request_token, request_digest)
+        WHERE s.source_id=$1 AND s.allocation_slot=$2 ORDER BY s.recorded_at DESC, s.claim_request_token DESC LIMIT 1")
         .bind::<Text,_>(request.service_binding.source_id.as_str()).bind::<Text,_>(slot)
         .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(prior) = prior else { return Ok(()) };
-    if prior.payload["id"].as_str() == Some(request.claim_request_id.as_str()) {
+    if prior.payload["id"].as_str() == Some(request.claim_request_token.as_str()) {
         return Ok(());
     }
     let terminal = &prior.payload["terminal"];
@@ -174,14 +174,14 @@ pub(crate) async fn prepare(
             let r = &receipt.reservation;
             let registered = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM mls_join_receipt_attempts a
                 JOIN mls_join_receipt_journals j USING(issuer_station_id,admission_id)
-                WHERE a.issuer_station_id=$1 AND a.admission_id=$2 AND a.claim_request_id=$3 AND j.receipt=$4 AND j.claim_terminal_receipt IS NULL)) AS payload")
+                WHERE a.issuer_station_id=$1 AND a.admission_id=$2 AND a.claim_request_token=$3 AND j.receipt=$4 AND j.claim_terminal_receipt IS NULL)) AS payload")
                 .bind::<Text,_>(r.issuer_station_id.as_str()).bind::<Text,_>(&r.admission_id)
-                .bind::<Text,_>(request.claim_request_id.as_str()).bind::<Jsonb,_>(serde_json::json!(receipt))
+                .bind::<Text,_>(request.claim_request_token.as_str()).bind::<Jsonb,_>(serde_json::json!(receipt))
                 .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
             if registered.payload != true { return Err(denied("claim differs from its issued journal attempt").into()); }
         }
-        let original = sql_query("SELECT s.actor_id,s.request_digest,s.request_body,e.envelope->>'event_id' AS authorization_event_ref,s.authorization_commit_id FROM ordinary_keypackage_claim_sources s JOIN canonical_events e ON e.pk=s.authorization_event_pk WHERE s.source_id=$1 AND s.claim_request_id=$2 FOR SHARE OF s,e")
-            .bind::<Text, _>(station.as_str()).bind::<Text, _>(request.claim_request_id.as_str())
+        let original = sql_query("SELECT s.actor_id,s.request_digest,s.request_body,e.envelope->>'event_id' AS authorization_event_ref,s.authorization_commit_id FROM ordinary_keypackage_claim_sources s JOIN canonical_events e ON e.pk=s.authorization_event_pk WHERE s.source_id=$1 AND s.claim_request_token=$2 FOR SHARE OF s,e")
+            .bind::<Text, _>(station.as_str()).bind::<Text, _>(request.claim_request_token.as_str())
             .get_result::<Source>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
         if let Some(original) = original {
             if original.actor_id != actor || original.request_digest != digest || original.request_body != body
@@ -202,8 +202,8 @@ pub(crate) async fn prepare(
                 .bind::<Text,_>(slot).execute(&mut *conn).await.map_err(PersistenceError::database)?;
             require_slot_retry(conn, request, slot).await?;
         }
-        let inserted = sql_query("INSERT INTO ordinary_keypackage_claim_sources(source_id,claim_request_id,actor_id,request_digest,request_body,authorization_event_pk,authorization_commit_id,allocation_slot) SELECT $1,$2,$3,$4,$5,e.pk,$7,$8 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$6 AND e.state='committed' AND c.commit_id=$7 ON CONFLICT(source_id,claim_request_id) DO NOTHING")
-            .bind::<Text, _>(station.as_str()).bind::<Text, _>(request.claim_request_id.as_str())
+        let inserted = sql_query("INSERT INTO ordinary_keypackage_claim_sources(source_id,claim_request_token,actor_id,request_digest,request_body,authorization_event_pk,authorization_commit_id,allocation_slot) SELECT $1,$2,$3,$4,$5,e.pk,$7,$8 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$6 AND e.state='committed' AND c.commit_id=$7 ON CONFLICT(source_id,claim_request_token) DO NOTHING")
+            .bind::<Text, _>(station.as_str()).bind::<Text, _>(request.claim_request_token.as_str())
             .bind::<Jsonb, _>(&actor).bind::<Text, _>(&digest).bind::<Jsonb, _>(&body)
             .bind::<Binary, _>(authorization.event_id.token_bytes().to_vec())
             .bind::<Text, _>(authorization.commit_id.as_str())

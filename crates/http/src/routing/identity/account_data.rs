@@ -39,35 +39,35 @@ struct AccountDataKeySpec {
 
 const REGISTERED_ACCOUNT_DATA_KEY_PATTERNS: &[AccountDataKeySpec] = &[
     AccountDataKeySpec {
-        account_data_key: arkret_wire::AccountDataKey::SIDECAR_VIEW_STATE_V1,
+        account_data_key: arkret_wire::AccountDataKey::SIDECAR_VIEW_STATE,
         controller_private: true,
     },
     AccountDataKeySpec {
-        account_data_key: arkret_wire::AccountDataKey::REMINDERS_V1,
+        account_data_key: arkret_wire::AccountDataKey::REMINDER,
         controller_private: true,
     },
     AccountDataKeySpec {
-        account_data_key: arkret_wire::AccountDataKey::SCHEDULED_SEND_V1,
+        account_data_key: arkret_wire::AccountDataKey::SCHEDULED_SEND,
         controller_private: true,
     },
     AccountDataKeySpec {
-        account_data_key: arkret_wire::AccountDataKey::SNOOZE_V1,
+        account_data_key: arkret_wire::AccountDataKey::SNOOZE,
         controller_private: true,
     },
     AccountDataKeySpec {
-        account_data_key: arkret_wire::AccountDataKey::SAVED_V1,
+        account_data_key: arkret_wire::AccountDataKey::SAVED_ITEM,
         controller_private: true,
     },
     AccountDataKeySpec {
-        account_data_key: arkret_wire::AccountDataKey::DRAFT_V1,
+        account_data_key: arkret_wire::AccountDataKey::DRAFT,
         controller_private: true,
     },
     AccountDataKeySpec {
-        account_data_key: arkret_wire::AccountDataKey::FILE_TRANSFER_V1,
+        account_data_key: arkret_wire::AccountDataKey::FILE_TRANSFER,
         controller_private: true,
     },
     AccountDataKeySpec {
-        account_data_key: arkret_wire::AccountDataKey::SEARCH_INDEX_MANIFEST_V1,
+        account_data_key: arkret_wire::AccountDataKey::SEARCH_INDEX_MANIFEST,
         controller_private: true,
     },
     AccountDataKeySpec {
@@ -856,18 +856,18 @@ mod tests {
     fn private_account_data_key_patterns_are_validated() {
         assert!(
             validate_registered_account_data_key(
-                "ak.scheduled_send.v1:ak:scheduled_send:01904100-0000-7000-8000-000000000001"
+                "ak.scheduled_send.ak:scheduled_send:01904100-0000-7000-8000-000000000001"
             )
             .is_ok()
         );
         assert!(
             validate_registered_account_data_key(
-                "ak.file_transfer.v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                "ak.file_transfer.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
             )
             .is_ok()
         );
         let err = validate_registered_account_data_key(
-            "ak.draft.v1:message:ak:message:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19:main",
+            "ak.draft.message:ak:message:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19:main",
         )
         .unwrap_err();
         assert!(err.to_string().contains("registered private key pattern"));
@@ -907,13 +907,13 @@ mod tests {
             "ak.account.blocklist"
         ));
         assert!(!is_service_internal_account_data_key(
-            "ak.sidecar.view_state.v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1:ak:strand:Aepgr15HbtERKfqPAh9SrfWBdihSvX_c94JvujvBS2f-"
+            "ak.sidecar.view_state.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1.ak:strand:Aepgr15HbtERKfqPAh9SrfWBdihSvX_c94JvujvBS2f-"
         ));
     }
 
     #[test]
     fn private_account_data_requires_encrypted_content() {
-        let key = "ak.saved.v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA";
+        let key = "ak.saved_item.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA";
         assert!(validate_private_account_data_content(key, &encrypted_envelope(key)).is_ok());
         assert!(
             validate_private_account_data_content(
@@ -960,7 +960,7 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("plaintext"));
 
-        let transfer_key = "ak.file_transfer.v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let transfer_key = "ak.file_transfer.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         let err = validate_private_account_data_content(
             transfer_key,
             &json!({"filename": "private.pdf", "encrypted_payload": encrypted_envelope(key)}),
@@ -973,12 +973,12 @@ mod tests {
     fn sidecar_view_state_requires_the_full_key() {
         assert!(
             validate_registered_account_data_key(
-                "ak.sidecar.view_state.v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1:ak:strand:Aepgr15HbtERKfqPAh9SrfWBdihSvX_c94JvujvBS2f-"
+                "ak.sidecar.view_state.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1.ak:strand:Aepgr15HbtERKfqPAh9SrfWBdihSvX_c94JvujvBS2f-"
             )
             .is_ok()
         );
         assert!(
-            validate_registered_account_data_key("ak.sidecar.view_state.v1:did:web:alice.example")
+            validate_registered_account_data_key("ak.sidecar.view_state.did:web:alice.example")
                 .is_err()
         );
     }

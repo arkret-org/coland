@@ -255,7 +255,7 @@ pub(crate) async fn retain_in_connection(
             )
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?,
             authorization_ref: authorization_ref.clone(),
-            revision: arkret_wire::CurrentRevision {
+            revision_anchor: arkret_wire::CurrentRevision {
                 commit_id: revision_commit.commit_id,
                 stream_position: revision_commit.stream_position,
             },
@@ -794,7 +794,7 @@ pub(crate) async fn native_current_human_device_source_in_connection(
                     stream_ref: source_commit.stream_ref,
                     stream_position: source_commit.stream_position,
                 },
-                revision: arkret_wire::CurrentRevision {
+                revision_anchor: arkret_wire::CurrentRevision {
                     commit_id: revision_commit.commit_id,
                     stream_position: revision_commit.stream_position,
                 },

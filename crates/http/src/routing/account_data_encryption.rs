@@ -12,19 +12,19 @@ const EXACT_ENCRYPTED_ACCOUNT_DATA_KEYS: &[&str] = &[
     AccountDataKey::PRESENCE_VISIBILITY,
     AccountDataKey::PUSH_RULES,
     AccountDataKey::PROFILE_PRIVATE_FIELDS,
-    AccountDataKey::READ_RECEIPT_PREFERENCES,
+    AccountDataKey::READ_RECEIPT_PREFERENCE,
 ];
 
 const SDK_VALIDATED_ENCRYPTED_ACCOUNT_DATA_PREFIXES: &[&str] = &[
     AccountDataKey::CONTACTS_ACTOR,
     AccountDataKey::CONTACTS_REALM,
-    AccountDataKey::REMINDERS_V1,
-    AccountDataKey::SCHEDULED_SEND_V1,
-    AccountDataKey::SNOOZE_V1,
-    AccountDataKey::SAVED_V1,
-    AccountDataKey::DRAFT_V1,
-    AccountDataKey::FILE_TRANSFER_V1,
-    AccountDataKey::SEARCH_INDEX_MANIFEST_V1,
+    AccountDataKey::REMINDER,
+    AccountDataKey::SCHEDULED_SEND,
+    AccountDataKey::SNOOZE,
+    AccountDataKey::SAVED_ITEM,
+    AccountDataKey::DRAFT,
+    AccountDataKey::FILE_TRANSFER,
+    AccountDataKey::SEARCH_INDEX_MANIFEST,
     AccountDataKey::NOTIFICATIONS_INBOX,
 ];
 
@@ -32,7 +32,7 @@ const SDK_VALIDATED_ENCRYPTED_ACCOUNT_DATA_PREFIXES: &[&str] = &[
 // participation selection is Account-Authority-owned storage addressed by
 // `(agent_id, target_scope)` through `ak.self.agent.participation.resource.*`,
 // not an account-data key (zh/models/private-objects.md §4.1).
-const AGENT_ENCRYPTED_ACCOUNT_DATA_PREFIXES: &[&str] = &[AccountDataKey::SIDECAR_VIEW_STATE_V1];
+const AGENT_ENCRYPTED_ACCOUNT_DATA_PREFIXES: &[&str] = &[AccountDataKey::SIDECAR_VIEW_STATE];
 
 const FORBIDDEN_PLAINTEXT_FIELDS: &[&str] = &[
     "body",
@@ -157,7 +157,7 @@ pub(crate) fn validate_encrypted_account_data_key(
             .map_err(|_| AccountDataEncryptionError::InvalidKeyPattern);
     }
 
-    if let Some(rest) = account_data_key.strip_prefix(AccountDataKey::SIDECAR_VIEW_STATE_V1) {
+    if let Some(rest) = account_data_key.strip_prefix(AccountDataKey::SIDECAR_VIEW_STATE) {
         return validate_sidecar_view_state_key_tail(rest);
     }
     Err(AccountDataEncryptionError::InvalidKeyPattern)
@@ -311,7 +311,7 @@ mod tests {
     use super::*;
 
     fn private_key() -> &'static str {
-        "ak.saved.v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA"
+        "ak.saved_item.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA"
     }
 
     fn encrypted_envelope(account_data_key: &str) -> Value {
@@ -417,7 +417,7 @@ mod tests {
             AccountDataKey::PRESENCE_VISIBILITY,
             AccountDataKey::PRESENCE_PREFERENCE,
             AccountDataKey::PUSH_RULES,
-            AccountDataKey::READ_RECEIPT_PREFERENCES,
+            AccountDataKey::READ_RECEIPT_PREFERENCE,
         ] {
             let err =
                 validate_encrypted_account_data_value(key, &json!({"enabled": true})).unwrap_err();
@@ -492,10 +492,10 @@ mod tests {
 
     #[test]
     fn encrypted_sidecar_view_state_requires_the_full_key() {
-        let active = "ak.sidecar.view_state.v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1:ak:strand:Aepgr15HbtERKfqPAh9SrfWBdihSvX_c94JvujvBS2f-";
+        let active = "ak.sidecar.view_state.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1.ak:strand:Aepgr15HbtERKfqPAh9SrfWBdihSvX_c94JvujvBS2f-";
         validate_encrypted_account_data_key(active).unwrap();
         assert_eq!(
-            validate_encrypted_account_data_key("ak.sidecar.view_state.v1:did:web:alice.example")
+            validate_encrypted_account_data_key("ak.sidecar.view_state.did:web:alice.example")
                 .unwrap_err(),
             AccountDataEncryptionError::InvalidKeyPattern
         );
@@ -527,7 +527,7 @@ mod tests {
 
     #[test]
     fn reminder_rejects_plaintext_note_and_target_ref() {
-        let key = "ak.reminders.v1:local-reminder-1";
+        let key = "ak.reminder.local-reminder-1";
         validate_encrypted_account_data_key(key).unwrap();
         validate_encrypted_account_data_value(key, &encrypted_envelope(key)).unwrap();
 
@@ -549,7 +549,7 @@ mod tests {
 
     #[test]
     fn snooze_rejects_plaintext_target_ref() {
-        let key = "ak.snooze.v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let key = "ak.snooze.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         validate_encrypted_account_data_key(key).unwrap();
         validate_encrypted_account_data_value(key, &encrypted_envelope(key)).unwrap();
 
@@ -570,7 +570,7 @@ mod tests {
 
     #[test]
     fn scheduled_send_rejects_plaintext_message_payload() {
-        let key = "ak.scheduled_send.v1:ak:scheduled_send:01904100-0000-7000-8000-000000000001";
+        let key = "ak.scheduled_send.ak:scheduled_send:01904100-0000-7000-8000-000000000001";
         validate_encrypted_account_data_key(key).unwrap();
         validate_encrypted_account_data_value(key, &encrypted_envelope(key)).unwrap();
 
@@ -595,7 +595,7 @@ mod tests {
 
     #[test]
     fn search_index_manifest_rejects_plaintext_manifest_fields() {
-        let key = "ak.search.index_manifest.v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let key = "ak.search.index_manifest.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         validate_encrypted_account_data_key(key).unwrap();
         validate_encrypted_account_data_value(key, &encrypted_envelope(key)).unwrap();
 

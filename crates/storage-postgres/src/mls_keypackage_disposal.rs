@@ -75,7 +75,7 @@ pub(crate) async fn read(
         }
         if package.payload["closed"] != true || recovery_fenced {return Ok(pending);}
         let id = package.payload["id"].as_str().ok_or_else(||PersistenceError::Internal("missing original package identity".into()))?;
-        let claims = sql_query("SELECT jsonb_build_object('source',source_id,'request',claim_request_id,'outcome',outcome,
+        let claims = sql_query("SELECT jsonb_build_object('source',source_id,'request',claim_request_token,'outcome',outcome,
             'terminal',terminal_receipt) AS payload FROM peer_keypackage_claims
             WHERE keypackage_id=$1 OR EXISTS(SELECT 1 FROM jsonb_array_elements(outcome->'claims') c WHERE c->>'keypackage_ref'=$2)")
             .bind::<Text,_>(id).bind::<Text,_>(reference.as_str()).get_results::<JsonPayloadRow>(&mut *conn).await?;
@@ -86,7 +86,7 @@ pub(crate) async fn read(
                 let Ok(closed) = serde_json::from_value::<arkret_models_crypto::KeyPackageClaimTerminalReceipt>(value["terminal"].clone()) else {return Ok(pending)};
                 use arkret_models_crypto::KeyPackageClaimTerminalState as S;
                 if closed.validate_shape().is_err() || !matches!(closed.terminal_state,S::UnacceptedExpired|S::ClosedConsumed|S::ClosedInvalidated|S::ClosedMixed)
-                    || value["source"]!=closed.source_id.as_str() || value["request"]!=closed.claim_request_id.as_str() {return Ok(pending);}
+                    || value["source"]!=closed.source_id.as_str() || value["request"]!=closed.claim_request_token.as_str() {return Ok(pending);}
                 continue;
             }
             let batch:arkret_models_crypto::KeyPackagesClaimResponseBody = serde_json::from_value(value["outcome"].clone()).map_err(PersistenceError::database)?;
@@ -96,7 +96,7 @@ pub(crate) async fn read(
             for entry in entries {
                 let c=&entry.claim_attestation;
                 if c.actor_id!=owner.actor_id || c.endpoint!=owner.endpoint || c.authorization_event_ref!=owner.authorization_event_ref ||
-                    crate::mls_claim_closure::entry_state(conn,c.source_station_id.as_str(),c.claim_request_id.as_str(),entry).await?.is_none() {return Ok(pending);}
+                    crate::mls_claim_closure::entry_state(conn,c.source_station_id.as_str(),c.claim_request_token.as_str(),entry).await?.is_none() {return Ok(pending);}
             }
         }
         let _ = (issuer, method, sign);

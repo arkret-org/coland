@@ -155,7 +155,7 @@ impl MlsPort for PgAuthorityCommitStore {
                     && payload.base_epoch() == group.value.epoch
                     && Some(payload.next_epoch()) == group.value.epoch.checked_add(1)
                     && binding.key_access_revision() == group.value.current_key_access_revision
-                    && payload.covers_key_access_revision() == group.value.current_key_access_revision
+                    && payload.covered_key_access_revision() == group.value.current_key_access_revision
                 {
                     return Err(PersistenceError::Conflict("temporarily_unavailable: native MLS refusal coordinate changed".into()).into());
                 }

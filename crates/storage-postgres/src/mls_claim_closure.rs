@@ -19,11 +19,11 @@ pub(crate) async fn entry_state(
         'welcome', b.welcome_id, 'digest', b.welcome_digest, 'delivery', w.state,
         'governance', f.proof, 'winner', rw.commit_event_ref)
         AS payload FROM peer_keypackage_claims l
-        LEFT JOIN keypackage_claim_welcome_bindings b ON b.source_id=l.source_id AND b.claim_request_id=l.claim_request_id AND b.claim_id=$3
+        LEFT JOIN keypackage_claim_welcome_bindings b ON b.source_id=l.source_id AND b.claim_request_token=l.claim_request_token AND b.claim_id=$3
         LEFT JOIN mls_welcome_deliveries w ON w.welcome_id=b.welcome_id AND w.keypackage_claim_ref=b.claim_id
-        LEFT JOIN mls_recipient_claim_winners rw ON rw.source_id=l.source_id AND rw.claim_request_id=l.claim_request_id AND rw.claim_id=$3
-        LEFT JOIN mls_claim_entry_finalities f ON f.source_id=l.source_id AND f.claim_request_id=l.claim_request_id AND f.claim_id=$3
-        WHERE l.source_id=$1 AND l.claim_request_id=$2")
+        LEFT JOIN mls_recipient_claim_winners rw ON rw.source_id=l.source_id AND rw.claim_request_token=l.claim_request_token AND rw.claim_id=$3
+        LEFT JOIN mls_claim_entry_finalities f ON f.source_id=l.source_id AND f.claim_request_token=l.claim_request_token AND f.claim_id=$3
+        WHERE l.source_id=$1 AND l.claim_request_token=$2")
         .bind::<Text,_>(source).bind::<Text,_>(request).bind::<Text,_>(&entry.claim_id)
         .get_result::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?.payload;
     let consumed = if !facts["consume"].is_null() {
@@ -202,20 +202,20 @@ pub(crate) async fn freeze(
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_,PgTransactionError,_>(async |conn| {
         let Some(row)=sql_query("SELECT outcome AS payload FROM peer_keypackage_claims
-            WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3 AND keypackage_id IS NOT NULL
+            WHERE source_id=$1 AND claim_request_token=$2 AND request_digest=$3 AND keypackage_id IS NOT NULL
             AND key_package_use='single_use' AND state IN ('claimed','consumed','revoked','expired')
             AND outcome IS NOT NULL AND expires_at<=floor(extract(epoch FROM clock_timestamp())) FOR UPDATE")
             .bind::<Text,_>(source).bind::<Text,_>(request).bind::<Text,_>(digest).get_result::<JsonPayloadRow>(&mut *conn)
             .await.optional()? else {return Ok(())};
         let batch:KeyPackagesClaimResponseBody=serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
-        let intent_row = sql_query("SELECT request_body AS payload FROM keypackage_claim_sources WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3 FOR SHARE")
+        let intent_row = sql_query("SELECT request_body AS payload FROM keypackage_claim_sources WHERE source_id=$1 AND claim_request_token=$2 AND request_digest=$3 FOR SHARE")
 .bind::<Text,_>(source).bind::<Text,_>(request).bind::<Text,_>(digest)
 .get_result::<JsonPayloadRow>(&mut *conn).await?;
 let intent: arkret_models_crypto::KeyPackagesClaimRequestBody=serde_json::from_value(intent_row.payload).map_err(PersistenceError::database)?;
 batch.validate_for_request(&intent).map_err(PersistenceError::database)?;
         let at=arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let original=&batch.claim_receipt;
-        if original.source_id.as_str()!=source || original.claim_request_id.as_str()!=request || original.request_digest.as_str()!=digest
+        if original.source_id.as_str()!=source || original.claim_request_token.as_str()!=request || original.request_digest.as_str()!=digest
             || at < original.expires_at+jiff::SignedDuration::from_mins(10) {return Ok(())}
         if let Some(actor) = intent.target_actor_id.as_ref().and_then(arkret_wire::ActorId::as_realm_actor_id) {
             let authority = sql_query("SELECT to_jsonb(service_id) AS payload FROM realm_authorities WHERE realm_id=$1 FOR SHARE")
@@ -240,7 +240,7 @@ batch.validate_for_request(&intent).map_err(PersistenceError::database)?;
         let receipt=sign(state,at,&original.destination_id)?;
         receipt.validate_shape().map_err(PersistenceError::database)?;
         if receipt.terminal_at!=at || receipt.terminal_state!=state || receipt.source_id!=original.source_id || receipt.destination_id!=original.destination_id
-            || receipt.claim_request_id!=original.claim_request_id || receipt.request_digest!=original.request_digest {
+            || receipt.claim_request_token!=original.claim_request_token || receipt.request_digest!=original.request_digest {
             return Err(PersistenceError::Internal("receipt issuer changed the original closure".into()).into());
         }
         let value=serde_json::to_value(&receipt).map_err(PersistenceError::database)?;
@@ -248,23 +248,23 @@ batch.validate_for_request(&intent).map_err(PersistenceError::database)?;
         // needs the original claim and its independent issuance history.
         if intent.target_actor_id.as_ref().and_then(arkret_wire::ActorId::as_realm_actor_id).is_some() {
             let moved = sql_query("UPDATE realm_claim_issuer_histories h SET closed_claim_outcome=c.outcome
-                FROM peer_keypackage_claims c WHERE h.source_id=$1 AND h.claim_request_id=$2
-                AND c.source_id=h.source_id AND c.claim_request_id=h.claim_request_id
+                FROM peer_keypackage_claims c WHERE h.source_id=$1 AND h.claim_request_token=$2
+                AND c.source_id=h.source_id AND c.claim_request_token=h.claim_request_token
                 AND c.consume_receipt IS NOT NULL AND h.closed_claim_outcome IS NULL")
                 .bind::<Text,_>(source).bind::<Text,_>(request).execute(&mut *conn).await?;
             if moved == 0 && sql_query("SELECT EXISTS(SELECT 1 FROM peer_keypackage_claims
-                WHERE source_id=$1 AND claim_request_id=$2 AND consume_receipt IS NOT NULL) AS present")
+                WHERE source_id=$1 AND claim_request_token=$2 AND consume_receipt IS NOT NULL) AS present")
                 .bind::<Text,_>(source).bind::<Text,_>(request)
                 .get_result::<Presence>(&mut *conn).await?.present {
                 return Err(PersistenceError::Conflict("Realm consume original cannot be archived".into()).into());
             }
         }
         sql_query("UPDATE peer_keypackage_claims SET state=$4->>'terminal_state', terminal_receipt=$4,outcome=NULL,updated_at=$5
-            WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3")
+            WHERE source_id=$1 AND claim_request_token=$2 AND request_digest=$3")
             .bind::<Text,_>(source).bind::<Text,_>(request).bind::<Text,_>(digest).bind::<Jsonb,_>(value)
             .bind::<BigInt,_>(at.as_second()).execute(&mut *conn).await?;
         if state==Terminal::UnacceptedExpired {
-            sql_query("DELETE FROM mls_leaf_allocations WHERE source_id=$1 AND claim_request_id=$2")
+            sql_query("DELETE FROM mls_leaf_allocations WHERE source_id=$1 AND claim_request_token=$2")
                 .bind::<Text,_>(source).bind::<Text,_>(request).execute(conn).await?;
         }
         Ok(())

@@ -40,6 +40,11 @@ fn operations(
         .map_err(coland_storage::PersistenceError::wire_validation)?;
     let mut action = CapabilityActionId::ObjectRead;
     let targets = match &request.selector {
+        Selector::MessageRevision(
+            arkret_models_applet::exact_current_state::MessageRevisionSelector::MessageRevision {
+                message_id,
+            },
+        ) => vec![object_target(realm, message_id.as_str())],
         Selector::StrandWatch(_)
         | Selector::MemberJoinOrigin(_)
         | Selector::MemberCleanupBasis(_) => {

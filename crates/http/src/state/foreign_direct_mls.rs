@@ -388,7 +388,7 @@ fn replay(
         };
         if sender_class!=arkret_models_kernel::events_payloads::mls_proposal_admission::MlsProposalSenderClass::Member || sender_leaf.is_none_or(|leaf|leaf.actor_id!=event.actor_id) || previous_epoch!=payload.base_epoch() || epoch!=payload.next_epoch() || tracker.governance_binding().map_err(|error|fail(&error))? != *payload.governance_binding() { return Err("MLS public transition differs from accepted Event".into()) }
         reference = event.event_id.clone();
-        covered = payload.covers_key_access_revision();
+        covered = payload.covered_key_access_revision();
         if initial.is_none()
             && exact_pair(
                 &tracker.leaves().map_err(|error| fail(&error))?,

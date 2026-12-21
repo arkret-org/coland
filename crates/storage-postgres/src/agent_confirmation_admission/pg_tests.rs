@@ -71,7 +71,11 @@ fn event(
     };
     let event = arkret_wire::test_support::raw_event_for_actor_at(
         kind.as_str(),
-        arkret_wire::ScopeRef::Realm { realm_id },
+        if kind.as_str() == arkret_wire::event_kind_str::REALM_CREATE {
+            arkret_wire::ScopeRef::RealmGenesis
+        } else {
+            arkret_wire::ScopeRef::Realm { realm_id }
+        },
         ActorId::account(actor.clone()),
         payload,
         at(f) + jiff::SignedDuration::from_secs(offset),
@@ -184,7 +188,7 @@ async fn request(f: &Fixture, pool: &PgPool, target: &Event) {
     };
     let payload = json!({"request_id":"request-1","agent_id":agent(f).principal_id,"controller_account_id":owner(f),"proposed_action":action,
         "target":{"kind":"realm","realm_id":realm(f)},"request_canonical_digest":arkret_canonical::canonical_sha256(target).unwrap(),
-        "expires_at":arkret_canonical::format_timestamp_canonical(at(f)+jiff::SignedDuration::from_secs(120)),"created_at":arkret_canonical::format_timestamp_canonical(at(f)+jiff::SignedDuration::from_secs(1))});
+        "expires_at":arkret_canonical::format_timestamp_canonical(at(f)+jiff::SignedDuration::from_secs(120))});
     let source = event(
         f,
         EventKind::AgentActionRequest,
@@ -370,15 +374,8 @@ async fn private_request_selects_agent_actor_when_controller_is_the_producer() {
     );
     target.executed_by = Some(ActorId::account(owner(&f)));
     target.authorization_ref = Some(
-        arkret_wire::AuthorizationRef::new(format!(
-            "did:webvh:{}:agent.example#managed-controller",
-            agent(&f)
-                .principal_id
-                .as_str()
-                .strip_prefix("ak:did_core:webvh:")
-                .unwrap()
-        ))
-        .unwrap(),
+        arkret_wire::AuthorizationRef::new(format!("{}#managed-controller", f.origin.agent_did))
+            .unwrap(),
     );
     let target = signed(
         &f,

@@ -32,7 +32,7 @@ struct Count {
 // metadata is damaged; an expired intent cannot become valid by replay.
 const PRUNE_ATTEMPTS_SQL: &str = "DELETE FROM keypackage_claim_attempts t WHERE expires_at<=clock_timestamp() \
      AND NOT EXISTS(SELECT 1 FROM keypackage_claim_sources s \
-       WHERE s.source_id=t.source_id AND s.claim_request_id=t.claim_request_id \
+       WHERE s.source_id=t.source_id AND s.claim_request_token=t.claim_request_token \
          AND (s.request_body->>'expires_at')::timestamptz>clock_timestamp())";
 
 // The handler has already authenticated both layers. Only the SDK command
@@ -107,7 +107,7 @@ pub(crate) async fn record_attempt(
         | PeerKeyPackageRequesterAuthorization::RealmDevice { signed_at, .. } => *signed_at,
     };
     let source = body.service_binding.source_id.as_str();
-    let identity = body.claim_request_id.as_str();
+    let identity = body.claim_request_token.as_str();
     let digest = arkret_canonical::canonical_sha256(body).map_err(PersistenceError::database)?;
     let source_target = arkret_canonical::canonical_sha256(&[source, &target])
         .map_err(PersistenceError::database)?;
@@ -141,17 +141,17 @@ pub(crate) async fn record_attempt(
         // including Human and Agent claims with no allocated package yet.
         // This records an obligation to reconcile, not accepted membership or
         // permission to install any endpoint in the recovery inventory.
-        sql_query("INSERT INTO keypackage_claim_sources(source_id,claim_request_id,request_digest,request_body,governing_realm_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
+        sql_query("INSERT INTO keypackage_claim_sources(source_id,claim_request_token,request_digest,request_body,governing_realm_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
             .bind::<Text,_>(source).bind::<Text,_>(identity).bind::<Text,_>(&digest)
             .bind::<Jsonb,_>(serde_json::to_value(body).map_err(PersistenceError::database)?)
             .bind::<Nullable<Text>,_>(body.target_actor_id.as_ref().and_then(|actor|actor.as_realm_actor_id()).map(|actor|actor.realm_id.as_str()))
             .execute(&mut *conn).await?;
-        let original=sql_query("SELECT request_digest,NULL::text AS rejection_reason FROM keypackage_claim_sources WHERE source_id=$1 AND claim_request_id=$2")
+        let original=sql_query("SELECT request_digest,NULL::text AS rejection_reason FROM keypackage_claim_sources WHERE source_id=$1 AND claim_request_token=$2")
             .bind::<Text,_>(source).bind::<Text,_>(identity).get_result::<Attempt>(&mut *conn).await?;
         if original.request_digest != digest { return Ok(PeerKeyPackageClaimRateDecision::DuplicateConflict); }
         sql_query(PRUNE_ATTEMPTS_SQL)
             .execute(&mut *conn).await.map_err(PersistenceError::database)?;
-        if let Some(existing) = sql_query("SELECT request_digest,rejection_reason FROM keypackage_claim_attempts WHERE source_id=$1 AND claim_request_id=$2")
+        if let Some(existing) = sql_query("SELECT request_digest,rejection_reason FROM keypackage_claim_attempts WHERE source_id=$1 AND claim_request_token=$2")
             .bind::<Text,_>(source).bind::<Text,_>(identity).get_result::<Attempt>(&mut *conn).await.optional().map_err(PersistenceError::database)? {
             return Ok(if existing.request_digest != digest { PeerKeyPackageClaimRateDecision::DuplicateConflict }
                 else if existing.rejection_reason.is_none() { PeerKeyPackageClaimRateDecision::Allowed }
@@ -165,7 +165,7 @@ pub(crate) async fn record_attempt(
                 .bind::<Text,_>(key).bind::<Timestamptz,_>(since).get_result::<Count>(&mut *conn).await.map_err(PersistenceError::database)?.count;
             allowed &= count < 5;
         }
-        sql_query("INSERT INTO keypackage_claim_attempts(source_id,claim_request_id,request_digest,requester_identity,target_identity,source_target_identity,rejection_reason,attempted_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+        sql_query("INSERT INTO keypackage_claim_attempts(source_id,claim_request_token,request_digest,requester_identity,target_identity,source_target_identity,rejection_reason,attempted_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
             .bind::<Text,_>(source).bind::<Text,_>(identity).bind::<Text,_>(&digest).bind::<Text,_>(&requester).bind::<Text,_>(&target).bind::<Text,_>(&source_target)
             .bind::<Nullable<Text>,_>(if allowed { None } else { Some("keypackage_claim_rate_limited") }).bind::<Timestamptz,_>(now).bind::<Timestamptz,_>(body.expires_at + jiff::SignedDuration::from_mins(10))
             .execute(&mut *conn).await.map_err(PersistenceError::database)?;

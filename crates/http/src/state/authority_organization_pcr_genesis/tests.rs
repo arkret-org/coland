@@ -19,22 +19,6 @@ use salvo::test::{ResponseExt as _, TestClient};
 use super::super::AppState;
 use crate::sql_fault_matrix;
 
-// Every authenticated HTTP attempt consumes exactly one new transport nonce,
-// even when admission is refused or returns a prior durable outcome.
-fn assert_only_peer_nonce(
-    mut before: std::collections::BTreeMap<String, serde_json::Value>,
-    mut after: std::collections::BTreeMap<String, serde_json::Value>,
-) {
-    let key = "federation_signature_nonces";
-    let old = before.remove(key).unwrap();
-    let new = after.remove(key).unwrap();
-    let old = old.as_array().unwrap();
-    let new = new.as_array().unwrap();
-    assert_eq!(new.len(), old.len() + 1);
-    assert!(old.iter().all(|row| new.contains(row)));
-    assert_eq!(before, after);
-}
-
 struct OriginTls(rustls::ServerConfig);
 impl salvo::conn::IntoConfigStream<rustls::ServerConfig> for OriginTls {
     type Stream = futures_util::stream::Once<std::future::Ready<rustls::ServerConfig>>;
@@ -238,6 +222,14 @@ async fn submit_peer_source(
         ),
         ("source-service-id", source.to_owned()),
         ("destination-service-id", state.service_id().to_owned()),
+        (
+            "source-trust-domain",
+            state.config().trust_domain.to_string(),
+        ),
+        (
+            "destination-trust-domain",
+            state.config().trust_domain.to_string(),
+        ),
     ] {
         headers.insert(
             reqwest::header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
@@ -260,7 +252,11 @@ async fn submit_peer_source(
         let signature = arkret_signatures::http_signature::sign_http_message_for_scenario(
             &parts,
             arkret_signatures::http_signature::HttpSignatureScenario::ServiceToServiceV1,
-            &["content-digest"],
+            &[
+                "content-digest",
+                "source-trust-domain",
+                "destination-trust-domain",
+            ],
             "sig1",
             method.as_str(),
             arkret_canonical::Timestamp::now().as_second(),
@@ -335,7 +331,7 @@ async fn signed_peer_single_create_accepts_original_and_cold_replay_without_huma
             &fixture.write.request.event_submission.event, commit,
         ).await.unwrap().unwrap();
         assert_eq!(arkret_canonical::canonical_json_bytes(&cold_fact).unwrap(), fact_bytes);
-        assert_only_peer_nonce(rows.clone(), sql_fault_matrix::snapshot(&pool).await);
+        assert_eq!(sql_fault_matrix::snapshot(&pool).await, rows);
     }).await;
 }
 
@@ -359,7 +355,7 @@ async fn authenticated_peer_cannot_use_host_identity_instead_of_organization_roo
         assert_eq!(response.status_code, Some(StatusCode::FORBIDDEN));
         let problem: arkret_wire::Problem = response.take_json().await.unwrap();
         assert_eq!(problem.code(), "capability_denied");
-        assert_only_peer_nonce(before.clone(), sql_fault_matrix::snapshot(&pool).await);
+        assert_eq!(sql_fault_matrix::snapshot(&pool).await, before);
     })
     .await;
 }
@@ -402,7 +398,7 @@ async fn current_origin_revocation_overrides_retained_prefix_and_origin_rollback
             before.remove(table);
             after.remove(table);
         }
-        assert_only_peer_nonce(before, after);
+        assert_eq!(after, before);
         let durable = state
             .dids()
             .document(fixture.organization_did.as_str())
@@ -425,7 +421,7 @@ async fn current_origin_revocation_overrides_retained_prefix_and_origin_rollback
         assert_eq!(response.status_code, Some(StatusCode::SERVICE_UNAVAILABLE));
         let problem: arkret_wire::Problem = response.take_json().await.unwrap();
         assert_eq!(problem.code(), "temporarily_unavailable");
-        assert_only_peer_nonce(before.clone(), sql_fault_matrix::snapshot(&pool).await);
+        assert_eq!(sql_fault_matrix::snapshot(&pool).await, before);
     })
     .await;
 }
@@ -545,19 +541,12 @@ async fn finite_service_successor_authenticates_the_actual_service_source_not_th
             &arkret_wire::Did::new(&fixture.producer.did).unwrap(),
         )
         .unwrap();
-        crate::state::test_station_routes::install(
-            &state,
-            vec![(
-                fixture.write.producer_service_resolution.clone().unwrap(),
-                state.config().trust_domain.clone(),
-            )],
-        );
         assert_ne!(source, state.service_core_id());
         let before = sql_fault_matrix::snapshot(&pool).await;
         let mut wrong = submit(&state, &request, true).await;
         let problem: arkret_wire::Problem = wrong.take_json().await.unwrap();
         assert_eq!(problem.code(), "failed_precondition");
-        assert_only_peer_nonce(before.clone(), sql_fault_matrix::snapshot(&pool).await);
+        assert_eq!(sql_fault_matrix::snapshot(&pool).await, before);
         let signer = (
             arkret_wire::DidUrl::new(&fixture.producer.did_key_id).unwrap(),
             Arc::new(ed25519_dalek::SigningKey::from_bytes(
@@ -583,7 +572,7 @@ async fn finite_service_successor_authenticates_the_actual_service_source_not_th
             arkret_canonical::canonical_json_bytes(&first).unwrap(),
             arkret_canonical::canonical_json_bytes(&again).unwrap()
         );
-        assert_only_peer_nonce(rows.clone(), sql_fault_matrix::snapshot(&pool).await);
+        assert_eq!(sql_fault_matrix::snapshot(&pool).await, rows);
     })
     .await;
 }
@@ -600,7 +589,6 @@ async fn finite_device_successor_uses_its_accepted_device_station_and_exact_comp
         let arkret_models_identity::ResolutionMethodHistoryEvidence::WebvhLog {log_entries,..}=&resolution.method_history_evidence
             else {panic!("real executor Station must publish native history")};
         executor_origin.publish(log_entries);
-        crate::state::test_station_routes::install_peers(&state, &[&executor]).await;
         super::native_history(&state,&executor.service_did()).await.unwrap();
         let human=accepted_executor_device(&executor,&executor_pool).await;
         let mut event=live_change(&fixture,&genesis).event;
@@ -616,7 +604,9 @@ async fn finite_device_successor_uses_its_accepted_device_station_and_exact_comp
             &organization_change::votes(&fixture,created_at+SignedDuration::from_secs(1)));
         let mut request=PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
             arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody {
-            session_anchor_at:None,claim_issuer_resolution:None,endpoint_auth_bundles:Vec::new(),
+            session_anchor_at: None,
+            claim_issuer_resolution: None,
+            endpoint_auth_bundles:Vec::new(),
             service_resolutions:Vec::new(),branch:arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 event_submission:submission,mls_group_state_material:None,content_backup_sources:None,
                 producer_device_evidence:None,producer_agent_evidence:None,successor_device_evidence:None,
@@ -629,7 +619,7 @@ async fn finite_device_successor_uses_its_accepted_device_station_and_exact_comp
         let mut wrong=submit(&state,&request,true).await;
         let problem:arkret_wire::Problem=wrong.take_json().await.unwrap();
         assert_eq!(problem.code(),"failed_precondition");
-        assert_only_peer_nonce(before.clone(), sql_fault_matrix::snapshot(&pool).await);
+        assert_eq!(sql_fault_matrix::snapshot(&pool).await,before);
         let source=executor.service_core_id();
         let signer=super::governor_signer(&executor).await.unwrap();
         let mut response=submit_peer_source(&state,&request,source.as_str(),Some(signer.clone())).await;
@@ -646,6 +636,6 @@ async fn finite_device_successor_uses_its_accepted_device_station_and_exact_comp
         assert_eq!(again.status_code,Some(StatusCode::OK));
         let again:PeerAuthoritySubmitResponseBody=again.take_json().await.unwrap();
         assert_eq!(arkret_canonical::canonical_json_bytes(&first).unwrap(),arkret_canonical::canonical_json_bytes(&again).unwrap());
-        assert_only_peer_nonce(rows.clone(), sql_fault_matrix::snapshot(&pool).await);
+        assert_eq!(sql_fault_matrix::snapshot(&pool).await,rows);
     }).await;
 }

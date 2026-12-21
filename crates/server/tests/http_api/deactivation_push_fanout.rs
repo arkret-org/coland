@@ -250,31 +250,7 @@ impl ReceiptGateway {
         use std::sync::atomic::{AtomicBool, AtomicU8};
         use std::sync::{Arc, Mutex};
 
-        use rustls::pki_types::pem::PemObject as _;
-        let read = |name: &str| {
-            std::fs::read(
-                std::env::var_os(name)
-                    .unwrap_or_else(|| panic!("{name} required: use run-native-rust-tests.py")),
-            )
-            .unwrap()
-        };
-        assert_eq!(read("SSL_CERT_FILE"), read("COTEST_RUN_SCOPED_CA_PEM"));
-        let certificates =
-            rustls::pki_types::CertificateDer::pem_slice_iter(&read("COLAND_TLS_CERT_PATH"))
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-        let private_key =
-            rustls::pki_types::PrivateKeyDer::from_pem_slice(&read("COLAND_TLS_KEY_PATH")).unwrap();
-        let tls = Arc::new(
-            rustls::ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(certificates, private_key)
-            .unwrap(),
-        );
+        let tls = Arc::new(coland_test_support::native_tls::server_config());
         let base = format!("https://{}/", listener.local_addr().unwrap());
         listener.set_nonblocking(true).unwrap();
         let mode = Arc::new(AtomicU8::new(0));

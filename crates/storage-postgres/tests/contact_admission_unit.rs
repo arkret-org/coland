@@ -3,8 +3,8 @@
 //!
 //! A Contact Event, its covering `StreamCommit`, the holder-private Contact row
 //! and the frozen completion intent commit in one transaction. The request-slot
-//! CAS the intent signs -- a request's slot revision and predecessor, a normal
-//! response's exact lifetime revision and original predecessor -- is
+//! CAS the intent signs -- a request's slot version and predecessor, a normal
+//! response's exact lifetime version and original predecessor -- is
 //! recomputed from the row that transaction locks, so a stale, foreign or
 //! rewritten observation refuses the whole unit with zero writes.
 
@@ -121,18 +121,18 @@ fn intent(
     action: ContactCompletionAction,
     accepted_at: Timestamp,
 ) -> ContactCompletionIntent {
+    use arkret_wire::ServiceOperationId;
+    let operation_id = match &action {
+        ContactCompletionAction::Request { .. } => ServiceOperationId::SelfContactCommandRequestV1,
+        ContactCompletionAction::Response { .. } => ServiceOperationId::SelfContactCommandRespondV1,
+        ContactCompletionAction::Reject { .. } => ServiceOperationId::SelfContactCommandRejectV1,
+        ContactCompletionAction::ScopeUpdate => ServiceOperationId::SelfContactScopeCommandUpdateV1,
+        ContactCompletionAction::Tombstone => ServiceOperationId::SelfContactCommandTombstoneV1,
+    };
     let request = matches!(action, ContactCompletionAction::Request { .. });
     let mut intent = ContactCompletionDraft {
         event: event.clone(),
-        operation_id: arkret_wire::ProtocolOpaqueId::new(format!(
-            "contact-{}",
-            event
-                .event_id
-                .event_digest()
-                .as_str()
-                .trim_start_matches("sha256:")
-        ))
-        .unwrap(),
+        operation_id,
         holder: holder.clone(),
         action,
         response_binding: ContactCompletionBinding {
@@ -173,7 +173,7 @@ fn slot(
     ContactRequestSlotState {
         owner_id: owner.contact_actor_id(),
         peer_id: peer.contact_actor_id(),
-        revision: sequence,
+        version: sequence,
         head_event_ref: (*refs.last().unwrap()).clone(),
         operation_digest: None,
         request_choice: Some(coland_domain::identity::ContactRequestChoice::Open {
@@ -245,7 +245,7 @@ async fn requested(database: &TestDatabase) -> Requested {
         &alice(),
         &bob(),
         ContactCompletionAction::Request {
-            revision: 1,
+            version: 1,
             predecessor_event_ref: None,
         },
         accepted_at,
@@ -405,7 +405,7 @@ async fn response(
     row.request_slot_states.push(ContactRequestSlotState {
         owner_id: bob().contact_actor_id(),
         peer_id: alice().contact_actor_id(),
-        revision: 1,
+        version: 1,
         head_event_ref: event.event_id.clone(),
         operation_digest: None,
         request_choice: Some(coland_domain::identity::ContactRequestChoice::Normal {
@@ -447,7 +447,7 @@ async fn reverse_request(requested: &mut Requested) -> ContactCompletionIntent {
         &bob(),
         &alice(),
         ContactCompletionAction::Request {
-            revision: 1,
+            version: 1,
             predecessor_event_ref: None,
         },
         at,
@@ -528,7 +528,7 @@ async fn rejection(
         .iter_mut()
         .find(|state| state.owner_id == bob().contact_actor_id())
         .unwrap();
-    own.revision = 2;
+    own.version = 2;
     own.head_event_ref = event.event_id.clone();
     own.request_choice = Some(coland_domain::identity::ContactRequestChoice::Rejected {
         request_event_ref: receipt.core.request_event_ref.clone(),
@@ -668,7 +668,7 @@ async fn request_and_normal_response_commit_with_the_slot_cas_they_sign() {
         .iter()
         .find(|state| state.owner_id == bob().contact_actor_id())
         .unwrap();
-    assert_eq!(responder_slot.revision, 1);
+    assert_eq!(responder_slot.version, 1);
     assert_eq!(responder_slot.head_event_ref, response_id);
     assert_eq!(
         contacts
@@ -733,7 +733,7 @@ async fn moved_contact_row_retries_the_frozen_event_but_consumed_slot_still_conf
     let original_event =
         arkret_canonical::canonical_json_bytes(&planned.authority_commit.event).unwrap();
     // The private projection timestamp is stale, while the holder's signed
-    // revision and predecessor still name the exact durable operation slot.
+    // version and predecessor still name the exact durable operation slot.
     planned
         .contact_projection
         .as_mut()
@@ -866,7 +866,7 @@ async fn glare_choice_refuses_stale_rejection_without_advancing_the_slot() {
             .iter_mut()
             .find(|state| state.owner_id == bob().contact_actor_id())
             .unwrap();
-        assert_eq!(own.revision, outgoing.core.revision);
+        assert_eq!(own.version, outgoing.core.revision);
         assert_eq!(own.head_event_ref, outgoing.core.request_event_ref);
         assert!(
             matches!(&own.request_choice, Some(ContactRequestChoice::Open {request_event_ref}) if request_event_ref == &outgoing.core.request_event_ref)

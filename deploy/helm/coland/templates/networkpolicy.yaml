@@ -25,26 +25,44 @@ spec:
       ports:
         - protocol: TCP
           port: {{ .Values.service.port }}
-  {{- if or .Values.networkPolicy.egress.databaseCidrs .Values.networkPolicy.egress.objectStorageCidrs .Values.networkPolicy.egress.oauthCidrs }}
+  {{- $egress := .Values.networkPolicy.egress }}
+  {{- $https := concat $egress.objectStorageCidrs $egress.oauthCidrs }}
+  {{- if or $egress.databaseCidrs $https $egress.dns.enabled }}
   egress:
+    {{- with $egress.databaseCidrs }}
     - to:
-        {{- range .Values.networkPolicy.egress.databaseCidrs }}
+        {{- range . }}
         - ipBlock:
             cidr: {{ . | quote }}
         {{- end }}
-        {{- range .Values.networkPolicy.egress.objectStorageCidrs }}
-        - ipBlock:
-            cidr: {{ . | quote }}
-        {{- end }}
-        {{- range .Values.networkPolicy.egress.oauthCidrs }}
+      ports:
+        - protocol: TCP
+          port: 5432
+    {{- end }}
+    {{- with $https }}
+    - to:
+        {{- range . }}
         - ipBlock:
             cidr: {{ . | quote }}
         {{- end }}
       ports:
         - protocol: TCP
           port: 443
+    {{- end }}
+    {{- if $egress.dns.enabled }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml $egress.dns.namespaceSelector | nindent 14 }}
+          podSelector:
+            matchLabels:
+              {{- toYaml $egress.dns.podSelector | nindent 14 }}
+      ports:
+        - protocol: UDP
+          port: 53
         - protocol: TCP
-          port: 5432
+          port: 53
+    {{- end }}
   {{- else }}
   egress: []
   {{- end }}

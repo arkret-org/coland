@@ -242,7 +242,7 @@ and rollout-only switches that should be managed deliberately.
 | `COLAND_CAPTURE_HOST_INBOX` | unset | Private absolute directory on the HTTPS host. Both host settings are required for forwarding. Atomically rename the signed input to ready.json and consume result.json before starting another job. Check for a result with a controlled test job. |
 | `COLAND_CAPTURE_LEASE_INBOX` | unset | Private absolute directory for the HTTPS issuer and supervisor. Use an existing directory distinct from the host inbox, without symlinks. Requires capture uploads enabled. Publish lease.json atomically and verify the challenge response on the supervisor channel. |
 | COLAND_LIVEKIT_API_KEY | unset | API key for a shared LiveKit deployment. The JWT issuer identifies LiveKit. The protocol issuer_kid identifies the Station signing method. |
-| COLAND_LIVEKIT_FOCI_FILE | unset | Mount a secret JSON array for distinct LiveKit deployments. Each entry requires focus_id, execution_connect_url (wss), api_key, api_secret and admission_token. Supply unique URLs and credentials. Use this setting alone, without shared cluster settings. Missing focus bindings fail closed. |
+| COLAND_LIVEKIT_FOCI / COLAND_LIVEKIT_FOCI_FILE | unset | Supply the JSON array directly or mount it as a secret file for distinct LiveKit deployments. Choose one source. Each entry requires focus_id, execution_connect_url (wss), api_key, api_secret and admission_token. Supply unique URLs and credentials. Use this setting alone, without shared cluster settings. Missing focus bindings fail closed. |
 | `COLAND_LIVEKIT_API_SECRET` | unset | LiveKit API Secret (`*_FILE` form supported). HMAC-SHA256 signing key for the LiveKit JWT; never exposed in any cell, `/health`, or describe payload. Required together with `COLAND_LIVEKIT_API_KEY` to mint LiveKit backend tokens. |
 | `COLAND_RESUMABLE_UPLOAD_DIR` | `./coland-resumable-uploads` | Directory for resumable-upload staging files. |
 | `COLAND_RESUMABLE_UPLOAD_TTL_SECS` | `86400` | Incomplete resumable-upload TTL; minimum 60 seconds. |
@@ -347,6 +347,63 @@ container without `COLAND_FIRST_PROVISIONING`; it is a one-time authorization,
 not a permanent runtime setting. S3-compatible backends do not need a media
 volume.
 
+### Station configuration and outbound trust
+
+Use `--config <path> --no-env-overrides` to read only the named deployment
+file. Dollar signs in its values are literal in this mode. Without the flag,
+ambient settings take precedence. The five scheduling probes require both the
+`conformance-harness` feature and development mode. Configure the loopback
+history observer with `COTEST_AGENT_HISTORY_HANDOFF` only in that harness.
+
+For file-backed secrets, set either the direct value or the corresponding
+file path. Startup rejects conflicting sources and empty secret files.
+The signing, registration, media and storage inputs also support these paths.
+
+- `COLAND_STATION_SIGNING_KEY_FILE`
+- `COLAND_EMBEDDED_WEBVH_REGISTRATION_BEARER_FILE`
+- `COLAND_EXTERNAL_WEBVH_REGISTRATION_BEARER_FILE`
+- `COLAND_LIVEKIT_API_SECRET_FILE`
+- `COLAND_OBJECT_STORAGE_S3_SECRET_ACCESS_KEY_FILE`
+- `COLAND_OBJECT_STORAGE_S3_SESSION_TOKEN_FILE`
+
+The pinned HTTP client and the public TLS deployment probe share the same
+explicit CA roots. Set `SSL_CERT_FILE` to a PEM bundle, `SSL_CERT_DIR` to
+one or more directories separated by the platform path separator, or both.
+These settings replace the default roots. Coland reads them at startup.
+Restart the process to rotate this trust store. In file-only mode with no
+explicit roots these two clients use bundled WebPKI roots. Configure
+PostgreSQL trust separately using `sslrootcert` in its connection URL.
+
+### ARM64 build and Kubernetes inputs
+
+Build from a parent folder containing five sibling checkouts. Gitea checks
+out `arkret-spec` at `arkret` and supplies all four named BuildKit contexts.
+Grant `CI_REPO_TOKEN` read access to those repositories.
+
+```bash
+docker buildx build --platform linux/arm64 --load -t local/coland:test \
+  --build-context arkret-rust-sdk=arkret-rust-sdk \
+  --build-context arkret-spec=arkret \
+  --build-context floria=floria \
+  --build-context garth=garth \
+  -f coland/Dockerfile coland
+```
+
+The [native examples](deploy/k8s/) use `ghcr.io/arkret-org/coland`. Select
+a verified release and set the public URL, Station trust domain, Account
+Authority URL and its trust domain for the deployment. Create a dedicated
+`coland-runtime` Secret with the Station's `DATABASE_URL`, KeyStore wrapping
+key, and credentials for enabled features, including the internal authority
+channel and embedded registration when used. The native image defaults to
+filesystem object storage. Size the PVC for objects as well as identity data.
+Do not mount Coauth's configuration, KeyStore, keys or database credentials.
+
+Both examples run as UID/GID 10001. Ensure the PVC supports fsGroup or
+pre-provision its ownership. Reserve one writer for the persistent volume.
+After replacing the pod verify `/health`, `/readyz`, the same Station identity,
+the original data and rejection of replayed proofs. Keep provisioning disabled
+on every restart of an existing deployment.
+
 ### Helm
 
 The production chart lives at `deploy/helm/coland`. Render it before applying
@@ -355,10 +412,11 @@ so secrets and network ranges are explicit in the release artifact:
 ```bash
 helm template coland ./deploy/helm/coland \
   --namespace arkret \
-  --set image.tag=<tag> \
+  --set-string image.tag=0.3.0 \
   --set existingSecret=coland-runtime \
   --set env.COLAND_PUBLIC_BASE_URL=https://coland.example \
-  --set env.COLAND_FIRST_PROVISIONING=true \
+  --set env.COLAND_TRUST_DOMAIN=ak:trust_domain:coland.example \
+  --set-string env.COLAND_FIRST_PROVISIONING=false \
   --set env.COLAND_KEYSTORE_BACKEND=encrypted_file \
   --set env.COLAND_KEYSTORE_PATH=/var/lib/coland/keystore/coland.v1 \
   --set env.COLAND_ACCOUNT_AUTHORITY_URL=https://coauth.example
@@ -382,7 +440,12 @@ helm upgrade --install coland ./deploy/helm/coland \
 For production, set `networkPolicy.enabled=true` and provide
 `networkPolicy.egress.databaseCidrs`, `objectStorageCidrs`, and `oauthCidrs`
 for the actual PostgreSQL, S3-compatible object storage, and coauth
-introspection endpoints. Leave `COLAND_DEVELOPMENT_MODE` unset; the chart
+introspection endpoints. The chart permits PostgreSQL only on TCP 5432 and
+HTTPS only on TCP 443 for their respective CIDRs. DNS defaults to TCP and UDP
+53 for `k8s-app=kube-dns` pods in `kube-system`. Adjust
+`networkPolicy.egress.dns` for the cluster resolver. Disabling DNS with no
+listed CIDRs denies all egress. Include destinations needed for the startup
+TLS probe. Leave `COLAND_DEVELOPMENT_MODE` unset; the chart
 does not set it by default.
 
 ## 4. Front with TLS
@@ -697,23 +760,21 @@ original acceptance facts after a verified handoff; an old frozen audited Watch
 read cannot establish the new generation's current state and needs a new audit
 Event for a new observation.
 
-### Session budgets for local Realm submissions
+### Session budgets and issuer trust
 
-Coland uses the configured same-operator authority channel to look up the
-original session start for one authenticated Realm operation. It sends the
-non-secret grant reference, audience, presenting account and Event identity to
-`/_coauth/internal/session-budgets/check`. Coauth checks the live credential
-and returns the immutable start, check time and expiration. Coland applies
-each matching grant's duration at admission. Missing history cannot establish
-a positive session budget. Writes, reads, retries and credential refresh leave
-the original start unchanged.
+Deploy matching Station and Account Authority versions together. Before admitting
+requests the Station checks that its current DID document authorizes the Account
+Authority assertion key. Both services authenticate the internal introspection
+exchange. The Station submits the complete credential and its audience once per
+required freshness check. Keep internal credentials off public routes.
 
-For Agent issuance, Coauth supplies the reserved session ID and time anchors
-on the existing private Agent session authority read. During refresh it uses
-the original session start. A write or a refresh cannot move the hard deadline. Upgrade Coland before
-Coauth when rolling out this optional request field. Older Coauth versions can
-omit it. The Station still needs the issued credential and current authorization
-at Event submission.
+Coauth fixes `session_anchor_at` at initial issuance. The value in authenticated
+grant metadata stays unchanged across refresh, reconnect and restart. A recovery
+session starts at its own `not_before`. The Station checks the applicable duration
+at admission and delivery. A missing start cannot authorize a time-limited grant.
+For a session-backed authority forward, the originating Station includes the start
+in the signed request body. The governing Station applies its own admission clock.
+Neither a cached result nor a retry extends the deadline.
 
 ## 10. Hardening checklist
 

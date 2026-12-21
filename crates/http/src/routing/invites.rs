@@ -1016,12 +1016,7 @@ async fn enqueue_remote_invite_delivery(
     let entry =
         super::federation::resolved_peer_target(state, recipient_id.as_str(), "station", false)
             .await
-            .map_err(|e| {
-                crate::app_error!(
-                    FailedPrecondition,
-                    format!("recipient service has no verified route: {e}")
-                )
-            })?;
+            .map_err(|_| route::no_route())?;
     let payload_json =
         String::from_utf8(canonical::canonical_json_bytes(body).map_err(|error| {
             super::events::peer::schema_violation(format!(
@@ -1316,10 +1311,9 @@ pub(crate) fn resolve_core_invite_receive_policy(
 }
 
 #[cfg(test)]
-fn evaluate_invite_receive(
+fn evaluate_explicit_invite(
     state: &AppState,
     policy: &InviteReceivePolicy,
-    evidence: &IntroductionEvidence,
     inviter_actor_id: &arkret_wire::ActorId,
     subject: &str,
     recipient_id: &str,
@@ -1328,18 +1322,12 @@ fn evaluate_invite_receive(
     verified_consent: bool,
 ) -> ReceiveDecision {
     let at = now();
-    let locator_verified = match evidence {
-        IntroductionEvidence::LocatorRef { principal_locator } => {
-            verified_locator_for_recipient(state, principal_locator, subject, recipient_id, at)
-        }
-        _ => false,
-    };
     coland_domain::invite_receive::evaluate_resolved(
         constraints_for_surface(state, ReceivePolicySurface::InviteDelivery),
-        locator_verified,
+        false,
         at,
         policy,
-        &evidence.delivery_evidence().unwrap(),
+        &InviteDeliveryEvidence::ExplicitAddress,
         inviter_actor_id,
         subject,
         recipient_id,
@@ -1347,54 +1335,6 @@ fn evaluate_invite_receive(
         same_station,
         verified_consent,
     )
-}
-
-#[cfg(test)]
-fn verified_locator_for_recipient(
-    state: &AppState,
-    locator: &PrincipalLocator,
-    subject: &str,
-    recipient_id: &str,
-    at: arkret_canonical::Timestamp,
-) -> bool {
-    if locator.validate_minimal().is_err()
-        || locator.account_id.principal_id.as_str() != subject
-        || locator.account_id.station_id.as_str() != recipient_id
-        || locator.issued_at > at
-        || locator.expires_at <= at
-    {
-        return false;
-    }
-    locator.proofs.iter().any(|entry| {
-        let proof = &entry.proof;
-        if entry.proof_purpose != PrincipalLocatorProofPurpose::RecipientServiceAcceptance
-            || proof.created_at < locator.issued_at
-            || proof.created_at > at
-            || proof.created_at >= locator.expires_at
-        {
-            return false;
-        }
-        let Ok(transcript) = locator.proof_signing_bytes(proof) else {
-            return false;
-        };
-        let method = proof.verification_method.as_str();
-        let Ok(key) = crate::jws_verify::resolve_ed25519_pubkey(state, method) else {
-            return false;
-        };
-        crate::jws_verify::validate_verification_method_controller(recipient_id, method).is_ok()
-            && proof
-                .signature
-                .as_deref()
-                .filter(|_| proof.jws.is_none())
-                .is_some_and(|sig| {
-                    crate::jws_verify::verify_ed25519_signature_with_public_key(
-                        &transcript,
-                        sig,
-                        key.as_bytes(),
-                    )
-                    .is_ok()
-                })
-    })
 }
 
 fn constraints_for_surface(
@@ -1679,12 +1619,13 @@ mod invite_locator_security_tests {
             .expect("holder account");
 
         let station = state.service_core_id();
-        let (mut record, token) = new_invite_locator(
-            PRODUCTION_HOLDER,
-            state.service_id(),
-            InviteLocatorIssueRequestBody::default(),
-        )
-        .unwrap();
+        let options = InviteLocatorIssueRequestBody {
+            one_time_use: Some(true),
+            ..Default::default()
+        };
+        let request_hash = canonical::canonical_sha256(&options).unwrap();
+        let (mut record, token) =
+            new_invite_locator(PRODUCTION_HOLDER, state.service_id(), options).unwrap();
         record.service_resolution = Some(ServiceResolutionCarrier::ResolutionUrl {
             resolution_url: format!(
                 "{}{}",
@@ -1694,8 +1635,6 @@ mod invite_locator_security_tests {
         });
         let key = canonical::canonical_sha256(&(PRODUCTION_HOLDER, "issue", uuid::Uuid::now_v7()))
             .unwrap();
-        let request_hash =
-            canonical::canonical_sha256(&InviteLocatorIssueRequestBody::default()).unwrap();
         let cipher = private_retry::seal(
             &state,
             "locator-issue",
@@ -1729,6 +1668,14 @@ mod invite_locator_security_tests {
         .await;
         use salvo::test::ResponseExt as _;
         let locator: PrincipalLocator = response.take_json().await.unwrap();
+        let replay = salvo::test::TestClient::post(format!(
+            "{}/_arkret/open/invite-locators/resolve",
+            state.config().public_base_url
+        ))
+        .json(&InviteLocatorResolveRequestBody::new(&token))
+        .send(&crate::service(state.clone()))
+        .await;
+        assert_eq!(replay.status_code, Some(salvo::http::StatusCode::NOT_FOUND));
         let at = now();
         let resolution =
             crate::routing::system::service_resolution::current_authenticated_service_resolution(
@@ -1759,13 +1706,29 @@ mod invite_locator_security_tests {
             )
             .is_err()
         );
-        assert!(verified_locator_for_recipient(
-            &state,
-            &locator,
-            PRODUCTION_HOLDER,
-            state.service_id(),
-            at
-        ));
+        assert!(locator.proofs[0].proof.jws.is_none());
+        let mut legacy = locator.clone();
+        let binding = locator
+            .proof_signing_bytes(&locator.proofs[0].proof)
+            .unwrap();
+        legacy.proofs[0].proof.signature = None;
+        legacy.proofs[0].proof.jws = Some(
+            arkret_signatures::jws::sign_jws_ed25519(
+                &binding,
+                state.station_signing_key().as_ref(),
+            )
+            .unwrap(),
+        );
+        assert!(
+            arkret_identity::verify_principal_locator(
+                &legacy,
+                &expected,
+                &resolution,
+                Some(&token),
+                at,
+            )
+            .is_err()
+        );
 
         let station = &state.service_core_id();
         let mut raw =
@@ -1813,37 +1776,66 @@ mod invite_locator_security_tests {
                 .await
                 .is_err()
         );
-        assert!(!verified_locator_for_recipient(
-            &state,
-            &forged,
-            PRODUCTION_INVITER,
-            state.service_id(),
-            at
-        ));
-
-        let mut raw_payload_signature = locator.clone();
-        let mut payload = serde_json::to_value(&raw_payload_signature).unwrap();
-        payload.as_object_mut().unwrap().remove("proofs");
         use ed25519_dalek::Signer as _;
-        let wrong = state
-            .station_signing_key()
-            .sign(&canonical::canonical_json_bytes(&payload).unwrap());
-        raw_payload_signature.proofs[0].proof.signature =
-            Some(arkret_canonical::base64url_encode(wrong.to_bytes()));
-        assert!(!verified_locator_for_recipient(
-            &state,
-            &raw_payload_signature,
-            PRODUCTION_HOLDER,
-            state.service_id(),
-            at
+        let mut wrong = locator.clone();
+        let mut payload = serde_json::to_value(&locator).unwrap();
+        payload.as_object_mut().unwrap().remove("proofs");
+        wrong.proofs[0].proof.signature = Some(arkret_canonical::base64url_encode(
+            state
+                .station_signing_key()
+                .sign(&canonical::canonical_json_bytes(&payload).unwrap())
+                .to_bytes(),
         ));
-        assert!(!verified_locator_for_recipient(
-            &state,
-            &locator,
-            PRODUCTION_HOLDER,
-            state.service_id(),
-            locator.expires_at
-        ));
+        assert!(
+            arkret_identity::verify_principal_locator(
+                &wrong,
+                &expected,
+                &resolution,
+                Some(&token),
+                at,
+            )
+            .is_err()
+        );
+        assert!(
+            arkret_identity::verify_principal_locator(
+                &locator,
+                &expected,
+                &resolution,
+                Some(&token),
+                locator.expires_at,
+            )
+            .is_err()
+        );
+
+        // Only the registered signed original can bind a delivery. The token
+        // digest cannot substitute for it, even for the same account.
+        let digest = |value: &str| Hash::new(canonical::canonical_sha256(&value).unwrap()).unwrap();
+        let bind = async |reference: &Hash, intent: &str, attempt: &str| {
+            state
+                .invite_requests()
+                .locator_bind_delivery(
+                    &expected,
+                    reference,
+                    &digest(intent),
+                    coland_storage::InviteTransportAttempt {
+                        key_digest: &digest(attempt),
+                        request_digest: &digest("request"),
+                    },
+                    locator.expires_at,
+                    now(),
+                )
+                .await
+                .unwrap()
+        };
+        let signed = locator.delivery_reference().unwrap();
+        assert!(
+            bind(&locator.locator_ref_digest, "one", "token")
+                .await
+                .is_none()
+        );
+        let accepted = bind(&signed, "one", "first").await.unwrap();
+        assert_eq!(bind(&signed, "one", "retry").await, Some(accepted));
+        assert!(bind(&signed, "two", "other").await.is_none());
     }
 
     async fn production_holder_state() -> AppState {
@@ -2267,10 +2259,9 @@ mod invite_locator_security_tests {
             state.service_core_id().clone(),
         ));
         let evaluate_invite = |policy: &InviteReceivePolicy| {
-            evaluate_invite_receive(
+            evaluate_explicit_invite(
                 &state,
                 policy,
-                &IntroductionEvidence::ExplicitAddress,
                 &inviter_actor,
                 PRODUCTION_HOLDER,
                 state.service_id(),
@@ -2341,10 +2332,9 @@ mod invite_locator_security_tests {
 
         // `spec_default` allowlists only the high-trust kinds, so the delivery
         // downgrades to the low-trust tier and must stay out of the inbox.
-        let invite = evaluate_invite_receive(
+        let invite = evaluate_explicit_invite(
             &state,
             &policy,
-            &IntroductionEvidence::ExplicitAddress,
             &inviter_actor,
             PRODUCTION_HOLDER,
             state.service_id(),
@@ -2376,10 +2366,9 @@ mod invite_locator_security_tests {
         policy
             .holder_allowed_introduction_kinds
             .push("same_station".to_owned());
-        let invite = evaluate_invite_receive(
+        let invite = evaluate_explicit_invite(
             &state,
             &policy,
-            &IntroductionEvidence::ExplicitAddress,
             &inviter_actor,
             PRODUCTION_HOLDER,
             state.service_id(),

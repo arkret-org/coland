@@ -4,6 +4,7 @@ pub mod agent_origin;
 pub mod agent_scope_custody;
 pub mod historical_control_source;
 pub mod http_api;
+pub mod introspection;
 pub mod mls_public_fixture;
 pub mod sidecar_agent;
 

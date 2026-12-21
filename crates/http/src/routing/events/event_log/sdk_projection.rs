@@ -196,7 +196,7 @@ fn event_projection_operation_uuid(event_id: &str) -> uuid::Uuid {
 
 pub(crate) fn event_operation_id(envelope: &Value, event_id: &str) -> Option<LocalOperationId> {
     // Prefer the client-supplied alias when it's a valid LocalOperationId
-    // (a local UUIDv7). A client
+    // (`<uuid v7>` per `arkret-rust-sdk/identifiers`). A client
     // that authored the draft locally already dedupes on that value, so
     // honouring it keeps a resubmission idempotent end to end.
     //
@@ -216,13 +216,15 @@ pub(crate) fn event_operation_id(envelope: &Value, event_id: &str) -> Option<Loc
     {
         return Some(operation_id);
     }
-    // Derive the same local projection handle during admission and replay.
+    // Otherwise coland allocates the handle. `Operation` is
+    // `ak.local.operation_draft.v1` — an SDK-local reducer DTO, not a wire
+    // fact — so its id is the receiver's to mint, and the SDK
+    // requires a bare local UUIDv7. Deriving it from the
+    // Event id under a domain separator is what keeps it reproducible: live
+    // admission and `projection_operation_from_canonical_record` hydration
+    // must land on the same handle or the projection would re-key on reboot.
     let event_id = EventId::new(event_id.to_owned()).ok()?;
-    LocalOperationId::new(format!(
-        "{}",
-        event_projection_operation_uuid(event_id.as_str())
-    ))
-    .ok()
+    LocalOperationId::new(event_projection_operation_uuid(event_id.as_str()).to_string()).ok()
 }
 
 /// Strict accepted-envelope materialization for canonical scans. Privacy views

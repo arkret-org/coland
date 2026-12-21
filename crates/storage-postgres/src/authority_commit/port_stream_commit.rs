@@ -229,6 +229,23 @@ impl StreamCommitPort for PgAuthorityCommitStore {
         .transpose()
     }
 
+    async fn escrow_join_compensation(
+        &self,
+        submission: &arkret_wire::EventAdmissionSubmission,
+        history: &arkret_models_identity::AuthenticatedServiceResolution,
+        local: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<arkret_wire::StreamCommit> {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async |conn| {
+            Box::pin(membership_compensation::escrow(
+                conn, submission, history, local,
+            ))
+            .await
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
+
     async fn compensation_activation(
         &self,
         realm: &arkret_wire::RealmId,

@@ -102,7 +102,7 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
         arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(2),
     )
     .max(genesis.commit.committed_at);
-    let expiry = arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(30);
+    let expiry = arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(10);
     let mut authorization = sidecar_agent::runtime_key_authorization(
         &agent_did,
         controller,
@@ -267,7 +267,7 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
             created_at,
         );
         let mut strand = ordinary_realm::source_request(&pool, strand).await;
-        let operation_id = format!("{}", uuid::Uuid::now_v7());
+        let operation_id = uuid::Uuid::now_v7().to_string();
         assert_eq!(strand.projections.len(), 1);
         assert_eq!(
             strand.projections[0].event_id,

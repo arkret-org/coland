@@ -443,6 +443,7 @@ pub(super) async fn account_response(
     // a relevant notification to wake it early.
     let initial_has_delta = body.after.is_none()
         || (!delta_is_empty(&response) && !only_unavailable_details(&response));
+    let reader = crate::routing::session_budget::reader(&session);
     let body_stream = async_stream::stream! {
         if account_read_inputs_current(&state, &session, &body, wait_for_token.as_deref()).await.is_err() {
             yield Err(std::io::Error::other("account cursor authority changed before publication"));
@@ -716,7 +717,10 @@ pub(super) async fn account_response(
         }
     };
     let _ = res.add_header("content-type", "application/x-ndjson", true);
-    res.stream(body_stream.boxed());
+    res.stream(crate::routing::session_budget::delivery(
+        reader,
+        body_stream.boxed(),
+    ));
 }
 
 pub(super) fn account_unauthorized_frame()

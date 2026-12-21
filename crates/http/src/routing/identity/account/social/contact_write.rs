@@ -11,7 +11,7 @@ use arkret_models_collaboration::governance::peer_contact::{
 use arkret_models_identity::ServiceResolutionCarrier;
 #[cfg(test)]
 use arkret_wire::Base64UrlString;
-use arkret_wire::{DetachedObjectSignature, DidUrl, Event, IdempotencyKey, ProtocolOpaqueId};
+use arkret_wire::{DetachedObjectSignature, DidUrl, Event, IdempotencyKey, ServiceOperationId};
 #[cfg(test)]
 use base64::Engine as _;
 #[cfg(test)]
@@ -45,14 +45,14 @@ enum ContactAction {
     ScopeUpdate {
         peer: ContactPeer,
         contact_round_id: Hash,
-        revision: u64,
+        version: u64,
         predecessor_event_ref: EventId,
         granted_to_peer_scopes: Vec<ContactScope>,
     },
     Tombstone {
         peer: ContactPeer,
         contact_round_id: Hash,
-        revision: u64,
+        version: u64,
         predecessor_event_ref: EventId,
     },
 }
@@ -70,7 +70,7 @@ impl ContactAction {
 }
 
 struct ContactCommand {
-    operation_id: ProtocolOpaqueId,
+    operation_id: ServiceOperationId,
     holder: ContactPeer,
     branch: ContactAction,
 }
@@ -733,17 +733,17 @@ fn next_request_slot_coordinates(
     let Some(current) = matches.next() else {
         return Ok((1, None));
     };
-    if matches.next().is_some() || current.revision == 0 {
+    if matches.next().is_some() || current.version == 0 {
         return Err(AppError::internal(
             "invalid durable Contact operation cursor",
         ));
     }
     Ok((
         current
-            .revision
+            .version
             .checked_add(1)
             .filter(|v| *v <= 9_007_199_254_740_991)
-            .ok_or_else(|| AppError::conflict("Contact revision exhausted"))?,
+            .ok_or_else(|| AppError::conflict("Contact version exhausted"))?,
         Some(current.head_event_ref.clone()),
     ))
 }
@@ -765,7 +765,7 @@ fn advance_contact_operation_cursor(
         &event.actor_id,
         &peer.contact_actor_id(),
     )?;
-    let revision = contact_direction_version(event)?;
+    let version = contact_direction_version(event)?;
     let predecessor = event
         .payload
         .get("predecessor_event_id")
@@ -773,7 +773,7 @@ fn advance_contact_operation_cursor(
         .map(serde_json::from_value::<EventId>)
         .transpose()
         .map_err(|e| AppError::param_invalid(e.to_string()))?;
-    if expected != (revision, predecessor) {
+    if expected != (version, predecessor) {
         return Err(AppError::conflict("Contact operation cursor changed")
             .with_wire_code("contact_lineage_conflict"));
     }
@@ -821,7 +821,7 @@ fn advance_contact_operation_cursor(
     let next = ContactRequestSlotState {
         owner_id: event.actor_id.clone(),
         peer_id: peer.contact_actor_id(),
-        revision,
+        version,
         head_event_ref: event.event_id.clone(),
         operation_digest: None,
         request_choice: choice,
@@ -870,7 +870,7 @@ pub(super) async fn signed_current_proof(
         .is_none_or(|slot| {
             slot.peer_id != peer.contact_actor_id()
                 || slot.head_event_ref != event.event_id
-                || slot.revision != contact_direction_version(event).unwrap_or(0)
+                || slot.version != contact_direction_version(event).unwrap_or(0)
         })
     {
         return Err(crate::app_error!(
@@ -944,7 +944,7 @@ fn contact_direction_version(event: &Event) -> Result<u64, AppError> {
         .get("revision")
         .and_then(Value::as_u64)
         .filter(|v| *v > 0 && *v <= 9_007_199_254_740_991)
-        .ok_or_else(|| AppError::param_invalid("Contact lifetime operation revision missing"))
+        .ok_or_else(|| AppError::param_invalid("Contact lifetime operation version missing"))
 }
 
 #[cfg(test)]
@@ -970,7 +970,7 @@ fn signed_lineage(
     holder: ContactPeer,
     peer: ContactPeer,
     contact_round_id: Hash,
-    revision: u64,
+    version: u64,
     predecessor_event_ref: Option<EventId>,
     event_ref: EventId,
     scopes: Vec<ContactScope>,
@@ -997,7 +997,7 @@ fn signed_lineage(
         Some(contact_round_id),
         holder,
         peer,
-        revision,
+        version,
         predecessor_event_ref,
         event_ref,
         producer,
@@ -1013,9 +1013,9 @@ fn signed_lineage(
 
 /// The exact current reader of one local issuer direction
 /// `(contact_round_id, holder, peer)`: its committed head Event on this
-/// Station and that head's confirmed direction revision
+/// Station and that head's confirmed direction version
 /// (contact-and-direct-conversation.md section 3). A request head is the
-/// founding edge at revision 1. `None` when the head is not a Commit of this
+/// founding edge at version 1. `None` when the head is not a Commit of this
 /// Station authored by `holder`.
 pub(crate) async fn local_direction_current(
     state: &AppState,
@@ -1337,7 +1337,7 @@ fn plan_contact_commit<'a>(
                     .contact_any(&holder, &peer)
                     .await
                     .map_err(|error| AppError::internal(error.to_string()))?;
-                let (revision, predecessor_event_ref) = next_request_slot_coordinates(
+                let (version, predecessor_event_ref) = next_request_slot_coordinates(
                     existing
                         .as_ref()
                         .map(|r| r.request_slot_states.as_slice())
@@ -1470,7 +1470,7 @@ fn plan_contact_commit<'a>(
                     invite_policy: None,
                 });
                 ContactCompletionAction::Request {
-                    revision,
+                    version,
                     predecessor_event_ref,
                 }
             }
@@ -1510,7 +1510,7 @@ fn plan_contact_commit<'a>(
                     } => sorted_pair_member_ids.clone(),
                     ContactRound::Glare { .. } => unreachable!("normal basis returned glare"),
                 };
-                let (revision, predecessor_event_ref) =
+                let (version, predecessor_event_ref) =
                     next_request_slot_coordinates(&record.request_slot_states, &holder, &peer)?;
                 let absence = OutgoingSlotAbsenceTranscript {
                     trust_domain_id: state.config().trust_domain.clone(),
@@ -1518,7 +1518,7 @@ fn plan_contact_commit<'a>(
                     request_slot_owner: holder.clone(),
                     contact_round_id: contact_round_id.clone(),
                     request_event_ref: request_receipt.core.request_event_ref.clone(),
-                    revision,
+                    revision: version,
                     predecessor_event_ref,
                     observed_at: accepted_at,
                     outgoing_request_state: OutgoingRequestState::Absent,
@@ -1589,7 +1589,7 @@ fn plan_contact_commit<'a>(
             }
             ContactAction::ScopeUpdate {
                 contact_round_id,
-                revision,
+                version,
                 predecessor_event_ref,
                 granted_to_peer_scopes,
                 ..
@@ -1603,7 +1603,7 @@ fn plan_contact_commit<'a>(
                     &record,
                     &holder,
                     contact_round_id,
-                    *revision,
+                    *version,
                     predecessor_event_ref,
                 )
                 .await?;
@@ -1633,7 +1633,7 @@ fn plan_contact_commit<'a>(
             }
             ContactAction::Tombstone {
                 contact_round_id,
-                revision,
+                version,
                 predecessor_event_ref,
                 ..
             } => {
@@ -1646,7 +1646,7 @@ fn plan_contact_commit<'a>(
                     &record,
                     &holder,
                     contact_round_id,
-                    *revision,
+                    *version,
                     predecessor_event_ref,
                 )
                 .await?;
@@ -1885,10 +1885,10 @@ async fn validate_lineage_head(
     record: &ContactRecord,
     holder: &arkret_wire::ActorId,
     contact_round_id: &Hash,
-    revision: u64,
+    version: u64,
     predecessor: &EventId,
 ) -> Result<(), AppError> {
-    // Each issuer direction carries its own lineage revision: the next Event
+    // Each issuer direction carries its own lineage version: the next Event
     // extends the holder's own committed head by exactly one
     // (contact-and-direct-conversation.md section 3).
     let current = local_direction_current(state, record, holder).await?;
@@ -1896,7 +1896,7 @@ async fn validate_lineage_head(
         || current
             .as_ref()
             .and_then(|(_, current)| current.checked_add(1))
-            != Some(revision)
+            != Some(version)
         || current.as_ref().map(|(head, _)| head) != Some(predecessor)
         || holder_head(record, holder) != Some(predecessor)
     {
@@ -2477,7 +2477,7 @@ mod device_authorization_account_tests {
     }
 
     fn cursor_event(
-        revision: u64,
+        version: u64,
         predecessor: Option<EventId>,
         peer: &ActorId,
     ) -> arkret_wire::Event {
@@ -2485,11 +2485,11 @@ mod device_authorization_account_tests {
             "ak:did_core:web:alice.example",
             "ak:did_core:web:station.example",
         );
-        let mut payload = serde_json::json!({"peer":ContactPeer::Human{account_id:peer.as_account_id().unwrap().clone()},"revision":revision});
+        let mut payload = serde_json::json!({"peer":ContactPeer::Human{account_id:peer.as_account_id().unwrap().clone()},"revision":version});
         if let Some(pred) = predecessor {
             payload["predecessor_event_id"] = serde_json::json!(pred);
         }
-        serde_json::from_value(serde_json::json!({"event_id":EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[revision as u8;32]),"kind":"ak.contact.requested","actor_id":holder,"created_at":"2026-10-21T00:00:00.000Z","scope_ref":{"kind":"realm","realm_id":"ak:realm:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19"},"payload":payload})).unwrap()
+        serde_json::from_value(serde_json::json!({"event_id":EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[version as u8;32]),"kind":"ak.contact.requested","actor_id":holder,"created_at":"2026-10-21T00:00:00.000Z","scope_ref":{"kind":"realm","realm_id":"ak:realm:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19"},"payload":payload})).unwrap()
     }
     #[test]
     fn request_slot_coordinates_preserve_each_full_direction_and_lifetime_version() {
@@ -2505,7 +2505,7 @@ mod device_authorization_account_tests {
         let slots = vec![coland_services::identity::ContactRequestSlotState {
             owner_id: alice.clone(),
             peer_id: bob.clone(),
-            revision: 73,
+            version: 73,
             head_event_ref: head.clone(),
             operation_digest: None,
             request_choice: None,
@@ -2551,7 +2551,7 @@ mod device_authorization_account_tests {
             request_slot_states: vec![coland_services::identity::ContactRequestSlotState {
                 owner_id: alice,
                 peer_id: bob.clone(),
-                revision: 7,
+                version: 7,
                 head_event_ref: EventId::from_digest(
                     arkret_canonical::DigestSuite::Sha256,
                     [7; 32],
@@ -2592,7 +2592,7 @@ mod device_authorization_account_tests {
             &cursor_event(8, Some(original[0].head_event_ref.clone()), &bob),
         )
         .unwrap();
-        assert_eq!(record.request_slot_states[0].revision, 8);
+        assert_eq!(record.request_slot_states[0].version, 8);
     }
     #[test]
     fn lineage_signatures_cover_exact_wire_presence_for_initial_successor_and_terminal() {
@@ -2611,7 +2611,7 @@ mod device_authorization_account_tests {
         };
         let predecessor = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [1; 32]);
         let event = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [2; 32]);
-        for (revision, previous, terminal) in [
+        for (version, previous, terminal) in [
             (1, None, false),
             (2, Some(predecessor.clone()), false),
             (2, Some(predecessor), true),
@@ -2621,7 +2621,7 @@ mod device_authorization_account_tests {
                 holder.clone(),
                 peer.clone(),
                 hash('a'),
-                revision,
+                version,
                 previous.clone(),
                 event.clone(),
                 if terminal {
@@ -2930,7 +2930,7 @@ async fn validate_command(
     if let Some(record) = prior {
         check_confirmed(record, &holder)?;
     }
-    let (revision, predecessor) = next_request_slot_coordinates(
+    let (version, predecessor) = next_request_slot_coordinates(
         prior
             .map(|r| r.request_slot_states.as_slice())
             .unwrap_or_default(),
@@ -2945,7 +2945,7 @@ async fn validate_command(
             .with_wire_code("contact_lineage_conflict")
     };
     let binding = |trust: &arkret_wire::TrustDomainId, v: u64, head: Option<&EventId>| {
-        if trust != &state.config().trust_domain || v != revision || head != predecessor.as_ref() {
+        if trust != &state.config().trust_domain || v != version || head != predecessor.as_ref() {
             return Err(stale());
         }
         Ok(())
@@ -3059,7 +3059,7 @@ async fn validate_command(
             ContactAction::ScopeUpdate {
                 peer,
                 contact_round_id: p.contact_round_id,
-                revision,
+                version,
                 predecessor_event_ref: p.predecessor_event_ref,
                 granted_to_peer_scopes: p.granted_to_peer_scopes,
             }
@@ -3079,24 +3079,23 @@ async fn validate_command(
             ContactAction::Tombstone {
                 peer,
                 contact_round_id: p.contact_round_id,
-                revision,
+                version,
                 predecessor_event_ref: p.predecessor_event_ref,
             }
         }
         _ => return Err(AppError::schema_violation("unsupported Contact Event")),
     };
     let operation = match &branch {
-        ContactAction::Request { .. } => "ak.self.contact.command.request.v1",
-        ContactAction::Response { .. } => "ak.self.contact.command.respond.v1",
-        ContactAction::Reject { .. } => "ak.self.contact.command.reject.v1",
-        ContactAction::ScopeUpdate { .. } => "ak.self.contact.scope.command.update.v1",
-        ContactAction::Tombstone { .. } => "ak.self.contact.command.tombstone.v1",
+        ContactAction::Request { .. } => ServiceOperationId::SelfContactCommandRequestV1,
+        ContactAction::Response { .. } => ServiceOperationId::SelfContactCommandRespondV1,
+        ContactAction::Reject { .. } => ServiceOperationId::SelfContactCommandRejectV1,
+        ContactAction::ScopeUpdate { .. } => ServiceOperationId::SelfContactScopeCommandUpdateV1,
+        ContactAction::Tombstone { .. } => ServiceOperationId::SelfContactCommandTombstoneV1,
     };
     Ok(ContactCommand {
         holder,
         branch,
-        operation_id: ProtocolOpaqueId::new(operation.to_string())
-            .map_err(|e| AppError::internal(e.to_string()))?,
+        operation_id: operation,
     })
 }
 fn check_confirmed(record: &ContactRecord, holder: &ContactPeer) -> Result<(), AppError> {
@@ -3177,7 +3176,7 @@ pub(super) async fn prestate(
             .find(|slot| slot.owner_id == actor && slot.peer_id == peer)
         {
             response.own_direction_head = Some(ContactOwnDirectionHead {
-                revision: slot.revision,
+                revision: slot.version,
                 head_event_id: slot.head_event_ref.clone(),
                 first_round_id: first.clone(),
                 current_round_id: record.contact_round_id.clone(),
@@ -3225,7 +3224,7 @@ pub(super) async fn prestate(
                         .iter()
                         .find(|s| &s.head_event_ref == closed)
                         .ok_or_else(unavailable)?
-                        .revision;
+                        .version;
                     response.closed_fact = Some(ContactClosedFact {
                         closed_at_revision,
                         closed_event_id: closed.clone(),

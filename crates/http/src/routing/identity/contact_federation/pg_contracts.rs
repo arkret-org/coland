@@ -139,7 +139,7 @@ fn current_request(
         trust_domain_id: state.config().trust_domain.clone(),
         initial_contact_round_id: None,
         known_revision: 0,
-        grant_event_refs: vec![],
+        grant_event_ids: vec![],
         contact_address: PeerContactAddress::for_recipient(
             ContactPeer::Human {
                 account_id: fixture.controller.history.account.clone(),

@@ -463,7 +463,7 @@ async fn contact_list_rows(
                 .as_ref()
                 .ok_or_else(|| AppError::internal("accepted Contact has no contact_round_id"))?;
             // The holder's own direction: its committed head and that head's
-            // confirmed version (section 3 founding edge included).
+            // confirmed revision (section 3 founding edge included).
             let (predecessor, current_version) =
                 contact_write::local_direction_current(state, &record, actor)
                     .await?
@@ -473,7 +473,7 @@ async fn contact_list_rows(
             Some(ContactNextPrepareInput {
                 contact_round_id: contact_round_id.clone(),
                 revision: current_version.checked_add(1).ok_or_else(|| {
-                    AppError::internal("accepted Contact lineage version overflow")
+                    AppError::internal("accepted Contact lineage revision overflow")
                 })?,
                 predecessor_event_ref: predecessor,
             })

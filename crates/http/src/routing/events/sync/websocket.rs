@@ -971,7 +971,11 @@ fn start_channel(
             let read_inputs = parameters.clone();
             let mut response = match prepared.take() {
                 Some(response) => response,
-                None => response_for(false, &state, &credential, &parameters).await,
+                None => {
+                    crate::routing::session_budget::reader(&credential.session)
+                        .scope(response_for(false, &state, &credential, &parameters))
+                        .await
+                }
             };
             if response.status_code.is_some_and(|s| !s.is_success()) {
                 let _ = failure.send((id.clone(), problem_code(&response))).await;
@@ -1018,7 +1022,7 @@ fn start_channel(
                     }
                 };
                 let chunk = tokio::select! {
-                    chunk=body.next()=>chunk,
+                    chunk=crate::routing::session_budget::reader(&credential.session).scope(body.next())=>chunk,
                     changed=credentials.changed()=>{if changed.is_err(){return;} break;}
                 };
                 let Some(chunk) = chunk else {
@@ -1322,7 +1326,7 @@ async fn connection_inner(
                         if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_id,reason:WebSocketClosedReason::Error}).await{return code;}
                         continue;
                     }
-                    let delivery=match current_delivery(&state,current,&mut frame,&read_inputs).await {
+                    let delivery=match crate::routing::session_budget::reader(&current.session).scope(current_delivery(&state,current,&mut frame,&read_inputs)).await {
                         Ok(Delivery::Admit(guard))=>guard,
                         Ok(Delivery::DiscardSignal)=>{ready.notify_one();continue;},
                         Err(error)=>{
@@ -1421,7 +1425,7 @@ async fn connection_inner(
                             continue;
                         }
                         if !super::subscribe::stream_session_current(&state,&current.session,Some(current.grant.as_str())).await{return WebSocketCloseCode::PolicyViolation;}
-                        let response=response_for(true,&state,current,&parameters).await;
+                        let response=crate::routing::session_budget::reader(&current.session).scope(response_for(true,&state,current,&parameters)).await;
                         if response.status_code.is_some_and(|s|!s.is_success()) {
                             if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_id,problem_code(&response))).await{return code;}
                             if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_id,reason:WebSocketClosedReason::Error}).await{return code;}

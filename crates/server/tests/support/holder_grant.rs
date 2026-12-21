@@ -52,18 +52,21 @@ async fn spawn_introspection_mock(outcome: Value) -> String {
                     .windows(4)
                     .position(|part| part == b"\r\n\r\n")
                     .unwrap();
-                let body = if String::from_utf8_lossy(&request[..split])
-                    .starts_with("POST /_arkret/peer/account-status/resolve ")
-                {
+                let resolve = request.starts_with(b"POST /_arkret/peer/account-status/resolve ");
+                let body = if resolve {
                     let query: Value = serde_json::from_slice(&request[split + 4..]).unwrap();
                     serde_json::to_vec(&json!({"account_authority_id":query["account_authority_id"], "account_id":query["account_id"], "records":[], "has_more":false})).unwrap()
                 } else {
                     body
                 };
-                let headers = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                    body.len()
-                );
+                let headers = if resolve {
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                        body.len()
+                    )
+                } else {
+                    coland_test_support::introspection::signed_response_headers(&request, &body)
+                };
                 stream.write_all(headers.as_bytes()).await.unwrap();
                 stream.write_all(&body).await.unwrap();
             });
@@ -99,6 +102,7 @@ pub async fn configure_grant(
             "device_id": device_id,
             "audience_id": fixture.history.account.station_id,
             "scopes": scopes,
+            "session_anchor_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1)),
             "not_before": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1)),
             "session_id": format!("session-{}",uuid::Uuid::now_v7()),
             "expires_at": arkret_canonical::format_timestamp_canonical(
@@ -122,6 +126,7 @@ pub async fn configure_grant(
     .await;
     config.session_grant_introspection_url = Some(format!("{origin}{INTROSPECTION_PATH}"));
     config.account_authority_url = Some(origin);
+    coland_test_support::introspection::pin_issuer(config);
     config.register_test_internal_authority_channel("account-data-sync".to_owned());
     (token, holder_key)
 }

@@ -70,7 +70,7 @@ pub(super) fn make_operation(
             .insert("event_id".to_owned(), Value::String(event_id));
     }
     arkret_event_draft::test_support::raw_projected_operation(
-        arkret_identifiers::LocalOperationId::new(format!("{}", uuid::Uuid::now_v7())).unwrap(),
+        arkret_identifiers::LocalOperationId::new(uuid::Uuid::now_v7().to_string()).unwrap(),
         arkret_identifiers::RealmId::new(realm_id).unwrap(),
         object_kind.as_ref(),
         payload,

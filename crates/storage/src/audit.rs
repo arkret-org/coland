@@ -27,8 +27,7 @@ pub fn optional_audit_uuid_index(
 }
 #[doc(hidden)]
 pub fn operation_uuid_index(value: Option<&str>) -> Option<Uuid> {
-    let id = arkret_wire::LocalOperationId::new(value?.to_owned()).ok()?;
-    Uuid::parse_str(id.as_str()).ok()
+    value.and_then(|value| ids::local_operation_uuid(value).ok())
 }
 #[cfg(test)]
 mod tests {
@@ -45,7 +44,11 @@ mod tests {
     }
 
     #[test]
-    fn operation_uuid_index_parses_local_uuid() {
+    fn operation_uuid_index_parses_local_operation_uuid() {
+        assert_eq!(
+            operation_uuid_index(Some("ak:operation:01904100-0000-7000-8000-000000000001")),
+            None
+        );
         let uuid = Uuid::parse_str("01904100-0000-7000-8000-000000000001").unwrap();
 
         assert_eq!(

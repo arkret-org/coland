@@ -17,6 +17,8 @@ podSecurityContext:
   runAsUser: 10001
   runAsGroup: 10001
   fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
 
 securityContext:
   allowPrivilegeEscalation: false
@@ -99,6 +101,12 @@ networkPolicy:
     databaseCidrs: []
     objectStorageCidrs: []
     oauthCidrs: []
+    dns:
+      enabled: true
+      namespaceSelector:
+        kubernetes.io/metadata.name: kube-system
+      podSelector:
+        k8s-app: kube-dns
 
 nodeSelector: {}
 tolerations: []

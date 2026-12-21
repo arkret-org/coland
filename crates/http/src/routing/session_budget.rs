@@ -1,46 +1,39 @@
-use std::sync::Arc;
-
-use coland_services::ServiceError;
+use arkret_canonical::Timestamp;
 use coland_services::identity::SessionIdentityState;
-use coland_storage::session_budget::{
-    SessionBudgetAdmission, SessionBudgetCheck, SessionBudgetOperation,
-};
 
-use crate::state::AppState;
+/// Only the issuer's authenticated validation result carries a root session time.
+pub(crate) fn anchor(session: &SessionIdentityState) -> Option<Timestamp> {
+    session
+        .session_grant
+        .as_ref()
+        .map(|grant| grant.session_anchor_at)
+        .or_else(|| {
+            session
+                .agent_session()
+                .map(|agent| agent.metadata.session_anchor_at)
+        })
+}
 
-pub(crate) async fn prepare(
-    _state: &AppState,
-    session: &SessionIdentityState,
-    event: &arkret_wire::Event,
-) -> Result<Option<SessionBudgetAdmission>, ServiceError> {
-    let Some(grant) = session.session_grant.as_ref() else {
-        return Ok(None);
-    };
-    if event.actor_id.as_account_id() != Some(&grant.account_id) {
-        return Ok(None);
-    }
-    let operation = SessionBudgetOperation {
-        grant: grant.grant_ref(),
-        account_id: grant.account_id.clone(),
-        audience_id: grant.audience_id.clone(),
-        event_id: event.event_id.clone(),
-        event_kind: event.kind.clone(),
-    };
-    let checked_at = arkret_canonical::Timestamp::now();
-    if grant.revoked_at.is_some() || checked_at < grant.not_before || checked_at >= grant.expires_at
-    {
-        return Err(ServiceError::Conflict(
-            "capability_denied: presenting issuer session is inactive".into(),
-        ));
-    }
-    let observation = Some(Arc::new(SessionBudgetCheck::Current {
-        operation: Box::new(operation.clone()),
-        started_at: grant.session_anchor_at,
-        checked_at,
-        expires_at: grant.expires_at,
-    }));
-    Ok(Some(SessionBudgetAdmission {
-        operation,
-        observation,
-    }))
+pub(crate) fn reader(session: &SessionIdentityState) -> coland_storage::session_budget::ReadBudget {
+    session
+        .session_grant
+        .as_ref()
+        .map(|g| &g.metadata)
+        .or_else(|| session.agent_session().map(|a| &a.metadata))
+        .map(|g| {
+            coland_storage::session_budget::ReadBudget::verified(
+                g.account_id.clone(),
+                g.session_anchor_at,
+            )
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn delivery<S: futures_util::Stream + Unpin>(
+    budget: coland_storage::session_budget::ReadBudget,
+    mut stream: S,
+) -> impl futures_util::Stream<Item = S::Item> {
+    futures_util::stream::poll_fn(move |cx| {
+        budget.poll(|| std::pin::Pin::new(&mut stream).poll_next(cx))
+    })
 }

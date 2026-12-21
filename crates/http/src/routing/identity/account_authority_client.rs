@@ -16,7 +16,6 @@ use crate::wire::{SessionGrantValidationInput, SessionGrantValidationResponseBod
 /// operations through URL string conventions.
 pub(crate) struct AccountAuthorityClient<'a> {
     state: &'a AppState,
-    introspection_url: &'a str,
     logout_url: &'a str,
     bearer: &'a str,
 }
@@ -24,7 +23,7 @@ pub(crate) struct AccountAuthorityClient<'a> {
 impl<'a> AccountAuthorityClient<'a> {
     pub(crate) fn from_state(state: &'a AppState) -> Result<Self, AppError> {
         let config = state.config();
-        let introspection_url = config
+        config
             .session_grant_introspection_url
             .as_deref()
             .ok_or_else(|| {
@@ -44,7 +43,6 @@ impl<'a> AccountAuthorityClient<'a> {
         })?;
         Ok(Self {
             state,
-            introspection_url,
             logout_url,
             bearer: channel.credential(),
         })
@@ -72,14 +70,14 @@ impl<'a> AccountAuthorityClient<'a> {
             audience_id: audience,
             proof: None,
         });
-        let response = super::auth_grant_dpop::signed_introspection(
-            self.state,
-            self.introspection_url,
-            self.bearer,
-            &request,
-        )
-        .await
-        .map_err(|(_, _, detail)| crate::app_error!(TemporarilyUnavailable, detail))?;
+        let response = super::auth_grant_dpop::authenticated_introspection(self.state, &request)
+            .await
+            .map_err(|_| {
+                crate::app_error!(
+                    TemporarilyUnavailable,
+                    "Account Authority logout introspection failed"
+                )
+            })?;
         let binding =
             SessionGrantValidationBinding::from_authenticated_response(&request, &issuer, response)
                 .map_err(|_| {

@@ -13,7 +13,7 @@
 //! in one transaction. See `routing::federation::outbox_operator`.
 
 use coland::process_config::arg_value;
-use coland_http::config::{AppConfig, StartupOverrides};
+use coland_http::config::StartupOverrides;
 use coland_http::routing::federation::outbox_operator::{self, DEFAULT_LIST_LIMIT};
 use coland_storage::FederationOutboxState;
 use coland_storage_postgres::Db;
@@ -32,8 +32,8 @@ async fn main() -> anyhow::Result<()> {
         eprintln!("{USAGE}");
         std::process::exit(2);
     };
-    let values = coland::process_config::load(&raw_args)?;
-    let config = AppConfig::from_values(&values, StartupOverrides::default())?;
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let config = coland::process_config::station(&raw_args, StartupOverrides::default())?;
     let database_url = config
         .database_url
         .as_deref()

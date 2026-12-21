@@ -1566,7 +1566,7 @@ async fn materialize_capability_grant_inner(
     // No narrower pair policy is registered by this implementation. Native
     // temporal parent bounds remain exact per action/resource in the SDK;
     // unsupported critical temporal semantics are refused, never ignored.
-    let session = coland_storage::session_budget::SessionBudgetAdmission::anchor_for(event);
+    let session = coland_storage::session_budget::SessionBudgetAdmission::for_event(event);
     let context = arkret_policy::grant_authority::GrantAdmissionContext {
         session_anchor_at: session,
         accepting_commit: commit,

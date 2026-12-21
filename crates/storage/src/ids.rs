@@ -205,6 +205,13 @@ pub fn parse_typed_uuid(typed: &str, expected_kind: &str) -> Option<Uuid> {
     Uuid::parse_str(typed.strip_prefix(&prefix)?).ok()
 }
 
+pub fn local_operation_uuid(value: &str) -> crate::PersistenceResult<Uuid> {
+    let id = arkret_wire::LocalOperationId::new(value.to_owned())
+        .map_err(|err| crate::PersistenceError::SchemaViolation(err.to_string()))?;
+    Uuid::parse_str(id.as_str())
+        .map_err(|err| crate::PersistenceError::SchemaViolation(err.to_string()))
+}
+
 pub fn typed_uuid_part(typed: &str) -> Option<Uuid> {
     let mut parts = typed.splitn(3, ':');
     (parts.next()? == "ak").then_some(())?;

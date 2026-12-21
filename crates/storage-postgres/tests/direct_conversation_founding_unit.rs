@@ -69,7 +69,7 @@ impl coland_services::hydration::HydrationProjectionAdapter for CanonicalHydrati
     ) -> Option<arkret_event_draft::ProjectedEventOperation> {
         let event = serde_json::from_value::<arkret_wire::Event>(record.envelope.clone()).ok()?;
         let operation_id =
-            arkret_wire::LocalOperationId::new(format!("{}", uuid::Uuid::now_v7())).ok()?;
+            arkret_wire::LocalOperationId::new(uuid::Uuid::now_v7().to_string()).ok()?;
         let suite = event
             .require_realm_id()
             .expect("Realm fixture")
@@ -428,7 +428,7 @@ async fn accept_contact(
                 .map(|op| coland_storage::ContactRequestSlotState {
                     owner_id: op.holder().contact_actor_id(),
                     peer_id: op.peer().contact_actor_id(),
-                    revision: op.revision(),
+                    version: op.revision(),
                     head_event_ref: op.event().event_id.clone(),
                     operation_digest: Some(
                         Hash::new(arkret_canonical::canonical_sha256(op).unwrap()).unwrap(),
@@ -1334,7 +1334,7 @@ async fn committed_direct_conversation_founding_rebuilds_resolver_projection_aft
         .iter()
         .map(|transaction| {
             arkret_event_draft::ProjectedEventOperation::from_accepted_event(
-                arkret_wire::LocalOperationId::new(format!("{}", uuid::Uuid::now_v7())).unwrap(),
+                arkret_wire::LocalOperationId::new(uuid::Uuid::now_v7().to_string()).unwrap(),
                 arkret_wire::OperationKind::Create,
                 None,
                 &transaction.event,
@@ -3683,7 +3683,7 @@ async fn group_state(pool: &PgPool, realm_id: &RealmId) -> (bool, Option<String>
 }
 
 // Capture every durable table in this leased database. This includes queues,
-// import ledgers and current/revision rows outside the Realm's ordinary stream.
+// import ledgers and current/version rows outside the Realm's ordinary stream.
 async fn governance_footprint(pool: &PgPool) -> serde_json::Value {
     #[derive(diesel::QueryableByName)]
     struct Table {

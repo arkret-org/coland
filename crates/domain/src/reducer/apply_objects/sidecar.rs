@@ -157,7 +157,7 @@ impl ProjectionState {
                 };
             }
             Some(previous)
-                if payload.revision != previous.revision + 1
+                if previous.revision.checked_add(1) != Some(payload.revision)
                     || payload
                         .predecessor_event_ref
                         .as_ref()

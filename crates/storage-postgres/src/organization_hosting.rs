@@ -461,7 +461,9 @@ impl PgAuthorityCommitStore {
             // This is the existing unsigned business-body builder used before
             // issuing evidence, never a transmitted missing-evidence probe.
             let mut draft = PeerAuthorityForwardEventRequestBody {
-                session_anchor_at:None,claim_issuer_resolution:None,endpoint_auth_bundles: Vec::new(),
+                session_anchor_at: None,
+                claim_issuer_resolution: None,
+                endpoint_auth_bundles: Vec::new(),
                 branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 event_submission: original.clone(),
                 mls_group_state_material: None,

@@ -538,14 +538,14 @@ fn retired_introspection_read() -> AuthError {
 /// cross-request "already verified" flag.
 #[derive(Clone)]
 struct RequestAuthoritativeGrant {
-    /// The exact presented token these metadata belong to.
-    grant_secret: String,
+    /// Bind the exact credential, audience and issuer without retaining
+    /// another copy of the presented secret in the request extensions.
+    credential_key: String,
     /// Whether the result was taken with the cache bypassed. A memo taken
     /// fresh also satisfies a later consumer that only needs the cached
     /// freshness; the reverse is not true and re-introspects.
     taken_fresh: bool,
     lease: IntrospectionReadLease,
-    authority_context: String,
     grant: SessionGrantValidationMetadata,
 }
 
@@ -564,10 +564,9 @@ pub(crate) async fn take_request_authoritative_grant(
     }
     let (grant, lease) = introspect_with_lease(state, grant_secret, force_fresh).await?;
     req.extensions_mut().insert(RequestAuthoritativeGrant {
-        grant_secret: grant_secret.to_owned(),
+        credential_key: introspection_cache_key_for(state, grant_secret),
         taken_fresh: force_fresh,
         lease,
-        authority_context: introspection_authority_context(state),
         grant: grant.clone(),
     });
     Ok(grant)
@@ -598,159 +597,12 @@ fn memoized_grant(
     let memo = req.extensions().get::<RequestAuthoritativeGrant>()?;
     // The memo belongs to the exact token it was taken for. A request that
     // somehow presents a different credential gets its own authoritative read.
-    if memo.grant_secret != grant_secret
+    if memo.credential_key != introspection_cache_key_for(state, grant_secret)
         || (force_fresh && !memo.taken_fresh)
-        || memo.authority_context != introspection_authority_context(state)
     {
         return None;
     }
     Some((memo.grant.clone(), memo.lease.clone()))
-}
-
-/// All credential consumers, including logout, authenticate the exact response
-/// to the signed request. A retry gets a fresh transport nonce.
-pub(super) async fn signed_introspection(
-    state: &AppState,
-    introspection_url: &str,
-    credential: &str,
-    request: &SessionGrantValidationInput,
-) -> Result<SessionGrantValidationResponseBody, AuthError> {
-    // SOL-03-002: pin validated IPs into the client to close the DNS-rebinding
-    // TOCTOU window between the egress check and the connection.
-    // Introspection is read-only. A pooled keep-alive connection can be closed
-    // by the Account Authority process between requests, especially during long conformance
-    // runs that force fresh introspection on every sensitive operation. Retry
-    // one transport failure after discarding the pinned client; URL validation
-    // and address pinning are repeated before the replacement connection is
-    // used. Authentication/protocol failures below remain single-shot.
-    use arkret_signatures::internal_introspection::{Fields, sign_request, verify_response};
-    let unavailable = || {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "temporarily_unavailable",
-            "session grant introspection authentication failed",
-        )
-    };
-    // Bootstrap authorizes the discovered or pinned issuer in the Station DID.
-    let identity = state
-        .stored_service_identity()
-        .await
-        .map_err(|_| unavailable())?;
-    let fragment =
-        arkret_models_identity::service_identity::ACCOUNT_AUTHORITY_ASSERTION_METHOD_FRAGMENT;
-    let method_id = format!("{}#{fragment}", identity.identity.did);
-    if identity.identity.service_id.as_str() != state.service_id()
-        || !identity.did_document.assertion_method.contains(&method_id)
-    {
-        return Err(unavailable());
-    }
-    let key = &identity
-        .did_document
-        .verification_method
-        .iter()
-        .find(|method| method.id == method_id)
-        .ok_or_else(unavailable)?
-        .public_key_multibase;
-    if state
-        .config()
-        .account_authority_public_key_multibase
-        .as_ref()
-        .is_some_and(|pin| pin != key)
-    {
-        return Err(unavailable());
-    }
-    let verifier =
-        super::device_signing::decode_ed25519_key(key, "multibase").map_err(|_| unavailable())?;
-    let bytes = arkret_canonical::canonical_json_bytes(request).map_err(|_| unavailable())?;
-    let authorization = format!("Bearer {}", credential);
-    let mut response = None;
-    for attempt in 0..2 {
-        let (validated_url, client) =
-            introspection_http_client(introspection_url, state.config().development_mode).map_err(
-                |_| {
-                    (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "temporarily_unavailable",
-                        "session grant introspection service unavailable",
-                    )
-                },
-            )?;
-        if validated_url.query().is_some() {
-            return Err(unavailable());
-        }
-        let signed = sign_request(
-            validated_url.path(),
-            &authorization,
-            &bytes,
-            arkret_canonical::Timestamp::now().as_second(),
-            &state.station_signing_key(),
-        )
-        .map_err(|_| unavailable())?;
-        let mut post = client
-            .post(validated_url)
-            .bearer_auth(credential)
-            .header("content-type", "application/json")
-            .body(bytes.clone());
-        for (name, value) in signed.headers() {
-            post = post.header(name, value);
-        }
-        match post.send().await {
-            Ok(value) => {
-                response = Some((value, signed.signature));
-                break;
-            }
-            Err(_) if attempt == 0 => {
-                invalidate_introspection_http_client(
-                    introspection_url,
-                    state.config().development_mode,
-                );
-            }
-            Err(_) => {
-                return Err((
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "temporarily_unavailable",
-                    "session grant introspection request failed",
-                ));
-            }
-        }
-    }
-    let (response, request_signature) = response.ok_or((
-        StatusCode::SERVICE_UNAVAILABLE,
-        "temporarily_unavailable",
-        "session grant introspection request failed",
-    ))?;
-    require_successful_introspection(response.status().as_u16())?;
-    if response.status().as_u16() != 200 || response.headers().contains_key("content-encoding") {
-        return Err(unavailable());
-    }
-    let header = |name: &'static str| {
-        let mut values = response.headers().get_all(name).iter();
-        let value = values
-            .next()
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(unavailable)?;
-        if values.next().is_some() || value.contains(',') {
-            return Err(unavailable());
-        }
-        Ok(value.to_owned())
-    };
-    let fields = Fields {
-        content_digest: header("content-digest")?,
-        signature_input: header("signature-input")?,
-        signature: header("signature")?,
-    };
-    let body = response.bytes().await.map_err(|_| unavailable())?;
-    verify_response(
-        &fields,
-        &request_signature,
-        &body,
-        arkret_canonical::Timestamp::now().as_second(),
-        &verifier,
-    )
-    .map_err(|_| unavailable())?;
-    let outcome: SessionGrantValidationResponseBody =
-        serde_json::from_slice(&body).map_err(|_| unavailable())?;
-    Ok(outcome)
 }
 
 /// Raw coauth introspection (no cache). Reads `cnf_jkt`, `session_public_key`,
@@ -759,20 +611,6 @@ async fn introspect_session_grant_remote(
     state: &AppState,
     grant_secret: &str,
 ) -> Result<Option<SessionGrantValidationMetadata>, AuthError> {
-    let Some(introspection_url) = state.config().session_grant_introspection_url.as_deref() else {
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            "session grant introspection URL is not configured",
-        ));
-    };
-    let Some(channel) = state.config().internal_authority_channel.as_ref() else {
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            "session grant introspection internal channel is not configured",
-        ));
-    };
     let presented = canonical_session_grant(grant_secret)?;
     let audience = configured_service_audience(state)?;
     let expected_issuer = crate::routing::events::peer::trusted_account_authority_id(state)
@@ -792,8 +630,7 @@ async fn introspect_session_grant_remote(
         // request's DPoP proof against the returned `cnf_jkt`.
         proof: None,
     });
-    let outcome =
-        signed_introspection(state, introspection_url, channel.credential(), &request).await?;
+    let outcome = authenticated_introspection(state, &request).await?;
     let binding = SessionGrantValidationBinding::from_authenticated_response(
         &request,
         &expected_issuer,
@@ -828,10 +665,150 @@ async fn introspect_session_grant_remote(
     Ok(Some(grant))
 }
 
+/// Shared by ordinary admission and logout. Verify exact response bytes and
+/// the unique delivery signature before a result may reach either consumer.
+pub(super) async fn authenticated_introspection(
+    state: &AppState,
+    request: &SessionGrantValidationInput,
+) -> Result<SessionGrantValidationResponseBody, AuthError> {
+    use arkret_signatures::internal_introspection::{Fields, sign_request, verify_response};
+    let Some(introspection_url) = state.config().session_grant_introspection_url.as_deref() else {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "session grant introspection URL is not configured",
+        ));
+    };
+    let Some(channel) = state.config().internal_authority_channel.as_ref() else {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "session grant introspection internal channel is not configured",
+        ));
+    };
+    let unavailable = || {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "temporarily_unavailable",
+            "Account Authority introspection could not be authenticated",
+        )
+    };
+    let authority_key = state
+        .config()
+        .account_authority_public_key_multibase
+        .as_deref()
+        .and_then(|pin| arkret_canonical::decode_ed25519_multibase(pin).ok())
+        .and_then(|raw| ed25519_dalek::VerifyingKey::from_bytes(&raw).ok())
+        .ok_or_else(unavailable)?;
+    let authorization = format!("Bearer {}", channel.credential());
+    let body = serde_json::to_vec(request).map_err(|_| unavailable())?;
+    // SOL-03-002: pin validated IPs into the client to close the DNS-rebinding
+    // TOCTOU window between the egress check and the connection.
+    // Introspection is read-only. A pooled keep-alive connection can be closed
+    // by the Account Authority process between requests, especially during long conformance
+    // runs that force fresh introspection on every sensitive operation. Retry
+    // one transport failure after discarding the pinned client; URL validation
+    // and address pinning are repeated before the replacement connection is
+    // used. Authentication/protocol failures below remain single-shot.
+    let mut response = None;
+    for attempt in 0..2 {
+        let (validated_url, client) =
+            introspection_http_client(introspection_url, state.config().development_mode).map_err(
+                |_| {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "temporarily_unavailable",
+                        "session grant introspection service unavailable",
+                    )
+                },
+            )?;
+        if validated_url.query().is_some() || validated_url.fragment().is_some() {
+            return Err(unavailable());
+        }
+        let signed = sign_request(
+            validated_url.path(),
+            &authorization,
+            &body,
+            arkret_canonical::Timestamp::now().as_second(),
+            state.station_signing_key().as_ref(),
+        )
+        .map_err(|_| unavailable())?;
+        let mut delivery = client
+            .post(validated_url)
+            .bearer_auth(channel.credential())
+            .header("content-type", "application/json")
+            .header("accept-encoding", "identity")
+            .body(body.clone());
+        for (name, value) in signed.headers() {
+            delivery = delivery.header(name, value);
+        }
+        match delivery.send().await {
+            Ok(value) => {
+                response = Some((value, signed.signature));
+                break;
+            }
+            Err(_) if attempt == 0 => {
+                invalidate_introspection_http_client(
+                    introspection_url,
+                    state.config().development_mode,
+                );
+            }
+            Err(_) => {
+                return Err((
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "temporarily_unavailable",
+                    "session grant introspection request failed",
+                ));
+            }
+        }
+    }
+    let (mut response, request_signature) = response.ok_or((
+        StatusCode::SERVICE_UNAVAILABLE,
+        "temporarily_unavailable",
+        "session grant introspection request failed",
+    ))?;
+    require_successful_introspection(response.status().as_u16())?;
+    if response.headers().contains_key("content-encoding") {
+        return Err(unavailable());
+    }
+    let header = |name: &'static str| {
+        let mut values = response.headers().get_all(name).iter();
+        let v = values
+            .next()
+            .and_then(|s| s.to_str().ok())
+            .ok_or_else(unavailable)?;
+        if v.contains(',') || values.next().is_some() {
+            return Err(unavailable());
+        }
+        Ok(v.to_owned())
+    };
+    let fields = Fields {
+        signature_input: header("signature-input")?,
+        signature: header("signature")?,
+        content_digest: header("content-digest")?,
+    };
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
+        if bytes.len().saturating_add(chunk.len()) > 1024 * 1024 {
+            return Err(unavailable());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    verify_response(
+        &fields,
+        &request_signature,
+        &bytes,
+        arkret_canonical::Timestamp::now().as_second(),
+        &authority_key,
+    )
+    .map_err(|_| unavailable())?;
+    serde_json::from_slice(&bytes).map_err(|_| unavailable())
+}
+
 fn require_successful_introspection(
     status: u16,
 ) -> Result<(), (StatusCode, &'static str, &'static str)> {
-    if (200..300).contains(&status) {
+    if status == 200 {
         Ok(())
     } else {
         tracing::warn!(
@@ -858,14 +835,6 @@ fn dpop_replay_key(cnf_jkt: &str, jti: &str) -> Result<String, AuthError> {
 }
 
 // ── DPoP proof verification ──────────────────────────────────────────────────
-
-/// Read the verbatim `DPoP` header value.
-pub(crate) fn dpop_header(req: &Request) -> Option<String> {
-    req.headers()
-        .get("dpop")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
-}
 
 // ── Orchestration ────────────────────────────────────────────────────────────
 
@@ -1001,7 +970,8 @@ pub(crate) fn verify_grant_dpop_proof_at_base(
     cnf_jkt: Option<&str>,
     public_base_url: &str,
 ) -> Result<(String, Timestamp), AuthError> {
-    let dpop = dpop_header(req).ok_or_else(|| unauthenticated("missing DPoP proof"))?;
+    let dpop = crate::util::single_auth_header(req, "dpop")
+        .ok_or_else(|| unauthenticated("missing DPoP proof"))?;
     let cnf_jkt = cnf_jkt.filter(|jkt| !jkt.is_empty()).ok_or_else(|| {
         unauthenticated("session grant introspection omitted cnf_jkt; cannot bind DPoP")
     })?;
@@ -1013,7 +983,7 @@ pub(crate) fn verify_grant_dpop_proof_at_base(
     let now = crate::wire::now();
     let verified = arkret_signatures::dpop::verify_dpop_proof(
         &arkret_signatures::dpop::DpopVerificationRequest {
-            proof_jwt: &dpop,
+            proof_jwt: dpop,
             method: req.method().as_str(),
             htu: &expected_htu,
             access_token: Some(grant_secret),
@@ -1250,7 +1220,7 @@ pub(crate) mod tests {
 
     use super::*;
 
-    async fn read_mock_http_request(stream: &mut tokio::net::TcpStream) -> Vec<u8> {
+    async fn read_mock_http_request(stream: &mut tokio::net::TcpStream) -> (Vec<u8>, Vec<u8>) {
         let mut request = Vec::new();
         let mut content_length = None;
         let mut header_end = None;
@@ -1281,7 +1251,7 @@ pub(crate) mod tests {
                 .is_some_and(|(end, length)| request.len() >= end + length)
             {
                 let (end, length) = header_end.zip(content_length).unwrap();
-                return request[end..end + length].to_vec();
+                return (request[..end].to_vec(), request[end..end + length].to_vec());
             }
         }
     }
@@ -1309,7 +1279,7 @@ pub(crate) mod tests {
                 let Ok((mut stream, _)) = listener.accept().await else {
                     return;
                 };
-                let request = read_mock_http_request(&mut stream).await;
+                let (raw, request) = read_mock_http_request(&mut stream).await;
                 let SessionGrantValidationInput::BySecret(input) =
                     serde_json::from_slice(&request).unwrap()
                 else {
@@ -1323,10 +1293,8 @@ pub(crate) mod tests {
                 );
                 let body = serde_json::to_vec(&*answers.lock()).unwrap();
                 observed.fetch_add(1, Ordering::SeqCst);
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                    body.len()
-                );
+                let response =
+                    coland_test_support::introspection::signed_response_headers(&raw, &body);
                 stream
                     .write_all(response.as_bytes())
                     .await
@@ -1364,7 +1332,7 @@ pub(crate) mod tests {
                         let expected_secret = expected_secret.clone();
                         let expected_audience = expected_audience.clone();
                         handlers.spawn(async move {
-                            let request = tokio::time::timeout(
+                            let (raw,request) = tokio::time::timeout(
                                 StdDuration::from_secs(5),
                                 read_mock_http_request(&mut stream),
                             ).await.unwrap();
@@ -1386,10 +1354,7 @@ pub(crate) mod tests {
                                 GatedIntrospectionReply::Failure(status) => (status, Vec::new()),
                                 GatedIntrospectionReply::Close => return,
                             };
-                            let headers = format!(
-                                "HTTP/1.1 {status} mock\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                                body.len(),
-                            );
+                            let headers = if status==200 { coland_test_support::introspection::signed_response_headers(&raw,&body) } else { format!("HTTP/1.1 {status} mock\r\ncontent-length: 0\r\nconnection: close\r\n\r\n") };
                             stream.write_all(headers.as_bytes()).await.unwrap();
                             stream.write_all(&body).await.unwrap();
                         });
@@ -1454,7 +1419,7 @@ pub(crate) mod tests {
 
         let expired_key = dpop_replay_key("test-jkt", "test-jti-expired-002").unwrap();
         assert!(
-            sessions
+            !sessions
                 .record_dpop_jti_replay(&expired_key, now - SignedDuration::from_secs(1))
                 .await
                 .unwrap()
@@ -1496,6 +1461,55 @@ pub(crate) mod tests {
         get_request
             .headers_mut()
             .insert("dpop", get_proof.header_value.parse().unwrap());
+        get_request
+            .headers_mut()
+            .append("dpop", get_proof.header_value.parse().unwrap());
+        assert!(
+            verify_grant_dpop_request_at_base(
+                &state,
+                &get_request,
+                secret.as_str(),
+                Some(&thumbprint),
+                "https://station.example",
+            )
+            .await
+            .is_err()
+        );
+        // The rejected ambiguous request must not consume the proof.
+        get_request
+            .headers_mut()
+            .insert("dpop", get_proof.header_value.parse().unwrap());
+        // A late SQL failure must roll the claim back. The client sees an
+        // unavailable ledger and the exact valid proof can be submitted again.
+        use diesel_async::RunQueryDsl as _;
+        let mut conn = sessions.pool.get().await.unwrap();
+        diesel::sql_query("CREATE FUNCTION fail_jti_claim() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected ledger error'; END; $$")
+            .execute(&mut *conn).await.unwrap();
+        diesel::sql_query("CREATE TRIGGER fail_jti_claim AFTER INSERT ON dpop_jti_replays FOR EACH ROW EXECUTE FUNCTION fail_jti_claim()")
+            .execute(&mut *conn).await.unwrap();
+        drop(conn);
+        let failed = verify_grant_dpop_request_at_base(
+            &state,
+            &get_request,
+            secret.as_str(),
+            Some(&thumbprint),
+            "https://station.example",
+        )
+        .await;
+        let mut conn = sessions.pool.get().await.unwrap();
+        diesel::sql_query("DROP FUNCTION fail_jti_claim() CASCADE")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        drop(conn);
+        assert_eq!(
+            failed.unwrap_err(),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
+                "DPoP replay ledger unavailable"
+            )
+        );
         verify_grant_dpop_request_at_base(
             &state,
             &get_request,
@@ -1536,6 +1550,118 @@ pub(crate) mod tests {
         assert_eq!(err.0, StatusCode::UNAUTHORIZED);
         assert_eq!(err.1, "unauthenticated");
         assert_eq!(err.2, "DPoP proof jti has already been used (replay)");
+    }
+
+    #[tokio::test]
+    async fn jti_claim_has_one_winner_across_pools_including_after_expiry() {
+        use coland_storage::SessionStore as _;
+        use diesel_async::RunQueryDsl as _;
+        let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
+        let first = coland_storage_postgres::PgSessionStore {
+            pool: database.pool(),
+        };
+        let second = coland_storage_postgres::PgSessionStore {
+            pool: coland_storage_postgres::Db::for_existing_database(
+                database.url(),
+                Default::default(),
+            )
+            .unwrap()
+            .pool,
+        };
+        let key = dpop_replay_key("holder", "same-id").unwrap();
+        let expiry = crate::wire::now() + SignedDuration::from_secs(DPOP_REPLAY_RETENTION_SECONDS);
+        for expired in [false, true] {
+            if expired {
+                let mut conn = first.pool.get().await.unwrap();
+                assert_eq!(diesel::sql_query("UPDATE dpop_jti_replays SET expires_at=statement_timestamp() WHERE replay_key=$1")
+                    .bind::<diesel::sql_types::Text,_>(&key).execute(&mut *conn).await.unwrap(), 1);
+            }
+            let (a, b) = tokio::join!(
+                first.record_dpop_jti_replay(&key, expiry),
+                second.record_dpop_jti_replay(&key, expiry),
+            );
+            assert_ne!(a.unwrap(), b.unwrap());
+            assert!(!second.record_dpop_jti_replay(&key, expiry).await.unwrap());
+        }
+        let independent = dpop_replay_key("another-holder", "same-id").unwrap();
+        assert!(
+            first
+                .record_dpop_jti_replay(&independent, expiry)
+                .await
+                .unwrap()
+        );
+    }
+
+    const MOUNT: &str = "https://station.example/edge";
+    const VIEWER: &str = "/_arkret/self/account/viewer";
+
+    async fn present_in_new_station(url: &str, proof: &str) -> Result<(), AuthError> {
+        let db =
+            coland_storage_postgres::Db::for_existing_database(url, Default::default()).unwrap();
+        let state = AppState::new(crate::config::AppConfig::test_default(), db);
+        let key = ed25519_dalek::SigningKey::from_bytes(&[0x68; 32]);
+        let jwk = arkret_signatures::JsonWebKey::from_ed25519_verifying_key(&key.verifying_key());
+        let holder = arkret_signatures::dpop::dpop_jwk_thumbprint(&jwk).unwrap();
+        let secret = SessionGrantSecret::from_bytes([0x51; 32]);
+        let mut request = Request::default();
+        *request.uri_mut() = VIEWER.parse().unwrap();
+        request.headers_mut().insert("dpop", proof.parse().unwrap());
+        verify_grant_dpop_request_at_base(&state, &request, secret.as_str(), Some(&holder), MOUNT)
+            .await
+    }
+
+    // The parent keeps the database lease across process exit. Pass the URL
+    // via a private pipe, never through argv, test output or a fixture file.
+    #[tokio::test]
+    #[ignore = "subprocess of jti_replay_survives_station_process_restart"]
+    async fn accept_proof_in_child_station() {
+        let (url, proof): (String, String) = serde_json::from_reader(std::io::stdin()).unwrap();
+        present_in_new_station(&url, &proof).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn jti_replay_survives_station_process_restart() {
+        use std::process::{Command, Stdio};
+        let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[0x68; 32]);
+        let secret = SessionGrantSecret::from_bytes([0x51; 32]);
+        let htu = format!("{MOUNT}{VIEWER}");
+        let proof = arkret_signatures::dpop::build_dpop_proof(
+            &arkret_signatures::dpop::DpopProofRequest::new("GET", &htu)
+                .access_token(secret.as_str())
+                .jti("station-restart-single-use"),
+            &key,
+        )
+        .unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            command.creation_flags(0x0800_0000);
+        }
+        let mut child = command
+            .args([
+                "--ignored",
+                "--exact",
+                "routing::identity::auth_grant_dpop::tests::accept_proof_in_child_station",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(
+            child.stdin.take().unwrap(),
+            &(database.url(), &proof.header_value),
+        )
+        .unwrap();
+        assert!(child.wait().unwrap().success());
+        let error = present_in_new_station(database.url(), &proof.header_value)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            unauthenticated("DPoP proof jti has already been used (replay)")
+        );
     }
 
     #[test]
@@ -1580,13 +1706,12 @@ pub(crate) mod tests {
         let grant = test_introspection_grant();
         let mut cached = Request::default();
         cached.extensions_mut().insert(RequestAuthoritativeGrant {
-            grant_secret: "token-a".to_owned(),
+            credential_key: introspection_cache_key_for(&state, "token-a"),
             taken_fresh: false,
             lease: IntrospectionReadLease {
                 identity: Arc::new(()),
                 started_at: Instant::now(),
             },
-            authority_context: introspection_authority_context(&state),
             grant: grant.clone(),
         });
         assert!(memoized_grant(&state, &cached, "token-a", false).is_some());
@@ -1598,13 +1723,12 @@ pub(crate) mod tests {
 
         let mut fresh = Request::default();
         fresh.extensions_mut().insert(RequestAuthoritativeGrant {
-            grant_secret: "token-a".to_owned(),
+            credential_key: introspection_cache_key_for(&state, "token-a"),
             taken_fresh: true,
             lease: IntrospectionReadLease {
                 identity: Arc::new(()),
                 started_at: Instant::now(),
             },
-            authority_context: introspection_authority_context(&state),
             grant,
         });
         assert!(memoized_grant(&state, &fresh, "token-a", true).is_some());
@@ -1631,6 +1755,8 @@ pub(crate) mod tests {
         let mut config = crate::config::AppConfig::test_default();
         config.development_mode = true;
         config.seed_demo_data = false;
+        config.account_authority_public_key_multibase =
+            Some(coland_test_support::introspection::issuer_key_multibase());
         config.session_grant_introspection_url = Some(url.clone());
         config.account_authority_url = Some(url.trim_end_matches("/introspect").to_owned());
         config.register_test_internal_authority_channel("counting-mock-secret");
@@ -1693,6 +1819,8 @@ pub(crate) mod tests {
         let mut config = crate::config::AppConfig::test_default();
         config.development_mode = true;
         config.seed_demo_data = false;
+        config.account_authority_public_key_multibase =
+            Some(coland_test_support::introspection::issuer_key_multibase());
         config.session_grant_introspection_url = Some(url.to_owned());
         config.account_authority_url = Some(url.trim_end_matches("/introspect").to_owned());
         config.register_test_internal_authority_channel("opaque-consumer-test");
@@ -1765,6 +1893,7 @@ pub(crate) mod tests {
             ("issuer", StatusCode::SERVICE_UNAVAILABLE),
             ("future", StatusCode::UNAUTHORIZED),
             ("expired", StatusCode::UNAUTHORIZED),
+            ("anchor-after-issuance", StatusCode::SERVICE_UNAVAILABLE),
         ] {
             let mut grant = test_introspection_grant();
             match case {
@@ -1775,8 +1904,13 @@ pub(crate) mod tests {
                 "future" => {
                     grant.metadata.not_before = crate::wire::now() + SignedDuration::from_mins(1)
                 }
+                "anchor-after-issuance" => {
+                    grant.metadata.session_anchor_at =
+                        grant.metadata.not_before + SignedDuration::from_secs(1);
+                }
                 "expired" => {
                     grant.metadata.not_before = crate::wire::now() - SignedDuration::from_mins(2);
+                    grant.metadata.session_anchor_at = grant.metadata.not_before;
                     grant.metadata.expires_at = crate::wire::now() - SignedDuration::from_mins(1);
                 }
                 _ => unreachable!(),

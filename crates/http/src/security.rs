@@ -19,6 +19,8 @@ const DEFAULT_HTTPS_PORT: u16 = 443;
 /// functions below stay parameterless.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct EgressPolicy {
+    /// Absent only for native platform trust. Explicit stores are frozen at startup.
+    pub tls_roots: Option<std::sync::Arc<[rustls::pki_types::TrustAnchor<'static>]>>,
     pub allow_private_networks: Option<bool>,
     pub allowed_hosts: Vec<String>,
     pub denylist: Vec<String>,
@@ -352,23 +354,17 @@ pub fn validate_http_url_for_egress_with_pinned_client_allow_private(
 
 fn egress_http_client_builder() -> Result<reqwest::ClientBuilder, String> {
     let builder = reqwest::Client::builder();
-    let Some(path) = std::env::var_os("SSL_CERT_FILE") else {
+    let Some(roots) = &egress_policy().tls_roots else {
         return Ok(builder);
     };
-    let path = std::path::PathBuf::from(path);
-    let pem = std::fs::read(&path)
-        .map_err(|error| format!("failed to read SSL_CERT_FILE {}: {error}", path.display()))?;
-    let certificates = reqwest::Certificate::from_pem_bundle(&pem).map_err(|error| {
-        format!(
-            "SSL_CERT_FILE {} contains no valid PEM certificate: {error}",
-            path.display()
-        )
-    })?;
-    // `SSL_CERT_FILE` is an explicit operator trust store.  Use rustls/webpki
-    // for that exact store instead of passing its roots through the platform
-    // verifier: Windows CryptoAPI rejects valid run-scoped rcgen authorities
-    // before webpki can evaluate them.  Hostname verification remains enabled.
-    Ok(builder.tls_backend_rustls().tls_certs_only(certificates))
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .ok_or("Station TLS provider has not been installed")?;
+    let config = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .map_err(|error| error.to_string())?
+        .with_root_certificates(rustls::RootCertStore::from_iter(roots.iter().cloned()))
+        .with_no_client_auth();
+    Ok(builder.tls_backend_preconfigured(config))
 }
 
 pub fn validate_url_for_egress(

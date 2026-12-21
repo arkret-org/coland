@@ -9,7 +9,7 @@ fn invalid(error: impl ToString) -> crate::PersistenceError {
 impl ContactCompletionIntent {
     pub fn request_receipt_core(&self) -> PersistenceResult<RequestAcceptanceReceiptCore> {
         let ContactCompletionAction::Request {
-            revision,
+            version,
             predecessor_event_ref,
         } = &self.plan.action
         else {
@@ -23,7 +23,7 @@ impl ContactCompletionIntent {
             trust_domain_id: payload.trust_domain_id,
             holder: self.plan.holder.clone(),
             peer: payload.peer,
-            revision: *revision,
+            revision: *version,
             predecessor_event_ref: predecessor_event_ref.clone(),
             initial_contact_round_id: payload.initial_contact_round_id,
             request_event_ref: self.plan.event.event_id.clone(),
@@ -221,12 +221,12 @@ impl ContactCompletionIntent {
                 "Contact completion changed its confirmed business inputs",
             ));
         }
-        if let Some((lineage, proof, peer, round, revision, predecessor, scopes, _terminal)) =
+        if let Some((lineage, proof, peer, round, version, predecessor, scopes, _terminal)) =
             lineage_and_proof
             && (lineage.issuer != self.plan.holder
                 || lineage.peer != peer
                 || lineage.contact_round_id.as_ref() != Some(&round)
-                || lineage.revision != revision
+                || lineage.revision != version
                 || lineage.predecessor_event_ref != predecessor
                 || lineage.event_ref != event.event_id
                 || lineage.producer_signer != self.producer_signer
@@ -240,7 +240,7 @@ impl ContactCompletionIntent {
             ));
         }
         // The transaction separately binds this proof to the actual current
-        // committed head; a larger numeric revision alone is never enough.
+        // committed head; a larger numeric version alone is never enough.
         Ok(())
     }
 }
@@ -275,13 +275,13 @@ impl ContactCompletionIntent {
             .iter()
             .find(|slot| slot.owner_id == owner && slot.peer_id == peer)
             .ok_or_else(|| invalid("Contact post-state operation cursor absent"))?;
-        let revision = self
+        let version = self
             .plan
             .event
             .payload
             .get("revision")
             .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| invalid("Contact operation revision missing"))?;
+            .ok_or_else(|| invalid("Contact operation version missing"))?;
         let predecessor = self
             .plan
             .event
@@ -291,9 +291,9 @@ impl ContactCompletionIntent {
             .map(serde_json::from_value::<arkret_wire::EventId>)
             .transpose()
             .map_err(invalid)?;
-        if revision != before.map_or(1, |slot| slot.revision + 1)
+        if version != before.map_or(1, |slot| slot.version + 1)
             || predecessor.as_ref() != before.map(|slot| &slot.head_event_ref)
-            || after.revision != revision
+            || after.version != version
             || after.head_event_ref != self.plan.event.event_id
         {
             return Err(crate::PersistenceError::Conflict(
@@ -335,7 +335,7 @@ impl ContactCompletionIntent {
         } = &self.plan.action
         {
             if absence.request_slot_owner != owner
-                || absence.revision != revision
+                || absence.revision != version
                 || absence.predecessor_event_ref != predecessor
                 || absence.request_event_ref != request_receipt.core.request_event_ref
                 || absence.observed_at != self.accepted_at()?

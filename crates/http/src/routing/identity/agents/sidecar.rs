@@ -23,6 +23,11 @@ pub(crate) fn sign_audience(
     }
 }
 
+fn sidecar_create_denied() -> AppError {
+    AppError::capability_denied("Sidecar creation denied")
+        .with_reason_code(arkret_wire::ReasonCode::SIDECAR_CREATE_DENIED)
+}
+
 fn ensure_error(error: coland_services::ServiceError) -> AppError {
     use coland_services::ServiceError;
     use coland_storage::ConflictCode;
@@ -41,9 +46,7 @@ fn ensure_error(error: coland_services::ServiceError) -> AppError {
             Some(ConflictCode::FailedPrecondition) => {
                 crate::app_error!(FailedPrecondition, "Sidecar precondition is not satisfied")
             }
-            _ => AppError::capability_denied(
-                "Sidecar ensure requires current owner and source authority",
-            ),
+            _ => sidecar_create_denied(),
         },
         _ => AppError::internal(error.to_string()),
     }
@@ -88,9 +91,7 @@ pub(super) async fn ensure_sidecar(
         || main.actor_id != create.actor_id
         || owner.station_id != state.service_core_id()
     {
-        return Err(AppError::capability_denied(
-            "Sidecar ensure requires the local controller account",
-        ));
+        return Err(sidecar_create_denied());
     }
     body.validate_shape()
         .map_err(|error| AppError::schema_violation(error.to_string()))?;

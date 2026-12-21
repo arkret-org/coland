@@ -11,11 +11,10 @@ pub(super) async fn pause(
     if !state.config().development_mode {
         return Ok(());
     }
-    let Some(path) = std::env::var_os("COLAND_CONFORMANCE_INVITE_DELIVERY_PAUSE_FILE") else {
+    let Some(path) = state.config().probes.invite_delivery.as_ref() else {
         return Ok(());
     };
-    let path = std::path::PathBuf::from(path);
-    let selected = match tokio::fs::read(&path).await {
+    let selected = match tokio::fs::read(path).await {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(AppError::internal(error.to_string())),
@@ -30,7 +29,7 @@ pub(super) async fn pause(
         .map_err(|error| AppError::internal(error.to_string()))?;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
     loop {
-        match tokio::fs::metadata(&path).await {
+        match tokio::fs::metadata(path).await {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(AppError::internal(error.to_string())),
             Ok(_) => {}

@@ -340,7 +340,7 @@ mod tests {
 
     fn op(realm_id: &str, payload: Value) -> Operation {
         arkret_event_draft::test_support::raw_projected_operation(
-            LocalOperationId::new(format!("{}", uuid::Uuid::now_v7())).unwrap(),
+            LocalOperationId::new(uuid::Uuid::now_v7().to_string()).unwrap(),
             RealmId::new(realm_id).unwrap(),
             arkret_wire::EventKind::RealmOrganization.as_str(),
             payload,

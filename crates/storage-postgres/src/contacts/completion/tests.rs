@@ -194,11 +194,10 @@ fn fixture(remote: bool) -> Fixture {
     .unwrap();
     let mut intent = ContactCompletionDraft {
         event: event.clone(),
-        operation_id: arkret_wire::ProtocolOpaqueId::new("org.arkret.coland.contact.commit.v1")
-            .unwrap(),
+        operation_id: arkret_wire::ServiceOperationId::SelfContactCommandRequestV1,
         holder: holder.clone(),
         action: ContactCompletionAction::Request {
-            revision: 1,
+            version: 1,
             predecessor_event_ref: None,
         },
         response_binding: ContactCompletionBinding {
@@ -277,7 +276,7 @@ fn pending_row(intent: &ContactCompletionIntent) -> coland_storage::ContactRecor
         request_slot_states: vec![coland_storage::ContactRequestSlotState {
             owner_id: intent.plan.holder.contact_actor_id(),
             peer_id: peer.contact_actor_id(),
-            revision: 1,
+            version: 1,
             head_event_ref: intent.plan.event.event_id.clone(),
             operation_digest: None,
             request_choice: Some(coland_domain::identity::ContactRequestChoice::Open {
@@ -539,7 +538,7 @@ async fn different_completion_after_terminal_still_conflicts() {
         if let ContactCompletionResult::Accepted { outcome } = &mut invalid_result.result
             && let ContactCompletionEvidence::Request { operation_id, .. } = outcome.as_mut()
         {
-            *operation_id = arkret_wire::ProtocolOpaqueId::new("ak.self.contact.other").unwrap();
+            *operation_id = arkret_wire::ServiceOperationId::SelfContactCommandRejectV1;
         }
         // A different staged plan for the same Event, alone and with its own signing.
         let mut replanned = fixture.clone();

@@ -594,7 +594,7 @@ async fn pending_agent_handshake_reads(
                 serde_json::json!({
                     // Ensure installs the main Strand. This is the first context attachment.
                     "source_context_ref": {"kind":"strand", "strand_id":source_strand},
-                    "version":1,
+                    "revision":1,
                 }),
                 &commit.authority_commit,
             );
@@ -2001,6 +2001,7 @@ async fn owned_consumer_http_for_endpoint_with_storage(
         "{origin}/_coauth/internal/session-grants/introspect"
     ));
     config.account_authority_url = Some(origin.clone());
+    coland_test_support::introspection::pin_issuer(&mut config);
     config.register_test_internal_authority_channel(channel.clone());
     let state =
         coland_test_support::app_state_with_identity(config, persistence, identity, [83; 32])
@@ -2077,9 +2078,6 @@ async fn owned_consumer_http_for_endpoint_with_storage(
         "realm_ids":[realm],"strand_ids":[],"resources":{"realm_ids":[realm],"strand_ids":[]},
         "constraints":{"allowed_tracks":[],"allowed_data_labels":[],"allowed_endpoints":[]},
         "capability_grant_ids":[],"policy_refs":[]});
-    let anchor = arkret_canonical::normalize_timestamp_canonical(
-        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1),
-    );
     let grant_expires_at = arkret_canonical::normalize_timestamp_canonical(
         arkret_canonical::Timestamp::now() + grant_lifetime,
     );
@@ -2088,7 +2086,8 @@ async fn owned_consumer_http_for_endpoint_with_storage(
         id:arkret_identifiers::SessionGrantId::new(format!("ak:session_grant:{}",uuid::Uuid::now_v7())).unwrap(),
         issuer_id:state.service_core_id(), account_id:agent.clone(),device_id:None,
         audience_id:state.service_core_id(),scopes:{let mut actions=scope.actions.clone();actions.sort();actions.dedup();actions},
-        session_anchor_at:anchor,not_before: anchor,
+        session_anchor_at: arkret_canonical::Timestamp::now()-jiff::SignedDuration::from_secs(1),
+        not_before: arkret_canonical::Timestamp::now()-jiff::SignedDuration::from_secs(1),
         expires_at:grant_expires_at,
         session_id:uuid::Uuid::now_v7().to_string(),proof_kind:None,
         session_public_key:CanonicalSessionPublicJwk::new(serde_json::to_string(&serde_json::json!({
@@ -2176,7 +2175,15 @@ async fn owned_consumer_http_for_endpoint_with_storage(
                 )
                 .unwrap()
             };
-            stream.write_all(format!("HTTP/1.1 {status} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",if status == 200 { "OK" } else { "Service Unavailable" },answer.len()).as_bytes()).await.unwrap();
+            let headers = if status == 200 {
+                coland_test_support::introspection::signed_response_headers(&bytes, &answer)
+            } else {
+                format!(
+                    "HTTP/1.1 {status} Service Unavailable\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    answer.len()
+                )
+            };
+            stream.write_all(headers.as_bytes()).await.unwrap();
             stream.write_all(&answer).await.unwrap();
         }
     });

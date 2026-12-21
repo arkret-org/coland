@@ -18,7 +18,13 @@ def rust_environment_names() -> set[str]:
         # that must never appear in deployment documentation.
         if "tests" in path.relative_to(ROOT / "crates").parts:
             continue
-        names.update(STRING_ENV_PATTERN.findall(path.read_text(encoding="utf-8")))
+        source = path.read_text(encoding="utf-8")
+        names.update(STRING_ENV_PATTERN.findall(source))
+        if path == ROOT / "crates/server/src/process_config.rs":
+            secrets = re.search(r"const FILE_BACKED_SECRETS:.*?= &\[(.*?)\];", source, re.S)
+            if not secrets:
+                raise ValueError("missing file-backed secrets registry")
+            names.update(f"{key}_FILE" for key in STRING_ENV_PATTERN.findall(secrets[1]))
     return {
         name
         for name in names

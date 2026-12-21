@@ -10,7 +10,7 @@ use arkret_wire::ActorId;
 pub struct ContactRequestSlotState {
     pub owner_id: ActorId,
     pub peer_id: ActorId,
-    pub revision: u64,
+    pub version: u64,
     pub head_event_ref: EventId,
     pub operation_digest: Option<Hash>,
     pub request_choice: Option<ContactRequestChoice>,

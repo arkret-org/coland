@@ -40,6 +40,50 @@ pub const DEFAULT_TO_DEVICE_QUEUE_CAPACITY: usize = 10_000;
 pub const DEFAULT_APPLET_TRANSACTION_INFLIGHT_CAPACITY: usize = 64;
 pub const PQ_HYBRID_TLS_DEPLOYMENT_PROBE_ENV: &str = "ARKRET_PQ_TLS_DEPLOYMENT_PROBE";
 
+/// Private scheduling controls exist only on a development harness.
+#[cfg(feature = "conformance-harness")]
+#[derive(Clone, Debug, Default)]
+pub struct ConformanceProbes {
+    pub invite_delivery: Option<PathBuf>,
+    pub media_release: Option<PathBuf>,
+    pub signal_emission: Option<PathBuf>,
+    pub cursor_emission: Option<PathBuf>,
+    pub private_effects: Option<PathBuf>,
+    pub agent_history_handoff: Option<std::net::SocketAddr>,
+}
+
+#[cfg(feature = "conformance-harness")]
+impl ConformanceProbes {
+    fn resolve(values: &BTreeMap<String, String>, development: bool) -> anyhow::Result<Self> {
+        if !development {
+            return Ok(Self::default());
+        }
+        let agent_history_handoff = env_non_empty(values, "COTEST_AGENT_HISTORY_HANDOFF")
+            .map(|raw| raw.parse::<std::net::SocketAddr>())
+            .transpose()?;
+        anyhow::ensure!(
+            agent_history_handoff.is_none_or(|addr| addr.ip().is_loopback()),
+            "history timing observer requires loopback"
+        );
+        Ok(Self {
+            invite_delivery: env_non_empty(values, "COLAND_CONFORMANCE_INVITE_DELIVERY_PAUSE_FILE")
+                .map(PathBuf::from),
+            media_release: env_non_empty(
+                values,
+                "COLAND_CONFORMANCE_MEDIA_TOKEN_RELEASE_PAUSE_FILE",
+            )
+            .map(PathBuf::from),
+            signal_emission: env_non_empty(values, "COLAND_CONFORMANCE_SIGNAL_EMISSION_PAUSE_FILE")
+                .map(PathBuf::from),
+            cursor_emission: env_non_empty(values, "COLAND_CONFORMANCE_CURSOR_EMISSION_PAUSE_FILE")
+                .map(PathBuf::from),
+            private_effects: env_non_empty(values, "COLAND_CONFORMANCE_PRIVATE_EFFECTS_PAUSE_FILE")
+                .map(PathBuf::from),
+            agent_history_handoff,
+        })
+    }
+}
+
 /// Command-line-only startup choices supplied by the executable layer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StartupOverrides {
@@ -363,6 +407,8 @@ pub struct AppConfig {
     /// to fall back to.
     pub oidc_client_id: Option<String>,
     pub development_mode: bool,
+    #[cfg(feature = "conformance-harness")]
+    pub probes: ConformanceProbes,
     /// Typed fault-injection points for durable-workflow crash-consistency
     /// tests. Parsed once here from `COLAND_FAILPOINTS` and always empty
     /// unless `development_mode` is on. See [`crate::failpoints`].
@@ -994,6 +1040,8 @@ impl AppConfig {
             account_authority_public_key_multibase: None,
             oidc_client_id: None,
             development_mode: false,
+            #[cfg(feature = "conformance-harness")]
+            probes: ConformanceProbes::default(),
             failpoints: crate::failpoints::FailpointRegistry::disabled(),
             session_grant_introspection_url: None,
             auth_session_logout_url: None,
@@ -1527,6 +1575,7 @@ impl AppConfig {
         let sovereign_enclave_enabled =
             env_bool(values, "COLAND_SOVEREIGN_ENCLAVE")?.unwrap_or(false);
         let egress_policy = crate::security::EgressPolicy {
+            tls_roots: None,
             allow_private_networks: env_bool(values, "COLAND_EGRESS_ALLOW_PRIVATE_NETWORKS")?,
             allowed_hosts: crate::security::split_host_policy_entries(
                 env_non_empty(values, "COLAND_EGRESS_ALLOWED_HOSTS").as_deref(),
@@ -1595,6 +1644,8 @@ impl AppConfig {
             account_authority_public_key_multibase,
             oidc_client_id,
             development_mode,
+            #[cfg(feature = "conformance-harness")]
+            probes: ConformanceProbes::resolve(values, development_mode)?,
             failpoints,
             session_grant_introspection_url,
             auth_session_logout_url,
@@ -2907,4 +2958,32 @@ fn load_livekit_foci(
         );
     }
     Ok(foci)
+}
+
+#[cfg(all(test, feature = "conformance-harness"))]
+#[test]
+fn scheduling_controls_require_development_and_a_loopback_observer() {
+    let values = BTreeMap::from([
+        (
+            "COLAND_CONFORMANCE_SIGNAL_EMISSION_PAUSE_FILE".into(),
+            "pause".into(),
+        ),
+        (
+            "COTEST_AGENT_HISTORY_HANDOFF".into(),
+            "127.0.0.1:1234".into(),
+        ),
+    ]);
+    let disabled = ConformanceProbes::resolve(&values, false).unwrap();
+    assert!(disabled.signal_emission.is_none() && disabled.agent_history_handoff.is_none());
+    let probes = ConformanceProbes::resolve(&values, true).unwrap();
+    assert_eq!(probes.signal_emission, Some(PathBuf::from("pause")));
+    assert_eq!(
+        probes.agent_history_handoff,
+        Some("127.0.0.1:1234".parse().unwrap())
+    );
+    let invalid = BTreeMap::from([(
+        "COTEST_AGENT_HISTORY_HANDOFF".into(),
+        "192.0.2.1:1234".into(),
+    )]);
+    assert!(ConformanceProbes::resolve(&invalid, true).is_err());
 }

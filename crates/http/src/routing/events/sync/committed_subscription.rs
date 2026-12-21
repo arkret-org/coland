@@ -418,6 +418,7 @@ async fn response(
         }
     };
     let mut drain = state.subscribe_connection_drain();
+    let reader = crate::routing::session_budget::reader(&session);
     let body = async_stream::stream! {
         let _views=crate::state::activate_project_views(&state,&session,selected.streams.iter().filter_map(|stream| match stream{
             StreamRef::Realm{realm_id}=>Some(realm_id.clone()),_=>None
@@ -628,7 +629,10 @@ async fn response(
     };
     let _ = res.add_header("content-type", "application/x-ndjson", true);
     let _ = res.add_header("cache-control", "no-store", true);
-    res.stream(body.boxed());
+    res.stream(crate::routing::session_budget::delivery(
+        reader,
+        body.boxed(),
+    ));
 }
 
 #[cfg(test)]

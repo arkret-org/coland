@@ -1272,7 +1272,7 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
                     };
                     if direction.head_operation.revision()==proof.revision{
                         if direction.head_operation.event().event_id!=proof.head_event_ref || direction.scope_instances!=proof.scope_instances{
-                            return Err(conflict(ConflictCode::FailedPrecondition,"same-version Contact head differs").into());
+                            return Err(conflict(ConflictCode::FailedPrecondition,"same-revision Contact head differs").into());
                         }
                     }else{
                         unchanged=false;

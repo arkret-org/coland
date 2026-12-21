@@ -2161,7 +2161,7 @@ pub async fn assert_event_commit_unit_of_work_contract(
                     .unwrap(),
                 DidCoreId::new("ak:did_core:web:peer-principal.example").unwrap(),
             )),
-            revision: 7,
+            version: 7,
             head_event_ref: contact_event_ref.clone(),
             operation_digest: None,
             request_choice: None,

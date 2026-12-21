@@ -117,6 +117,7 @@ async fn resume(leave_before_confirm: bool) {
         )
     };
     let initial = view().await;
+    assert_eq!(initial.current_permissions.as_deref(), Some([].as_slice()));
     assert!(initial.project_resume_candidate.is_none());
     if leave_before_confirm {
         assert_eq!(

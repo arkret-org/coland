@@ -56,6 +56,7 @@ HARNESS_STATEMENTS = {
 
 PROBE_CFG = '#[cfg(feature = "conformance-harness")]'
 PROBE_STATEMENTS = {
+    "crates/http/src/routing/authority_commit.rs": ("observe_agent_history_handoff(&state).await?;",),
     "crates/http/src/routing/invites.rs": ("mod delivery_probe;", "delivery_probe::pause("),
     "crates/http/src/routing/interop/webrtc.rs": ("mod release_probe;", "release_probe::pause("),
     "crates/http/src/routing/events/sync/signal.rs": (
@@ -66,7 +67,7 @@ PROBE_STATEMENTS = {
     ),
     "crates/http/src/routing/consent_private.rs": (
         'if state.config().development_mode\n'
-        '        && let Some(path) = std::env::var_os("COLAND_CONFORMANCE_PRIVATE_EFFECTS_PAUSE_FILE")',
+        '        && let Some(path) = state.config().probes.private_effects.as_ref()',
     ),
 }
 

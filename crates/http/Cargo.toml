@@ -39,6 +39,7 @@ test-support = [
 ]
 
 [dependencies]
+rustls.workspace = true
 arkret-models-kernel = { workspace = true }
 arkret-push.workspace = true
 anyhow.workspace = true
@@ -112,7 +113,6 @@ arkret-mls = { workspace = true, features = ["test-utils"] }
 arkret-schema-conformance = { workspace = true }
 arkret-test-kit = { workspace = true }
 arkret-event-draft = { workspace = true, features = ["test-support"] }
-rustls.workspace = true
 salvo = { workspace = true, features = ["test"] }
 coland-services = { workspace = true, features = ["test-support"] }
 coland-storage-postgres = { workspace = true, features = ["test-support"] }

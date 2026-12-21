@@ -68,6 +68,7 @@ pub async fn authenticated_session(
         }
         enforce_agent_session_operation(req, &session)?;
         bind_session_account(state, &mut session).await?;
+        crate::routing::session_budget::reader(&session).bind();
         return Ok(session);
     }
     if recovery_http_operation_requires_session_grant(req.method().as_str(), req.uri().path()) {
@@ -82,7 +83,7 @@ pub async fn authenticated_session(
         "unauthenticated",
         "missing or unsupported authorization scheme",
     ))?;
-    if super::super::auth_grant_dpop::dpop_header(req).is_some() {
+    if req.headers().contains_key("dpop") {
         return Err((
             StatusCode::UNAUTHORIZED,
             "unauthenticated",

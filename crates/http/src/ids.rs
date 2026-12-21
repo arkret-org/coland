@@ -31,7 +31,7 @@ pub fn generate(kind: &str) -> String {
 }
 
 pub fn generate_operation_id() -> String {
-    arkret_identifiers::new_prefixed_uuid7("")
+    Uuid::now_v7().to_string()
 }
 
 pub fn generate_install_id() -> String {
@@ -80,10 +80,10 @@ mod tests {
     }
 
     #[test]
-    fn local_operation_roundtrip() {
+    fn local_operation_id_roundtrip() {
         let id = generate_operation_id();
-        let raw = arkret_wire::LocalOperationId::new(id.clone()).unwrap();
-        let back = Uuid::parse_str(raw.as_str()).unwrap().to_string();
+        let raw = arkret_wire::LocalOperationId::new(id.clone()).expect("parse");
+        let back = raw.as_str();
         assert_eq!(id, back);
     }
 

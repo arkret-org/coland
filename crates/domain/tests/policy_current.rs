@@ -7,7 +7,7 @@ const POLICY: &str = "ak:policy:0198ff00-0000-7000-8000-000000000001";
 
 fn operation(kind: &str, payload: Value) -> arkret_event_draft::ProjectedEventOperation {
     arkret_event_draft::test_support::raw_projected_operation(
-        LocalOperationId::new(format!("{}", uuid::Uuid::now_v7())).unwrap(),
+        LocalOperationId::new(uuid::Uuid::now_v7().to_string()).unwrap(),
         RealmId::new(REALM).unwrap(),
         kind,
         payload,

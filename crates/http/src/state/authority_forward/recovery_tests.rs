@@ -468,35 +468,7 @@ struct RegisteredTlsPeer {
 }
 
 fn registered_tls_peer() -> Arc<RegisteredTlsPeer> {
-    use rustls::pki_types::pem::PemObject as _;
-    let read = |name: &str| {
-        let path = std::env::var_os(name).unwrap_or_else(|| {
-            panic!("{name} is required; run via cotest/scripts/run-native-rust-tests.py")
-        });
-        std::fs::read(path).unwrap()
-    };
-    assert_eq!(
-        read("SSL_CERT_FILE"),
-        read("COTEST_RUN_SCOPED_CA_PEM"),
-        "fixture and production DID egress must trust the same run-scoped CA"
-    );
-    let certificates =
-        rustls::pki_types::CertificateDer::pem_slice_iter(&read("COLAND_TLS_CERT_PATH"))
-            .collect::<Result<Vec<_>, _>>()
-            .expect("native fixture certificate chain PEM");
-    let private_key =
-        rustls::pki_types::PrivateKeyDer::from_pem_slice(&read("COLAND_TLS_KEY_PATH"))
-            .expect("native fixture private key PEM");
-    let tls = Arc::new(
-        rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(certificates, private_key)
-        .unwrap(),
-    );
+    let tls = Arc::new(coland_test_support::native_tls::server_config());
     Arc::new(RegisteredTlsPeer {
         listener: std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
         tls,
@@ -2610,7 +2582,9 @@ fn accepted_own_leave_scenario(
                 .unwrap();
             let forward = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
                 arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody {
-                    session_anchor_at:None,claim_issuer_resolution:None,endpoint_auth_bundles: terminal
+                    session_anchor_at: None,
+                    claim_issuer_resolution: None,
+                    endpoint_auth_bundles: terminal
                         .forwarded_producer_evidence
                         .as_ref()
                         .unwrap()

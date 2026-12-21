@@ -39,12 +39,10 @@ async fn spawn_introspection_mock(slot: Arc<Mutex<Value>>) -> String {
             };
             let slot = slot.clone();
             tokio::spawn(async move {
-                read_http_request(&mut stream).await;
+                let request = read_http_request(&mut stream).await;
                 let body = serde_json::to_vec(&*slot.lock().unwrap()).expect("serialize outcome");
-                let headers = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                    body.len()
-                );
+                let headers =
+                    coland_test_support::introspection::signed_response_headers(&request, &body);
                 stream.write_all(headers.as_bytes()).await.unwrap();
                 stream.write_all(&body).await.unwrap();
             });
@@ -53,7 +51,7 @@ async fn spawn_introspection_mock(slot: Arc<Mutex<Value>>) -> String {
     format!("http://{address}")
 }
 
-async fn read_http_request(stream: &mut tokio::net::TcpStream) {
+async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Vec<u8> {
     let mut request = Vec::new();
     let mut expected = None;
     loop {
@@ -76,7 +74,7 @@ async fn read_http_request(stream: &mut tokio::net::TcpStream) {
             expected = Some(index + 4 + length);
         }
         if expected.is_some_and(|total| request.len() >= total) {
-            return;
+            return request;
         }
     }
 }
@@ -105,6 +103,7 @@ async fn grant_session(slug: &str, configure: impl FnOnce(&mut AppConfig)) -> Gr
         account_authority_url: Some(origin),
         ..coland_test_support::app_config()
     };
+    coland_test_support::introspection::pin_issuer(&mut config);
     config.register_test_internal_authority_channel(format!("admin-dpop-{slug}"));
     configure(&mut config);
     let state = coland_test_support::app_state(config);
@@ -153,6 +152,7 @@ async fn grant_session(slug: &str, configure: impl FnOnce(&mut AppConfig)) -> Gr
                 arkret_models_identity::admin_grant::admin_scopes::ADMIN_READ,
                 "ak.self.account.read.viewer.v1",
             ],
+            "session_anchor_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1)),
             "not_before": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1)),
             "session_id": format!("session-{}", uuid::Uuid::now_v7()),
             "expires_at": arkret_canonical::format_timestamp_canonical(

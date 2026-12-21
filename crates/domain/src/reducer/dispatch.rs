@@ -962,7 +962,7 @@ mod tests {
 
     fn operation(kind: &EventKind) -> arkret_event_draft::ProjectedEventOperation {
         arkret_event_draft::test_support::raw_projected_operation(
-            arkret_identifiers::LocalOperationId::new(format!("{}", uuid::Uuid::now_v7())).unwrap(),
+            arkret_identifiers::LocalOperationId::new(uuid::Uuid::now_v7().to_string()).unwrap(),
             arkret_identifiers::RealmId::new(
                 "ak:realm:AW2XhEBfjbMHqDBzRGwBXCaBZtSGUQTBe5CkC4pjU8O2",
             )

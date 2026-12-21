@@ -52,6 +52,13 @@ pub trait StreamCommitPort: Send + Sync {
         event_id: &arkret_wire::EventId,
     ) -> PersistenceResult<Option<CommittedEventRecord>>;
 
+    async fn escrow_join_compensation(
+        &self,
+        submission: &arkret_wire::EventAdmissionSubmission,
+        history: &arkret_models_identity::AuthenticatedServiceResolution,
+        local: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<arkret_wire::StreamCommit>;
+
     async fn compensation_activation(
         &self,
         realm: &arkret_wire::RealmId,

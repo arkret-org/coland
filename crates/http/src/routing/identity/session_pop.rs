@@ -89,7 +89,9 @@ pub async fn verify_session_pop(
     }
     match enforce_session_pop(&state, req).await {
         Ok(()) => {
-            ctrl.call_next(req, depot, res).await;
+            coland_storage::session_budget::ReadBudget::default()
+                .scope(ctrl.call_next(req, depot, res))
+                .await;
         }
         Err(error) => {
             error.write(req, depot, res).await;

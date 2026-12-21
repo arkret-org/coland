@@ -1115,6 +1115,7 @@ pub(super) fn signal_response(
     max_duration_ms: Option<u64>,
     heartbeat_ms: u64,
 ) {
+    let reader = crate::routing::session_budget::reader(&session);
     let body_stream = signal_candidates(state.clone(), session.clone(), grant.clone(), max_duration_ms, heartbeat_ms)
         .filter_map(move |candidate| {
             let state = state.clone();
@@ -1148,7 +1149,10 @@ pub(super) fn signal_response(
             }
         });
     let _ = res.add_header("content-type", "application/x-ndjson", true);
-    res.stream(body_stream.boxed());
+    res.stream(crate::routing::session_budget::delivery(
+        reader,
+        body_stream.boxed(),
+    ));
 }
 
 /// Internal live candidates carry no delivery authority. Each transport admits

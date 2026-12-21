@@ -594,7 +594,7 @@ pub(crate) async fn contact_grants_direct_message(
             .find(|slot| slot.owner_id == holder)
             .is_none_or(|slot| {
                 slot.peer_id != peer
-                    || slot.revision != op.revision()
+                    || slot.version != op.revision()
                     || slot.head_event_ref != op.event().event_id
                     || slot.operation_digest.as_ref() != Some(&digest)
             })
@@ -1414,7 +1414,7 @@ mod contact_current_tests {
             .map(|op| ContactRequestSlotState {
                 owner_id: op.holder().contact_actor_id(),
                 peer_id: op.peer().contact_actor_id(),
-                revision: op.revision(),
+                version: op.revision(),
                 head_event_ref: op.event().event_id.clone(),
                 operation_digest: Some(
                     arkret_wire::Hash::new(arkret_canonical::canonical_sha256(op).unwrap())
@@ -1504,7 +1504,7 @@ mod contact_current_tests {
             .iter_mut()
             .find(|s| s.owner_id == b.peer().contact_actor_id())
             .unwrap();
-        slot.revision = 4;
+        slot.version = 4;
         slot.head_event_ref = operation.event().event_id.clone();
         slot.operation_digest = Some(
             arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&operation).unwrap())
@@ -1564,7 +1564,7 @@ mod contact_current_tests {
             .iter_mut()
             .find(|s| s.owner_id == b.peer().contact_actor_id())
             .unwrap()
-            .revision = 1;
+            .version = 1;
         assert!(
             !contact_grants_direct_message(&mut conn, Some(&record), &domain)
                 .await

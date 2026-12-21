@@ -183,7 +183,9 @@ impl OrganizationFixture {
         let mut fixture=Self {write:OrganizationPcrGenesisAdmissionWrite {
             transaction:transaction(&event,&governor,at+SignedDuration::from_secs(4)),
             request:PeerAuthorityForwardEventRequestBody {
-            session_anchor_at:None,claim_issuer_resolution:None,endpoint_auth_bundles:Vec::new(),
+            session_anchor_at: None,
+            claim_issuer_resolution: None,
+            endpoint_auth_bundles:Vec::new(),
             service_resolutions:Vec::new(),branch:arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 event_submission:EventAdmissionSubmission::new(event),mls_group_state_material:None,
                 content_backup_sources:None,producer_device_evidence:None,producer_agent_evidence:None,successor_device_evidence:None,
@@ -523,8 +525,8 @@ impl OrganizationFixture {
             recovery_policy_approval: None,
             mls_group_state_material: None,
             mls_join_admission_receipt: None,
-            mls_join_timeout_compensation: None,
             post_join_claim_attestation: None,
+            mls_join_timeout_compensation: None,
             event: event.clone(),
             approval_signatures: approvals,
             agent_runtime_key_claim: None,

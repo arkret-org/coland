@@ -17,11 +17,25 @@ fn required_path(variable: &str) -> PathBuf {
 
 /// Require production clients and fixture servers to use the same run CA.
 pub fn require_trust_store() {
+    let ca = required_path("SSL_CERT_FILE");
     assert_eq!(
-        required_path("SSL_CERT_FILE"),
+        ca,
         required_path("COTEST_RUN_SCOPED_CA_PEM"),
         "native TLS fixtures must use the canonical run-scoped CA",
     );
+    // Library tests have no server bootstrap. Install the runner trust roots
+    // explicitly so they exercise the same pinned egress client as a Station.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in CertificateDer::pem_file_iter(ca).expect("open run CA") {
+        roots
+            .add(cert.expect("parse run CA"))
+            .expect("valid run CA");
+    }
+    assert!(!roots.is_empty());
+    let mut config = coland_http::config::AppConfig::test_default();
+    config.egress_policy.tls_roots = Some(roots.roots.into());
+    coland_http::security::install_network_policy(&config).expect("consistent fixture trust");
 }
 
 /// Build a real TLS server using the current run's certificate and private key.

@@ -369,7 +369,7 @@ async fn install_evidence(
         .iter_mut()
         .find(|slot| slot.owner_id == event.actor_id)
         .ok_or_else(|| invalid("Contact operation cursor missing"))?;
-    if cursor.head_event_ref != event.event_id || cursor.revision != operation.revision() {
+    if cursor.head_event_ref != event.event_id || cursor.version != operation.revision() {
         return Err(PersistenceError::Conflict(
             "Contact head changed before source evidence publication".into(),
         ));
@@ -383,7 +383,7 @@ async fn install_evidence(
         .is_some_and(|known| known != &original_digest)
     {
         return Err(invalid(
-            "same operation revision changes frozen source confirmation",
+            "same operation version changes frozen source confirmation",
         ));
     }
     cursor.operation_digest = Some(original_digest);

@@ -254,7 +254,7 @@ async fn sidecar_create_and_context_attach_case() {
         attach.authority_commit.commit.commit_id.as_str()
     );
     assert_eq!(current[0].value["source_context_ref"], source);
-    assert_eq!(current[0].value["version"], 1);
+    assert_eq!(current[0].value["revision"], 1);
 
     let successor = attach_request(
         &attach,

@@ -55,7 +55,7 @@ pub trait BlobStore: Send + Sync {
     async fn confirm_resumable_upload(
         &self,
         id: &str,
-        actor: &str,
+        actor: &arkret_wire::ActorId,
         identity: &str,
     ) -> PersistenceResult<()>;
     async fn reserve_resumable_upload(
@@ -78,7 +78,7 @@ pub trait BlobStore: Send + Sync {
         &self,
         upload_id: &str,
         expires_at: arkret_canonical::Timestamp,
-        blob_ref: &str,
+        creator: &arkret_wire::ActorId,
         blob: BlobRecord,
         account_limit: u64,
         scope_limit: u64,

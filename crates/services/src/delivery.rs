@@ -124,7 +124,7 @@ pub trait BlobPort: Send + Sync {
     async fn confirm_resumable_upload(
         &self,
         id: &str,
-        actor: &str,
+        actor: &arkret_wire::ActorId,
         identity: &str,
     ) -> ServiceResult<()>;
     async fn reserve_resumable_upload(
@@ -147,7 +147,7 @@ pub trait BlobPort: Send + Sync {
         &self,
         upload_id: &str,
         expires_at: arkret_canonical::Timestamp,
-        blob_ref: &str,
+        creator: &arkret_wire::ActorId,
         blob: BlobState,
         account_limit: u64,
         scope_limit: u64,
@@ -595,7 +595,7 @@ impl DeliveryService {
     pub async fn confirm_resumable_upload(
         &self,
         id: &str,
-        actor: &str,
+        actor: &arkret_wire::ActorId,
         identity: &str,
     ) -> ServiceResult<()> {
         self.blobs
@@ -632,7 +632,7 @@ impl DeliveryService {
         &self,
         upload_id: &str,
         expires_at: arkret_canonical::Timestamp,
-        blob_ref: &str,
+        creator: &arkret_wire::ActorId,
         blob: BlobState,
         account_limit: u64,
         scope_limit: u64,
@@ -642,7 +642,7 @@ impl DeliveryService {
             .complete_resumable_blob_upload(
                 upload_id,
                 expires_at,
-                blob_ref,
+                creator,
                 blob,
                 account_limit,
                 scope_limit,
@@ -753,7 +753,7 @@ mod tests {
         async fn confirm_resumable_upload(
             &self,
             id: &str,
-            actor: &str,
+            actor: &arkret_wire::ActorId,
             identity: &str,
         ) -> ServiceResult<()> {
             let _ = (id, actor, identity);
@@ -783,7 +783,7 @@ mod tests {
             &self,
             _upload_id: &str,
             _expires_at: arkret_canonical::Timestamp,
-            _blob_ref: &str,
+            _creator: &arkret_wire::ActorId,
             _blob: BlobState,
             _account_limit: u64,
             _scope_limit: u64,

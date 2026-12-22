@@ -754,7 +754,7 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         render_owner_io(res, error);
         return;
     }
-    if !confirm_upload(state, &meta, actor, res).await {
+    if !confirm_upload(state, &meta, res).await {
         return;
     }
     if meta.offset_bytes == declared_size
@@ -810,16 +810,11 @@ async fn metadata_allowed(
     .unwrap_or(false)
 }
 
-async fn confirm_upload(
-    state: &AppState,
-    meta: &StagedUpload,
-    actor: &str,
-    res: &mut Response,
-) -> bool {
+async fn confirm_upload(state: &AppState, meta: &StagedUpload, res: &mut Response) -> bool {
     let identity = serde_json::json!({"branch":"tus","intent":meta.creation_digest,"location":meta.location,"offset":meta.initial_offset});
     match state
         .deliveries()
-        .confirm_resumable_upload(&meta.upload_id, actor, &identity.to_string())
+        .confirm_resumable_upload(&meta.upload_id, &meta.created_by, &identity.to_string())
         .await
     {
         Ok(()) => true,
@@ -892,7 +887,7 @@ async fn load_gated(
         not_found(res);
         return None;
     }
-    if !confirm_upload(state, &meta, session.actor.as_str(), res).await {
+    if !confirm_upload(state, &meta, res).await {
         return None;
     }
     Some(meta)
@@ -1412,7 +1407,7 @@ async fn complete_resumable_upload(
             return false;
         }
     };
-    let outcome = match blob_upload_response_body(blob_ref.clone(), size_bytes as u64, media_type) {
+    let outcome = match blob_upload_response_body(blob_ref, size_bytes as u64, media_type) {
         Ok(outcome) => outcome,
         Err(_) => {
             render_error(
@@ -1429,7 +1424,7 @@ async fn complete_resumable_upload(
         .complete_resumable_blob_upload(
             id,
             expires_at,
-            &blob_ref,
+            &meta.created_by,
             record,
             MAX_BLOB_ACCOUNT_BYTES as u64,
             MAX_BLOB_REALM_BYTES as u64,

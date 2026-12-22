@@ -1,15 +1,24 @@
 //! Integration tests — resumable (tus 1.0.0) blob upload binding.
 //!
 //! Spec: crypto-media/media-and-blob.md §2.1. Covers the OPTIONS probe,
-//! the chunked create → PATCH → HEAD → finalize strand (asserting the
+//! the chunked create → PATCH → HEAD → final PATCH sequence (asserting the
 //! content-addressing invariant against the canonical single-shot
-//! upload), offset conflicts, incomplete finalize, version negotiation
+//! upload), offset conflicts, receipt recovery, version negotiation
 //! and cross-actor isolation.
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde_json::json;
 
 use super::common::*;
+
+// Fixed identities and idempotency keys must not recover staged bytes left
+// by an earlier run against a different database lease.
+fn tus_state() -> (tempfile::TempDir, AppState) {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = test_config();
+    config.resumable_upload_dir = directory.path().to_owned();
+    (directory, coland_test_support::app_state(config))
+}
 
 fn b64(value: &str) -> String {
     BASE64_STANDARD.encode(value.as_bytes())
@@ -24,7 +33,7 @@ fn tus_requires_and_freezes_storage_encryption_until_finalize() {
 }
 
 async fn tus_requires_and_freezes_storage_encryption_until_finalize_body() {
-    let state = coland_test_support::app_state(test_config());
+    let (_directory, state) = tus_state();
     let token = dev_token(state.clone()).await;
     for metadata in [
         None,
@@ -148,7 +157,7 @@ fn tus_options_probe_advertises_capabilities_without_auth() {
 }
 
 async fn tus_options_probe_advertises_capabilities_without_auth_body() {
-    let state = coland_test_support::app_state(test_config());
+    let (_directory, state) = tus_state();
     let response = TestClient::options("http://server/_arkret/self/blob/resumable")
         .send(&app_from_state(state))
         .await;
@@ -176,7 +185,7 @@ fn tus_create_requires_supported_version_and_auth() {
 }
 
 async fn tus_create_requires_supported_version_and_auth_body() {
-    let state = coland_test_support::app_state(test_config());
+    let (_directory, state) = tus_state();
     let token = dev_token(state.clone()).await;
 
     // No bearer — 401 before any tus processing.
@@ -208,7 +217,7 @@ fn resumable_chunked_upload_matches_canonical_blob_ref() {
 }
 
 async fn resumable_chunked_upload_matches_canonical_blob_ref_body() {
-    let state = coland_test_support::app_state(test_config());
+    let (_directory, state) = tus_state();
     let token = dev_token(state.clone()).await;
 
     let payload = b"resumable-file-transfer-ciphertext-bytes".to_vec();
@@ -299,6 +308,7 @@ async fn resumable_chunked_upload_matches_canonical_blob_ref_body() {
         .send(&app_from_state(state.clone()))
         .await;
     assert_eq!(stale.status_code.unwrap().as_u16(), 409);
+    assert!(stale.headers.get("arkret-blob-result").is_none());
 
     assert!(probe.headers.get("arkret-blob-result").is_none());
 
@@ -314,7 +324,7 @@ async fn resumable_chunked_upload_matches_canonical_blob_ref_body() {
     assert_eq!(patch2.status_code.unwrap().as_u16(), 204);
 
     let outcome = tus_result(&patch2);
-    let duplicate = TestClient::patch(&upload_url)
+    let mut duplicate = TestClient::patch(&upload_url)
         .add_header("authorization", format!("Bearer {token}"), true)
         .add_header("tus-resumable", "1.0.0", true)
         .add_header("content-type", "application/offset+octet-stream", true)
@@ -324,6 +334,14 @@ async fn resumable_chunked_upload_matches_canonical_blob_ref_body() {
         .await;
     assert_eq!(duplicate.status_code.unwrap().as_u16(), 409);
     assert!(duplicate.headers.get("arkret-blob-result").is_none());
+    let problem: Value = duplicate.take_json().await.unwrap();
+    assert_eq!(problem_code(&problem), "failed_precondition");
+    let deletion = TestClient::delete(&upload_url)
+        .add_header("authorization", format!("Bearer {token}"), true)
+        .add_header("tus-resumable", "1.0.0", true)
+        .send(&app_from_state(state.clone()))
+        .await;
+    assert_eq!(deletion.status_code.unwrap().as_u16(), 409);
     let recovered = TestClient::head(&upload_url)
         .add_header("authorization", format!("Bearer {token}"), true)
         .add_header("tus-resumable", "1.0.0", true)
@@ -393,7 +411,7 @@ fn resumable_upload_is_actor_scoped_and_terminable() {
 }
 
 async fn resumable_upload_is_actor_scoped_and_terminable_body() {
-    let state = coland_test_support::app_state(test_config());
+    let (_directory, state) = tus_state();
     let alice = dev_token(state.clone()).await;
     let bob = dev_token_for_device(
         state.clone(),
@@ -457,7 +475,7 @@ fn describe_advertises_tus_binding_and_limits() {
 }
 
 async fn describe_advertises_tus_binding_and_limits_body() {
-    let state = coland_test_support::app_state(test_config());
+    let (_directory, state) = tus_state();
     let app = app_from_state(state);
     let describe: Value = TestClient::get("http://server/_arkret/describe?service_kind=station")
         .send(&app)

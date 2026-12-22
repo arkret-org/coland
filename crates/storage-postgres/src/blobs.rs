@@ -15,6 +15,16 @@ struct Completion {
     outcome: Value,
 }
 
+// Reservations share the multipart quota ledger. Station accounts are charged
+// to the local principal, but a receipt belongs to the complete authenticated
+// Actor, including its Station, even if another account uses the same DID.
+fn resumable_quota_owner(actor: &arkret_wire::ActorId) -> String {
+    match actor.as_account_id() {
+        Some(account) => account.principal_id.to_string(),
+        None => actor.to_string(),
+    }
+}
+
 async fn completion(
     conn: &mut diesel_async::AsyncPgConnection,
     id: &str,
@@ -277,15 +287,18 @@ impl BlobStore for PgBlobStore {
     async fn confirm_resumable_upload(
         &self,
         id: &str,
-        actor: &str,
+        actor: &arkret_wire::ActorId,
         identity: &str,
     ) -> PersistenceResult<()> {
         let mut conn = pg_conn(&self.pool).await?;
         let rows=sql_query("UPDATE blob_creation_keys SET intent=$3
             WHERE key_hash=$1 AND intent IN ('tus',$3) AND (
                 EXISTS(SELECT 1 FROM resumable_blob_reservations WHERE upload_id=$1 AND actor_id=$2 AND expires_at>clock_timestamp()) OR
-                EXISTS(SELECT 1 FROM resumable_blob_completions WHERE upload_id=$1 AND actor_id=$2 AND expires_at>clock_timestamp()))")
-            .bind::<Text,_>(id).bind::<Text,_>(actor).bind::<Text,_>(identity)
+                EXISTS(SELECT 1 FROM resumable_blob_completions WHERE upload_id=$1 AND actor_id=$4 AND expires_at>clock_timestamp()))")
+            .bind::<Text,_>(id)
+            .bind::<Text,_>(resumable_quota_owner(actor))
+            .bind::<Text,_>(identity)
+            .bind::<Text,_>(actor.to_string())
             .execute(&mut *conn).await.map_err(PersistenceError::database)?;
         if rows != 1 {
             return Err(PersistenceError::Conflict("upload unavailable".into()));
@@ -343,7 +356,7 @@ impl BlobStore for PgBlobStore {
         &self,
         upload_id: &str,
         expires_at: arkret_canonical::Timestamp,
-        blob_ref: &str,
+        creator: &arkret_wire::ActorId,
         blob: BlobRecord,
         account_limit: u64,
         scope_limit: u64,
@@ -352,8 +365,8 @@ impl BlobStore for PgBlobStore {
         if blob.size_bytes < 0
             || blob.redacted
             || blob.legal_hold
-            || blob_ref != format!("ak:blob:sha256:{}", blob.sha256)
-            || outcome.blob_ref.as_str() != blob_ref
+            || outcome.blob_ref.as_str() != format!("ak:blob:sha256:{}", blob.sha256)
+            || blob.uploaded_by != resumable_quota_owner(creator)
             || outcome.size_bytes != blob.size_bytes as u64
             || outcome.media_type.as_deref() != Some(blob.media_type.as_str())
         {
@@ -369,7 +382,7 @@ impl BlobStore for PgBlobStore {
                 .execute(conn)
                 .await?;
             if let Some(existing) = completion(conn, upload_id).await? {
-                if existing.actor_id != blob.uploaded_by
+                if existing.actor_id != creator.to_string()
                     || existing.outcome
                         != serde_json::to_value(&outcome).map_err(PersistenceError::database)?
                 {
@@ -415,7 +428,7 @@ impl BlobStore for PgBlobStore {
                 SELECT $1,$2,$3,$4 WHERE $4>clock_timestamp()",
             )
             .bind::<Text, _>(upload_id)
-            .bind::<Text, _>(&blob.uploaded_by)
+            .bind::<Text, _>(creator.to_string())
             .bind::<Jsonb, _>(encoded)
             .bind::<Timestamptz, _>(expires_at)
             .execute(conn)
@@ -879,6 +892,35 @@ mod tests {
     use super::*;
     use crate::test_database::TestDatabase;
 
+    fn upload_fixture(
+        bytes: &[u8],
+        owner: &str,
+    ) -> (arkret_wire::BlobRef, BlobRecord, BlobUploadResponseBody) {
+        let digest = arkret_canonical::sha256_digest(bytes);
+        let reference = arkret_wire::BlobRef::new(format!("ak:blob:{digest}")).unwrap();
+        let blob = BlobRecord {
+            sha256: digest.trim_start_matches("sha256:").into(),
+            size_bytes: bytes.len() as i64,
+            storage_backend: "local".into(),
+            storage_key: digest.to_string(),
+            media_type: "application/octet-stream".into(),
+            filename: None,
+            scope_ref: None,
+            encryption: None,
+            legal_hold: false,
+            redacted: false,
+            visibility: BlobVisibility::Public,
+            uploaded_by: owner.into(),
+            created_at: arkret_canonical::Timestamp::now(),
+        };
+        let outcome = BlobUploadResponseBody {
+            blob_ref: reference.clone(),
+            size_bytes: bytes.len() as u64,
+            media_type: Some(blob.media_type.clone()),
+        };
+        (reference, blob, outcome)
+    }
+
     #[tokio::test]
     async fn resumable_and_multipart_share_quota_and_preserve_original_receipt() {
         let database = TestDatabase::lease().await;
@@ -889,31 +931,6 @@ mod tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:quota.example").unwrap(),
         );
         let expires = arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(3);
-        let make = |bytes: &[u8]| {
-            let digest = arkret_canonical::sha256_digest(bytes);
-            let reference = arkret_wire::BlobRef::new(format!("ak:blob:{digest}")).unwrap();
-            let blob = BlobRecord {
-                sha256: digest.trim_start_matches("sha256:").into(),
-                size_bytes: bytes.len() as i64,
-                storage_backend: "local".into(),
-                storage_key: digest.to_string(),
-                media_type: "application/octet-stream".into(),
-                filename: None,
-                scope_ref: None,
-                encryption: None,
-                legal_hold: false,
-                redacted: false,
-                visibility: BlobVisibility::Public,
-                uploaded_by: actor.to_string(),
-                created_at: arkret_canonical::Timestamp::now(),
-            };
-            let outcome = BlobUploadResponseBody {
-                blob_ref: reference.clone(),
-                size_bytes: bytes.len() as u64,
-                media_type: Some(blob.media_type.clone()),
-            };
-            (reference, blob, outcome)
-        };
         let owner = actor.to_string();
         let (left, right) = tokio::join!(
             store.reserve_resumable_upload("left", &owner, None, 60, expires, 100, 100),
@@ -930,12 +947,12 @@ mod tests {
             .await
             .unwrap();
         store
-            .confirm_resumable_upload(key, &owner, "published")
+            .confirm_resumable_upload(key, &actor, "published")
             .await
             .unwrap();
         assert!(
             store
-                .confirm_resumable_upload(key, &owner, "different")
+                .confirm_resumable_upload(key, &actor, "different")
                 .await
                 .is_err()
         );
@@ -950,8 +967,8 @@ mod tests {
         assert!(
             matches!(store.reserve_resumable_upload(key,&owner,None,0,expires,100,100).await,Err(PersistenceError::Conflict(reason)) if reason=="duplicate_conflict")
         );
-        let (a, ab, ao) = make(b"a");
-        let (b, bb, _) = make(b"b");
+        let (a, ab, ao) = upload_fixture(b"a", &owner);
+        let (b, bb, _) = upload_fixture(b"b", &owner);
         store
             .reserve_resumable_upload("resumable", &ab.uploaded_by, None, 1, expires, 1, 1)
             .await
@@ -966,7 +983,7 @@ mod tests {
             store.complete_resumable_blob_upload(
                 "resumable",
                 expires,
-                a.as_str(),
+                &actor,
                 ab.clone(),
                 1,
                 1,
@@ -1016,6 +1033,107 @@ mod tests {
                 .unwrap();
             assert_eq!(retained.uploaded_by, actor.to_string());
             assert!(retained.filename.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn completed_tus_receipt_requires_the_original_station_account() {
+        let database = TestDatabase::lease().await;
+        let store = PgBlobStore {
+            pool: database.pool(),
+        };
+        let account = |station: &str| {
+            arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+                arkret_wire::DidCoreId::new("ak:did_core:web:owner.example").unwrap(),
+                arkret_wire::DidCoreId::new(station).unwrap(),
+            ))
+        };
+        let uploader = account("ak:did_core:web:first.example");
+        let other = account("ak:did_core:web:second.example");
+        let owner = "ak:did_core:web:owner.example";
+        let expires = arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(3);
+        let (_, blob, outcome) = upload_fixture(b"x", owner);
+        store
+            .reserve_resumable_upload("tus", owner, None, 1, expires, 1, 1)
+            .await
+            .unwrap();
+        store
+            .confirm_resumable_upload("tus", &uploader, "published")
+            .await
+            .unwrap();
+        store
+            .complete_resumable_blob_upload(
+                "tus",
+                expires,
+                &uploader,
+                blob.clone(),
+                1,
+                1,
+                outcome.clone(),
+            )
+            .await
+            .unwrap();
+        let reopened = PgBlobStore {
+            pool: database.pool(),
+        };
+        reopened
+            .confirm_resumable_upload("tus", &uploader, "published")
+            .await
+            .unwrap();
+        let recovered = reopened
+            .resumable_blob_upload_result("tus", &uploader)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(recovered).unwrap(),
+            serde_json::to_value(&outcome).unwrap()
+        );
+        assert!(
+            reopened
+                .confirm_resumable_upload("tus", &other, "published")
+                .await
+                .is_err()
+        );
+        assert!(
+            reopened
+                .resumable_blob_upload_result("tus", &other)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            reopened
+                .complete_resumable_blob_upload("tus", expires, &other, blob, 1, 1, outcome)
+                .await,
+            Err(PersistenceError::Conflict(_))
+        ));
+
+        // Old rows only named the quota principal. That value cannot prove
+        // which Station issued the account. Never infer it from the reader.
+        let mut conn = pg_conn(&reopened.pool).await.unwrap();
+        let changed = sql_query("UPDATE resumable_blob_completions SET actor_id=$1 WHERE upload_id='tus' AND actor_id=$2")
+            .bind::<Text, _>(owner)
+            .bind::<Text, _>(uploader.to_string())
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(changed, 1);
+        drop(conn);
+        for actor in [&uploader, &other] {
+            assert!(matches!(
+                reopened
+                    .confirm_resumable_upload("tus", actor, "published")
+                    .await,
+                Err(PersistenceError::Conflict(_))
+            ));
+            assert!(
+                reopened
+                    .resumable_blob_upload_result("tus", actor)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
         }
     }
 

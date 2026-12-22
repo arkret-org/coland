@@ -21,6 +21,23 @@ fn wire_operation(kind: arkret_wire::EventKind, payload: Value) -> Operation {
 }
 
 #[test]
+fn schema_define_admission_checks_nested_operation_schemas_but_allows_extensions() {
+    let kind = arkret_wire::EventKind::SchemaDefine;
+    let mut operation = wire_operation(
+        kind.clone(),
+        json!({"value": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "ak.schema.example.vendor.v1",
+            "items": false,
+            "x-vendor": {"type": 0}
+        }}),
+    );
+    validate_operation_schema_from_sdk_artifact(&kind, &operation).unwrap();
+    operation.payload["value"]["items"] = json!({"type": 0});
+    assert!(validate_operation_schema_from_sdk_artifact(&kind, &operation).is_err());
+}
+
+#[test]
 fn consent_replace_accepts_full_set_and_empty_with_exact_expected_current() {
     for permissions in [
         json!([]),

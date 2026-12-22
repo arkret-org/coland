@@ -120,7 +120,7 @@ async fn manageable_locator_live_boundary_survives_revocation() {
         };
         store.insert(&record, 16, now).await.unwrap();
     }
-    let first = store.manageable(&owner, None, 1).await.unwrap();
+    let first = store.manageable_page(&owner, None, 1).await.unwrap();
     assert_eq!(first.len(), 2);
     let boundary = &first[0];
     store
@@ -129,9 +129,9 @@ async fn manageable_locator_live_boundary_survives_revocation() {
         .unwrap()
         .unwrap();
     let after = store
-        .manageable(
+        .manageable_page(
             &owner,
-            Some((boundary.expires_at, boundary.locator_id.to_string())),
+            Some((boundary.expires_at, boundary.locator_id.as_str())),
             2,
         )
         .await

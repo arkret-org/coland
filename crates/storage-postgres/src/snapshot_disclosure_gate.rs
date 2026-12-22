@@ -1528,6 +1528,26 @@ fn require_original_sidecar_enrollment(
     Ok(())
 }
 
+/// A private snapshot has one source stream. The remaining wire sort
+/// coordinates are the kind and canonical selector, never the revision.
+/// Include all current families before computing the signed page digests.
+fn ordered_private_snapshot_rows(rows: Vec<CurrentState>) -> PersistenceResult<Vec<CurrentState>> {
+    let mut ordered = std::collections::BTreeMap::new();
+    for row in rows {
+        let CurrentState::Value { selector, .. } = &row;
+        let selector = serde_json::to_value(selector).map_err(PersistenceError::database)?;
+        let kind = selector["kind"]
+            .as_str()
+            .ok_or_else(|| rejected("missing private selector kind"))?;
+        let bytes = arkret_canonical::canonical_json_bytes(&selector)
+            .map_err(PersistenceError::database)?;
+        if ordered.insert((kind.to_owned(), bytes), row).is_some() {
+            return Err(rejected("duplicate private snapshot selector"));
+        }
+    }
+    Ok(ordered.into_values().collect())
+}
+
 /// Project one established personal stream and its creation dependency. The
 /// reader, scope and the real PCR floor are checked again on every call.
 pub(crate) async fn owner_history_material(
@@ -1598,6 +1618,7 @@ pub(crate) async fn owner_history_material(
     let calls = private_call_rows(conn, stream, reader, sidecar_floor.oldest_position).await?;
     crate::call_state_current_states::validate_capture_current_pairs(&calls)?;
     rows.extend(calls);
+    let rows = ordered_private_snapshot_rows(rows)?;
     let mut material = coland_storage::RealmStateSnapshotMaterial {
         realm_id: private_realm.clone(),
         governance_generation: 0,
@@ -3018,6 +3039,25 @@ mod tests {
             },
             value,
         }
+    }
+
+    #[test]
+    fn private_snapshot_orders_mls_before_earlier_sidecar_and_rejects_duplicates() {
+        let realm_id = realm_id();
+        let definition = CurrentSelector::Sidecar {
+            realm_id: realm_id.clone(),
+        };
+        let group = CurrentSelector::MlsGroup {
+            scope_ref: StreamRef::Realm { realm_id }.scope_ref(),
+        };
+        let initial = row(definition.clone(), 0, json!({}));
+        let activated = row(group, 2, json!({}));
+        let sorted =
+            ordered_private_snapshot_rows(vec![initial.clone(), activated.clone()]).unwrap();
+        assert_eq!(sorted, vec![activated, initial.clone()]);
+        assert!(
+            ordered_private_snapshot_rows(vec![initial, row(definition, 3, json!({}))]).is_err()
+        );
     }
 
     #[test]

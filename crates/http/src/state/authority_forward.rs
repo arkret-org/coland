@@ -1196,11 +1196,13 @@ pub(crate) async fn fresh_producer_agent_evidence(
         .map_err(temporarily_unavailable)?;
     let jwk =
         arkret_signatures::jwk::JsonWebKey::ed25519(original.authorization.public_key.key.clone());
+    // A forwarded resolution observes the attested PCR head. A later Contact
+    // commit can advance that head without changing the key authorization.
     let signer = arkret_models_identity::authenticated_signer_resolution_evidence::build_agent_signer_evidence(
         original.agent_id.clone(),original.authorization.verification_method.clone(),
         serde_json::from_value(serde_json::to_value(jwk).map_err(temporarily_unavailable)?)
             .map_err(temporarily_unavailable)?,
-        original.authorization.accepted_commit_id.clone(),original.authorization.accepted_at,
+        original.source_commit_id.clone(),issued_at,
     ).map_err(wire_refusal)?;
     let resolution =
         crate::routing::system::service_resolution::current_authenticated_service_resolution(state)

@@ -551,21 +551,38 @@ impl AuthorityCommitApplication {
         })
     }
 
-    pub async fn direct_forward_device_bundle_id(
+    /// Read all four origin facts at the same admission time. A single
+    /// attestation can only stand for one Device and one PCR version.
+    pub async fn direct_forward_device_fact(
         &self,
-        event: &arkret_wire::Event,
+        unit: &DirectConversationFoundingUnitSubmission,
         at: Timestamp,
-    ) -> ServiceResult<arkret_wire::EndpointAuthBundleId> {
-        self.store()
-            .prepare_account_device_signer_fact(event, at)
-            .await?
-            .map(|fact| fact.endpoint_bundle_id)
-            .ok_or_else(|| {
-                ServiceError::protocol(
-                    arkret_wire::ErrorCode::DependencyMissing,
-                    "missing founding device authority",
-                )
-            })
+    ) -> ServiceResult<AccountDeviceHistoricalSignerFact> {
+        let mut first: Option<AccountDeviceHistoricalSignerFact> = None;
+        for item in &unit.events {
+            let fact = self
+                .store()
+                .prepare_account_device_signer_fact(&item.event, at)
+                .await?
+                .ok_or_else(|| {
+                    ServiceError::protocol(
+                        arkret_wire::ErrorCode::DependencyMissing,
+                        "missing founding device authority",
+                    )
+                })?;
+            if let Some(origin) = &first {
+                if !arkret_models_collaboration::authority_commit::same_founding_device_authority(
+                    origin, &fact,
+                ) {
+                    return Err(ServiceError::SchemaViolation(
+                        "mixed founding Device authority".into(),
+                    ));
+                }
+            } else {
+                first = Some(fact);
+            }
+        }
+        first.ok_or_else(|| ServiceError::SchemaViolation("empty founding unit".into()))
     }
 
     /// Prepare the two signed Station Commits before entering the durable unit.

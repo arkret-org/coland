@@ -2,8 +2,9 @@
 //! executes admission. A lost acknowledgement reuses the original signed body.
 
 use arkret_models_collaboration::authority_commit::{
-    DirectConversationFoundingForward, PeerAuthorityForwardDirectConversationRequestBody,
-    PeerAuthoritySubmitHttpBody, PeerAuthoritySubmitRequestBody, PeerAuthoritySubmitResponseBody,
+    DirectConversationFoundingForward, FoundingUnitDeviceEvidence,
+    PeerAuthorityForwardDirectConversationRequestBody, PeerAuthoritySubmitHttpBody,
+    PeerAuthoritySubmitRequestBody, PeerAuthoritySubmitResponseBody,
     direct_founding_device_forward_body_digest,
 };
 use arkret_models_kernel::authority_commit::{
@@ -55,7 +56,7 @@ async fn freeze(
     let mut bundles = Vec::new();
     let mut resolutions = Vec::new();
     let agent = fresh_producer_agent_evidence(state, first).await?;
-    let devices = if let Some(source) = &agent {
+    let device = if let Some(source) = &agent {
         bundles.push(
             state
                 .endpoint_authority()
@@ -64,28 +65,16 @@ async fn freeze(
         );
         None
     } else {
-        let at = crate::wire::now();
-        for item in &unit.events {
-            let id = state
-                .authority_commits()
-                .direct_forward_device_bundle_id(&item.event, at)
-                .await?;
-            if !bundles.iter().any(|b| b.endpoint_bundle_id == id) {
-                bundles.push(
-                    state
-                        .endpoint_authority()
-                        .endpoint_auth_bundle_by_id(&id)
-                        .await?,
-                );
-            }
-        }
-        bundles.sort_by(|a, b| {
-            a.endpoint_bundle_id
-                .as_str()
-                .cmp(b.endpoint_bundle_id.as_str())
-        });
-        // All four origin attestations are issued by this Station under one
-        // pinned method version, so every index is zero.
+        let origin = state
+            .authority_commits()
+            .direct_forward_device_fact(unit, crate::wire::now())
+            .await?;
+        bundles.push(
+            state
+                .endpoint_authority()
+                .endpoint_auth_bundle_by_id(&origin.endpoint_bundle_id)
+                .await?,
+        );
         resolutions.push(
             crate::routing::system::service_resolution::current_authenticated_service_resolution(
                 state,
@@ -101,21 +90,35 @@ async fn freeze(
             crate::routing::session_budget::anchor(session),
         )
         .map_err(wire_refusal)?;
-        let mut devices = Vec::with_capacity(4);
-        for item in &unit.events {
-            let source =
-                fresh_non_managed_device_evidence(state, &item.event, target, &hash, &resolutions)
-                    .await?
-                    .ok_or_else(|| {
-                        missing("founding Event lacks its own producer authorization")
-                    })?;
-            devices.push(source);
+        let source = fresh_non_managed_device_evidence(state, first, target, &hash, &resolutions)
+            .await?
+            .ok_or_else(|| missing("missing founding unit producer authorization"))?;
+        let auth = &source.event_authorization;
+        if source.endpoint_liveness_attestation.endpoint_bundle_id != origin.endpoint_bundle_id
+            || auth.authorization_ref != origin.key.authorization_ref
+            || auth.revision != origin.key.revision_anchor
+            || auth.governance_generation != origin.key.governance_generation
+            || auth.accepted_at != origin.accepted_at
+            || auth.verification_method != origin.verification_method
+        {
+            return Err(invalid(
+                "founding Device authority changed before attestation",
+            ));
         }
-        Some(
-            devices
-                .try_into()
-                .map_err(|_| invalid("expected four founding device attestations"))?,
-        )
+        let evidence =
+            FoundingUnitDeviceEvidence::from_origin(source, unit).map_err(wire_refusal)?;
+        // The first slot was retained when issuing the attestation. Archive
+        // the other three originals under that same pinned authorization.
+        for (slot, item) in unit.events.iter().enumerate().skip(1) {
+            let projected = evidence
+                .for_slot(slot, &item.event.event_id)
+                .map_err(wire_refusal)?;
+            state
+                .device_credentials()
+                .retain_forward_current_signer_evidence(&item.event, &projected, &resolutions)
+                .await?;
+        }
+        Some(evidence)
     };
     let request = PeerAuthoritySubmitRequestBody::AuthorityForwardDirectConversation(Box::new(
         PeerAuthorityForwardDirectConversationRequestBody {
@@ -124,7 +127,7 @@ async fn freeze(
             direct_conversation_founding_forward: DirectConversationFoundingForward {
                 unit: unit.clone(),
                 founding_authority_evidence: authority,
-                producer_device_evidences: devices,
+                producer_device_evidence: device,
                 producer_agent_evidence: agent,
             },
             endpoint_auth_bundles: bundles,
@@ -286,7 +289,7 @@ pub(in crate::state) async fn accept(
     )
     .await
     .map_err(invalid)?;
-    let hash = if forward.producer_device_evidences.is_some() {
+    let hash = if forward.producer_device_evidence.is_some() {
         direct_founding_device_forward_body_digest(
             &forward.unit.http_body(),
             authority,
@@ -301,7 +304,13 @@ pub(in crate::state) async fn accept(
     let mut producers = Vec::with_capacity(4);
     let now = arkret_canonical::Timestamp::now();
     for (i, item) in forward.unit.events.iter().enumerate() {
-        let device = forward.producer_device_evidences.as_ref().map(|d| &d[i]);
+        let projected = forward
+            .producer_device_evidence
+            .as_ref()
+            .map(|evidence| evidence.for_slot(i, &item.event.event_id))
+            .transpose()
+            .map_err(wire_refusal)?;
+        let device = projected.as_ref();
         let id = device
             .map(|d| &d.endpoint_liveness_attestation.endpoint_bundle_id)
             .or_else(|| {

@@ -65,10 +65,31 @@ async fn value(pool: &PgPool, query: &str, key: &str) -> Value {
     row.value
 }
 
-async fn space_write_footprint(pool: &PgPool, realm: &arkret_wire::RealmId) -> Value {
+async fn realm_write_footprint(pool: &PgPool, realm: &arkret_wire::RealmId) -> Value {
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT coalesce(jsonb_agg(to_jsonb(e) ORDER BY to_jsonb(e)::text),'[]'::jsonb) FROM canonical_events e WHERE realm_id=$1),'commits',(SELECT coalesce(jsonb_agg(to_jsonb(c) ORDER BY to_jsonb(c)::text),'[]'::jsonb) FROM stream_commits c WHERE realm_id=$1),'space',(SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY space_id),'[]'::jsonb) FROM space_current_states s WHERE realm_id=$1),'parent',(SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY space_id),'[]'::jsonb) FROM space_parent_current_states p WHERE realm_id=$1),'outbox',(SELECT coalesce(jsonb_agg(to_jsonb(o) ORDER BY to_jsonb(o)::text),'[]'::jsonb) FROM federation_outbox o),'event_outbox',(SELECT coalesce(jsonb_agg(to_jsonb(o) ORDER BY to_jsonb(o)::text),'[]'::jsonb) FROM event_federation_outbox o)) AS value")
-        .bind::<Text,_>(realm.as_str()).get_result::<ValueRow>(&mut conn).await.unwrap().value
+    diesel::sql_query(
+        "SELECT jsonb_build_object(
+            'schemas', (SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY schema_id), '[]')
+                        FROM schema_definition_current_states s WHERE realm_id=$1),
+            'events', (SELECT coalesce(jsonb_agg(to_jsonb(e) ORDER BY to_jsonb(e)::text), '[]')
+                       FROM canonical_events e WHERE realm_id=$1),
+            'commits', (SELECT coalesce(jsonb_agg(to_jsonb(c) ORDER BY to_jsonb(c)::text), '[]')
+                        FROM stream_commits c WHERE realm_id=$1),
+            'space', (SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY space_id), '[]')
+                      FROM space_current_states s WHERE realm_id=$1),
+            'parent', (SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY space_id), '[]')
+                       FROM space_parent_current_states p WHERE realm_id=$1),
+            'outbox', (SELECT coalesce(jsonb_agg(to_jsonb(o) ORDER BY to_jsonb(o)::text), '[]')
+                       FROM federation_outbox o),
+            'event_outbox', (SELECT coalesce(jsonb_agg(to_jsonb(o) ORDER BY to_jsonb(o)::text), '[]')
+                             FROM event_federation_outbox o)
+        ) AS value",
+    )
+    .bind::<Text, _>(realm.as_str())
+    .get_result::<ValueRow>(&mut conn)
+    .await
+    .unwrap()
+    .value
 }
 
 async fn reaction_write_footprint(pool: &PgPool, realm: &arkret_wire::RealmId) -> Value {
@@ -949,14 +970,14 @@ async fn space_update_preserves_scope_and_leaves_the_accepted_cut_intact_on_reje
     ))
     .await;
     uow.commit_event(update.clone()).await.unwrap();
-    let replay_basis = space_write_footprint(&pool, &realm).await;
+    let replay_basis = realm_write_footprint(&pool, &realm).await;
     assert!(
         !uow.commit_event(update.clone())
             .await
             .unwrap()
             .event_inserted
     );
-    assert_eq!(space_write_footprint(&pool, &realm).await, replay_basis);
+    assert_eq!(realm_write_footprint(&pool, &realm).await, replay_basis);
     let after = value(&pool, query, id.as_str()).await;
     assert_eq!(after["title"], "Updated board");
     assert_eq!(after["rank"], "b");
@@ -971,7 +992,7 @@ async fn space_update_preserves_scope_and_leaves_the_accepted_cut_intact_on_reje
         assert_eq!(after[retained], before[retained]);
     }
     let count_before = count(&pool, "stream_commits", &realm).await;
-    let footprint_before = space_write_footprint(&pool, &realm).await;
+    let footprint_before = realm_write_footprint(&pool, &realm).await;
     for (actor, payload, reason) in [
         (
             intruder(),
@@ -1004,7 +1025,7 @@ async fn space_update_preserves_scope_and_leaves_the_accepted_cut_intact_on_reje
         assert!(error.contains(reason), "{error}");
         assert_eq!(value(&pool, query, id.as_str()).await, after);
         assert_eq!(count(&pool, "stream_commits", &realm).await, count_before);
-        assert_eq!(space_write_footprint(&pool, &realm).await, footprint_before);
+        assert_eq!(realm_write_footprint(&pool, &realm).await, footprint_before);
     }
 }
 
@@ -1039,7 +1060,41 @@ async fn schema_subjects_are_immutable_and_policy_revisions_are_contiguous() {
         ),
     ))
     .await;
-    uow.commit_event(define.clone()).await.unwrap();
+    assert!(
+        uow.commit_event(define.clone())
+            .await
+            .unwrap()
+            .event_inserted
+    );
+    let before = realm_write_footprint(&pool, &realm).await;
+    assert!(
+        !uow.commit_event(define.clone())
+            .await
+            .unwrap()
+            .event_inserted
+    );
+    assert_eq!(realm_write_footprint(&pool, &realm).await, before);
+
+    let invalid = Box::pin(ordinary_realm::source_request(
+        &pool,
+        next_request(
+            &define.authority_commit,
+            arkret_wire::EventKind::SchemaDefine,
+            &founder(),
+            json!({"value":{
+                "$schema":"https://json-schema.org/draft/2020-12/schema",
+                "$id":"ak.schema.other.v1",
+                "properties":{"item":{"required":["duplicate","duplicate"]}}
+            }}),
+            at,
+        ),
+    ))
+    .await;
+    assert!(matches!(
+        uow.commit_event(invalid).await.unwrap_err(),
+        coland_storage::PersistenceError::SchemaViolation(_)
+    ));
+    assert_eq!(realm_write_footprint(&pool, &realm).await, before);
     let query = "SELECT value FROM schema_definition_current_states WHERE schema_id=$1";
     assert_eq!(
         value(&pool, query, "ak.schema.local_test.v1").await,
@@ -1054,15 +1109,12 @@ async fn schema_subjects_are_immutable_and_policy_revisions_are_contiguous() {
         }}),
         at,
     ))).await;
-    let baseline = count(&pool, "stream_commits", &realm).await;
-    assert!(
-        uow.commit_event(changed)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("already occupied")
-    );
-    assert_eq!(count(&pool, "stream_commits", &realm).await, baseline);
+    assert!(matches!(
+        uow.commit_event(changed).await.unwrap_err(),
+        coland_storage::PersistenceError::SchemaViolation(message)
+            if message.contains("already occupied")
+    ));
+    assert_eq!(realm_write_footprint(&pool, &realm).await, before);
     let snapshot = PgAuthorityCommitStore { pool: pool.clone() }
         .realm_state_snapshot_material(&realm)
         .await

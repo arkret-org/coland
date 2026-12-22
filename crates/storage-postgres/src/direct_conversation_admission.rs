@@ -670,6 +670,9 @@ pub(crate) async fn peer_mls_admission_snapshot(
     .map_err(PersistenceError::database)?;
     // Every accepted Add freezes the producer-signed Welcome at the same cut.
     // Recipient roster attestations arrive later and are not claim provenance.
+    // A single-use claim's deadline gates first acceptance, not delivery of
+    // the winning Welcome (device-lifecycle §9.2.5). Only last-resort claims
+    // keep their live deadline. Unknown outcomes cannot authorize a re-Add.
     let row = sql_query(
         "WITH active AS ( \
          SELECT p.* FROM mls_consumed_proposal_provenance p \
@@ -680,7 +683,7 @@ pub(crate) async fn peer_mls_admission_snapshot(
              WHERE removed.scope_key=p.scope_key AND removed.proposal_type=3 \
                AND removed.target_before_leaf_index=p.target_after_leaf_index \
                AND removed.commit_stream_position>p.commit_stream_position)), \
-         claims AS (SELECT a.*,att.welcome_id,att.claim_id,c.state,c.claim_expires_at_unix_ms, \
+         claims AS (SELECT a.*,att.welcome_id,att.claim_id,c.state,c.key_package_use,c.claim_expires_at_unix_ms, \
            (c.state='consumed' AND (b.claim_id IS NOT NULL OR EXISTS( \
              SELECT 1 FROM federation_outbox fan \
              CROSS JOIN LATERAL jsonb_array_elements(fan.payload_json::jsonb->'replications') replication(value) \
@@ -707,9 +710,12 @@ pub(crate) async fn peer_mls_admission_snapshot(
              WHERE claim.value->>'claim_id'=att.claim_id))) \
          SELECT EXISTS(SELECT 1 FROM active) AS has_peer, \
            EXISTS(SELECT 1 FROM claims WHERE durable) AS durable, \
-           EXISTS(SELECT 1 FROM claims WHERE state IN ('claimed','last_resort_claimed') \
-             AND claim_expires_at_unix_ms>$2) AS pending, \
+           EXISTS(SELECT 1 FROM claims WHERE (state='claimed' AND key_package_use='single_use') \
+             OR (state='last_resort_claimed' AND claim_expires_at_unix_ms>$2)) AS pending, \
            (EXISTS(SELECT 1 FROM claims WHERE claim_id IS NULL OR state IS NULL \
+             OR state NOT IN ('claimed','last_resort_claimed','consumed','revoked','closed_invalidated','expired') \
+             OR (state='claimed' AND key_package_use<>'single_use') \
+             OR (state='expired' AND key_package_use<>'last_resort') \
              OR (state='consumed' AND NOT durable)) \
             OR (NOT EXISTS(SELECT 1 FROM active) AND EXISTS( \
               SELECT 1 FROM direct_conversation_group_states WHERE realm_id=$3 AND current_exact_pair))) AS unknown",

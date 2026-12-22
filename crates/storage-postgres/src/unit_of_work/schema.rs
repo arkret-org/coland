@@ -49,7 +49,9 @@ pub(crate) async fn commit_schema_definition_in_connection(
         .get_result::<ParentMembershipPolicyRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if let Some(previous) = previous {
         if previous.value != document {
-            return Err(PersistenceError::Conflict("failed_precondition: schema definition subject is already occupied by different bytes".to_owned()));
+            return Err(PersistenceError::SchemaViolation(
+                "schema definition subject is already occupied by different bytes".to_owned(),
+            ));
         }
         return Ok(());
     }

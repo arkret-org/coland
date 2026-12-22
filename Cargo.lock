@@ -435,6 +435,7 @@ dependencies = [
  "arkret-models-identity",
  "arkret-models-kernel",
  "arkret-wire",
+ "fluent-uri",
  "hmac 0.13.0",
  "jiff",
  "regex",
@@ -560,23 +561,23 @@ dependencies = [
  "arkret-canonical",
  "arkret-identifiers",
  "arkret-wire",
- "jsonschema",
  "serde",
  "serde_json",
  "thiserror",
- "tracing",
- "web-time",
 ]
 
 [[package]]
 name = "arkret-schema-conformance"
 version = "0.3.0"
 dependencies = [
+ "arkret-canonical",
  "arkret-schema",
  "arkret-wire",
+ "jsonschema",
  "serde",
  "serde_json",
  "tracing",
+ "web-time",
 ]
 
 [[package]]

@@ -479,26 +479,45 @@ impl FoundingPort for PgAuthorityCommitStore {
             request_digest: String,
         }
         let mut conn = pg_conn(&self.pool).await?;
+        // A repaired leaf can have a different winning Add from the immutable
+        // founding reference. Select only an occupied peer leaf and its own
+        // Welcome, then pair both inside the same delivered replication.
+        let scope = arkret_wire::ScopeRef::Realm {
+            realm_id: realm_id.clone(),
+        };
+        let scope_key = String::from_utf8(
+            arkret_canonical::canonical_json_bytes(&scope).map_err(PersistenceError::database)?,
+        )
+        .map_err(PersistenceError::database)?;
         let row = sql_query(
             "SELECT o.peer_id, o.payload_json AS original_request_body, \
                     c.claim_request_token, c.request_digest \
-             FROM direct_conversation_group_states g \
-             JOIN federation_outbox fan \
-               ON fan.endpoint='/_arkret/peer/events' \
-              AND fan.payload_json::jsonb #>> '{replications,0,source_commit,event_id}' \
-                  =g.initial_exact_pair_group_state_ref \
-             JOIN peer_keypackage_claims c \
-               ON c.outcome #>> '{claims,0,claim_id}' \
-                  =fan.payload_json::jsonb #>> '{replications,0,welcomes,0,keypackage_claim_id}' \
-             JOIN federation_outbox o \
-               ON o.idempotency_key=c.claim_request_token \
-              AND o.endpoint='/_arkret/peer/keys/keypackages/claim' \
-              AND o.peer_id=fan.peer_id \
-              AND o.peer_id=c.outcome->'claim_receipt'->>'destination_id' \
-             WHERE g.realm_id=$1 AND c.state IN ('claimed','last_resort_claimed') \
-             LIMIT 1",
+             FROM mls_consumed_proposal_provenance p \
+             JOIN direct_conversation_founding_slots f ON f.realm_id=p.realm_id \
+             JOIN mls_welcome_provenance att ON att.scope_key=p.scope_key \
+               AND att.commit_event_ref=p.commit_event_ref \
+               AND convert_from(att.delivery_canonical_json,'UTF8')::jsonb->'recipient_actor_id'=p.target_after_actor_id \
+             JOIN federation_outbox fan ON fan.endpoint='/_arkret/peer/events' \
+               AND fan.peer_id=att.recipient_station_id AND fan.state='delivered' \
+             CROSS JOIN LATERAL jsonb_array_elements(fan.payload_json::jsonb->'replications') replication(value) \
+             CROSS JOIN LATERAL jsonb_array_elements(replication.value->'welcomes') welcome(value) \
+             JOIN peer_keypackage_claims c ON c.state IN ('claimed','last_resort_claimed') \
+               AND c.outcome #>> '{claim_receipt,destination_id}'=att.recipient_station_id \
+               AND EXISTS(SELECT 1 FROM jsonb_array_elements(c.outcome->'claims') item(value) \
+                          WHERE item.value->>'claim_id'=att.claim_id) \
+             JOIN federation_outbox o ON o.idempotency_key=c.claim_request_token \
+               AND o.endpoint='/_arkret/peer/keys/keypackages/claim' AND o.peer_id=fan.peer_id \
+             WHERE p.scope_key=$1 AND p.proposal_type=1 AND p.target_after_actor_id=f.peer_id::jsonb \
+               AND replication.value #>> '{source_commit,event_id}'=p.commit_event_ref \
+               AND welcome.value->>'welcome_id'=att.welcome_id \
+               AND welcome.value->>'keypackage_claim_id'=att.claim_id \
+               AND NOT EXISTS(SELECT 1 FROM mls_consumed_proposal_provenance removed \
+                 WHERE removed.scope_key=p.scope_key AND removed.proposal_type=3 \
+                   AND removed.target_before_leaf_index=p.target_after_leaf_index \
+                   AND removed.commit_stream_position>p.commit_stream_position) \
+             ORDER BY p.commit_stream_position DESC, att.claim_id LIMIT 1",
         )
-        .bind::<Text, _>(realm_id.as_str())
+        .bind::<Text, _>(&scope_key)
         .get_result::<Row>(&mut conn)
         .await
         .optional()

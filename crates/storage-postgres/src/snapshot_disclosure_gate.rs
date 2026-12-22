@@ -2601,7 +2601,7 @@ fn disclose_proved_rows(
                 arkret_schema::validate_schema_definition_payload(
                     &serde_json::json!({"value":value}),
                 )
-                .map_err(PersistenceError::database)?;
+                .map_err(rejected)?;
                 if value.get("$id").and_then(serde_json::Value::as_str) != Some(schema_id.as_str())
                     || source_stream_ref != &realm_stream
                 {
@@ -3818,6 +3818,36 @@ mod tests {
         let CurrentState::Value { value, .. } = &mut material.current_state_entries[7];
         *value = json!({"membership":"leave"});
         assert!(disclose_to_account(material, &founder, &facts).is_err());
+    }
+
+    #[test]
+    fn schema_definition_disclosure_checks_nested_schema_and_subject() {
+        let (caller, mut material, facts) = joined_fixture();
+        let selector = CurrentSelector::SchemaDefinition {
+            schema_id: "ak.schema.vendor.v1".into(),
+        };
+        let document = json!({
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "$id":"ak.schema.vendor.v1",
+            "items":true
+        });
+        let definition = row(selector, 1, document);
+        material.current_state_entries.push(definition.clone());
+        let disclosed = disclose_to_account(material.clone(), &caller, &facts).unwrap();
+        assert!(disclosed.current_state_entries.contains(&definition));
+        for (key, invalid) in [
+            ("items", json!({"type":0})),
+            ("$id", json!("ak.schema.other.v1")),
+        ] {
+            let mut candidate = material.clone();
+            let CurrentState::Value { value, .. } =
+                candidate.current_state_entries.last_mut().unwrap();
+            value[key] = invalid;
+            assert!(matches!(
+                disclose_to_account(candidate, &caller, &facts),
+                Err(PersistenceError::SchemaViolation(_))
+            ));
+        }
     }
 
     #[test]

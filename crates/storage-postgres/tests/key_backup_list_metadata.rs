@@ -16,8 +16,9 @@ use std::fs;
 
 use arkret_crypto::backup;
 use arkret_models_crypto::{BackupActiveSeriesPointer, KeyBackupSummary, KeysBackupsPage};
-use arkret_schema::ProtocolSchemaRegistry;
-use arkret_schema_conformance::{default_spec_artifacts_dir, schema_registry_from_spec_artifacts};
+use arkret_schema_conformance::{
+    ProtocolSchemaRegistry, default_spec_artifacts_dir, schema_registry_from_spec_artifacts,
+};
 use arkret_wire::{AccountId, ActorId};
 use coland_storage::{KeyBackupListQuery, KeyBackupStore};
 use coland_storage_postgres::PgKeyBackupStore;

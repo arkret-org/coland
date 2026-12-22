@@ -136,6 +136,60 @@ struct ExistingTerminalCurrent {
     value: Value,
 }
 
+/// Compare definitions before replacement retires the old rows. Only compare
+/// incoming subjects: a snapshot can withdraw disclosure of an old definition.
+async fn guard_schema_definitions(
+    conn: &mut AsyncPgConnection,
+    realm_id: &arkret_wire::RealmId,
+    entries: &[arkret_wire::CurrentState],
+) -> PersistenceResult<()> {
+    let mut incoming = Vec::new();
+    for entry in entries {
+        let arkret_wire::CurrentState::Value {
+            selector: arkret_wire::CurrentSelector::SchemaDefinition { schema_id },
+            value,
+            ..
+        } = entry
+        else {
+            continue;
+        };
+        let payload = serde_json::json!({"value":value});
+        arkret_schema::validate_schema_definition_payload(&payload).map_err(malformed)?;
+        if value.get("$id").and_then(Value::as_str) != Some(schema_id.as_str()) {
+            return Err(malformed("schema definition subject differs from its $id"));
+        }
+        incoming.push(entry);
+    }
+    if incoming.is_empty() {
+        return Ok(());
+    }
+    #[derive(diesel::QueryableByName)]
+    struct Comparison {
+        #[diesel(sql_type=diesel::sql_types::Bool)]
+        unchanged: bool,
+    }
+    let comparisons = diesel::sql_query(
+        "SELECT (d.value = i->'value'
+                AND d.current_commit_id = i->'revision'->>'commit_id'
+                AND d.current_stream_position::text = i->'revision'->>'stream_position') AS unchanged
+         FROM jsonb_array_elements($2) i
+         JOIN schema_definition_current_states d
+           ON d.realm_id=$1 AND d.schema_id=i->'selector'->>'schema_id'
+         FOR UPDATE OF d",
+    )
+    .bind::<Text, _>(realm_id.as_str())
+    .bind::<Jsonb, _>(serde_json::to_value(incoming).map_err(malformed)?)
+    .load::<Comparison>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    if comparisons.iter().any(|row| !row.unchanged) {
+        return Err(malformed(
+            "snapshot conflicts with an immutable schema definition",
+        ));
+    }
+    Ok(())
+}
+
 /// Snapshot replacement removes rows from the old disclosed source before
 /// inserting the new subset. Check retained selectors while their old rows
 /// are still locked, so that replacement cannot hide a revision fork.
@@ -854,6 +908,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
             "snapshot cannot erase a receipt policy in a still authorized scope",
         ));
     }
+    guard_schema_definitions(conn, realm_id, entries).await?;
     match disclosure {
         Some(cut) => {
             let previous = pin_disclosure::previous_cut(conn, realm_id).await?;
@@ -1260,18 +1315,14 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
                 require_one_current_write(changed)?;
             }
             S::SchemaDefinition { schema_id } => {
-                let payload = serde_json::json!({"value":value});
-                arkret_schema::validate_schema_definition_payload(&payload).map_err(malformed)?;
-                if value.get("$id").and_then(serde_json::Value::as_str) != Some(schema_id.as_str())
-                {
-                    return Err(malformed("schema definition subject differs from its $id"));
-                }
                 let changed = diesel::sql_query("INSERT INTO schema_definition_current_states (realm_id,schema_id,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(realm_id,schema_id) DO UPDATE SET updated_at=schema_definition_current_states.updated_at WHERE schema_definition_current_states.value=EXCLUDED.value AND schema_definition_current_states.current_commit_id=EXCLUDED.current_commit_id AND schema_definition_current_states.current_stream_position=EXCLUDED.current_stream_position")
                     .bind::<Text,_>(realm_id.as_str()).bind::<Text,_>(schema_id)
                     .bind::<Text,_>(row.commit_id).bind::<BigInt,_>(row.stream_position)
                     .bind::<Jsonb,_>(value).bind::<Timestamptz,_>(installed_at)
                     .execute(&mut *conn).await.map_err(PersistenceError::database)?;
-                require_one_current_write(changed)?;
+                if changed != 1 {
+                    return Err(malformed("snapshot conflicts with an immutable schema definition"));
+                }
             }
             S::MemberState { actor_id } => {
                 upsert_member_state(conn, realm_id, actor_id, &row, value).await?;

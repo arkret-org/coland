@@ -12,6 +12,7 @@ async fn footprint(conn: &mut AsyncPgConnection, realm: &arkret_wire::RealmId) -
     }
     diesel::sql_query(
         "SELECT jsonb_build_object( \
+         'definitions',(SELECT jsonb_agg(to_jsonb(s) ORDER BY schema_id) FROM schema_definition_current_states s WHERE realm_id=$1), \
          'evidence',(SELECT jsonb_agg(to_jsonb(r) ORDER BY selector::text) FROM replica_authorization_rows r WHERE realm_id=$1), \
          'current',(SELECT jsonb_agg(to_jsonb(r) ORDER BY state_family) FROM realm_bootstrap_current_states r WHERE realm_id=$1), \
          'heads',(SELECT jsonb_agg(to_jsonb(r) ORDER BY source_stream_ref::text) FROM replica_authorization_cuts r WHERE realm_id=$1)) AS value",
@@ -32,6 +33,76 @@ fn entry(selector: CurrentSelector, value: Value) -> CurrentState {
         },
         value,
     }
+}
+
+#[tokio::test]
+async fn schema_definition_replica_rejects_invalid_or_rewritten_documents() {
+    let database = TestDatabase::lease().await;
+    let mut conn = database.pool().get().await.unwrap();
+    let realm = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+        arkret_canonical::DigestSuite::Sha256,
+        [41; 32],
+    ));
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    let document = serde_json::json!({
+        "$schema":"https://json-schema.org/draft/2020-12/schema",
+        "$id":"ak.schema.local_test.v1",
+        "items":false
+    });
+    let candidate = |byte, position, value| {
+        let head = CommitStreamHead {
+            stream_ref: StreamRef::Realm {
+                realm_id: realm.clone(),
+            },
+            commit_id: arkret_wire::StreamCommitId::from_digest([byte; 32]),
+            stream_position: position,
+        };
+        let row = CurrentState::Value {
+            selector: CurrentSelector::SchemaDefinition {
+                schema_id: "ak.schema.local_test.v1".into(),
+            },
+            revision: CurrentRevision {
+                commit_id: head.commit_id.clone(),
+                stream_position: position,
+            },
+            value,
+        };
+        (head, [row])
+    };
+    let (head, rows) = candidate(42, 1, document.clone());
+    install_snapshot_in_connection(&mut conn, &realm, &head, &rows, at)
+        .await
+        .unwrap();
+    let before = footprint(&mut conn, &realm).await;
+    install_snapshot_in_connection(&mut conn, &realm, &head, &rows, at)
+        .await
+        .unwrap();
+    assert_eq!(footprint(&mut conn, &realm).await, before);
+    for items in [serde_json::json!({"type":0}), serde_json::json!(true)] {
+        let mut changed = document.clone();
+        changed["items"] = items;
+        let (next, rows) = candidate(43, 2, changed);
+        diesel::sql_query("BEGIN")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let err = install_snapshot_in_connection(&mut conn, &realm, &next, &rows, at)
+            .await
+            .unwrap_err();
+        diesel::sql_query("ROLLBACK")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        assert!(matches!(err, PersistenceError::SchemaViolation(_)), "{err}");
+        assert_eq!(footprint(&mut conn, &realm).await, before);
+    }
+    let (next, _) = candidate(44, 2, document);
+    install_snapshot_in_connection(&mut conn, &realm, &next, &[], at)
+        .await
+        .unwrap();
+    let retired = footprint(&mut conn, &realm).await;
+    assert!(retired["definitions"].is_null());
+    assert!(retired["evidence"].is_null());
 }
 
 #[tokio::test]

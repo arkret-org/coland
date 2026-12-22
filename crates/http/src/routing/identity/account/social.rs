@@ -414,6 +414,44 @@ async fn contact_peer_endpoint(
     .ok()
 }
 
+// A remote Agent need not exist in the local Agent directory. Carry its full
+// identity through the pending receipt and the retained directional heads.
+fn retained_contact_peer<'a>(
+    record: &'a ContactRecord,
+    actor: &arkret_wire::ActorId,
+    peer: &arkret_wire::ActorId,
+) -> Result<Option<&'a ContactPeer>, AppError> {
+    let mut retained = None;
+    let requests = record
+        .request_receipts
+        .iter()
+        .map(|r| (&r.core.holder, &r.core.peer));
+    let heads = record
+        .current_state
+        .directions
+        .iter()
+        .map(|d| (d.head_operation.holder(), d.head_operation.peer()));
+    for (holder, target) in requests.chain(heads) {
+        let candidate = if holder.contact_actor_id() == *actor && target.contact_actor_id() == *peer
+        {
+            target
+        } else if holder.contact_actor_id() == *peer && target.contact_actor_id() == *actor {
+            holder
+        } else {
+            return Err(AppError::internal(
+                "Contact evidence belongs to another pair",
+            ));
+        };
+        if retained.is_some_and(|prior| prior != candidate) {
+            return Err(AppError::internal(
+                "Contact evidence disagrees on peer identity",
+            ));
+        }
+        retained = Some(candidate);
+    }
+    Ok(retained)
+}
+
 async fn contact_list_rows(
     state: &AppState,
     actor: &arkret_wire::ActorId,
@@ -437,7 +475,9 @@ async fn contact_list_rows(
             Some(state) => state,
             None => continue,
         };
-        let peer_model = if let Some(agent) = state
+        let peer_model = if let Some(retained) = retained_contact_peer(&record, actor, &peer)? {
+            retained.clone()
+        } else if let Some(agent) = state
             .agent_principals()
             .agent(peer.require_signing_principal_id()?.as_str())
             .await

@@ -1573,7 +1573,7 @@ async fn install_replica_commit_in_connection(
     let head = locked_head(conn, &key).await?;
     let anchor = locked_anchor(conn, &key).await?;
     // A hosted member's own join opens the stream -- or, once no hosted
-    // member is joined any more, re-opens it at the join (decision 0122).
+    // member is joined any more, re-opens it at the join.
     let opening = match &replica.role {
         CommittedReplicaRole::OpeningJoin { member_account_id }
             if head.is_none()

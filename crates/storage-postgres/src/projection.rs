@@ -315,7 +315,7 @@ impl ProjectionEventStore for PgProjectionEventStore {
 
 const REALM_META_COLUMNS: &str = "realm_id, owner, deleted, discoverability, history_access, \
      preview_policy, preview_policy_digest, asset_privacy_policy, asset_privacy_policy_digest, encryption_profile, \
-     plaintext_visible_services, plaintext_visible_service_classes, plaintext_visible_service_grants, minimal_metadata_realm, \
+     plaintext_visible_services, plaintext_visible_service_classes, plaintext_visible_service_grants, \
      created_at, updated_at";
 
 pub struct PgRealmMetaStore {
@@ -350,8 +350,6 @@ struct RealmMetaRow {
     plaintext_visible_service_classes: Value,
     #[diesel(sql_type = Jsonb)]
     plaintext_visible_service_grants: Value,
-    #[diesel(sql_type = Bool)]
-    minimal_metadata_realm: bool,
     #[diesel(sql_type = Timestamptz)]
     created_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Timestamptz)]
@@ -380,7 +378,6 @@ impl From<RealmMetaRow> for RealmMetaRecord {
                 row.plaintext_visible_service_grants,
             )
             .unwrap_or_default(),
-            minimal_metadata_realm: row.minimal_metadata_realm,
             created_at: row.created_at,
             updated_at: row.updated_at,
         }
@@ -425,8 +422,8 @@ impl RealmMetaStore for PgRealmMetaStore {
              (realm_id, owner, deleted, discoverability, history_access, \
               preview_policy, preview_policy_digest, asset_privacy_policy, asset_privacy_policy_digest, \
               encryption_profile, plaintext_visible_services, plaintext_visible_service_classes, \
-              plaintext_visible_service_grants, minimal_metadata_realm, created_at, updated_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) \
+              plaintext_visible_service_grants, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
              ON CONFLICT (realm_id) DO UPDATE SET \
                 owner = EXCLUDED.owner, \
                 deleted = EXCLUDED.deleted, \
@@ -440,7 +437,6 @@ impl RealmMetaStore for PgRealmMetaStore {
                 plaintext_visible_services = EXCLUDED.plaintext_visible_services, \
                 plaintext_visible_service_classes = EXCLUDED.plaintext_visible_service_classes, \
                 plaintext_visible_service_grants = EXCLUDED.plaintext_visible_service_grants, \
-                minimal_metadata_realm = EXCLUDED.minimal_metadata_realm, \
                 created_at = EXCLUDED.created_at, \
                 updated_at = EXCLUDED.updated_at",
         )
@@ -457,7 +453,6 @@ impl RealmMetaStore for PgRealmMetaStore {
         .bind::<Jsonb, _>(&plaintext_visible_services)
         .bind::<Jsonb, _>(&plaintext_visible_service_classes)
         .bind::<Jsonb, _>(&plaintext_visible_service_grants)
-        .bind::<Bool, _>(record.minimal_metadata_realm)
         .bind::<Timestamptz, _>(record.created_at)
         .bind::<Timestamptz, _>(record.updated_at)
         .execute(&mut conn)

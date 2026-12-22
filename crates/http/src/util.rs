@@ -318,7 +318,7 @@ mod tests {
         assert_eq!(query_param_all(&req, "filter[tag]"), vec!["a+b", "c d"]);
     }
 
-    /// AKP-0008 / AKP-0009 (B-D, P2-G) — coland's inbound DID validator
+    /// coland's inbound DID validator
     /// MUST route through the SDK `Did::new` parser. Regression guard so
     /// the wire ingress points (event_log envelope, agents.rs handlers,
     /// account.register, etc.) stay aligned with the spec DID format.

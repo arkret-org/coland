@@ -445,7 +445,6 @@ async fn set_preview_metadata(
                 plaintext_visible_services: BTreeSet::new(),
                 plaintext_visible_service_classes: BTreeMap::new(),
                 plaintext_visible_service_grants: Vec::new(),
-                minimal_metadata_realm: false,
                 created_at: now,
                 updated_at: now,
             },

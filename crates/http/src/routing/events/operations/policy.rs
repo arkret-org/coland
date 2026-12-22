@@ -259,7 +259,7 @@ async fn validate_agent_operation_membership(
     }
     let actor_id = account_id.principal_id.as_str();
     let record = state
-        .agent_pairings()
+        .agent_principals()
         .agent(actor_id)
         .await
         .map_err(|_| "agent_membership_lookup_failed")?;

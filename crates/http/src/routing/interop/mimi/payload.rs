@@ -68,35 +68,6 @@ pub(super) fn mimi_room_binding_payload(update_payload: &Value) -> Option<&Value
     update_payload.get("payload")
 }
 
-pub(super) fn decode_mimi_associated_data(
-    associated_data: Option<&MimiOpaquePayload>,
-) -> Result<Option<Value>, AppError> {
-    let Some(associated_data) = associated_data else {
-        return Ok(None);
-    };
-    let Some(payload) = associated_data.payload.as_ref() else {
-        return Ok(None);
-    };
-    let bytes = arkret_canonical::base64url_decode(payload.as_str()).map_err(|error| {
-        AppError::param_invalid(format!("MIMI associated_data is not base64url: {error}"))
-            .with_internal_reason("mimi_payload_invalid")
-    })?;
-    if arkret_canonical::sha256_digest(&bytes) != associated_data.payload_digest.as_str() {
-        return Err(
-            AppError::param_invalid("MIMI associated_data digest mismatch")
-                .with_internal_reason("mimi_payload_digest_mismatch"),
-        );
-    }
-    arkret_canonical::from_canonical_json_slice::<Value>(&bytes)
-        .map(Some)
-        .map_err(|error| {
-            AppError::param_invalid(format!(
-                "MIMI associated_data is not canonical JSON: {error}"
-            ))
-            .with_internal_reason("mimi_payload_invalid")
-        })
-}
-
 pub(super) fn decode_optional_mimi_opaque_json(
     opaque: &Value,
     digest_field: &str,

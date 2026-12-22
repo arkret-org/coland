@@ -116,7 +116,7 @@ pub enum ProjectionEffect {
     },
     /// `ak.realm.media_service` projected into the canonical
     /// `ak.component.realm.media_service.v1` registered state model cell consumed by
-    /// the AKP-0010 media token exchange.
+    /// the media token exchange.
     RealmMediaServiceProjected {
         realm_id: String,
     },
@@ -178,7 +178,7 @@ pub enum ProjectionEffect {
         agent_id: String,
         key_id: String,
     },
-    /// AKP-0008 §4.11 — `ak.agent.key.revoke` projected: the key was removed
+    /// `ak.agent.key.revoke` projected: the key was removed
     /// from `agent_authorized_keys`.
     AgentKeyRevokeProjected {
         agent_id: String,

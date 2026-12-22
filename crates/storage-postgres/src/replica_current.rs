@@ -1078,7 +1078,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
                         "realm_schema requires the exact Realm source stream",
                     ));
                 }
-                let schema_val: arkret_models_kernel::governance::realm_lifecycle::RealmSchemaValue =
+                let schema_val: arkret_models_kernel::governance::realm_lifecycle::RealmSchemaPayload =
                     serde_json::from_value(value.clone()).map_err(malformed)?;
                 if !schema_val
                     .schema_refs

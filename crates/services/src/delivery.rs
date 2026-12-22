@@ -4,8 +4,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use coland_storage::SignalRelayRecord;
 pub use coland_storage::{
-    AccountNotificationDeltaWrite, NotificationFanoutBasis, NotificationStrandScope,
-    RecipientDeliveryRecord, RecipientNotificationRecord, RecipientQueueSelector,
+    NotificationFanoutBasis, NotificationStrandScope, RecipientDeliveryRecord,
+    RecipientNotificationRecord, RecipientQueueSelector,
 };
 use futures_util::stream::BoxStream;
 use serde_json::Value;
@@ -54,11 +54,6 @@ pub struct StoreNotificationCommand {
 }
 
 #[derive(Clone, Debug)]
-pub struct StoreAccountNotificationDeltaCommand {
-    pub record: AccountNotificationDeltaWrite,
-}
-
-#[derive(Clone, Debug)]
 pub struct ListRecipientNotificationsQuery {
     pub recipient_id: String,
 }
@@ -66,8 +61,6 @@ pub struct ListRecipientNotificationsQuery {
 #[async_trait]
 pub trait NotificationWritePort: Send + Sync {
     async fn store_notification(&self, record: RecipientNotificationRecord) -> ServiceResult<()>;
-    async fn store_account_delta(&self, record: AccountNotificationDeltaWrite)
-    -> ServiceResult<()>;
     async fn list_for_recipient(
         &self,
         recipient_id: &str,
@@ -411,13 +404,6 @@ impl DeliveryService {
 
     pub async fn store_notification(&self, command: StoreNotificationCommand) -> ServiceResult<()> {
         self.notifications.store_notification(command.record).await
-    }
-
-    pub async fn store_account_delta(
-        &self,
-        command: StoreAccountNotificationDeltaCommand,
-    ) -> ServiceResult<()> {
-        self.notifications.store_account_delta(command.record).await
     }
 
     pub async fn list_recipient_notifications(
@@ -964,14 +950,6 @@ mod tests {
         async fn store_notification(
             &self,
             _record: RecipientNotificationRecord,
-        ) -> ServiceResult<()> {
-            *self.0.lock().expect("notification lock") += 1;
-            Ok(())
-        }
-
-        async fn store_account_delta(
-            &self,
-            _record: AccountNotificationDeltaWrite,
         ) -> ServiceResult<()> {
             *self.0.lock().expect("notification lock") += 1;
             Ok(())

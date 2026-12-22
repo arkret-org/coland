@@ -1,6 +1,5 @@
 //! Real durable current-device checks: exact attempts replay, later checks
 //! of the same business intent obtain a new current decision.
-use arkret_canonical::Timestamp;
 use arkret_wire::{CommittedEventRef, DeviceRevocationDeniedAction, StreamRef};
 use coland_storage::{
     DeviceRevocationGateLinearizationRequest, DeviceRevocationGateSelector,

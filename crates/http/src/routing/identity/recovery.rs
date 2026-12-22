@@ -70,29 +70,6 @@ use validation::*;
 mod wire;
 use wire::*;
 
-/// Resolve the recovery-policy key that authenticated this recovery session.
-/// Recovery-key possession is rooted in the signed policy, not in a DID
-/// document that may contain no device methods after every device is lost.
-pub(super) fn recovery_session_unlock_verifying_key(
-    record: &coland_services::identity::RecoverySessionState,
-    verification_method: &str,
-) -> Result<VerifyingKey, AppError> {
-    let (proof, _) = verified_recovery_evidence(record).ok_or_else(|| {
-        AppError::capability_denied("recovery session has no verified proof evidence")
-    })?;
-    if !authorizes_recovery_unlock_method(&proof, verification_method) {
-        return Err(AppError::capability_denied(
-            "key backup unlock signature is not identified by the recovery key accepted for the session",
-        ));
-    }
-    let entry = resolve_recovery_key_entry(
-        &record.policy_payload,
-        verification_method,
-        record.created_at,
-    )?;
-    decode_recovery_key_public_key(&entry)
-}
-
 /// Recovery operations and transaction coordination on the owning Station.
 pub(super) fn self_protocol_router() -> Router {
     Router::new()
@@ -119,11 +96,4 @@ pub(super) fn self_protocol_router() -> Router {
 pub(super) fn router() -> Router {
     Router::with_path("identity")
         .push(Router::with_path("recovery-policies").get(recovery_policies_get))
-}
-
-/// The method actually accepted for a durable session, never a caller assertion.
-pub(super) fn recovery_session_proof_kind(
-    record: &coland_services::identity::RecoverySessionState,
-) -> Option<arkret_models_crypto::RecoveryProofKind> {
-    recovery_proof_summary(record).map(|summary| summary.kind)
 }

@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use arkret_event_draft::ProjectedEventOperation as Operation;
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
 use arkret_models_kernel::governance::agent_membership_cascade::AgentControllerMembershipBinding;
-use arkret_wire::{AppletId, ProfileId};
+use arkret_wire::AppletId;
 use serde_json::Value;
 
 use super::facets::{FacetRef, SettledFacet, facet};
@@ -480,14 +480,17 @@ impl ProjectionState {
         Ok(())
     }
 
-    /// Whether the Realm declared `ak.profile.principal_control_realm.v1`.
+    /// The signed genesis purpose determines the Realm role.
     ///
     /// PCR and Agent control Realms permanently pin history access to
     /// `since_join`.
     pub fn realm_is_principal_control(&self, realm_id: &str) -> bool {
-        self.realm_schema_refs(realm_id)
-            .iter()
-            .any(|profile| profile == ProfileId::PRINCIPAL_CONTROL_REALM_V1)
+        self.realm_genesis_value(realm_id)
+            .and_then(|object| object.get("purpose"))
+            .and_then(|purpose| serde_json::from_value(purpose.clone()).ok())
+            .is_some_and(
+                arkret_models_kernel::events_payloads::realm::RealmPurpose::is_identity_control,
+            )
     }
 
     /// Whether this explicitly selected Realm is a principal-control Realm
@@ -499,10 +502,7 @@ impl ProjectionState {
     pub fn realm_is_principal_control_for_actor(&self, realm_id: &str, principal_id: &str) -> bool {
         self.realm_states.get(realm_id).is_some_and(|realm| {
             realm.owner.as_deref() == Some(principal_id)
-                && self
-                    .realm_schema_refs(realm_id)
-                    .iter()
-                    .any(|profile| profile == ProfileId::PRINCIPAL_CONTROL_REALM_V1)
+                && self.realm_is_principal_control(realm_id)
         })
     }
 }

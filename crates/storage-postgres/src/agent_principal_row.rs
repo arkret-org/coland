@@ -1,10 +1,8 @@
 use arkret_canonical::Timestamp;
 use arkret_identifiers::DidCoreId;
-use arkret_wire::OpaqueLocalId;
 use coland_storage::{AccountPk, AgentPrincipalRecord, PersistenceError};
 use diesel::{AsChangeset, Insertable, Queryable, Selectable};
 use serde_json::Value;
-use uuid::Uuid;
 
 use crate::schema::agent_principals;
 
@@ -27,21 +25,7 @@ pub(crate) struct AgentPrincipalRow {
     pub requested_scope: Option<Value>,
     pub accountability: Option<Value>,
     pub provision_event_refs: Option<Value>,
-    pub pairing_request_id: Option<OpaqueLocalId>,
-    pub paired_pairing_request_id: Option<OpaqueLocalId>,
-    pub paired_request_digest: Option<String>,
-    pub pending_pairing_commit_intent: Option<Value>,
-    pub pairing_code: Option<String>,
-    pub pairing_expires_at: Option<Timestamp>,
-    pub approval_request_id: Option<OpaqueLocalId>,
     pub controller_account_pk: Option<i64>,
-    pub recipient_id: Option<DidCoreId>,
-    pub runtime_key_binding_digest: Option<String>,
-    pub approval_notification_id: Option<Uuid>,
-    /// Envelope for the pending runtime key request and its two digests; see
-    /// [`RuntimeKeyMaterial`].
-    pub runtime_key_material: Option<Value>,
-    pub approval_requested_at: Option<Timestamp>,
     pub authorized_event_ref: Option<String>,
     pub authorized_verification_method: Option<String>,
     pub authorized_public_key_digest: Option<String>,
@@ -50,29 +34,6 @@ pub(crate) struct AgentPrincipalRow {
     #[diesel(skip_update)]
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
-}
-
-/// Storage-local envelope for the pending runtime key request.
-///
-/// The controller projection and the public-key / attestation digests are
-/// always written together (`put_runtime_approval_if_compatible`) and always
-/// cleared together (`activate_runtime_if_current`, and a pairing re-open in
-/// the routing layer), and none of the three is ever a query predicate, so they
-/// share one column instead of three. That keeps `agent_principals` under
-/// Diesel's 32-column ceiling, which is what lets the workspace stay off the
-/// `64-column-tables` feature.
-///
-/// `runtime_key_binding_digest` is deliberately *not* part of this envelope:
-/// the compare-and-swap updates filter on it, so it has to stay a real column.
-#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
-struct RuntimeKeyMaterial {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    request: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    public_key_digest: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    attestation_digest: Option<String>,
-    proof_verified_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -133,46 +94,6 @@ fn unpack_authorized_key_material(
         .map(Option::unwrap_or_default)
 }
 
-/// Packs the runtime key request and its digests into the single stored column.
-///
-/// Returns `None` when all three parts are absent so an agent without a pending
-/// runtime key request stores SQL `NULL` rather than an empty object.
-pub(crate) fn pack_runtime_key_material(
-    request: Option<Value>,
-    public_key_digest: Option<String>,
-    attestation_digest: Option<String>,
-    proof_verified_at: Option<Timestamp>,
-) -> Result<Option<Value>, PersistenceError> {
-    if request.is_none() && public_key_digest.is_none() && attestation_digest.is_none() {
-        return Ok(None);
-    }
-    serde_json::to_value(RuntimeKeyMaterial {
-        request,
-        public_key_digest,
-        attestation_digest,
-        proof_verified_at,
-    })
-    .map(Some)
-    .map_err(|error| {
-        PersistenceError::Internal(format!("encode Agent runtime key material: {error}"))
-    })
-}
-
-/// Splits the stored column back into the three record fields.
-fn unpack_runtime_key_material(
-    material: Option<Value>,
-) -> Result<RuntimeKeyMaterial, PersistenceError> {
-    material
-        .map(serde_json::from_value::<RuntimeKeyMaterial>)
-        .transpose()
-        .map_err(|error| {
-            PersistenceError::SchemaViolation(format!(
-                "stored Agent runtime key material is invalid: {error}"
-            ))
-        })
-        .map(Option::unwrap_or_default)
-}
-
 impl TryFrom<AgentPrincipalRecord> for AgentPrincipalRow {
     type Error = PersistenceError;
 
@@ -185,15 +106,6 @@ impl TryFrom<AgentPrincipalRecord> for AgentPrincipalRow {
             DidCoreId::new(record.controller_principal_id).map_err(|error| {
                 PersistenceError::SchemaViolation(format!(
                     "Agent controller_principal_id is not a did_core_id: {error}"
-                ))
-            })?;
-        let recipient_id = record
-            .recipient_id
-            .map(DidCoreId::new)
-            .transpose()
-            .map_err(|error| {
-                PersistenceError::SchemaViolation(format!(
-                    "Agent recipient_id is not a did_core_id: {error}"
                 ))
             })?;
         Ok(Self {
@@ -215,40 +127,7 @@ impl TryFrom<AgentPrincipalRecord> for AgentPrincipalRow {
             requested_scope: record.requested_scope,
             accountability: record.accountability,
             provision_event_refs: record.provision_event_refs,
-            pairing_request_id: record.pairing_request_id,
-            paired_pairing_request_id: record.paired_pairing_request_id,
-            paired_request_digest: record.paired_request_digest,
-            pending_pairing_commit_intent: record
-                .pending_pairing_commit_intent
-                .map(serde_json::to_value)
-                .transpose()
-                .map_err(|error| {
-                    PersistenceError::Internal(format!(
-                        "encode pending Agent pairing commit intent: {error}"
-                    ))
-                })?,
-            pairing_code: record.pairing_code,
-            pairing_expires_at: record.pairing_expires_at,
-            approval_request_id: record.approval_request_id,
             controller_account_pk: record.controller_account_pk.map(AccountPk::get),
-            recipient_id,
-            runtime_key_binding_digest: record.runtime_key_binding_digest,
-            approval_notification_id: record.approval_notification_id,
-            runtime_key_material: pack_runtime_key_material(
-                record
-                    .runtime_key_request
-                    .map(serde_json::to_value)
-                    .transpose()
-                    .map_err(|error| {
-                        PersistenceError::Internal(format!(
-                            "encode typed Agent runtime key request: {error}"
-                        ))
-                    })?,
-                record.runtime_public_key_digest,
-                record.runtime_attestation_digest,
-                record.runtime_proof_verified_at,
-            )?,
-            approval_requested_at: record.approval_requested_at,
             authorized_event_ref: record.authorized_event_ref,
             authorized_verification_method: record.authorized_verification_method,
             authorized_public_key_digest: record.authorized_public_key_digest,
@@ -268,7 +147,6 @@ impl TryFrom<AgentPrincipalRow> for AgentPrincipalRecord {
     type Error = PersistenceError;
 
     fn try_from(row: AgentPrincipalRow) -> Result<Self, Self::Error> {
-        let material = unpack_runtime_key_material(row.runtime_key_material)?;
         let authorized = unpack_authorized_key_material(row.authorized_key_event)?;
         let record = Self {
             id: row.id.to_string(),
@@ -286,38 +164,7 @@ impl TryFrom<AgentPrincipalRow> for AgentPrincipalRecord {
             requested_scope: row.requested_scope,
             accountability: row.accountability,
             provision_event_refs: row.provision_event_refs,
-            pairing_request_id: row.pairing_request_id,
-            paired_pairing_request_id: row.paired_pairing_request_id,
-            paired_request_digest: row.paired_request_digest,
-            pending_pairing_commit_intent: row
-                .pending_pairing_commit_intent
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(|error| {
-                    PersistenceError::SchemaViolation(format!(
-                        "stored pending Agent pairing commit intent is invalid: {error}"
-                    ))
-                })?,
-            pairing_code: row.pairing_code,
-            pairing_expires_at: row.pairing_expires_at,
-            approval_request_id: row.approval_request_id,
             controller_account_pk: row.controller_account_pk.map(AccountPk),
-            recipient_id: row.recipient_id.map(|id| id.to_string()),
-            runtime_key_binding_digest: row.runtime_key_binding_digest,
-            runtime_public_key_digest: material.public_key_digest,
-            runtime_attestation_digest: material.attestation_digest,
-            runtime_proof_verified_at: material.proof_verified_at,
-            approval_notification_id: row.approval_notification_id,
-            runtime_key_request: material
-                .request
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(|error| {
-                    PersistenceError::SchemaViolation(format!(
-                        "stored Agent runtime key request is invalid: {error}"
-                    ))
-                })?,
-            approval_requested_at: row.approval_requested_at,
             authorized_event_ref: row.authorized_event_ref,
             authorized_verification_method: row.authorized_verification_method,
             authorized_public_key_digest: row.authorized_public_key_digest,

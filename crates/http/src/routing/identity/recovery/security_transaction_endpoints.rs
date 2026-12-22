@@ -545,7 +545,7 @@ async fn try_advance_rotation_step(
 }
 
 /// Drive the coordinator-owned `revoke` step of one SecurityRotation
-/// (security-transactions.md §3; decision 0102).
+/// (security-transactions.md §3).
 ///
 /// The prepared `ak.device.revoke` first enters the PCR as an immutable
 /// pending proposal: the registered storage unit rechecks, under the PCR

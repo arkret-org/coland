@@ -1632,7 +1632,7 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
     uow.commit_event(commit.clone()).await.unwrap();
     assert_eq!(welcome_count(&pool).await, 1);
     let commit_ref = commit.authority_commit.event.event_id.clone();
-    // decision 0121: the queueing transaction binds the claim to its Welcome.
+    // the queueing transaction binds the claim to its Welcome.
     let queued = &commit.authority_commit.welcomes[0].delivery;
     assert_eq!(
         coland_storage_postgres::PgMlsKeyPackageStore { pool: pool.clone() }

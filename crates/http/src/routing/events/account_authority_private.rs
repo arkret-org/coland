@@ -94,7 +94,7 @@ pub(super) async fn read_agent_participation(
         ));
     }
     let record = state
-        .agent_pairings()
+        .agent_principals()
         .agent(agent.principal_id.as_str())
         .await
         .map_err(|error| AppError::internal(error.to_string()))?

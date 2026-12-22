@@ -11,7 +11,7 @@
 //! a rebuildable derived projection, so a fanout failure is logged and never
 //! changes the Commit outcome.
 //!
-//! Direct mentions keep the AKP-0016 third-party agent gate: a native Agent
+//! Direct mentions keep the third-party agent gate: a native Agent
 //! is notified of a third-party mention (author != its controller) only when
 //! its effective `third_party_mention_delivery_allowed` bit (selection intersected
 //! with ceiling) is true for the message scope.
@@ -344,7 +344,7 @@ fn canonical_patch_set_value(value: &Value) -> Option<&Value> {
         .flatten()
 }
 
-/// AKP-0016 section 9.4.5: a native Agent receives a third-party mention only
+/// a native Agent receives a third-party mention only
 /// when its effective `third_party_mention_delivery_allowed` bit for the message scope
 /// is true. A mention by its controller always passes.
 async fn mention_passes_agent_gate(
@@ -359,7 +359,7 @@ async fn mention_passes_agent_gate(
         return true;
     }
     let agent = agent_account.principal_id.as_str();
-    let agent_record = match state.agent_pairings().agent(agent).await {
+    let agent_record = match state.agent_principals().agent(agent).await {
         Ok(Some(record)) => record,
         Ok(None) => return true,
         Err(error) => {

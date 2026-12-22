@@ -570,27 +570,7 @@ CREATE TABLE public.agent_principals (
     requested_scope jsonb,
     accountability jsonb,
     provision_event_refs jsonb,
-    pairing_request_id text,
-    paired_pairing_request_id text,
-    paired_request_digest text,
-    pending_pairing_commit_intent jsonb,
-    pairing_code text,
-    pairing_expires_at timestamp with time zone,
-    approval_request_id text,
     controller_account_pk bigint,
-    recipient_id text,
-    runtime_key_binding_digest text,
-    approval_notification_id uuid,
-    -- The pending runtime key request travels with its public-key and
-    -- attestation digests: all three are written by one command and cleared
-    -- together, and none of them is ever a query predicate, so they share one
-    -- column ({"request": â€¦, "public_key_digest": â€¦, "attestation_digest": â€¦}).
-    -- Keeping them apart put this table at 33 columns, one past Diesel's
-    -- default 32-column ceiling, which forced the whole build onto the
-    -- `64-column-tables` feature. `runtime_key_binding_digest` stays a real
-    -- column because the compare-and-swap updates filter on it.
-    runtime_key_material jsonb,
-    approval_requested_at timestamp with time zone,
     authorized_event_ref text,
     authorized_verification_method text,
     authorized_public_key_digest text,
@@ -614,9 +594,7 @@ CREATE UNIQUE INDEX agent_principals_pcr_idx ON public.agent_principals USING bt
 
 CREATE INDEX agent_principals_controller_agent_slug_idx ON public.agent_principals USING btree (controller_principal_id, agent_slug) WHERE (agent_slug IS NOT NULL);
 
-CREATE UNIQUE INDEX agent_principals_pairing_request_idx ON public.agent_principals USING btree (pairing_request_id) WHERE (pairing_request_id IS NOT NULL);
 
-CREATE UNIQUE INDEX agent_principals_approval_request_idx ON public.agent_principals USING btree (approval_request_id) WHERE (approval_request_id IS NOT NULL);
 
 CREATE INDEX agent_principals_state_idx ON public.agent_principals USING btree (state);
 
@@ -3230,10 +3208,6 @@ CREATE TABLE public.notifications (
     -- Canonical Event identity, validated by the shared SDK on write/read.
     -- The UUID primary key is internal to this rebuildable cache.
     source_event_id text,
-    controller_account_pk bigint,
-    recipient_id text,
-    source_account_artifact_kind text,
-    source_account_artifact_id text,
     source_ref text,
     strand_id text,
     track_name text,
@@ -3250,7 +3224,7 @@ CREATE TABLE public.notifications (
     read_at timestamp with time zone,
     created_at timestamp with time zone NOT NULL,
     updated_at timestamp with time zone,
-    CONSTRAINT notifications_source_boundary_check CHECK (((source_event_id IS NOT NULL) AND (projection_id IS NOT NULL) AND (realm_id IS NOT NULL) AND (controller_account_pk IS NULL) AND (recipient_id IS NULL) AND (source_account_artifact_kind IS NULL) AND (source_account_artifact_id IS NULL) AND (notification_kind IS NOT NULL) AND (projection_action IS NOT NULL) AND (projection_data IS NOT NULL) AND (ordinary_projection_data IS NOT NULL)) OR ((source_event_id IS NULL) AND (projection_id IS NULL) AND (realm_id IS NULL) AND (controller_account_pk IS NOT NULL) AND (recipient_id IS NOT NULL) AND (source_account_artifact_kind = 'agent_runtime_approval'::text) AND (source_account_artifact_id IS NOT NULL) AND (notification_kind IS NULL) AND (projection_action IS NOT NULL) AND (ordinary_projection_data IS NULL))),
+    CONSTRAINT notifications_source_boundary_check CHECK (source_event_id IS NOT NULL AND projection_id IS NOT NULL AND realm_id IS NOT NULL AND notification_kind IS NOT NULL AND projection_action IS NOT NULL AND ordinary_projection_data IS NOT NULL),
     CONSTRAINT notifications_projection_action_check CHECK ((projection_action IS NULL) OR (projection_action = ANY (ARRAY['upsert'::text, 'remove'::text])))
 );
 
@@ -3259,10 +3233,6 @@ CREATE INDEX notifications_recipient_idx ON public.notifications USING btree (re
 CREATE UNIQUE INDEX notifications_event_source_key ON public.notifications USING btree (recipient_actor_id, realm_id, source_event_id, notification_kind) WHERE (source_event_id IS NOT NULL);
 
 CREATE UNIQUE INDEX notifications_projection_id_key ON public.notifications USING btree (projection_id) WHERE (projection_id IS NOT NULL);
-
-CREATE UNIQUE INDEX notifications_account_artifact_key ON public.notifications USING btree (controller_account_pk, recipient_id, source_account_artifact_kind, source_account_artifact_id) WHERE (controller_account_pk IS NOT NULL);
-
-CREATE INDEX notifications_account_position_idx ON public.notifications USING btree (controller_account_pk, recipient_id, projection_position) WHERE (controller_account_pk IS NOT NULL);
 
 CREATE INDEX notifications_source_idx ON public.notifications USING btree (source_event_id);
 
@@ -3275,15 +3245,6 @@ CREATE FUNCTION public.fence_private_account_notification_insert() RETURNS trigg
 LANGUAGE plpgsql AS $$
 DECLARE subject JSONB := NEW.recipient_actor_id::jsonb;
 BEGIN
-    IF NEW.controller_account_pk IS NOT NULL AND NOT EXISTS (
-        SELECT 1 FROM accounts a WHERE a.pk=NEW.controller_account_pk
-          AND NEW.recipient_actor_id::jsonb->>'kind'='account'
-          AND a.principal_id=NEW.recipient_actor_id::jsonb#>>'{account_id,principal_id}'
-          AND a.station_id=NEW.recipient_actor_id::jsonb#>>'{account_id,station_id}'
-    ) THEN
-        RAISE EXCEPTION 'notification controller Account and recipient disagree'
-            USING ERRCODE='23514', CONSTRAINT='notifications_exact_controller_account';
-    END IF;
     IF subject->>'kind'='account' AND NOT lock_active_account_private_state(
         subject#>>'{account_id,principal_id}',subject#>>'{account_id,station_id}'
     ) THEN
@@ -3296,102 +3257,6 @@ CREATE TRIGGER private_account_notification_insert
     BEFORE INSERT ON public.notifications
     FOR EACH ROW EXECUTE FUNCTION public.fence_private_account_notification_insert();
 
-CREATE FUNCTION public.project_agent_runtime_approval_notification() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-DECLARE
-    delta_action text;
-    terminal_reason text;
-    notification_id uuid;
-    account_pk bigint;
-    service_id text;
-    controller_principal_id text;
-    artifact_id text;
-    notification_data jsonb;
-BEGIN
-    IF NEW.approval_request_id IS NOT NULL
-       AND NEW.approval_notification_id IS NOT NULL
-       AND NEW.approval_requested_at IS NOT NULL
-       AND NEW.pairing_expires_at IS NOT NULL
-       AND NEW.controller_account_pk IS NOT NULL
-       AND NEW.recipient_id IS NOT NULL THEN
-        delta_action := 'upsert';
-        notification_id := NEW.approval_notification_id;
-        account_pk := NEW.controller_account_pk;
-        service_id := NEW.recipient_id;
-        controller_principal_id := NEW.controller_principal_id;
-        artifact_id := NEW.approval_request_id;
-        notification_data := jsonb_build_object(
-            'approval_request_id', NEW.approval_request_id,
-            'agent_id', NEW.id,
-            'requested_at', to_char(NEW.approval_requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-            'expires_at', to_char(NEW.pairing_expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-        );
-    ELSIF TG_OP = 'UPDATE'
-          AND OLD.approval_request_id IS NOT NULL
-          AND OLD.approval_notification_id IS NOT NULL
-          AND OLD.controller_account_pk IS NOT NULL
-          AND OLD.recipient_id IS NOT NULL
-          AND NEW.approval_request_id IS NULL THEN
-        terminal_reason := CASE
-            WHEN NEW.state = 'deactivated' THEN 'deactivated'
-            WHEN NEW.authorized_event_ref IS DISTINCT FROM OLD.authorized_event_ref
-                 AND NEW.authorized_event_ref IS NOT NULL THEN 'approved'
-            WHEN NEW.pairing_request_id IS DISTINCT FROM OLD.pairing_request_id THEN 'renewed'
-            WHEN NEW.pairing_expires_at IS NOT NULL
-                 AND NEW.pairing_expires_at <= NEW.updated_at THEN 'expired'
-            ELSE 'superseded'
-        END;
-        delta_action := 'remove';
-        notification_id := OLD.approval_notification_id;
-        account_pk := OLD.controller_account_pk;
-        service_id := OLD.recipient_id;
-        controller_principal_id := OLD.controller_principal_id;
-        artifact_id := OLD.approval_request_id;
-        notification_data := jsonb_build_object(
-            'reason', terminal_reason
-        );
-    ELSE
-        RETURN NEW;
-    END IF;
-
-    INSERT INTO public.notifications (
-        id, recipient_actor_id, controller_account_pk, recipient_id,
-        source_account_artifact_kind, source_account_artifact_id,
-        priority, state, projection_action,
-        projection_data, created_at, updated_at
-    ) VALUES (
-        notification_id,
-        format(
-            '{"account_id":{"principal_id":%s,"station_id":%s},"kind":"account"}',
-            to_json(controller_principal_id)::text,
-            to_json(service_id)::text
-        ),
-        account_pk, service_id,
-        'agent_runtime_approval', artifact_id,
-        'normal', 'unread', delta_action,
-        notification_data, now(), now()
-    )
-    ON CONFLICT (controller_account_pk, recipient_id,
-                 source_account_artifact_kind, source_account_artifact_id)
-        WHERE controller_account_pk IS NOT NULL
-    DO UPDATE SET
-        projection_action = EXCLUDED.projection_action,
-        projection_data = EXCLUDED.projection_data,
-        projection_position = CASE
-            WHEN notifications.projection_action IS DISTINCT FROM EXCLUDED.projection_action
-              OR notifications.projection_data IS DISTINCT FROM EXCLUDED.projection_data
-            THEN nextval('public.notification_projection_position_seq')
-            ELSE notifications.projection_position
-        END,
-        updated_at = now();
-    RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER agent_runtime_approval_notification_projection
-AFTER INSERT OR UPDATE ON public.agent_principals
-FOR EACH ROW EXECUTE FUNCTION public.project_agent_runtime_approval_notification();
 
 CREATE TABLE public.policy_documents (
     id uuid PRIMARY KEY,
@@ -4460,7 +4325,6 @@ CREATE TABLE public.realm_meta (
     plaintext_visible_services jsonb NOT NULL DEFAULT '[]'::jsonb,
     plaintext_visible_service_classes jsonb NOT NULL DEFAULT '{}'::jsonb,
     plaintext_visible_service_grants jsonb NOT NULL DEFAULT '[]'::jsonb,
-    minimal_metadata_realm boolean NOT NULL DEFAULT false,
     created_at timestamp with time zone NOT NULL,
     updated_at timestamp with time zone NOT NULL,
     CONSTRAINT realm_meta_history_access_check CHECK ((history_access = ANY (ARRAY['since_join'::text, 'all_history_for_current_members'::text])))
@@ -6358,60 +6222,6 @@ CREATE INDEX key_backup_unlock_issuance_request_idx ON public.key_backup_unlock_
     WHERE kind='current_device';
 CREATE INDEX key_backup_unlock_consumption_idx ON public.key_backup_unlock_entries(consumed_at);
 
--- Exact Agent authorize command outcomes survive handle renewal and restarts.
-CREATE TABLE agent_pairing_receipts (
-    authorize_event_ref TEXT PRIMARY KEY,
-    agent_id TEXT NOT NULL REFERENCES agent_principals(id) ON DELETE CASCADE,
-    controller_principal_id TEXT NOT NULL,
-    pairing_request_id TEXT NOT NULL,
-    request_digest TEXT NOT NULL,
-    approval_request_id TEXT NOT NULL,
-    runtime_key_binding_digest TEXT NOT NULL,
-    raw_key_digest TEXT NOT NULL,
-    expires_at TIMESTAMPTZ NOT NULL,
-    activation_state TEXT NOT NULL CHECK (activation_state IN ('awaiting_source_commit','active','cancelled')),
-    scope_custody_ref JSONB NOT NULL CHECK (jsonb_typeof(scope_custody_ref)='object' AND scope_custody_ref ?& ARRAY['key_ref','content_digest'] AND scope_custody_ref - 'key_ref' - 'content_digest' = '{}'::jsonb AND jsonb_typeof(scope_custody_ref->'key_ref')='string' AND jsonb_typeof(scope_custody_ref->'content_digest')='string' AND scope_custody_ref->>'content_digest' ~ '^sha256:[0-9a-f]{64}$'),
-    encrypted_scope_custody JSONB CHECK (
-        jsonb_typeof(encrypted_scope_custody)='object'
-        AND encrypted_scope_custody ?& ARRAY['associated_data','nonce','ciphertext']
-        AND encrypted_scope_custody - 'associated_data' - 'nonce' - 'ciphertext' = '{}'::jsonb
-        AND jsonb_typeof(encrypted_scope_custody->'associated_data')='array'
-        AND jsonb_array_length(encrypted_scope_custody->'associated_data')=7
-        AND jsonb_typeof(encrypted_scope_custody->'nonce')='string'
-        AND jsonb_typeof(encrypted_scope_custody->'ciphertext')='string'
-        AND encrypted_scope_custody->>'nonce' ~ '^[A-Za-z0-9_-]{32}$'
-        AND encrypted_scope_custody->>'ciphertext' ~ '^[A-Za-z0-9_-]+$'
-    ),
-    UNIQUE(agent_id, raw_key_digest)
-);
-ALTER TABLE content_recovery_episodes ADD CONSTRAINT recovery_episode_native_authorization
-    FOREIGN KEY(agent_authorization_commit_id) REFERENCES stream_commits(commit_id);
-CREATE FUNCTION preserve_agent_pairing_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE pending JSONB; old_pending JSONB;
-BEGIN
-    pending := NEW.pending_pairing_commit_intent;
-    IF TG_OP = 'UPDATE' THEN old_pending := OLD.pending_pairing_commit_intent; END IF;
-    IF pending IS NOT NULL AND (old_pending IS NULL OR pending IS DISTINCT FROM old_pending) THEN
-        INSERT INTO agent_pairing_receipts(authorize_event_ref,agent_id,controller_principal_id,pairing_request_id,request_digest,approval_request_id,runtime_key_binding_digest,raw_key_digest,expires_at,activation_state,scope_custody_ref)
-        VALUES(pending->>'authorize_event_id',NEW.id,NEW.controller_principal_id,NEW.pairing_request_id,pending->>'request_digest',NEW.approval_request_id,NEW.runtime_key_binding_digest,NEW.runtime_key_material->>'public_key_digest',NEW.pairing_expires_at,'awaiting_source_commit',pending->'scope_custody_ref')
-        ON CONFLICT (authorize_event_ref) DO NOTHING;
-        IF NOT EXISTS (SELECT 1 FROM agent_pairing_receipts WHERE authorize_event_ref=pending->>'authorize_event_id' AND agent_id=NEW.id AND controller_principal_id=NEW.controller_principal_id AND pairing_request_id=NEW.pairing_request_id AND request_digest=pending->>'request_digest' AND approval_request_id=NEW.approval_request_id AND runtime_key_binding_digest=NEW.runtime_key_binding_digest AND scope_custody_ref=pending->'scope_custody_ref' AND activation_state='awaiting_source_commit') THEN
-            RAISE EXCEPTION 'Agent authorize command is already terminal or conflicts';
-        END IF;
-    END IF;
-    IF old_pending IS NOT NULL THEN
-        IF NEW.authorized_event_ref = old_pending->>'authorize_event_id' AND pending IS NULL THEN
-            UPDATE agent_pairing_receipts SET activation_state='active'
-            WHERE authorize_event_ref=old_pending->>'authorize_event_id' AND activation_state='awaiting_source_commit' AND expires_at > NOW();
-            IF NOT FOUND THEN RAISE EXCEPTION 'Agent authorize command was cancelled or expired'; END IF;
-        ELSIF pending IS DISTINCT FROM old_pending OR NEW.state='deactivated' OR NEW.approval_request_id IS NULL OR NEW.pairing_expires_at <= NOW() THEN
-            UPDATE agent_pairing_receipts SET activation_state='cancelled'
-            WHERE authorize_event_ref=old_pending->>'authorize_event_id' AND activation_state='awaiting_source_commit';
-        END IF;
-    END IF;
-    RETURN NEW;
-END $$;
-CREATE TRIGGER preserve_agent_pairing_receipt AFTER INSERT OR UPDATE ON agent_principals FOR EACH ROW EXECUTE FUNCTION preserve_agent_pairing_receipt();
 
 -- Recovery proof attempts consume the session rate before signature verification,
 -- while a successful exact replay consumes neither rate nor byte allowance.

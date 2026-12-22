@@ -336,7 +336,7 @@ pub type RealmStateSnapshotSigner<'a> = &'a (
     );
 
 /// Freeze of one Account's Realm-stream delivery window
-/// (`client-sync.md` 5.2, decision 0101).
+/// (`client-sync.md` 5.2).
 ///
 /// `window_cursor` is the frozen window identity the frame repeats as
 /// `window_snapshot_cursor`; `expires_at_ms` is the window's consumable
@@ -1389,7 +1389,7 @@ pub struct MlsWelcomeClaimLedgerKey {
 }
 
 /// Why the current MLS send gate refuses one application body
-/// (encryption-and-audit.md §2.5.2, decision 0100).
+/// (encryption-and-audit.md §2.5.2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MlsSendGateRefusal {
     /// Plaintext into a scope with an accepted `ak.mls.genesis`.
@@ -1666,7 +1666,7 @@ pub enum CommittedReplicaRole {
     /// A hosted member's own verified join (its `ak.member.state{join}` or
     /// its directed `ak.invite.accept`). While no hosted member is joined it
     /// opens the held stream -- or re-opens the stream this Station still
-    /// holds, restarting continuity at the join (decision 0122) -- which stays
+    /// holds, restarting continuity at the join -- which stays
     /// pending anchor until the governing Station's bootstrap snapshot is
     /// installed; otherwise it is an ordinary held-stream successor.
     OpeningJoin {

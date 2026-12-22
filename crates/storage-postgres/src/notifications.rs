@@ -10,18 +10,17 @@ use arkret_models_collaboration::sync_frames::account_subscribe::{
     NotificationData, NotificationDelta, NotificationDeltaAction,
 };
 use arkret_wire::events::EventKind;
-use arkret_wire::{ActorId, DidCoreId, EventId, NotificationKind, RealmId, StrandId};
+use arkret_wire::{ActorId, EventId, NotificationKind, RealmId, StrandId};
 use coland_storage::{
-    AccountNotificationDeltaWrite, AccountPk, NotificationFanoutBasis, NotificationStrandScope,
-    RecipientNotificationRecord, StoredAccountNotificationDelta,
+    NotificationFanoutBasis, NotificationStrandScope, RecipientNotificationRecord,
 };
 use diesel_async::AsyncConnection as _;
 use horme::OptionalExtension as _;
 
 use super::{
-    BigInt, Jsonb, NotificationStore, Nullable, PersistenceError, PersistenceResult, PgPool,
-    QueryableByName, RunQueryDsl, Text, Timestamptz, Uuid, Value, async_trait, ids, pg_conn,
-    sql_query, sql_types,
+    Jsonb, NotificationStore, Nullable, PersistenceError, PersistenceResult, PgPool,
+    QueryableByName, RunQueryDsl, Text, Timestamptz, Uuid, Value, async_trait, pg_conn, sql_query,
+    sql_types,
 };
 use crate::PgTransactionError;
 #[derive(QueryableByName, serde::Deserialize)]
@@ -34,14 +33,6 @@ struct NotificationRow {
     realm_id: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
     source_event_id: Option<String>,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    controller_account_pk: Option<i64>,
-    #[diesel(sql_type = Nullable<Text>)]
-    recipient_id: Option<DidCoreId>,
-    #[diesel(sql_type = Nullable<Text>)]
-    source_account_artifact_kind: Option<String>,
-    #[diesel(sql_type = Nullable<Text>)]
-    source_account_artifact_id: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
     source_ref: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
@@ -64,8 +55,6 @@ struct NotificationRow {
     projection_action: Option<String>,
     #[diesel(sql_type = Nullable<Jsonb>)]
     projection_data: Option<Value>,
-    #[diesel(sql_type = BigInt)]
-    projection_position: i64,
     #[diesel(sql_type = Timestamptz)]
     created_at: arkret_canonical::Timestamp,
     #[diesel(sql_type = Nullable<Timestamptz>)]
@@ -235,44 +224,6 @@ impl NotificationRow {
             PersistenceError::Internal(format!("account notification delta is invalid: {error}"))
         })
     }
-
-    fn into_account_record(self) -> PersistenceResult<StoredAccountNotificationDelta> {
-        if self.source_account_artifact_kind.as_deref() != Some("agent_runtime_approval") {
-            return Err(PersistenceError::Internal(
-                "account notification artifact kind is invalid".to_owned(),
-            ));
-        }
-        let delta = self.to_delta()?;
-        let controller_account_pk = self.controller_account_pk.ok_or_else(|| {
-            PersistenceError::Internal(
-                "account notification is missing controller_account_pk".to_owned(),
-            )
-        })?;
-        let recipient_id = self.recipient_id.ok_or_else(|| {
-            PersistenceError::Internal("account notification is missing recipient_id".to_owned())
-        })?;
-        let source_account_artifact_id = self.source_account_artifact_id.ok_or_else(|| {
-            PersistenceError::Internal(
-                "account notification is missing source_account_artifact_id".to_owned(),
-            )
-        })?;
-        let recipient_actor_id = serde_json::from_str::<ActorId>(&self.recipient_actor_id)
-            .map_err(|error| {
-                PersistenceError::Internal(format!(
-                    "account notification recipient_actor_id is invalid: {error}"
-                ))
-            })?;
-        Ok(StoredAccountNotificationDelta {
-            record: AccountNotificationDeltaWrite {
-                delta,
-                recipient_actor_id,
-                controller_account_pk: AccountPk(controller_account_pk),
-                recipient_id,
-                source_account_artifact_id,
-            },
-            projection_position: self.projection_position,
-        })
-    }
 }
 
 fn decode_enum<T>(field: &str, value: String) -> PersistenceResult<T>
@@ -286,62 +237,6 @@ where
 pub struct PgNotificationStore {
     pub pool: PgPool,
 }
-pub(crate) async fn put_account_delta_in_connection(
-    conn: &mut crate::AsyncPgConnection,
-    record: AccountNotificationDeltaWrite,
-) -> PersistenceResult<()> {
-    if record.delta.id.as_str().trim().is_empty() {
-        return Err(PersistenceError::SchemaViolation(
-            "account notification delta id is empty".to_owned(),
-        ));
-    }
-    let action = encode_enum("projection_action", &record.delta.action)?;
-    let data = record
-        .delta
-        .data
-        .as_ref()
-        .map(serde_json::to_value)
-        .transpose()
-        .map_err(|error| {
-            PersistenceError::Internal(format!(
-                "account notification data is not serializable: {error}"
-            ))
-        })?;
-    sql_query(
-        "INSERT INTO notifications \
-             (id, recipient_actor_id, controller_account_pk, recipient_id, \
-              source_account_artifact_kind, source_account_artifact_id, \
-              priority, state, projection_action, projection_data, created_at, updated_at) \
-             VALUES ($1, $2, $3, $4, 'agent_runtime_approval', $5, \
-              'normal', 'unread', $6, $7, NOW(), NOW()) \
-             ON CONFLICT (controller_account_pk, recipient_id, \
-              source_account_artifact_kind, source_account_artifact_id) \
-              WHERE controller_account_pk IS NOT NULL DO UPDATE SET \
-              projection_action = EXCLUDED.projection_action, \
-              projection_data = EXCLUDED.projection_data, \
-              projection_position = CASE \
-                WHEN notifications.projection_action IS DISTINCT FROM EXCLUDED.projection_action \
-                  OR notifications.projection_data IS DISTINCT FROM EXCLUDED.projection_data \
-                THEN nextval('notification_projection_position_seq') \
-                ELSE notifications.projection_position \
-              END, \
-              updated_at = NOW()",
-    )
-    .bind::<sql_types::Uuid, _>(ids::typed_uuid_part_expect_internal(
-        record.delta.id.as_str(),
-    ))
-    .bind::<Text, _>(record.recipient_actor_id.to_string())
-    .bind::<BigInt, _>(record.controller_account_pk.get())
-    .bind::<Text, _>(record.recipient_id.as_str())
-    .bind::<Text, _>(&record.source_account_artifact_id)
-    .bind::<Text, _>(&action)
-    .bind::<Nullable<Jsonb>, _>(data)
-    .execute(conn)
-    .await
-    .map(|_| ())
-    .map_err(crate::persistence_query_error)
-}
-
 #[async_trait]
 impl NotificationStore for PgNotificationStore {
     async fn put(&self, record: RecipientNotificationRecord) -> PersistenceResult<()> {
@@ -456,16 +351,6 @@ impl NotificationStore for PgNotificationStore {
         .map_err(crate::persistence_query_error)
     }
 
-    async fn put_account_delta(
-        &self,
-        record: AccountNotificationDeltaWrite,
-    ) -> PersistenceResult<()> {
-        let mut conn = pg_conn(&self.pool)
-            .await
-            .map_err(PersistenceError::database)?;
-        put_account_delta_in_connection(&mut conn, record).await
-    }
-
     async fn list_for_recipient(
         &self,
         recipient_id: &str,
@@ -473,10 +358,9 @@ impl NotificationStore for PgNotificationStore {
         let mut conn = crate::pg_db(&self.pool);
         sql_query(
             "SELECT projection_id, recipient_actor_id, realm_id, source_event_id, \
-             controller_account_pk, recipient_id, source_account_artifact_kind, \
-             source_account_artifact_id, source_ref, \
+             source_ref, \
              strand_id, track_name, notification_kind, event_kind, source_actor_id, priority, \
-             state, preview, projection_action, projection_data, projection_position, \
+             state, preview, projection_action, projection_data, \
              created_at, updated_at \
              FROM notifications \
              WHERE recipient_actor_id = $1 AND source_event_id IS NOT NULL \
@@ -488,35 +372,6 @@ impl NotificationStore for PgNotificationStore {
         .map_err(PersistenceError::database)?
         .into_iter()
         .map(NotificationRow::into_recipient_record)
-        .collect()
-    }
-
-    async fn list_for_account(
-        &self,
-        controller_account_pk: &AccountPk,
-        recipient_id: &str,
-        after_position: Option<i64>,
-    ) -> PersistenceResult<Vec<StoredAccountNotificationDelta>> {
-        let mut conn = crate::pg_db(&self.pool);
-        sql_query(
-            "SELECT projection_id, recipient_actor_id, realm_id, source_event_id, \
-             controller_account_pk, recipient_id, source_account_artifact_kind, \
-             source_account_artifact_id, source_ref, strand_id, track_name, notification_kind, \
-             event_kind, source_actor_id, priority, state, preview, projection_action, \
-             projection_data, projection_position, created_at, updated_at \
-             FROM notifications \
-             WHERE controller_account_pk = $1 AND recipient_id = $2 \
-               AND ($3 IS NULL OR projection_position > $3) \
-             ORDER BY projection_position",
-        )
-        .bind::<BigInt, _>(controller_account_pk.get())
-        .bind::<Text, _>(recipient_id)
-        .bind::<Nullable<BigInt>, _>(after_position)
-        .load::<NotificationRow>(&mut conn)
-        .await
-        .map_err(PersistenceError::database)?
-        .into_iter()
-        .map(NotificationRow::into_account_record)
         .collect()
     }
 
@@ -740,10 +595,6 @@ mod tests {
             recipient_actor_id: ActorId::account(account).to_string(),
             realm_id: content.scope_ref.realm_id().map(ToString::to_string),
             source_event_id: Some(content.source_event_id.to_string()),
-            controller_account_pk: None,
-            recipient_id: None,
-            source_account_artifact_kind: None,
-            source_account_artifact_id: None,
             source_ref: None,
             strand_id: None,
             track_name: None,
@@ -755,7 +606,6 @@ mod tests {
             preview: None,
             projection_action: Some("upsert".to_owned()),
             projection_data: Some(serde_json::to_value(content).unwrap()),
-            projection_position: 1,
             created_at: "2026-09-10T00:00:00Z".parse().unwrap(),
             updated_at: None,
         }

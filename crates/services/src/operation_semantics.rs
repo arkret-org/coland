@@ -39,10 +39,6 @@ pub fn operation_is_realm_lifecycle(operation: &Operation) -> bool {
     coland_domain::kinds::operation_is_realm_lifecycle(operation)
 }
 
-pub fn payload_declares_minimal_metadata_realm(payload: &serde_json::Value) -> bool {
-    coland_domain::kinds::payload_declares_minimal_metadata_realm(payload)
-}
-
 pub fn validate_join_policy_payload(join_policy: &Value) -> Result<(), &'static str> {
     coland_domain::reducer::validate_join_policy_payload(join_policy)
 }

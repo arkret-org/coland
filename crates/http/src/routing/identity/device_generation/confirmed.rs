@@ -250,7 +250,7 @@ fn apply_device_event(
                 .typed_payload::<arkret_wire::event_spec::DeviceRevoke>()
                 .map_err(invalid)?;
             // A committed revoke Event is only the immutable proposal of a
-            // SecurityRotation (decision 0102): whether the device is pending,
+            // SecurityRotation: whether the device is pending,
             // revoked or active again after a rejected result is the PCR
             // device status fold, which every consumer of this history reads
             // at its own cut. The authorization instance stays named here.

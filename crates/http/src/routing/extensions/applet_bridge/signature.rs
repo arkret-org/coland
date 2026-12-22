@@ -12,7 +12,6 @@ use coland_http::http_signature;
 use salvo::prelude::*;
 
 use super::record::applet_id_param;
-use super::types::AppletRecord;
 use crate::state::AppState;
 
 #[derive(Clone, Debug)]
@@ -635,43 +634,6 @@ async fn verify_inbound_applet_service_signature(
 
 fn inbound_transaction_signature_present(req: &Request) -> bool {
     req.headers().get("signature").is_some() && req.headers().get("signature-input").is_some()
-}
-
-/// Find an active (non-revoked) effective install whose registration service
-/// DID equals `source_id`. The registration carries the service DID in
-/// its required SDK-owned installed package.
-pub(super) fn applet_registration_verification_method(
-    install: &AppletRecord,
-    source_id: &str,
-) -> Result<String, AppError> {
-    let package = &install.package;
-    let key_ref = package.webhook_signature_policy.key_ref.trim();
-    let key_controller = key_ref
-        .split_once('#')
-        .map(|(controller, _)| controller)
-        .unwrap_or(key_ref);
-    let key_controller = arkret_identifiers::Did::new(key_controller.to_owned())
-        .and_then(|did| arkret_identifiers::project_did_to_core_id(&did))
-        .map_err(|_| {
-            applet_signature_error_invalid(
-                "Applet webhook_signature_policy.key_ref must name a resolvable DID verification method",
-            )
-        })?;
-    if key_ref.is_empty() || key_controller.as_str() != source_id {
-        return Err(applet_signature_error_invalid(
-            "Applet webhook_signature_policy.key_ref must be controlled by Source-Service-ID",
-        ));
-    }
-    if !package
-        .webhook_signature_policy
-        .accepted_signature_algorithms
-        .contains(&HttpMessageSignatureAlgorithm::Ed25519)
-    {
-        return Err(applet_signature_error_invalid(
-            "Applet webhook_signature_policy.accepted_signature_algorithms must include ed25519 for inbound transaction signatures",
-        ));
-    }
-    Ok(key_ref.to_owned())
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -2025,7 +2025,7 @@ async fn still_disclosable(
 /// issued to the Account at that anchor. A window starting exactly at a
 /// floor above genesis has no issuable prefix state inside the Account's
 /// readable range, so it is `preview_only` without a basis
-/// (`sync/client-sync.md` §5.2, decision 0113).
+/// (`sync/client-sync.md` §5.2).
 /// The frozen head is issued to the Account in the same cut, so the next
 /// delta can name it as its exact basis. Rows are served through the shared
 /// committed-event disclosure decision. Issuance reuses the object already

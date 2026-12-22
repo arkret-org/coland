@@ -7,9 +7,7 @@
 use super::*;
 
 impl ProjectionState {
-    /// Project `ak.agent.key.authorize`: record the authorized key for the
-    /// agent. Realm grants are independent from key pairing. Idempotent: a
-    /// re-authorization of the same key id converges.
+    /// Replace exactly the observed authorization set, including same-key renewal.
     pub(crate) fn apply_agent_key_authorize(&mut self, operation: &Operation) -> ProjectionEffect {
         let Some(agent_id) = operation
             .payload
@@ -39,7 +37,7 @@ impl ProjectionState {
             .unwrap_or_default();
         let supersedes = match operation.payload.get("supersedes") {
             None => Vec::new(),
-            Some(Value::Array(values)) => {
+            Some(Value::Array(values)) if !values.is_empty() && values.len() <= 256 => {
                 let mut parsed = Vec::with_capacity(values.len());
                 for value in values {
                     let Some(key_id) = value.get("key_id").and_then(Value::as_str) else {
@@ -63,38 +61,11 @@ impl ProjectionState {
                 };
             }
         };
-        let pairing_replacement = operation
-            .payload
-            .get("approval_evidence")
-            .and_then(|evidence| evidence.get("kind"))
-            .and_then(Value::as_str)
-            == Some("pairing_request")
-            && !active.is_empty();
-        let replacing_other_keys = active.keys().any(|active_key| active_key != &key_id);
-        if pairing_replacement {
-            let expected: std::collections::BTreeSet<_> = active
-                .iter()
-                .map(|(active_key, event_ref)| (active_key.clone(), event_ref.clone()))
-                .collect();
-            let supplied: std::collections::BTreeSet<_> = supersedes.iter().cloned().collect();
-            if supplied.len() != supersedes.len() || supplied != expected {
-                return ProjectionEffect::Rejected {
-                    reason: "agent_key_supersedes_state_mismatch".to_owned(),
-                };
-            }
-        } else if replacing_other_keys {
-            let expected: std::collections::BTreeSet<_> = active
-                .iter()
-                .filter(|(active_key, _)| *active_key != &key_id)
-                .map(|(active_key, event_ref)| (active_key.clone(), event_ref.clone()))
-                .collect();
-            let supplied: std::collections::BTreeSet<_> = supersedes.iter().cloned().collect();
-            if supplied.len() != supersedes.len() || supplied != expected {
-                return ProjectionEffect::Rejected {
-                    reason: "agent_key_supersedes_state_mismatch".to_owned(),
-                };
-            }
-        } else if !supersedes.is_empty() {
+        if supersedes
+            .iter()
+            .map(|(id, event)| (id, event))
+            .ne(active.iter())
+        {
             return ProjectionEffect::Rejected {
                 reason: "agent_key_supersedes_state_mismatch".to_owned(),
             };
@@ -103,14 +74,12 @@ impl ProjectionState {
             .agent_authorized_keys
             .entry(agent_id.clone())
             .or_default();
-        for (superseded_key, _) in supersedes {
-            active.remove(&superseded_key);
-        }
+        active.clear();
         active.insert(key_id.clone(), authorized_event_ref);
         ProjectionEffect::AgentKeyAuthorizeProjected { agent_id, key_id }
     }
 
-    /// AKP-0008 §4.11 — project `ak.agent.key.revoke`: remove the key from
+    /// project `ak.agent.key.revoke`: remove the key from
     /// the agent's authorized-key set (idempotent).
     pub(crate) fn apply_agent_key_revoke(&mut self, operation: &Operation) -> ProjectionEffect {
         let Some(agent_id) = operation

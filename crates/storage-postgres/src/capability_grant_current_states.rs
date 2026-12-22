@@ -1024,8 +1024,6 @@ async fn require_direct_agent_grant_scope(
         #[diesel(sql_type = Text)]
         state: String,
         #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
-        paired_pairing_request_id: Option<String>,
-        #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
         authorized_event_ref: Option<String>,
         #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
         authorized_verification_method: Option<String>,
@@ -1034,7 +1032,7 @@ async fn require_direct_agent_grant_scope(
     let invalid = || conflict("agent_requested_scope_commitment_invalid");
     let row = sql_query(
         "SELECT controller_principal_id, principal_control_realm_id, state, \
-                paired_pairing_request_id, authorized_event_ref, authorized_verification_method \
+                authorized_event_ref, authorized_verification_method \
          FROM agent_principals WHERE id=$1",
     )
     .bind::<Text, _>(account.principal_id.as_str())
@@ -1043,7 +1041,7 @@ async fn require_direct_agent_grant_scope(
     .optional()
     .map_err(PersistenceError::database)?
     .ok_or_else(invalid)?;
-    if row.paired_pairing_request_id.is_some() || row.state != "active" {
+    if row.state != "active" {
         return Err(invalid());
     }
     if let Some(controller) = controller_hint

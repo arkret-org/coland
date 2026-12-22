@@ -272,7 +272,6 @@ fn realm_create_writes_both_structured_cache_and_ordered_log_facet() {
                 "purpose": "collaboration",
                 "genesis_salt": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
                 "trust_domain": "ak:trust_domain:example.net",
-                "schema_refs": ["ak.schema.realm.v1"],
                 "digest_algorithm": "sha256",
                 "security_class": "standard",
                 "governance_station_id": FIXTURE_GOVERNANCE_STATION,
@@ -326,10 +325,6 @@ fn realm_create_writes_both_structured_cache_and_ordered_log_facet() {
         Some("Test Realm")
     );
     assert_eq!(
-        state.realm_schema_refs(realm_id),
-        vec!["ak.schema.realm.v1".to_owned()]
-    );
-    assert_eq!(
         state.realm_digest_algorithm(realm_id).as_deref(),
         Some("sha256")
     );
@@ -349,7 +344,6 @@ fn audit_regression_realm_non_create_ignores_closed_create_identity_fields() {
                 "purpose": "collaboration",
                 "genesis_salt": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
                 "trust_domain": "ak:trust_domain:example.net",
-                "schema_refs": ["ak.schema.realm.v1"],
                 "digest_algorithm": "sha256",
                 "security_class": "standard",
                 "governance_station_id": FIXTURE_GOVERNANCE_STATION,
@@ -408,7 +402,6 @@ fn audit_regression_realm_create_requires_nested_identity_fields() {
                     "schema": "ak.schema.realm_genesis.v1",
                     "purpose": "collaboration",
                     "genesis_salt": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-                    "schema_refs": ["ak.schema.realm.v1"],
                     "security_class": "standard",
                     "governance_station_id": FIXTURE_GOVERNANCE_STATION,
                     "initial_join_rule": "invite",
@@ -526,7 +519,6 @@ fn realm_freeze_requires_explicit_unfreeze_and_preserves_archive() {
                 "purpose": "collaboration",
                 "genesis_salt": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
                 "trust_domain": "ak:trust_domain:example.net",
-                "schema_refs": ["ak.schema.realm.v1"],
                 "digest_algorithm": "sha256",
                 "security_class": "standard",
                 "governance_station_id": FIXTURE_GOVERNANCE_STATION,
@@ -655,7 +647,6 @@ fn realm_create_requires_explicit_creator_member_and_rejects_duplicate_create() 
             "purpose": "collaboration",
             "genesis_salt": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             "trust_domain": "ak:trust_domain:example.net",
-            "schema_refs": ["ak.schema.realm.v1"],
             "digest_algorithm": "sha256",
             "security_class": "standard",
             "governance_station_id": FIXTURE_GOVERNANCE_STATION,
@@ -764,7 +755,6 @@ fn direct_conversation_role_survives_sealed_create_log_reload_via_genesis() {
             "purpose": "collaboration",
             "genesis_salt": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             "trust_domain": "ak:trust_domain:example.net",
-            "schema_refs": ["ak.schema.realm.v1"],
             "digest_algorithm": "sha256",
             "security_class": "standard",
             "governance_station_id": FIXTURE_GOVERNANCE_STATION,

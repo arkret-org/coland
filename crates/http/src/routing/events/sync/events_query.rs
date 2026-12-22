@@ -125,14 +125,14 @@ pub(crate) async fn authorize_actor_only_selectors(
             return Err(unauthorized());
         };
         let agent = state
-            .agent_pairings()
+            .agent_principals()
             .agent(principal_id.as_str())
             .await
             .map_err(|error| AppError::internal(error.to_string()))?
             .ok_or_else(unauthorized)?;
         if account_pk.is_none()
             || agent.controller_account_pk != account_pk
-            || agent.recipient_id.as_deref() != Some(station_id.as_str())
+            || station_id != state.service_core_id()
             || agent.state
                 != arkret_models_collaboration::agent_operations::AgentLifecycleState::Active
         {

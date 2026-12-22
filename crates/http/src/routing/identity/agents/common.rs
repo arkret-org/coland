@@ -3,48 +3,6 @@ use arkret_wire::CapabilityActionId;
 
 use super::*;
 
-/// Narrow internal execution context used only after the caller has authenticated
-/// the deployment S2S credential. Bind the exact controller Account here; the
-/// handler still validates its ownership against the authoritative Agent record.
-pub(super) async fn controller_service_session(
-    controller_account: &arkret_wire::AccountId,
-    device_id: &str,
-    state: &AppState,
-) -> Result<SessionRecord, AppError> {
-    if controller_account.station_id != state.service_core_id() {
-        return Err(AppError::capability_denied(
-            "delegated pairing controller must belong to this Station",
-        ));
-    }
-    let account = state
-        .identities()
-        .account(controller_account)
-        .await
-        .map_err(|error| AppError::internal(format!("controller account lookup failed: {error}")))?
-        .ok_or_else(|| AppError::unauthenticated("controller account no longer exists"))?;
-    if &account.account_id != controller_account
-        || account.principal_id != controller_account.principal_id
-    {
-        return Err(AppError::unauthenticated(
-            "delegated pairing must bind the exact stored controller Account",
-        ));
-    }
-    Ok(SessionRecord {
-        token_hash: format!("agent-pair-commit:{}", controller_account.principal_id),
-        account_pk: Some(account.pk),
-        actor: controller_account.principal_id.to_string(),
-        endpoint: coland_services::identity::SessionEndpointState::HumanDevice {
-            device_id: device_id.to_owned(),
-        },
-        audience: state.service_id().clone(),
-        session_public_key: None,
-        session_grant: None,
-        expires_at: now() + jiff::SignedDuration::from_mins(5),
-        created_at: now(),
-        revoked_at: None,
-    })
-}
-
 pub(super) fn validate_agent_id(value: &str) -> Result<(), AppError> {
     arkret_wire::DidCoreId::new(value.to_owned())
         .map(|_| ())
@@ -154,33 +112,6 @@ pub(super) fn validate_agent_runtime_provision_scope(
     deficiency.map_or(Ok(()), |value| Err(map_agent_runtime_deficiency(value)))
 }
 
-/// Validate a new controller-authorized key independently of the birth commitment.
-pub(super) fn validate_agent_runtime_key_scope(key_scope: &AgentKeyScope) -> Result<(), AppError> {
-    use arkret_schema::agent_runtime_scope::AgentRuntimeScopeLayer;
-    validate_registered_agent_scope_actions(key_scope, AgentRuntimeScopeLayer::KeyAuthorization)?;
-    let deficiency =
-        arkret_schema::agent_runtime_scope::assess_agent_runtime_key_scope(&key_scope.actions)
-            .map_err(|_| {
-                agent_runtime_scope_error(
-                    arkret_wire::ReasonCode::AgentKeyScopeReauthorizationRequired,
-                    "generated Agent runtime key registry is inconsistent",
-                )
-            })?;
-    deficiency.map_or(Ok(()), |value| Err(map_agent_runtime_deficiency(value)))
-}
-
-pub(super) fn valid_agent_key_scope(scope: &Value) -> bool {
-    serde_json::from_value::<AgentKeyScope>(scope.clone()).is_ok_and(|scope| {
-        !scope.actions.is_empty()
-            && !scope.resources.is_empty()
-            && scope
-                .resources
-                .iter()
-                .all(|resource| resource.validate_resource_ref().is_ok())
-            && validate_agent_runtime_key_scope(&scope).is_ok()
-    })
-}
-
 pub(super) async fn require_agent_controller(
     state: &AppState,
     session: &SessionRecord,
@@ -188,7 +119,7 @@ pub(super) async fn require_agent_controller(
 ) -> Result<AgentPrincipalRecord, AppError> {
     validate_agent_id(agent_id)?;
     let record = state
-        .agent_pairings()
+        .agent_principals()
         .agent(agent_id)
         .await
         .map_err(|err| AppError::internal(format!("agent controller lookup failed: {err}")))?
@@ -211,18 +142,6 @@ pub(crate) fn agent_grant_within_key_scope(
         constraints,
     )
     .unwrap_or(false)
-}
-
-/// Project the DID of a verification method DID URL onto its Core
-/// identity (`key-management.md` §7.4.1): the controller equals an `actor_id`
-/// only after method-adapter projection. A controller that is not a DID —
-/// including a core `ak:did_core:` id concatenated with a fragment — projects
-/// to `None` and can never match.
-pub(super) fn verification_method_principal(
-    verification_method: &str,
-) -> Option<arkret_identifiers::DidCoreId> {
-    let did = arkret_identity::verification_method_did(verification_method).ok()?;
-    arkret_wire::project_did_to_core_id(&did).ok()
 }
 
 #[cfg(test)]
@@ -421,13 +340,7 @@ mod requested_scope_tests {
 /// Project a persisted agent_principal JSON record into the spec
 /// `agent_projection` shape (`agent-operations.schema.json#/$defs/agent_projection`):
 /// `{agent_id, display_name?, slug, avatar_blob_ref?, status, created_at?, updated_at?}`.
-/// Coland-internal columns (`controller_principal_id`, `pairing_*`) are NOT
-/// part of the protocol projection and are dropped at the wire boundary; the
-/// persistence `state` column carries the `agent_status` enum value verbatim.
-/// The controller lifecycle intent axis (`status`, key-management.md §3.6.1).
-/// The persisted `state` column carries only the closed lifecycle enum
-/// (`active | paused | deactivated`); pairing progress lives on the orthogonal
-/// derived `runtime_state` axis and is never stored here.
+/// Runtime readiness is derived separately from the controller lifecycle.
 pub(super) fn agent_lifecycle_from_record(record: &AgentPrincipalRecord) -> AgentLifecycleState {
     record.state
 }
@@ -495,7 +408,7 @@ pub(super) fn agent_projection_from_record(
 }
 
 /// Display metadata comes from the accepted PCR profile, never the mutable
-/// pairing record. In particular a later pairing save cannot restore an old avatar.
+/// principal record. An unrelated update cannot restore a previous avatar.
 pub(super) async fn accepted_agent_projection(
     state: &AppState,
     record: &AgentPrincipalRecord,
@@ -737,7 +650,7 @@ async fn active_agent_key_authorizations(
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// AKP-0010 — agent participation policy (set / get).
+// agent participation policy (set / get).
 //
 // Stands up the cross-project HTTP contract at the same fidelity as the
 // sibling agent handlers (audit-log row + typed response), but performs

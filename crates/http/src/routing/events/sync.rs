@@ -231,8 +231,6 @@ async fn content_delivery_guard_inner(
                     "revision_unavailable: delivery private scope qualification differs from its accepted binding" => "provision_binding",
                     "revision_unavailable: qualified Agent genesis differs from its exact accepted source" => "genesis_binding",
                     "revision_unavailable: private scope custody belongs to a different accepted command" => "custody_command",
-                    "revision_unavailable: qualified pairing receipt is unavailable" => "pairing_receipt_absent",
-                    "revision_unavailable: private scope custody differs from its durable active receipt" => "pairing_receipt_binding",
                     "revision_unavailable: qualified scope command or runtime binding differs" => "runtime_binding",
                     "revision_unavailable: private disclosed scope differs from the immutable DID commitment" => "scope_commitment",
                     "revision_unavailable: session scope differs from the current controller or key" => "session_binding",

@@ -199,7 +199,6 @@ pub(super) async fn provision_agent(
         .map_err(|error| AppError::internal(format!("controller account lookup failed: {error}")))?
         .ok_or_else(|| AppError::internal("controller account is missing"))?;
     principal.controller_account_pk = Some(controller_account.account_pk);
-    principal.recipient_id = Some(state.service_id().clone());
     principal.provision_event_refs = Some(json!({
         "provision_event_id": provision_event_id,
         "operation_id": PROVISION_OPERATION,
@@ -349,7 +348,7 @@ pub(super) async fn list_agents(
         .map(|(position, _)| (position.created_at, position.agent_id.as_str()));
     let limit = collection_cursor::limit(req)?;
     let mut records = state
-        .agent_pairings()
+        .agent_principals()
         .controller_agent_page(
             account.principal_id.as_str(),
             created_through,
@@ -427,7 +426,7 @@ pub(super) async fn get_agent(
     let agent_id = agent_id.into_inner();
     validate_agent_id(&agent_id)?;
     let record = state
-        .agent_pairings()
+        .agent_principals()
         .agent(&agent_id)
         .await
         .map_err(|err| AppError::internal(format!("agent get failed: {err}")))?

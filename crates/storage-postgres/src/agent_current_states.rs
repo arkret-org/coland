@@ -424,18 +424,8 @@ pub(crate) async fn project_agent_status_in_connection(
     .execute(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
-    // The approval projection trigger observes the terminal state and the removed
-    // pairing request together and emits the controller's removal notification.
     let update = match event.kind {
         arkret_wire::EventKind::RealmCreate => return Ok(()),
-        arkret_wire::EventKind::AgentDeactivate => {
-            "UPDATE agent_principals SET state=$3,state_changed_at=$4,updated_at=$4,
-             pairing_request_id=NULL,pairing_code=NULL,pairing_expires_at=NULL,
-             pending_pairing_commit_intent=NULL,approval_request_id=NULL,
-             runtime_key_material=NULL,approval_requested_at=NULL,
-             runtime_key_binding_digest=NULL,approval_notification_id=NULL
-             WHERE id=$1 AND principal_control_realm_id=$2"
-        }
         _ => {
             "UPDATE agent_principals SET state=$3,state_changed_at=$4,updated_at=$4
               WHERE id=$1 AND principal_control_realm_id=$2"

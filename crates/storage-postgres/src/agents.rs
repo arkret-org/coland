@@ -1,18 +1,12 @@
-use arkret_wire::OpaqueLocalId;
-use coland_storage::PendingAgentPairingCommitIntent;
-use diesel::dsl::case_when;
-use diesel::{
-    BoolExpressionMethods, ExpressionMethods, PgExpressionMethods, QueryDsl, SelectableHelper,
-};
+use diesel::{BoolExpressionMethods, ExpressionMethods, QueryDsl, SelectableHelper};
 use diesel_async::AsyncConnection;
 
 use super::{
-    AgentPairingCommitIntent, AgentParticipationStore, AgentPrincipalRecord, AgentPrincipalRow,
-    AgentRuntimeActivation, AgentRuntimeApprovalWrite, AgentRuntimeEnqueueOutcome,
+    AgentParticipationStore, AgentPrincipalRecord, AgentPrincipalRow, AgentRuntimeEnqueueOutcome,
     AgentRuntimeMessageRecord, AgentStore, BigInt, Bool, EnqueueAgentRuntimeMessage, Jsonb,
-    Nullable, OptionalExtension, PersistenceError, PersistenceResult, PgPool, PgTransactionError,
-    QueryableByName, RunQueryDsl, Text, Timestamptz, Uuid, Value, async_trait, ids,
-    pack_runtime_key_material, pg_conn, sql_query, sql_types,
+    OptionalExtension, PersistenceError, PersistenceResult, PgPool, PgTransactionError,
+    QueryableByName, RunQueryDsl, Text, Timestamptz, Uuid, Value, async_trait, pg_conn, sql_query,
+    sql_types,
 };
 use crate::schema::agent_principals;
 
@@ -252,22 +246,6 @@ impl AgentParticipationStore for PgAgentParticipationStore {
         .map_err(PgTransactionError::into_persistence)
     }
 }
-/// Exact immutable receipt retained under the caller's held authority transaction.
-pub(crate) async fn pairing_scope_receipt_in_connection(
-    conn: &mut diesel_async::AsyncPgConnection,
-    event_id: &str,
-) -> PersistenceResult<Option<coland_storage::AgentPairingReceipt>> {
-    #[derive(QueryableByName)]
-    struct Receipt {
-        #[diesel(sql_type = Jsonb)]
-        receipt: Value,
-    }
-    let row = sql_query("SELECT jsonb_build_object('agent_id',agent_id,'controller_principal_id',controller_principal_id,'request_digest',request_digest,'authorize_event_ref',authorize_event_ref,'pairing_request_id',pairing_request_id,'approval_request_id',approval_request_id,'runtime_key_binding_digest',runtime_key_binding_digest,'scope_custody_ref',scope_custody_ref,'encrypted_scope_custody',encrypted_scope_custody,'outcome',jsonb_build_object('activation_state',activation_state,'authorize_event_ref',authorize_event_ref)) AS receipt FROM agent_pairing_receipts WHERE authorize_event_ref=$1 FOR SHARE")
-        .bind::<Text,_>(event_id).get_result::<Receipt>(conn).await.optional().map_err(PersistenceError::database)?;
-    row.map(|row| serde_json::from_value(row.receipt).map_err(PersistenceError::database))
-        .transpose()
-}
-
 pub struct PgAgentStore {
     pub pool: PgPool,
 }
@@ -343,21 +321,6 @@ pub(crate) async fn private_controller_account(
 
 fn minimize_controller_private_state(principal: &mut AgentPrincipalRecord) {
     principal.requested_scope = None;
-    principal.pairing_request_id = None;
-    principal.paired_pairing_request_id = None;
-    principal.paired_request_digest = None;
-    principal.pending_pairing_commit_intent = None;
-    principal.pairing_code = None;
-    principal.pairing_expires_at = None;
-    principal.approval_request_id = None;
-    principal.recipient_id = None;
-    principal.runtime_key_binding_digest = None;
-    principal.runtime_public_key_digest = None;
-    principal.runtime_attestation_digest = None;
-    principal.runtime_proof_verified_at = None;
-    principal.approval_notification_id = None;
-    principal.runtime_key_request = None;
-    principal.approval_requested_at = None;
     principal.provision_event_refs = None;
 }
 
@@ -485,112 +448,6 @@ impl AgentStore for PgAgentStore {
         .await
         .map_err(PgTransactionError::into_persistence)
     }
-    async fn pairing_receipt(
-        &self,
-        event_id: &str,
-    ) -> PersistenceResult<Option<coland_storage::AgentPairingReceipt>> {
-        #[derive(QueryableByName)]
-        struct Receipt {
-            #[diesel(sql_type = Text)]
-            agent_id: String,
-            #[diesel(sql_type = Text)]
-            controller_principal_id: String,
-            #[diesel(sql_type = Text)]
-            request_digest: String,
-            #[diesel(sql_type = Text)]
-            authorize_event_ref: String,
-            #[diesel(sql_type = Text)]
-            activation_state: String,
-            #[diesel(sql_type = Text)]
-            pairing_request_id: String,
-            #[diesel(sql_type = Text)]
-            approval_request_id: String,
-            #[diesel(sql_type = Text)]
-            runtime_key_binding_digest: String,
-            #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Jsonb>)]
-            scope_custody_ref: Option<Value>,
-            #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Jsonb>)]
-            encrypted_scope_custody: Option<Value>,
-        }
-        let mut conn = crate::pg_db(&self.pool);
-        sql_query("UPDATE agent_pairing_receipts SET activation_state = 'cancelled' WHERE authorize_event_ref = $1 AND activation_state = 'awaiting_source_commit' AND expires_at <= NOW()")
-            .bind::<Text,_>(event_id).execute(&mut conn).await.map_err(PersistenceError::database)?;
-        let row = sql_query("SELECT agent_id, controller_principal_id, request_digest, authorize_event_ref, activation_state, scope_custody_ref, encrypted_scope_custody, pairing_request_id, approval_request_id, runtime_key_binding_digest FROM agent_pairing_receipts WHERE authorize_event_ref = $1")
-            .bind::<Text,_>(event_id).get_result::<Receipt>(&mut conn).await.optional().map_err(PersistenceError::database)?;
-        row.map(|row| {
-            let activation_state = match row.activation_state.as_str() {
-                "awaiting_source_commit" => arkret_models_collaboration::agent_operations::AgentKeyPairActivationState::AwaitingSourceCommit,
-                "active" => arkret_models_collaboration::agent_operations::AgentKeyPairActivationState::Active,
-                "cancelled" => arkret_models_collaboration::agent_operations::AgentKeyPairActivationState::Cancelled,
-                value => return Err(PersistenceError::Internal(format!("invalid Agent pairing receipt activation state: {value}"))),
-            };
-            let authorize_event_ref = arkret_wire::EventId::new(row.authorize_event_ref)
-                .map_err(|error| PersistenceError::Internal(format!("invalid Agent pairing receipt Event id: {error}")))?;
-            Ok(coland_storage::AgentPairingReceipt {
-                agent_id: row.agent_id,
-                controller_principal_id: row.controller_principal_id,
-                scope_custody_ref: row.scope_custody_ref.map(serde_json::from_value).transpose().map_err(PersistenceError::database)?,
-                encrypted_scope_custody: row.encrypted_scope_custody.map(serde_json::from_value).transpose().map_err(PersistenceError::database)?,
-                request_digest: row.request_digest,
-                authorize_event_ref: authorize_event_ref.to_string(),
-                pairing_request_id: OpaqueLocalId::new(row.pairing_request_id).map_err(PersistenceError::database)?,
-                approval_request_id: OpaqueLocalId::new(row.approval_request_id).map_err(PersistenceError::database)?,
-                runtime_key_binding_digest: row.runtime_key_binding_digest,
-                outcome: coland_storage::legacy_agent_pairing::AgentKeyPairResponseBody {
-                    activation_state,
-                    authorize_event_ref,
-                },
-            })
-        })
-        .transpose()
-    }
-
-    async fn qualified_scope_receipt_for_pairing(
-        &self,
-        agent_id: &str,
-        pairing_request_id: &str,
-    ) -> PersistenceResult<Option<coland_storage::AgentPairingReceipt>> {
-        #[derive(QueryableByName)]
-        struct Source {
-            #[diesel(sql_type = Text)]
-            authorize_event_ref: String,
-        }
-        let mut conn = pg_conn(&self.pool)
-            .await
-            .map_err(PersistenceError::database)?;
-        let rows = sql_query("SELECT authorize_event_ref FROM agent_pairing_receipts WHERE agent_id=$1 AND pairing_request_id=$2 AND activation_state='active' LIMIT 2")
-            .bind::<Text,_>(agent_id).bind::<Text,_>(pairing_request_id).load::<Source>(&mut *conn).await.map_err(PersistenceError::database)?;
-        if rows.len() > 1 {
-            return Err(PersistenceError::SchemaViolation(
-                "ambiguous qualified Agent pairing receipt".into(),
-            ));
-        }
-        drop(conn);
-        if let Some(row) = rows.as_slice().first() {
-            self.pairing_receipt(&row.authorize_event_ref).await
-        } else {
-            Ok(None)
-        }
-    }
-
-    async fn pending_pairings_after(
-        &self,
-        after_id: &str,
-        limit: usize,
-    ) -> PersistenceResult<Vec<AgentPrincipalRecord>> {
-        let mut conn = crate::pg_db(&self.pool);
-        let rows = agent_principals::table
-            .filter(agent_principals::id.gt(after_id))
-            .filter(agent_principals::approval_request_id.is_not_null())
-            .order(agent_principals::id.asc())
-            .limit(limit.min(128) as i64)
-            .select(AgentPrincipalRow::as_select())
-            .load::<AgentPrincipalRow>(&mut conn)
-            .await
-            .map_err(PersistenceError::database)?;
-        rows.into_iter().map(TryInto::try_into).collect()
-    }
-
     async fn put(&self, principal: AgentPrincipalRecord) -> PersistenceResult<()> {
         persist_agent_principal(&self.pool, principal, false).await
     }
@@ -602,7 +459,7 @@ impl AgentStore for PgAgentStore {
         persist_agent_principal(&self.pool, principal, true).await
     }
 
-    async fn put_pairing_preparation(
+    async fn put_agent_provision(
         &self,
         principal: AgentPrincipalRecord,
         primary: &coland_storage::IdempotencyRecord,
@@ -629,21 +486,6 @@ impl AgentStore for PgAgentStore {
         let mut conn = crate::pg_db(&self.pool);
         let record = agent_principals::table
             .find(agent_id)
-            .select(AgentPrincipalRow::as_select())
-            .first::<AgentPrincipalRow>(&mut conn)
-            .await
-            .optional()
-            .map_err(PersistenceError::database)?;
-        record.map(TryInto::try_into).transpose()
-    }
-
-    async fn get_by_pairing_request_id(
-        &self,
-        pairing_request_id: &str,
-    ) -> PersistenceResult<Option<AgentPrincipalRecord>> {
-        let mut conn = crate::pg_db(&self.pool);
-        let record = agent_principals::table
-            .filter(agent_principals::pairing_request_id.eq(pairing_request_id))
             .select(AgentPrincipalRow::as_select())
             .first::<AgentPrincipalRow>(&mut conn)
             .await
@@ -730,341 +572,6 @@ impl AgentStore for PgAgentStore {
             .await
             .map_err(PersistenceError::database)?;
         Ok(updated > 0)
-    }
-
-    async fn activate_runtime_if_current(
-        &self,
-        activation: &AgentRuntimeActivation,
-    ) -> PersistenceResult<bool> {
-        if activation.scope_custody_ref.is_none() {
-            return Err(PersistenceError::SchemaViolation(
-                "Agent activation lacks verifier-private scope custody".into(),
-            ));
-        }
-        let mut conn = pg_conn(&self.pool)
-            .await
-            .map_err(PersistenceError::database)?;
-        let authorized_key_event = (activation.status
-            == arkret_models_collaboration::agent_operations::AgentLifecycleState::Active)
-            .then(|| {
-                crate::agent_principal_row::pack_authorized_key_material(
-                    Some(activation.authorized_key_event.clone()),
-                    activation.signer_resolution_evidence_ref.clone(),
-                    activation.current_signer_evidence.clone(),
-                )
-            })
-            .transpose()?
-            .flatten();
-        let pending_intent = serde_json::to_value(PendingAgentPairingCommitIntent {
-            request_digest: activation.paired_request_digest.clone(),
-            authorize_event_id: activation.authorized_event_ref.clone(),
-            key_authorization_event: Some(activation.frozen_authorize_event.clone()),
-            scope_custody_ref: activation.scope_custody_ref.clone(),
-        })
-        .map_err(|error| {
-            PersistenceError::Internal(format!(
-                "encode pending Agent pairing commit intent: {error}"
-            ))
-        })?;
-        let key_expires_at: Option<arkret_canonical::Timestamp> = activation
-            .authorized_key_event
-            .payload
-            .get("expires_at")
-            .filter(|value| !value.is_null())
-            .map(|value| serde_json::from_value(value.clone()))
-            .transpose()
-            .map_err(PersistenceError::database)?;
-        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            if activation.status
-                != arkret_models_collaboration::agent_operations::AgentLifecycleState::Active
-            {
-                return Err(PersistenceError::SchemaViolation(
-                    "Agent runtime activation requires an active authority outcome".into(),
-                )
-                .into());
-            }
-            let authorized_key_event = authorized_key_event.as_ref().ok_or_else(|| {
-                PersistenceError::SchemaViolation(
-                    "active Agent authorization material is absent".to_owned(),
-                )
-            })?;
-            let rows = diesel::update(
-                agent_principals::table
-                    .filter(agent_principals::id.eq(&activation.agent_id))
-                    .filter(agent_principals::state.eq_any(["active", "paused"]))
-                    .filter(
-                        agent_principals::approval_request_id
-                            .eq(activation.approval_request_id.as_str()),
-                    )
-                    .filter(
-                        agent_principals::runtime_key_binding_digest
-                            .eq(&activation.runtime_key_binding_digest),
-                    )
-                    .filter(
-                        agent_principals::pairing_request_id
-                            .eq(activation.pairing_request_id.as_str()),
-                    )
-                    .filter(agent_principals::pending_pairing_commit_intent.eq(&pending_intent))
-                    .filter(agent_principals::pairing_expires_at.gt(diesel::dsl::sql::<
-                        Nullable<Timestamptz>,
-                    >(
-                        "clock_timestamp()"
-                    )))
-                    .filter(
-                        diesel::dsl::sql::<Bool>("(")
-                            .bind::<Nullable<Timestamptz>, _>(key_expires_at)
-                            .sql(" IS NULL OR clock_timestamp() < ")
-                            .bind::<Nullable<Timestamptz>, _>(key_expires_at)
-                            .sql(")"),
-                    ),
-            )
-            .set((
-                // Runtime key activation records the authorization; it is not a
-                // lifecycle transition, so the lifecycle `state` is left untouched
-                // (key-management.md §3.6.1). runtime_state derives to ready.
-                agent_principals::updated_at.eq(activation.authorized_at),
-                agent_principals::authorized_event_ref.eq(&activation.authorized_event_ref),
-                agent_principals::authorized_verification_method
-                    .eq(&activation.authorized_verification_method),
-                agent_principals::authorized_public_key_digest
-                    .eq(&activation.authorized_public_key_digest),
-                agent_principals::authorized_key_event.eq(authorized_key_event),
-                agent_principals::paired_pairing_request_id
-                    .eq(activation.pairing_request_id.as_str()),
-                agent_principals::paired_request_digest.eq(&activation.paired_request_digest),
-                agent_principals::pending_pairing_commit_intent.eq(None::<Value>),
-                agent_principals::approval_requested_at.eq(None::<arkret_canonical::Timestamp>),
-                agent_principals::runtime_key_binding_digest.eq(None::<String>),
-                // Clears the pending request together with its public-key and
-                // attestation digests; they share one column.
-                agent_principals::runtime_key_material.eq(None::<Value>),
-            ))
-            .execute(&mut *conn)
-            .await
-            .map_err(PersistenceError::database)?;
-            Ok(rows == 1)
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
-    }
-
-    async fn put_pairing_commit_intent_if_compatible(
-        &self,
-        intent: &AgentPairingCommitIntent,
-    ) -> PersistenceResult<Option<AgentPrincipalRecord>> {
-        let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_, PgTransactionError, _>(async |conn| {
-            if intent.scope_custody_ref.is_none() {
-                return Err(PersistenceError::SchemaViolation(
-                    "Agent pairing lacks verifier-private scope custody".into(),
-                )
-                .into());
-            }
-            let Some(owner)=private_controller_account(conn,&intent.agent_id).await? else {return Ok(None);};
-            crate::pcr_private_authority::require_active_account_owner(conn,&owner).await?;
-            // Serialize the original receipt winner before selecting its ref.
-            // A new nonce/verified_at is not a different business intention.
-            let locked=agent_principals::table.filter(agent_principals::id.eq(&intent.agent_id))
-                .for_update().select(AgentPrincipalRow::as_select())
-                .get_result::<AgentPrincipalRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-            let Some(locked)=locked else {return Ok(None);};
-            if private_controller_account(conn,&intent.agent_id).await?.as_ref()!=Some(&owner) {
-                return Err(PersistenceError::Conflict("failed_precondition: Agent private owner changed before pairing".into()).into());
-            }
-            let supplied=intent.scope_custody_ref.as_ref().expect("checked above");
-            if intent.prepared_scope_custody.as_ref().is_some_and(|prepared|&prepared.reference!=supplied) {
-                return Err(PersistenceError::SchemaViolation("scope preparation and reference differ".into()).into());
-            }
-            let existing=pairing_scope_receipt_in_connection(conn,&intent.authorize_event_id).await?;
-            let winning_ref=if let Some(receipt)=existing.as_ref() {
-                let original=receipt.scope_custody_ref.as_ref().ok_or_else(||PersistenceError::Conflict("failed_precondition: original scope reference is unavailable".into()))?;
-                let evidence=receipt.encrypted_scope_custody.as_ref().ok_or_else(||PersistenceError::Conflict("failed_precondition: original scope evidence is unavailable".into()))?;
-                if receipt.agent_id!=intent.agent_id || receipt.controller_principal_id!=owner.principal_id.as_str()
-                    || receipt.request_digest!=intent.request_digest || receipt.authorize_event_ref!=intent.authorize_event_id
-                    || receipt.pairing_request_id!=intent.pairing_request_id || receipt.approval_request_id!=intent.approval_request_id
-                    || receipt.runtime_key_binding_digest!=intent.runtime_key_binding_digest || original.key_ref!=supplied.key_ref {
-                    return Err(PersistenceError::Conflict("duplicate_conflict: original Agent scope receipt differs".into()).into());
-                }
-                if let Some(prepared)=intent.prepared_scope_custody.as_ref() {
-                    prepared.validate_first_winner(original,evidence)?;
-                } else if original!=supplied {
-                    return Err(PersistenceError::Conflict("duplicate_conflict: exact scope receipt reference differs".into()).into());
-                }
-                original.clone()
-            } else {
-                let prepared=intent.prepared_scope_custody.as_ref().ok_or_else(||PersistenceError::Conflict("failed_precondition: first scope receipt has no verified encrypted evidence".into()))?;
-                prepared.validate_first_winner(&prepared.reference,&prepared.evidence)?;
-                prepared.reference.clone()
-            };
-            let intent_value=serde_json::to_value(PendingAgentPairingCommitIntent {
-                request_digest:intent.request_digest.clone(),authorize_event_id:intent.authorize_event_id.clone(),
-                key_authorization_event:Some(intent.key_authorization_event.clone()),scope_custody_ref:Some(winning_ref.clone()),
-            }).map_err(PersistenceError::database)?;
-            // Exact concurrent/retry winners return their original projection
-            // without another pending update or a new timestamp.
-            if existing.as_ref().is_some_and(|receipt|receipt.outcome.activation_state==arkret_models_collaboration::agent_operations::AgentKeyPairActivationState::AwaitingSourceCommit)
-                && locked.pending_pairing_commit_intent.as_ref()==Some(&intent_value)
-                && matches!(locked.state.as_str(),"active"|"paused")
-                && locked.approval_request_id.as_ref()==Some(&intent.approval_request_id)
-                && locked.runtime_key_binding_digest.as_deref()==Some(intent.runtime_key_binding_digest.as_str())
-                && locked.pairing_request_id.as_ref()==Some(&intent.pairing_request_id)
-                && locked.paired_pairing_request_id.as_ref()!=Some(&intent.pairing_request_id) {
-                return AgentPrincipalRecord::try_from(locked).map(Some).map_err(Into::into);
-            }
-            let record = diesel::update(
-                agent_principals::table
-                    .filter(agent_principals::id.eq(&intent.agent_id))
-                    .filter(agent_principals::state.eq_any(["active", "paused"]))
-                    .filter(
-                        agent_principals::approval_request_id
-                            .eq(intent.approval_request_id.as_str()),
-                    )
-                    .filter(
-                        agent_principals::runtime_key_binding_digest
-                            .eq(&intent.runtime_key_binding_digest),
-                    )
-                    .filter(
-                        agent_principals::pairing_request_id.eq(intent.pairing_request_id.as_str()),
-                    )
-                    .filter(
-                        agent_principals::paired_pairing_request_id
-                            .is_distinct_from(intent.pairing_request_id.as_str()),
-                    )
-                    .filter(
-                        agent_principals::pending_pairing_commit_intent
-                            .is_null()
-                            .or(agent_principals::pending_pairing_commit_intent.eq(&intent_value)),
-                    ),
-            )
-            .set((
-                agent_principals::pending_pairing_commit_intent.eq(&intent_value),
-                agent_principals::updated_at.eq(arkret_canonical::Timestamp::now()),
-            ))
-            .returning(AgentPrincipalRow::as_returning())
-            .get_result::<AgentPrincipalRow>(&mut *conn)
-            .await
-            .optional()
-            .map_err(PersistenceError::database)?;
-            if record.is_some() && existing.is_none() {
-                let prepared=intent.prepared_scope_custody.as_ref().expect("first receipt preparation checked above");
-                let rows=sql_query("UPDATE agent_pairing_receipts SET encrypted_scope_custody=$1 WHERE authorize_event_ref=$2 AND encrypted_scope_custody IS NULL AND scope_custody_ref=$3")
-                    .bind::<Jsonb,_>(serde_json::to_value(&prepared.evidence).map_err(PersistenceError::database)?)
-                    .bind::<Text,_>(&intent.authorize_event_id)
-                    .bind::<Jsonb,_>(serde_json::to_value(&winning_ref).map_err(PersistenceError::database)?)
-                    .execute(&mut *conn).await.map_err(PersistenceError::database)?;
-                if rows!=1 {return Err(PersistenceError::Conflict("failed_precondition: first scope evidence was not retained with its receipt".into()).into());}
-            }
-            record.map(TryInto::try_into).transpose().map_err(Into::into)
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
-    }
-
-    async fn clear_runtime_approval_notification_if_current(
-        &self,
-        agent_id: &str,
-        approval_request_id: &str,
-    ) -> PersistenceResult<bool> {
-        let mut conn = crate::pg_db(&self.pool);
-        diesel::update(
-            agent_principals::table
-                .filter(agent_principals::id.eq(agent_id))
-                .filter(agent_principals::approval_request_id.eq(approval_request_id))
-                .filter(agent_principals::authorized_event_ref.is_not_null()),
-        )
-        .set((
-            agent_principals::approval_request_id.eq(None::<String>),
-            agent_principals::approval_notification_id.eq(None::<Uuid>),
-            agent_principals::updated_at.eq(arkret_canonical::Timestamp::now()),
-        ))
-        .execute(&mut conn)
-        .await
-        .map(|rows| rows == 1)
-        .map_err(PersistenceError::database)
-    }
-
-    async fn put_runtime_approval_if_compatible(
-        &self,
-        write: &AgentRuntimeApprovalWrite,
-    ) -> PersistenceResult<Option<AgentPrincipalRecord>> {
-        let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_, PgTransactionError, _>(async |conn| {
-            let approval_notification_id =
-                ids::typed_uuid_part_expect_internal(&write.approval_notification_id);
-            let runtime_key_request =
-                serde_json::to_value(&write.runtime_key_request).map_err(|error| {
-                    PersistenceError::Internal(format!(
-                        "encode typed Agent runtime key request: {error}"
-                    ))
-                })?;
-            let runtime_key_material = pack_runtime_key_material(
-                Some(runtime_key_request),
-                Some(write.runtime_public_key_digest.clone()),
-                Some(write.runtime_attestation_digest.clone()),
-                Some(write.proof_verified_at),
-            )?;
-            let Some(owner) = private_controller_account(conn, &write.agent_id).await? else {
-                return Ok(None);
-            };
-            crate::pcr_private_authority::require_active_account_owner(conn, &owner).await?;
-            let record = diesel::update(
-                agent_principals::table
-                    .filter(agent_principals::id.eq(&write.agent_id))
-                    .filter(agent_principals::state.eq_any(["active", "paused"]))
-                    .filter(
-                        agent_principals::pairing_request_id.eq(write.pairing_request_id.as_str()),
-                    )
-                    .filter(
-                        agent_principals::paired_pairing_request_id
-                            .is_distinct_from(write.pairing_request_id.as_str()),
-                    )
-                    .filter(
-                        agent_principals::runtime_key_binding_digest
-                            .is_null()
-                            .or(agent_principals::runtime_key_binding_digest
-                                .eq(&write.runtime_key_binding_digest)),
-                    ),
-            )
-            .set((
-                agent_principals::approval_request_id.eq(case_when::<_, _, Nullable<Text>>(
-                    agent_principals::approval_request_id.is_null(),
-                    Some(write.approval_request_id.as_str()),
-                )
-                .otherwise(agent_principals::approval_request_id)),
-                agent_principals::approval_notification_id.eq(case_when::<
-                    _,
-                    _,
-                    Nullable<sql_types::Uuid>,
-                >(
-                    agent_principals::approval_notification_id.is_null(),
-                    Some(approval_notification_id),
-                )
-                .otherwise(agent_principals::approval_notification_id)),
-                agent_principals::approval_requested_at.eq(
-                    case_when::<_, _, Nullable<Timestamptz>>(
-                        agent_principals::approval_requested_at.is_null(),
-                        Some(write.approval_requested_at),
-                    )
-                    .otherwise(agent_principals::approval_requested_at),
-                ),
-                agent_principals::controller_account_pk.eq(write.controller_account_pk.get()),
-                agent_principals::recipient_id.eq(&write.recipient_id),
-                agent_principals::runtime_key_binding_digest.eq(&write.runtime_key_binding_digest),
-                agent_principals::runtime_key_material.eq(runtime_key_material),
-                agent_principals::updated_at.eq(arkret_canonical::Timestamp::now()),
-            ))
-            .returning(AgentPrincipalRow::as_returning())
-            .get_result::<AgentPrincipalRow>(&mut *conn)
-            .await
-            .optional()
-            .map_err(PersistenceError::database)?;
-            record
-                .map(TryInto::try_into)
-                .transpose()
-                .map_err(Into::into)
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
     }
 
     async fn enqueue_runtime_message_if_current(
@@ -1163,7 +670,7 @@ async fn finish_provision_in_connection(
         || primary.operation_id != "ak.self.agent.command.provision"
     {
         return Err(PersistenceError::SchemaViolation(
-            "Agent pairing preparation differs from its actual owner".into(),
+            "Agent provision differs from its actual owner".into(),
         )
         .into());
     }
@@ -1181,7 +688,7 @@ async fn finish_provision_in_connection(
     if let Some(original) = crate::idempotency::preparation_record(conn, primary).await? {
         if original.request_hash != primary.request_hash {
             return Err(PersistenceError::Conflict(
-                "duplicate_conflict: Agent pairing preparation changed request".into(),
+                "duplicate_conflict: Agent provision changed request".into(),
             )
             .into());
         }
@@ -1196,24 +703,19 @@ async fn finish_provision_in_connection(
         || outcome.agent_account_id.station_id != outcome.controller_account_id.station_id
         || outcome.controller_account_id.principal_id.as_str() != principal.controller_principal_id
         || primary.authenticated_actor.as_account_id() != Some(&outcome.controller_account_id)
-        || principal.pairing_request_id.is_some()
-        || principal.pairing_code.is_some()
-        || principal.pairing_expires_at.is_some()
     {
         return Err(PersistenceError::SchemaViolation(
-            "Agent pairing private row differs from its first outcome".into(),
+            "Agent private projection differs from its first outcome".into(),
         )
         .into());
     }
     crate::idempotency::record_idempotency_in_connection(conn, primary).await?;
     let original = crate::idempotency::preparation_record(conn, primary)
         .await?
-        .ok_or_else(|| {
-            PersistenceError::Internal("Agent pairing preparation was not stored".into())
-        })?;
+        .ok_or_else(|| PersistenceError::Internal("Agent provision was not stored".into()))?;
     if original.request_hash != primary.request_hash {
         return Err(PersistenceError::Conflict(
-            "duplicate_conflict: Agent pairing preparation changed request".into(),
+            "duplicate_conflict: Agent provision changed request".into(),
         )
         .into());
     }

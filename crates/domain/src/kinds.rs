@@ -48,19 +48,6 @@ pub fn operation_is_realm_lifecycle(operation: &Operation) -> bool {
         .is_some_and(|kind| arkret_wire::events::kinds::is_realm_lifecycle_kind(&kind))
 }
 
-pub fn payload_declares_minimal_metadata_realm(payload: &Value) -> bool {
-    payload
-        .get("object")
-        .and_then(|object| object.get("schema_refs"))
-        .and_then(Value::as_array)
-        .is_some_and(|references| {
-            references.iter().any(|reference| {
-                reference.as_str()
-                    == Some(arkret_wire::RejectedProfileId::MLS_MINIMAL_METADATA_REALM_V1)
-            })
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

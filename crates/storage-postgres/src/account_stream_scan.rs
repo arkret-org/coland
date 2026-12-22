@@ -332,8 +332,8 @@ async fn held_genesis_floor_in_connection(
 }
 
 /// The readable floor a member joined by the Commit `join_commit_id` at
-/// `join_position` has on the Realm stream (`history-visibility.md` §3.1,
-/// decision 0108 §1045), or `None` when it is not provable here.
+/// `join_position` has on the Realm stream (`history-visibility.md` §3.1), or `None` when it is not
+/// provable here.
 ///
 /// Under `all_history_for_current_members` a joined member reads from the
 /// genesis Commit. Under `since_join` the floor is the join Commit itself

@@ -209,9 +209,9 @@ async fn agent_controlled_by_record(
     state: &AppState,
     agent_id: &arkret_wire::ActorId,
     controller_actor_id: &arkret_wire::ActorId,
-) -> Option<coland_services::identity::AgentPairingState> {
+) -> Option<coland_services::identity::AgentPrincipalRecord> {
     state
-        .agent_pairings()
+        .agent_principals()
         .agent(agent_id.signing_principal_id()?.as_str())
         .await
         .ok()
@@ -271,7 +271,7 @@ async fn agent_controlled_by(
     let Some(agent) = agent_id.signing_principal_id() else {
         return false;
     };
-    let Ok(Some(record)) = state.agent_pairings().agent(agent.as_str()).await else {
+    let Ok(Some(record)) = state.agent_principals().agent(agent.as_str()).await else {
         return false;
     };
     Some(record.controller_principal_id.as_str())

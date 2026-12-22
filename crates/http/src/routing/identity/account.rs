@@ -49,8 +49,9 @@ use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_wire::ActorId;
 use coland_http::error::AppError;
 use coland_services::identity::{
-    AccountLifecycleState, AccountProfileState as AccountRecord, AgentPairingState, ContactRecord,
-    DeviceIdentity, DirectConversationBindingRecord, SessionIdentityState as SessionRecord,
+    AccountLifecycleState, AccountProfileState as AccountRecord, AgentPrincipalRecord,
+    ContactRecord, DeviceIdentity, DirectConversationBindingRecord,
+    SessionIdentityState as SessionRecord,
 };
 use salvo::extract::JsonBody;
 use salvo::http::StatusCode;
@@ -566,7 +567,7 @@ async fn agent_direct_authorization_basis(
     agent_id: &str,
 ) -> Result<Option<arkret_models_collaboration::objects::direct_conversation::DirectConversationAuthorizationBasis>, AppError>{
     let Some(record) = state
-        .agent_pairings()
+        .agent_principals()
         .agent(agent_id)
         .await
         .map_err(|error| AppError::internal(format!("Agent lookup failed: {error}")))?
@@ -620,7 +621,7 @@ async fn agent_direct_authorization_basis(
 }
 
 fn agent_direct_authorization_basis_from_record(
-    record: &AgentPairingState,
+    record: &AgentPrincipalRecord,
 ) -> Option<
     arkret_models_collaboration::objects::direct_conversation::DirectConversationAuthorizationBasis,
 > {
@@ -1392,7 +1393,7 @@ async fn resolve_direct_peer(
     } = peer_descriptor
     {
         let record = state
-            .agent_pairings()
+            .agent_principals()
             .agent(peer.require_signing_principal_id()?.as_str())
             .await
             .map_err(|error| AppError::internal(format!("Agent lookup failed: {error}")))?;
@@ -1655,7 +1656,7 @@ async fn resolve_direct_peer(
         }
         if let Some((_, agent)) = owned_roles {
             let agent_active = state
-                .agent_pairings()
+                .agent_principals()
                 .agent(agent.require_signing_principal_id()?.as_str())
                 .await
                 .map_err(|error| AppError::internal(format!("Agent lookup failed: {error}")))?
@@ -2292,7 +2293,7 @@ mod tests {
     #[test]
     fn agent_direct_basis_uses_provisioning_and_runtime_key_facts() {
         let created_at = arkret_canonical::Timestamp::now();
-        let mut record = AgentPairingState::new(
+        let mut record = AgentPrincipalRecord::new(
             "did:web:agents.example:assistant".to_owned(),
             "did:web:alice.example".to_owned(),
             "ak:realm:AXqIXbu56hFXteZXtkBsqJxy_puV4mhSv1U0ZkUldxAL".to_owned(),

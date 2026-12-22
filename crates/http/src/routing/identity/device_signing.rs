@@ -3,22 +3,10 @@
 use arkret_identifiers::EventId;
 use arkret_models_crypto::DeviceStatus;
 use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
-use coland_services::identity::{DeviceIdentity, FindDeviceQuery, RecoveryPolicyState};
+use coland_services::identity::{DeviceIdentity, FindDeviceQuery};
 use ed25519_dalek::{Signature, VerifyingKey};
 
 use crate::state::AppState;
-
-pub(crate) fn policy_device_min_device_count(policy: &RecoveryPolicyState) -> Option<u32> {
-    let policy: arkret_models_crypto::RecoveryPolicy =
-        serde_json::from_value(policy.raw_payload.clone()).ok()?;
-    policy.validate_shape().ok()?;
-    policy.methods.iter().find_map(|method| match method {
-        arkret_models_crypto::RecoveryMethod::DeviceQuorum {
-            min_device_count, ..
-        } => Some(*min_device_count),
-        _ => None,
-    })
-}
 
 pub fn validate_device_authorize_binding(
     _state: &AppState,

@@ -50,13 +50,18 @@ async fn global(conn: &mut AsyncPgConnection, account: &AccountId, key: &str) {
 async fn notification(
     conn: &mut AsyncPgConnection,
     account: &AccountId,
-    controller_pk: i64,
-    artifact: &str,
+    label: &str,
 ) -> PersistenceResult<usize> {
-    sql_query("INSERT INTO notifications(id,recipient_actor_id,controller_account_pk,recipient_id,source_account_artifact_kind,source_account_artifact_id,projection_action,projection_data,created_at) VALUES($1,$2,$3,'ak:did_core:web:runtime.example','agent_runtime_approval',$4,'upsert','{\"value\":\"private preview\"}'::jsonb,NOW())")
+    let event = arkret_wire::EventId::from_digest(
+        arkret_canonical::DigestSuite::Sha256,
+        arkret_canonical::sha256_bytes(format!("{account:?}/{label}").as_bytes()),
+    );
+    sql_query("INSERT INTO notifications(id,recipient_actor_id,projection_id,realm_id,source_event_id,notification_kind,projection_action,projection_data,ordinary_projection_data,created_at) VALUES($1,$2,$3,$4,$5,'message','upsert','{}'::jsonb,'{}'::jsonb,NOW())")
         .bind::<diesel::sql_types::Uuid,_>(uuid::Uuid::now_v7())
         .bind::<Text,_>(ActorId::account(account.clone()).to_string())
-        .bind::<BigInt,_>(controller_pk).bind::<Text,_>(artifact)
+        .bind::<Text,_>(format!("ak:notification_projection:{}", uuid::Uuid::now_v7()))
+        .bind::<Text,_>(arkret_wire::RealmId::from_event_id(&event).as_str().to_owned())
+        .bind::<Text,_>(event.as_str())
         .execute(conn).await.map_err(PersistenceError::database)
 }
 
@@ -107,21 +112,11 @@ async fn terminal_private_projection_skips_only_the_exact_account_and_keeps_tran
     let erased = account("owning-station");
     let other = account("other-station");
     let erased_pk = insert_account(&mut conn, &erased).await;
-    let other_pk = insert_account(&mut conn, &other).await;
+    insert_account(&mut conn, &other).await;
     global(&mut conn, &erased, "before").await;
     global(&mut conn, &other, "before").await;
-    assert_eq!(
-        notification(&mut conn, &erased, erased_pk, "before")
-            .await
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        notification(&mut conn, &other, other_pk, "before")
-            .await
-            .unwrap(),
-        1
-    );
+    assert_eq!(notification(&mut conn, &erased, "before").await.unwrap(), 1);
+    assert_eq!(notification(&mut conn, &other, "before").await.unwrap(), 1);
     terminal_cache(&mut conn, erased_pk).await;
     clear_private_cache(&mut conn, &erased).await;
     assert!(!is_active_human_account(&mut conn, &erased).await.unwrap());
@@ -134,20 +129,10 @@ async fn terminal_private_projection_skips_only_the_exact_account_and_keeps_tran
     let other_before = count(&mut conn, "account_global_versions", "actor_key", &other).await;
     conn.batch_execute("BEGIN").await.unwrap();
     global(&mut conn, &erased, "late").await;
-    assert_eq!(
-        notification(&mut conn, &erased, erased_pk, "late")
-            .await
-            .unwrap(),
-        0
-    );
+    assert_eq!(notification(&mut conn, &erased, "late").await.unwrap(), 0);
     // The same transaction still publishes a different, active Account.
     global(&mut conn, &other, "after").await;
-    assert_eq!(
-        notification(&mut conn, &other, other_pk, "after")
-            .await
-            .unwrap(),
-        1
-    );
+    assert_eq!(notification(&mut conn, &other, "after").await.unwrap(), 1);
     conn.batch_execute("COMMIT").await.unwrap();
     assert_eq!(
         count(&mut conn, "account_global_versions", "actor_key", &erased).await,
@@ -161,11 +146,6 @@ async fn terminal_private_projection_skips_only_the_exact_account_and_keeps_tran
     assert_eq!(
         count(&mut conn, "notifications", "recipient_actor_id", &other).await,
         2
-    );
-    assert!(
-        notification(&mut conn, &other, erased_pk, "wrong-owner")
-            .await
-            .is_err()
     );
 }
 
@@ -320,7 +300,7 @@ async fn status_only_terminal_writer_precedes_permission_reader_without_stale_pa
             .unwrap();
         let allowed = is_active_human_account(&mut writer, &target).await;
         let denied = require_active_human_account(&mut writer, &target).await;
-        let inserted = notification(&mut writer, &target, pk, "late").await;
+        let inserted = notification(&mut writer, &target, "late").await;
         writer.batch_execute("ROLLBACK").await.unwrap();
         (allowed, denied, inserted)
     });
@@ -348,9 +328,7 @@ async fn terminal_cache_update_never_waits_for_the_erasers_account_lock() {
     let holder = account("owning-station");
     let mut writer = pool.get().await.unwrap();
     let pk = insert_account(&mut writer, &holder).await;
-    notification(&mut writer, &holder, pk, "before")
-        .await
-        .unwrap();
+    notification(&mut writer, &holder, "before").await.unwrap();
     writer
         .batch_execute("BEGIN; SET LOCAL lock_timeout='2s'")
         .await
@@ -482,12 +460,7 @@ async fn active_projection_contention_is_typed_retryable_and_terminal_projection
         count(&mut writer, "account_global_versions", "actor_key", &holder).await,
         0
     );
-    assert_eq!(
-        notification(&mut writer, &holder, pk, "late")
-            .await
-            .unwrap(),
-        0
-    );
+    assert_eq!(notification(&mut writer, &holder, "late").await.unwrap(), 0);
     // Other real PostgreSQL failures retain Database classification.
     let other = sql_query(
         "DO $$ BEGIN RAISE EXCEPTION 'actual check failure' USING ERRCODE='23514'; END $$",

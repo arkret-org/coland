@@ -46,7 +46,7 @@ pub(super) async fn agent_exists(
     principal_id: &str,
 ) -> Result<bool, &'static str> {
     state
-        .agent_pairings()
+        .agent_principals()
         .agent(principal_id)
         .await
         .map(|record| record.is_some())
@@ -58,7 +58,7 @@ pub(super) async fn agent_lifecycle_rejection_reason(
     agent_id: &str,
 ) -> Result<Option<&'static str>, &'static str> {
     let record_state = state
-        .agent_pairings()
+        .agent_principals()
         .agent(agent_id)
         .await
         .map_err(|_| "agent_principal_lookup_unavailable")?
@@ -587,7 +587,7 @@ pub(super) async fn validate_agent_context(
     Ok(())
 }
 
-/// AKP-0016 §5.2 / AKP-0008 §4.10 + architecture §7 enforcement
+/// architecture §7 enforcement
 /// (coland-native): every agent-originated Event carries auditable
 /// `agent_context`. Reply-as-agent uses the `reply` bit; act-on-behalf uses
 /// envelope-derived `executed_by`, requires a referenced active grant, and

@@ -2599,7 +2599,7 @@ async fn reservation_count(pool: &coland_storage_postgres::PgPool) -> i64 {
         .count
 }
 
-/// Real PostgreSQL, decision 0101: an Account window over the Realm stream
+/// Real PostgreSQLan Account window over the Realm stream
 /// names a `window_start_basis` only when an exact snapshot already issued to
 /// that Account sits at its anchor and is reserved for the window's
 /// consumable period; otherwise a limited stream is `preview_only`. The

@@ -1878,9 +1878,6 @@ pub async fn hydrate_realm_create_event(
         }
         plaintext_visible_service_grants.extend(plaintext_service_grants_from_value(object));
     }
-    let minimal_metadata_realm =
-        payload_object.is_some_and(coland_domain::kinds::payload_declares_minimal_metadata_realm);
-
     let mut entry = RealmDirectoryEntry::new(
         realm_id.clone(),
         title,
@@ -1918,7 +1915,6 @@ pub async fn hydrate_realm_create_event(
         plaintext_visible_services,
         plaintext_visible_service_classes,
         plaintext_visible_service_grants,
-        minimal_metadata_realm,
         created_at: record.received_at,
         updated_at: record.received_at,
     };

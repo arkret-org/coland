@@ -953,8 +953,7 @@ impl CommittedAgent {
             runtime_attestation: None,
             expected_control_commit_id: accepted_genesis.commit.commit_id,
         };
-        let mut payload = serde_json::to_value(payload).unwrap();
-        agent_scope_custody::bind_native_pairing_approval(&mut payload, &station);
+        let payload = serde_json::to_value(payload).unwrap();
         let authorize = controller_signed(
             &controller,
             &agent_account,
@@ -1695,19 +1694,15 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
             verification_method: agent.verification_method.clone(),
         };
         let (_scope_vault, scope_evidence) = scenario_future(|| {
-            agent_scope_custody::retain_delivery_scope_with_runtime_seed(
-                agent_scope_custody::DeliveryScopeFixture {
-                    pool: &pool,
-                    station: &station,
-                    principal: &agent.controller,
-                    agent: &agent.agent_account,
-                    key_event: &accepted_key.event,
-                    scope: &agent.requested_scope,
-                    endpoint: &endpoint,
-                },
-                false,
-                &AGENT_RUNTIME_SEED,
-            )
+            agent_scope_custody::retain_delivery_scope(agent_scope_custody::DeliveryScopeFixture {
+                pool: &pool,
+                station: &station,
+                principal: &agent.controller,
+                agent: &agent.agent_account,
+                key_event: &accepted_key.event,
+                scope: &agent.requested_scope,
+                endpoint: &endpoint,
+            })
         })
         .await;
         let mut head = mode;

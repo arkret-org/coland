@@ -8,10 +8,7 @@ const INVENTORY: &str = include_str!("../../../noncanonical-route-inventory.json
 enum InventoryRecord {
     Metadata {
         schema: String,
-        audit_status: String,
-        finding: String,
         source: String,
-        initial_private_path_count: usize,
         current_private_path_count: usize,
     },
     Route {
@@ -22,7 +19,6 @@ enum InventoryRecord {
         auth_boundary: String,
         caller_refs: Vec<String>,
         canonical_operation: Option<String>,
-        decision_ref: String,
         owner: String,
     },
 }
@@ -55,27 +51,14 @@ fn inventory_tracks_every_noncanonical_product_route_once() {
         .find_map(|record| match record {
             InventoryRecord::Metadata {
                 schema,
-                audit_status,
-                finding,
                 source,
-                initial_private_path_count,
                 current_private_path_count,
-            } => Some((
-                schema.clone(),
-                audit_status.clone(),
-                finding.clone(),
-                source.clone(),
-                *initial_private_path_count,
-                *current_private_path_count,
-            )),
+            } => Some((schema.clone(), source.clone(), *current_private_path_count)),
             InventoryRecord::Route { .. } => None,
         })
         .expect("inventory metadata is required");
     assert_eq!(metadata.0, "coland.noncanonical_route_inventory.v1");
-    assert_eq!(metadata.1, "closed");
-    assert_eq!(metadata.2, "cowork/review_code.md");
-    assert_eq!(metadata.3, "coland-http live Salvo router/OpenAPI");
-    assert_eq!(metadata.4, 127);
+    assert_eq!(metadata.1, "coland-http live Salvo router/OpenAPI");
     let mut inventoried = BTreeMap::new();
     for record in records {
         let InventoryRecord::Route {
@@ -86,7 +69,6 @@ fn inventory_tracks_every_noncanonical_product_route_once() {
             auth_boundary,
             caller_refs,
             canonical_operation,
-            decision_ref,
             owner,
         } = record
         else {
@@ -105,14 +87,18 @@ fn inventory_tracks_every_noncanonical_product_route_once() {
             !auth_boundary.trim().is_empty(),
             "{path} lacks auth_boundary"
         );
-        assert!(!decision_ref.trim().is_empty(), "{path} lacks decision_ref");
         assert!(!owner.trim().is_empty(), "{path} lacks owner");
         assert!(
-            !caller_refs.is_empty()
-                || canonical_operation.is_some()
-                || decision_ref.starts_with("cowork/"),
-            "{path} has neither a live caller, a canonical replacement, nor an explicit cowork decision"
+            caller_refs
+                .iter()
+                .all(|reference| !reference.trim().is_empty())
         );
+        if let Some(operation) = canonical_operation {
+            assert!(
+                !operation.trim().is_empty(),
+                "{path} has an empty operation"
+            );
+        }
         assert!(
             inventoried.insert(path.clone(), methods).is_none(),
             "{path} is classified more than once"
@@ -123,5 +109,5 @@ fn inventory_tracks_every_noncanonical_product_route_once() {
         actual, inventoried,
         "the committed inventory must exactly match every current /_coland route and method"
     );
-    assert_eq!(metadata.5, actual.len());
+    assert_eq!(metadata.2, actual.len());
 }

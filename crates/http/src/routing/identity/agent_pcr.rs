@@ -5,7 +5,7 @@ use arkret_models_collaboration::agent_scope::agent_requested_scope_digest;
 use arkret_models_collaboration::events_payloads::agent::AgentKeyScope;
 use arkret_wire::{AccountId, ActorId, DidCoreId};
 use coland_http::error::AppError;
-use coland_services::identity::AgentPairingState as AgentPrincipalRecord;
+use coland_services::identity::AgentPrincipalRecord;
 use serde_json::Value;
 
 use crate::state::AppState;
@@ -18,8 +18,6 @@ fn managed_controller_core_id(controller_principal_id: &str) -> Result<DidCoreId
         })
         .map_err(|error| schema_error(format!("Agent controller DID is invalid: {error}")))
 }
-
-const CONTROLLER_DELEGATION_FRAGMENT: &str = "managed-controller";
 
 pub(crate) fn verify_owned_agent_did_key_resolution(
     agent_did: &Did,
@@ -191,236 +189,12 @@ pub(crate) async fn accepted_agent_initial_resolution(
     verify_owned_agent_did_key_resolution(agent_did)
 }
 
-#[cfg(test)]
-fn validate_agent_inception_document(
-    document: &Value,
-    agent_did: &Did,
-    controller_principal_id: &str,
-    allow_pcr_binding: bool,
-) -> Result<(), AppError> {
-    arkret_signatures::webvh::validate_agent_did_document_profile(
-        agent_did.as_str(),
-        document,
-        &[],
-    )
-    .map_err(|error| schema_error(format!("Agent DID profile is invalid: {error}")))?;
-    let services = document
-        .get("service")
-        .and_then(Value::as_array)
-        .ok_or_else(|| schema_error("Agent inception service set is missing"))?;
-    let expected_service_count = if allow_pcr_binding { 3 } else { 2 };
-    if services.len() != expected_service_count {
-        return Err(schema_error(
-            "Agent DID service set does not match its lifecycle phase",
-        ));
-    }
-    let expected_id = format!("{}#{CONTROLLER_DELEGATION_FRAGMENT}", agent_did.as_str());
-    let controller = &services[1];
-    if controller.get("id").and_then(Value::as_str) != Some(expected_id.as_str())
-        || controller
-            .pointer("/serviceEndpoint/controller_did")
-            .and_then(Value::as_str)
-            != Some(controller_principal_id)
-    {
-        return Err(schema_error(
-            "Agent inception must contain one matching controller delegation",
-        ));
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn agent_binding_is_accepted(
-    state: &AppState,
-    initial_resolution: &arkret_models_identity::ResolutionCommitment,
-    controller_principal_id: &str,
-    principal_control_realm_id: &RealmId,
-    requested_scope_digest: &Hash,
-) -> Result<bool, AppError> {
-    let expected_initial = verify_owned_agent_did_key_resolution(&initial_resolution.did)?;
-    if *initial_resolution != expected_initial {
-        return Err(schema_error(
-            "Agent initial_resolution does not match canonical did:key derivation",
-        ));
-    }
-    let controller_core_id = managed_controller_core_id(controller_principal_id)?;
-    let agent_core_id = arkret_wire::project_did_to_core_id(&initial_resolution.did)
-        .map_err(|error| schema_error(format!("Agent DID projection failed: {error}")))?;
-    let agent_account = AccountId::new(agent_core_id, state.service_core_id());
-    let Some(resolution) = state
-        .principal_directory()
-        .principal_resolution_by_account_id(&agent_account)
-        .await
-        .map_err(|error| {
-            AppError::internal(format!("Agent PCR resolution lookup failed: {error}"))
-        })?
-    else {
-        return Ok(false);
-    };
-    if resolution.pcr_realm_id != *principal_control_realm_id {
-        return Err(failed_precondition(
-            "Agent account resolves to another Principal Control Realm",
-            "agent_pcr_genesis_identity_mismatch",
-        ));
-    }
-    let genesis = state
-        .authority_commits()
-        .committed_event(&resolution.genesis_event.event_id)
-        .await
-        .map_err(|error| AppError::internal(format!("Agent PCR genesis lookup failed: {error}")))?
-        .ok_or_else(|| {
-            failed_precondition(
-                "Agent PCR genesis covering Commit is unavailable",
-                "agent_pcr_genesis_unavailable",
-            )
-        })?;
-    if genesis
-        .event
-        .executed_by
-        .as_ref()
-        .and_then(ActorId::as_account_id)
-        != Some(&AccountId::new(controller_core_id, state.service_core_id()))
-        || genesis.event.authorization_ref.as_deref()
-            != Some(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
-    {
-        return Err(schema_error(
-            "Agent PCR genesis executor or authorization_ref differs from provision",
-        ));
-    }
-    verify_owned_agent_birth_anchor_assertion(&genesis.event, requested_scope_digest)?;
-    Ok(true)
-}
-
-#[cfg(test)]
-fn validate_agent_binding_document(
-    document: &Value,
-    agent_did: &Did,
-    controller_core_id: &DidCoreId,
-    principal_control_realm_id: &RealmId,
-    authorization_ref: &arkret_wire::DidUrl,
-    requested_scope_digest: &Hash,
-) -> Result<(), AppError> {
-    validate_agent_inception_document(document, agent_did, controller_core_id.as_str(), true)?;
-    let services = document
-        .get("service")
-        .and_then(Value::as_array)
-        .ok_or_else(|| schema_error("Agent DID service set is missing"))?;
-    let expected_id = format!("{}#arkret-principal-control-realm", agent_did.as_str());
-    let mut bindings = services.iter().filter(|service| {
-        service.get("type").and_then(Value::as_str) == Some("ArkretPrincipalControlRealm")
-    });
-    let Some(binding) = bindings.next() else {
-        return Err(schema_error("Agent DID PCR binding is missing"));
-    };
-    if bindings.next().is_some()
-        || binding.get("id").and_then(Value::as_str) != Some(expected_id.as_str())
-        || binding
-            .pointer("/serviceEndpoint/realm_id")
-            .and_then(Value::as_str)
-            != Some(principal_control_realm_id.as_str())
-        || binding
-            .pointer("/serviceEndpoint/controller_did")
-            .and_then(Value::as_str)
-            != Some(controller_core_id.as_str())
-        || binding
-            .pointer("/serviceEndpoint/authorization_ref")
-            .and_then(Value::as_str)
-            != Some(authorization_ref.as_str())
-        || binding
-            .pointer("/serviceEndpoint/requested_scope_digest")
-            .and_then(Value::as_str)
-            != Some(requested_scope_digest.as_str())
-        || binding
-            .pointer("/serviceEndpoint/requested_scope")
-            .is_some()
-    {
-        return Err(schema_error(
-            "Agent DID PCR service binding does not match the accepted create-locked tuple",
-        ));
-    }
-    Ok(())
-}
-
-/// All state comparisons use one already verified native snapshot.
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn validate_agent_binding_history_at(
-    history: &arkret_identity::VerifiedDidWebvhLog,
-    initial_resolution: &arkret_models_identity::ResolutionCommitment,
-    controller_principal_id: &str,
-    principal_control_realm_id: &RealmId,
-    authorization_ref: &arkret_wire::DidUrl,
-    requested_scope_digest: &Hash,
-    accepted_at: Timestamp,
-) -> Result<(), AppError> {
-    use coland_services::identity::{select_did_webvh_state_at, select_pinned_did_webvh_state};
-    let controller = managed_controller_core_id(controller_principal_id)?;
-    let initial_head = Hash::new(initial_resolution.method_history_head.clone())
-        .map_err(|error| schema_error(error.to_string()))?;
-    let inception = select_pinned_did_webvh_state(
-        &initial_resolution.did,
-        history,
-        &initial_resolution.version_id,
-        &initial_head,
-    )
-    .map_err(|error| schema_error(format!("Agent accepted inception pin is invalid: {error}")))?;
-    if !inception.version_id.starts_with("1-") {
-        return Err(schema_error("Agent accepted inception must be entry zero"));
-    }
-    validate_agent_inception_document(
-        &inception.document,
-        &initial_resolution.did,
-        controller.as_str(),
-        false,
-    )?;
-    let selected = select_did_webvh_state_at(&initial_resolution.did, history, accepted_at)
-        .map_err(|error| {
-            schema_error(format!("Agent accepted-at DID history is invalid: {error}"))
-        })?;
-    if selected.version_id == initial_resolution.version_id {
-        return Err(schema_error(
-            "Agent PCR binding was not published at the evaluation time",
-        ));
-    }
-    let binding = history
-        .entries
-        .get(1)
-        .filter(|entry| {
-            entry.version_id.starts_with("2-") && entry.version_created_at <= accepted_at
-        })
-        .ok_or_else(|| schema_error("Agent PCR binding must be the first continuous update"))?;
-    validate_agent_binding_document(
-        &binding.state,
-        &initial_resolution.did,
-        &controller,
-        principal_control_realm_id,
-        authorization_ref,
-        requested_scope_digest,
-    )?;
-    for entry in history
-        .entries
-        .iter()
-        .skip(2)
-        .filter(|entry| entry.version_created_at <= accepted_at)
-    {
-        validate_agent_binding_document(
-            &entry.state,
-            &initial_resolution.did,
-            &controller,
-            principal_control_realm_id,
-            authorization_ref,
-            requested_scope_digest,
-        )?;
-    }
-    Ok(())
-}
-
 pub(crate) async fn agent_controller_account(
     state: &AppState,
     record: &AgentPrincipalRecord,
 ) -> Result<AccountId, AppError> {
     let account = state
-        .agent_pairings()
+        .agent_principals()
         .controller_account(&record.id)
         .await
         .map_err(crate::state::actor_private_refusal)?
@@ -457,7 +231,7 @@ pub(crate) async fn agent_record_for_actor(
     actor: &ActorId,
 ) -> Result<Option<AgentPrincipalRecord>, AppError> {
     let Some(record) = state
-        .agent_pairings()
+        .agent_principals()
         .agent(actor.require_signing_principal_id()?.as_str())
         .await
         .map_err(|error| AppError::internal(format!("Agent PCR lookup failed: {error}")))?
@@ -480,7 +254,7 @@ pub(crate) async fn agent_record_for_controller_pcr(
     pcr_id: &str,
 ) -> Result<Option<AgentPrincipalRecord>, AppError> {
     let agents = state
-        .agent_pairings()
+        .agent_principals()
         .agents_for_controller(controller_principal_id)
         .await
         .map_err(|error| AppError::internal(format!("Agent PCR lookup failed: {error}")))?;
@@ -510,45 +284,6 @@ pub(crate) async fn agent_record_for_controller_account_pcr(
         return Ok(None);
     }
     Ok(Some(record))
-}
-
-/// When the Agent PCR genesis was accepted: the covering Commit of the
-/// genesis the Agent account's durable principal resolution records.
-pub(crate) async fn agent_pcr_genesis_accepted_at(
-    state: &AppState,
-    agent_id: &str,
-    pcr_id: &str,
-) -> Result<Option<Timestamp>, AppError> {
-    let record = agent_record(state, agent_id).await?;
-    let account = agent_controller_account(state, &record).await?;
-    let actor = agent_actor_for_account(&record, &account)?;
-    if record.principal_control_realm_id != pcr_id {
-        return Ok(None);
-    }
-    let agent_account = actor
-        .as_account_id()
-        .ok_or_else(|| schema_error("Agent actor is not an account"))?;
-    let Some(resolution) = state
-        .principal_directory()
-        .principal_resolution_by_account_id(agent_account)
-        .await
-        .map_err(|error| AppError::internal(format!("Agent PCR lookup failed: {error}")))?
-    else {
-        return Ok(None);
-    };
-    if resolution.pcr_realm_id.as_str() != pcr_id {
-        return Err(failed_precondition(
-            "Agent account resolves to another Principal Control Realm",
-            "agent_pcr_genesis_identity_mismatch",
-        ));
-    }
-    let committed = state
-        .authority_commits()
-        .committed_event(&resolution.genesis_event.event_id)
-        .await
-        .map_err(|error| AppError::internal(format!("Agent PCR genesis lookup failed: {error}")))?
-        .ok_or_else(|| AppError::internal("Agent PCR genesis has no covering Commit"))?;
-    Ok(Some(committed.commit.committed_at))
 }
 
 pub(crate) async fn validate_agent_controller_binding(
@@ -650,10 +385,8 @@ pub(crate) async fn qualified_agent_scope_binding_at(
         .did_binding_trust_domain()
         .map_err(AppError::internal)?;
     validate_agent_pcr_genesis_object(
-        &serde_json::to_value(&genesis_payload.object)
-            .map_err(|error| schema_error(error.to_string()))?,
+        &genesis_payload.object,
         &record.id,
-        &record.controller_principal_id,
         realm.as_str(),
         trust_domain.as_str(),
         &initial,
@@ -900,18 +633,14 @@ fn validate_agent_pcr_genesis_effect(
 }
 
 pub(crate) fn validate_agent_pcr_genesis_object(
-    object: &Value,
+    genesis: &arkret_models_kernel::events_payloads::realm::RealmGenesis,
     agent_id: &str,
-    _controller_principal_id: &str,
     expected_realm_id: &str,
     trust_domain: &str,
     expected_initial_resolution: &arkret_models_identity::ResolutionCommitment,
 ) -> Result<(), AppError> {
     RealmId::new(expected_realm_id.to_owned())
         .map_err(|error| schema_error(format!("Agent PCR Realm id is invalid: {error}")))?;
-    let genesis: arkret_models_kernel::events_payloads::realm::RealmGenesis =
-        serde_json::from_value(object.clone())
-            .map_err(|error| schema_error(format!("Agent PCR genesis is invalid: {error}")))?;
     genesis
         .validate()
         .map_err(|error| schema_error(format!("Agent PCR genesis is invalid: {error}")))?;
@@ -940,25 +669,10 @@ pub(crate) fn validate_agent_pcr_genesis_object(
     Ok(())
 }
 
-async fn agent_record(state: &AppState, agent_id: &str) -> Result<AgentPrincipalRecord, AppError> {
-    state
-        .agent_pairings()
-        .agent(agent_id)
-        .await
-        .map_err(|error| AppError::internal(format!("Agent lookup failed: {error}")))?
-        .ok_or_else(|| schema_error("managed_principal_id does not identify a local Agent"))
-}
-
 fn agent_did(record: &AgentPrincipalRecord) -> Result<Did, AppError> {
     record
         .birth_did()
         .ok_or_else(|| schema_error("invalid Agent birth DID"))
-}
-
-#[cfg(test)]
-fn validate_agent_did_identity_anchor(document: &Value, agent_did: &Did) -> Result<(), AppError> {
-    arkret_signatures::webvh::validate_agent_did_document_profile(agent_did.as_str(), document, &[])
-        .map_err(|error| schema_error(format!("Agent DID identity profile is invalid: {error}")))
 }
 
 fn validate_agent_runtime_authority(record: &AgentPrincipalRecord) -> Result<(), AppError> {
@@ -1099,7 +813,7 @@ mod tests {
                 .is_err()
         );
         state
-            .agent_pairings()
+            .agent_principals()
             .save_accepted_agent_projection(record.clone())
             .await
             .unwrap();
@@ -1154,59 +868,20 @@ mod tests {
                 .unwrap(),
             local
         );
-        assert!(state.agent_pairings().save_agent(record).await.is_err());
+        assert!(state.agent_principals().save_agent(record).await.is_err());
     }
 
     use serde_json::json;
 
     use super::*;
 
-    const AGENT: &str = "ak:did_core:webvh:z6mkfixtureagent";
-    const AGENT_DID: &str = "did:webvh:z6mkfixtureagent:agent.example";
+    const AGENT: &str = "ak:did_core:key:z6MkropbstVHAtC86sssM5eC5spGBwHdYK7R98TktHjsbLSN";
+    const AGENT_DID: &str = "did:key:z6MkropbstVHAtC86sssM5eC5spGBwHdYK7R98TktHjsbLSN";
     const CONTROLLER: &str = "ak:did_core:web:controller.example";
-    const CONTROLLER_DID: &str = "did:web:controller.example";
     const PCR: &str = "ak:realm:AZbOMvW-csKhom4LhjgFr2cuYB-cQ9oR21-cRX94cL9M";
     const TRUST_DOMAIN: &str = "ak:trust_domain:agent-pcr";
 
-    fn requested_scope() -> Value {
-        json!({
-            "actions": ["ak.event.read"],
-            "resources": [{
-                "kind": "operation",
-                "operation": "ak.self.committed_event.read.scan.v1"
-            }]
-        })
-    }
-
-    fn did_document() -> Value {
-        json!({
-            "@context": ["https://www.w3.org/ns/did/v1"],
-            "id": AGENT_DID,
-            "alsoKnownAs": [],
-            "service": [
-                {
-                    "id": format!("{AGENT_DID}#coland"),
-                    "type": "ArkretService",
-                    "service_kind": "station",
-                    "serviceEndpoint": "https://agent.example/"
-                },
-                {
-                    "id": format!("{AGENT_DID}#managed-controller"),
-                    "type": "ArkretManagedPrincipalController",
-                    "serviceEndpoint": {
-                        "controller_did": CONTROLLER,
-                        "purposes": [
-                            "agent_control_authoring",
-                            "principal_control_realm_bootstrap",
-                            "principal_control_realm_recovery"
-                        ]
-                    }
-                }
-            ]
-        })
-    }
-
-    fn pcr_genesis() -> Value {
+    fn pcr_genesis() -> arkret_models_kernel::events_payloads::realm::RealmGenesis {
         let payload = arkret_event_draft::bootstrap::build_agent_pcr_create_payload(
             arkret_event_draft::bootstrap::AgentPcrCreatePayloadInput {
                 agent_id: arkret_identifiers::DidCoreId::new(AGENT).unwrap(),
@@ -1214,11 +889,7 @@ mod tests {
                     "ak:did_core:web:station.example",
                 )
                 .unwrap(),
-                initial_resolution: arkret_models_identity::ResolutionCommitment {
-                    did: arkret_identifiers::Did::new(AGENT_DID).unwrap(),
-                    method_history_head: format!("sha256:{}", "8".repeat(64)),
-                    version_id: "1-Qmfixture".to_owned(),
-                },
+                initial_resolution: pcr_initial_resolution(),
                 genesis_salt: arkret_wire::GenesisSalt::new(
                     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
                 )
@@ -1230,33 +901,11 @@ mod tests {
             },
         )
         .unwrap();
-        serde_json::to_value(payload.object).unwrap()
+        payload.object
     }
 
     fn pcr_initial_resolution() -> arkret_models_identity::ResolutionCommitment {
-        serde_json::from_value(pcr_genesis()["initial_resolution"].clone()).unwrap()
-    }
-
-    #[test]
-    fn did_identity_anchor_rejects_business_authority_fields() {
-        let agent_did = Did::new(AGENT_DID).unwrap();
-        validate_agent_did_identity_anchor(&did_document(), &agent_did)
-            .expect("identity-only Agent DID document must pass");
-
-        let mut wrong_id = did_document();
-        wrong_id["id"] = json!(CONTROLLER_DID);
-        assert!(validate_agent_did_identity_anchor(&wrong_id, &agent_did).is_err());
-
-        let mut authority_bearing = did_document();
-        authority_bearing["service"] = json!([{
-            "id": format!("{AGENT}#business-authority"),
-            "type": "ArkretBusinessAuthority",
-        }]);
-        assert!(validate_agent_did_identity_anchor(&authority_bearing, &agent_did).is_err());
-
-        let mut embedded_scope = did_document();
-        embedded_scope["requested_scope"] = requested_scope();
-        assert!(validate_agent_did_identity_anchor(&embedded_scope, &agent_did).is_err());
+        verify_owned_agent_did_key_resolution(&Did::new(AGENT_DID).unwrap()).unwrap()
     }
 
     #[test]
@@ -1264,7 +913,6 @@ mod tests {
         validate_agent_pcr_genesis_object(
             &pcr_genesis(),
             AGENT,
-            CONTROLLER,
             PCR,
             TRUST_DOMAIN,
             &pcr_initial_resolution(),
@@ -1272,12 +920,12 @@ mod tests {
         .expect("strict Agent PCR genesis must pass");
 
         let mut ordinary_realm = pcr_genesis();
-        ordinary_realm["initial_history_access"] = json!("all_history_for_current_members");
+        ordinary_realm.initial_history_access =
+            arkret_wire::HistoryAccess::AllHistoryForCurrentMembers;
         assert!(
             validate_agent_pcr_genesis_object(
                 &ordinary_realm,
                 AGENT,
-                CONTROLLER,
                 PCR,
                 TRUST_DOMAIN,
                 &pcr_initial_resolution(),
@@ -1294,7 +942,6 @@ mod tests {
             validate_agent_pcr_genesis_object(
                 &pcr_genesis(),
                 AGENT,
-                CONTROLLER,
                 PCR,
                 TRUST_DOMAIN,
                 &different,
@@ -1304,7 +951,7 @@ mod tests {
     }
 
     /// Agent PCR identity is the accepted Realm-create Event ID, and cannot
-    /// be selected from a payload field or from a retired cell projection.
+    /// be selected from a payload field.
     #[test]
     fn agent_pcr_genesis_requires_event_derived_realm_id() {
         let mut event = crate::test_event::raw_event(
@@ -1377,7 +1024,7 @@ mod tests {
     fn owned_agent_did_key_and_birth_anchor_rejects_webvh_and_verifies_ed25519_binding() {
         use ed25519_dalek::{Signer as _, SigningKey};
 
-        let webvh = Did::new(AGENT_DID).unwrap();
+        let webvh = Did::new("did:webvh:z6mkfixtureagent:agent.example").unwrap();
         let err = verify_owned_agent_did_key_resolution(&webvh).unwrap_err();
         assert_eq!(err.code, crate::error::ErrorCode::UnsupportedDidMethod);
 

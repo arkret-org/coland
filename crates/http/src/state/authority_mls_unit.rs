@@ -720,7 +720,7 @@ pub(super) async fn verify_agent_pcr_genesis_controller(
         .as_account_id()
         .ok_or_else(|| failed_precondition("Agent PCR Genesis has no controller Account"))?;
     let record = state
-        .agent_pairings()
+        .agent_principals()
         .agent(agent.principal_id.as_str())
         .await?
         .ok_or_else(|| failed_precondition("Agent PCR Genesis has no accepted provision"))?;

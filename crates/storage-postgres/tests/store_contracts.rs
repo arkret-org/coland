@@ -544,7 +544,7 @@ async fn postgres_key_backup_pages_are_ordered_bounded_and_revisioned() {
     assert_eq!(reopened.list_page(&query).await.unwrap().revision, 6);
     let mut replacement = reopened.get(&ids[3]).await.unwrap().unwrap();
     // Only the closed `backup_metadata` projection reaches a list row
-    // (decision 0095 keeps `contents` out of it), so the page grows through a
+    // (the list schema keeps `contents` out of it), so the page grows through a
     // listed member.
     replacement["encryption"]["recipient_key_ref"] = "k".repeat(910_000).into();
     reopened.put(ids[3].clone(), replacement).await.unwrap();

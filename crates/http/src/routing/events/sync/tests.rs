@@ -1013,7 +1013,6 @@ async fn projection_visibility_uses_received_at_for_joined_history_cutoff() {
                 plaintext_visible_services: BTreeSet::new(),
                 plaintext_visible_service_classes: BTreeMap::new(),
                 plaintext_visible_service_grants: Vec::new(),
-                minimal_metadata_realm: false,
                 created_at,
                 updated_at: created_at,
             },

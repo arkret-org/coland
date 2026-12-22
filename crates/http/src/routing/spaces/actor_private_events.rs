@@ -234,7 +234,7 @@ async fn require_agent_controller(
     accepted_at: arkret_canonical::Timestamp,
 ) -> Result<(), AppError> {
     let record = state
-        .agent_pairings()
+        .agent_principals()
         .agent(agent_id.as_str())
         .await
         .map_err(|error| AppError::internal(format!("Agent lookup failed: {error}")))?

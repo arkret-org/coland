@@ -6,7 +6,6 @@ mod membership_provenance;
 use coland_storage_postgres::test_fixtures::{ordinary_realm, pcr_genesis};
 mod pending_sidecar_handshake;
 mod project_resume;
-mod scope_custody_receipt;
 use coland_test_support::sidecar_agent;
 mod sidecar_exchange_controls;
 mod sidecar_readiness;
@@ -14,10 +13,7 @@ mod sidecar_readiness;
 use std::future::Future;
 use std::pin::Pin;
 
-use agent_scope_custody::{
-    DeliveryScopeVault, protect_owned_test_path, retain_delivery_scope,
-    retain_delivery_scope_for_runtime,
-};
+use agent_scope_custody::{DeliveryScopeVault, protect_owned_test_path, retain_delivery_scope};
 use arkret_wire::{AccountId, EventKind, RealmId};
 use coland_storage::EventCommitUnitOfWork;
 use coland_storage::authority_ports::*;
@@ -73,26 +69,6 @@ fn fixture_commit_step(
         fixture_step(fixture_future(|| async move {
             PgEventCommitUnitOfWork::new(pool)
                 .commit_event(request)
-                .await
-        }))
-        .await
-    })
-}
-
-fn fixture_commit_batch_step(
-    pool: &coland_storage_postgres::PgPool,
-    request: coland_storage::EventBatchCommitRequest,
-) -> Pin<
-    Box<
-        dyn Future<Output = coland_storage::PersistenceResult<coland_storage::EventCommitOutcome>>
-            + Send,
-    >,
-> {
-    let pool = pool.clone();
-    fixture_future(|| async move {
-        fixture_step(fixture_future(|| async move {
-            PgEventCommitUnitOfWork::new(pool)
-                .commit_event_batch(request)
                 .await
         }))
         .await
@@ -1366,40 +1342,19 @@ fn boxed_owned_consumer_fixture(
 }
 
 async fn owned_consumer_fixture(count: usize) -> OwnedConsumerFixture {
-    owned_consumer_fixture_with_receipt_probe(count, false).await
-}
-
-async fn owned_consumer_fixture_with_receipt_probe(
-    count: usize,
-    receipt_probe: bool,
-) -> OwnedConsumerFixture {
-    Box::pin(owned_consumer_fixture_with_prepared_scope(
+    Box::pin(owned_consumer_fixture_with_constraints(
         count,
-        receipt_probe,
-        false,
         Default::default(),
     ))
     .await
-    .0
 }
 
-async fn owned_consumer_fixture_with_prepared_scope(
+async fn owned_consumer_fixture_with_constraints(
     count: usize,
-    receipt_probe: bool,
-    prepare_only: bool,
     constraints: arkret_canonical::OptionalField<
         Vec<arkret_models_kernel::governance::grant_constraint::GrantConstraint>,
     >,
-) -> (
-    OwnedConsumerFixture,
-    Option<
-        Box<(
-            DeliveryScopeVault,
-            coland_storage::AgentPairingCommitIntent,
-            coland_storage::AgentRuntimeActivation,
-        )>,
-    >,
-) {
+) -> OwnedConsumerFixture {
     use coland_storage::{AgentControlAdmissionWrite, AgentParticipationStore};
     let database = TestDatabase::lease().await;
     let pool = database.pool();
@@ -1579,34 +1534,7 @@ async fn owned_consumer_fixture_with_prepared_scope(
             scope: &scope,
             endpoint: &endpoint,
         };
-        if prepare_only {
-            assert_eq!(count, 1);
-            assert_eq!(index, 0);
-            let prepared = Box::pin(agent_scope_custody::prepare_delivery_scope_for_disconnect(
-                delivery_scope,
-            ))
-            .await;
-            return (
-                OwnedConsumerFixture {
-                    _database: database,
-                    pool,
-                    station,
-                    controller,
-                    founder,
-                    root_event_ref,
-                    controller_join: join.authority_commit,
-                    head,
-                    agents,
-                },
-                Some(prepared),
-            );
-        }
-        let (vault, _) = if receipt_probe {
-            Box::pin(agent_scope_custody::retain_delivery_scope_for_receipt_probe(delivery_scope))
-                .await
-        } else {
-            Box::pin(retain_delivery_scope_for_runtime(delivery_scope, true)).await
-        };
+        let (vault, _) = Box::pin(retain_delivery_scope(delivery_scope)).await;
         let public = agent_mode_request(
             &agent_join.authority_commit,
             "public",
@@ -1640,20 +1568,17 @@ async fn owned_consumer_fixture_with_prepared_scope(
             _vault: vault,
         });
     }
-    (
-        OwnedConsumerFixture {
-            _database: database,
-            pool,
-            station,
-            controller,
-            founder,
-            root_event_ref,
-            controller_join: join.authority_commit,
-            head,
-            agents,
-        },
-        None,
-    )
+    OwnedConsumerFixture {
+        _database: database,
+        pool,
+        station,
+        controller,
+        founder,
+        root_event_ref,
+        controller_join: join.authority_commit,
+        head,
+        agents,
+    }
 }
 
 fn owned_consumer_signed_request(
@@ -2059,12 +1984,12 @@ async fn owned_consumer_http_for_endpoint_with_storage(
         .qualified_agent_scope_evidence(endpoint)
         .await
         .unwrap();
-    let scope = &evidence
-        .legacy()
-        .expect("legacy custody fixture")
-        .command
-        .requested_scope_disclosure
-        .requested_scope;
+    let scope =
+        arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(
+            evidence.authorization_event(),
+        )
+        .unwrap()
+        .agent_key_scope;
     let key = ed25519_dalek::SigningKey::from_bytes(&[0x61; 32]);
     let jwk = arkret_signatures::JsonWebKey::from_ed25519_verifying_key(&key.verifying_key());
     let token = arkret_identifiers::SessionGrantSecret::from_bytes(
@@ -2334,24 +2259,8 @@ async fn owned_consumer_assert_delivery_setup(
                 == Some(agent.endpoint.authorization_ref.event_id.as_str())
             && record.authorized_verification_method.as_deref()
                 == Some(agent.endpoint.verification_method.as_str())
-            && record.current_signer_evidence.is_some()
-            && record.paired_request_digest.is_some(),
+            && record.current_signer_evidence.is_some(),
         "owned setup stage=current_runtime_record exact binding"
-    );
-    let receipt = coland_storage::AgentStore::pairing_receipt(
-        &coland_storage_postgres::PgAgentStore {
-            pool: fixture.pool.clone(),
-        },
-        agent.endpoint.authorization_ref.event_id.as_str(),
-    )
-    .await
-    .unwrap_or_else(|_| panic!("owned setup stage=original_active_receipt unavailable"))
-    .unwrap_or_else(|| panic!("owned setup stage=original_active_receipt absent"));
-    assert!(
-        receipt.request_digest == record.paired_request_digest.as_ref().unwrap().as_str()
-            && receipt.scope_custody_ref.is_some()
-            && serde_json::to_value(&receipt.outcome).unwrap()["activation_state"] == "active",
-        "owned setup stage=original_active_receipt exact binding"
     );
     let evidence = Box::pin(http.state.qualified_agent_scope_evidence(&agent.endpoint))
         .await
@@ -3544,10 +3453,8 @@ async fn native_public_reply_guard_holds_actual_writer_until_finish_or_cancel() 
 #[tokio::test]
 async fn agent_content_session_preserves_explicit_empty_key_constraints() {
     fixture_step(fixture_future(|| async {
-        let (fixture, _) = fixture_future(|| {
-            owned_consumer_fixture_with_prepared_scope(1, false, false, Vec::new().into())
-        })
-        .await;
+        let fixture =
+            fixture_future(|| owned_consumer_fixture_with_constraints(1, Vec::new().into())).await;
         let request = content_session_request(&fixture, None);
         let store = coland_storage_postgres::PgAgentStore {
             pool: fixture.pool.clone(),

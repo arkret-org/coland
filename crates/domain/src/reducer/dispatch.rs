@@ -584,7 +584,7 @@ fn apply_agent_action_approve_dispatch(
     }
 }
 
-/// AKP-0008 §4.11 — dispatch for `ak.agent.key.revoke`.
+/// dispatch for `ak.agent.key.revoke`.
 fn apply_agent_key_revoke_dispatch(
     s: &mut ProjectionState,
     op: &Operation,

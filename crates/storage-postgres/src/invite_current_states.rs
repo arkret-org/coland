@@ -603,7 +603,6 @@ async fn commit_invite_cancel(
 /// transaction. Authorization is the invitee's own signature over the exact
 /// target Invite, not a Realm grant: the invitee is not yet a member, and
 /// `ak.invite.accept` is `subject_only` (`authz/capabilities.md` §13,
-/// decision 0113).
 pub(crate) async fn check_accept(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,

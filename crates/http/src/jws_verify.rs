@@ -669,7 +669,7 @@ pub fn verify_principal_authorized_event_proof_async<'a>(
         }
         if actor_id.signing_principal_id() != Some(&expected_principal_id) {
             let agent = state
-                .agent_pairings()
+                .agent_principals()
                 .agent(
                     actor_id
                         .require_signing_principal_id()

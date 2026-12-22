@@ -314,7 +314,7 @@ pub struct RealmKeyPackageClaimSource {
 
 /// The one Welcome a claim destination queued for one claim, recorded on
 /// that claim's ledger row in the queueing transaction (device-lifecycle.md
-/// §9.2.3, decision 0121). Consume is checked against it alone.
+/// §9.2.3). Consume is checked against it alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MlsWelcomeClaimBinding {
     pub claim_id: String,

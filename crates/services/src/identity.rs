@@ -3,13 +3,12 @@ use std::sync::Arc;
 
 use arkret_canonical::Timestamp;
 use arkret_identifiers::{BlobRef, Did, DidCoreId, Hash};
-use arkret_models_collaboration::agent_operations::AgentLifecycleState;
 use arkret_models_identity::service_identity::{
     ServiceRegistrationKey, ServiceRegistrationResponseBody,
 };
 use arkret_models_identity::{DeviceSummaryVerificationSource, DeviceSummaryVerificationState};
 use arkret_models_kernel::objects::account_status::AccountStatus;
-use arkret_wire::{AccountId, DidUrl, OpaqueLocalId, TrustDomainId};
+use arkret_wire::{AccountId, DidUrl, TrustDomainId};
 use async_trait::async_trait;
 pub use coland_domain::identity::{ContactRecord, ContactRequestSlotState};
 pub use coland_storage::MimiConsentCorrelationRecord as MimiConsentCorrelation;
@@ -681,87 +680,15 @@ pub struct IdentityService {
 
 type AccountRegistrationAttempts = Arc<Mutex<BTreeMap<String, (Timestamp, u32)>>>;
 
-#[derive(Clone, Debug)]
-pub struct ActivateAgentRuntimeCommand {
-    pub agent_id: String,
-    pub approval_request_id: OpaqueLocalId,
-    pub runtime_key_binding_digest: String,
-    pub pairing_request_id: OpaqueLocalId,
-    pub paired_request_digest: String,
-    pub authorized_event_ref: String,
-    pub authorized_verification_method: String,
-    pub authorized_public_key_digest: String,
-    /// Exact controller Event retained with its producer proof.
-    pub frozen_authorize_event: arkret_wire::Event,
-    pub scope_custody_ref: Option<coland_storage::AgentScopeCustodyRef>,
-    /// Authority-signed commit that admitted `frozen_authorize_event`. It is
-    /// the sole activation precondition: one `StreamCommit` carries exactly one
-    /// `event_ref`, so this names the Event and the commit that settled it.
-    pub authorize_ref: arkret_wire::CommittedEventRef,
-    pub status: AgentLifecycleState,
-    pub authorized_key_event: arkret_wire::Event,
-    pub signer_resolution_evidence_ref: Option<arkret_wire::SignerEvidenceRef>,
-    pub current_signer_evidence:
-        Option<arkret_models_identity::authenticated_signer_resolution_evidence::AuthenticatedSignerResolutionEvidence>,
-    pub authorized_at: Timestamp,
-}
-
-#[derive(Clone, Debug)]
-pub struct RecordAgentPairingCommitIntentCommand {
-    pub agent_id: String,
-    pub approval_request_id: OpaqueLocalId,
-    pub runtime_key_binding_digest: String,
-    pub pairing_request_id: OpaqueLocalId,
-    pub request_digest: String,
-    pub authorize_event_id: String,
-    pub key_authorization_event: arkret_wire::Event,
-    pub scope_custody_ref: Option<coland_storage::AgentScopeCustodyRef>,
-    pub prepared_scope_custody: Option<coland_storage::PreparedAgentScopeCustody>,
-}
-
-pub use coland_storage::AgentPrincipalRecord as AgentPairingState;
-
-#[derive(Clone, Debug)]
-pub struct StoreAgentRuntimeApprovalCommand {
-    pub agent_id: String,
-    pub pairing_request_id: OpaqueLocalId,
-    pub approval_request_id: OpaqueLocalId,
-    pub approval_notification_id: String,
-    pub approval_requested_at: Timestamp,
-    pub proof_verified_at: Timestamp,
-    pub controller_account_pk: AccountPk,
-    pub recipient_id: String,
-    pub runtime_key_binding_digest: String,
-    pub runtime_public_key_digest: String,
-    pub runtime_attestation_digest: String,
-    pub runtime_key_request: coland_storage::legacy_agent_pairing::AgentRuntimeApprovalRequestBody,
-}
+pub use coland_storage::AgentPrincipalRecord;
 
 #[async_trait]
-pub trait AgentPairingPort: Send + Sync {
-    async fn pairing_receipt(
-        &self,
-        event_id: &str,
-    ) -> ServiceResult<Option<coland_storage::AgentPairingReceipt>>;
-    async fn qualified_scope_receipt_for_pairing(
-        &self,
-        agent_id: &str,
-        pairing_request_id: &str,
-    ) -> ServiceResult<Option<coland_storage::AgentPairingReceipt>>;
-    async fn pending_pairings_after(
-        &self,
-        after_id: &str,
-        limit: usize,
-    ) -> ServiceResult<Vec<AgentPairingState>>;
-    async fn pairing_record(
-        &self,
-        pairing_request_id: &str,
-    ) -> ServiceResult<Option<AgentPairingState>>;
-    async fn agent(&self, agent_id: &str) -> ServiceResult<Option<AgentPairingState>>;
+pub trait AgentPrincipalPort: Send + Sync {
+    async fn agent(&self, agent_id: &str) -> ServiceResult<Option<AgentPrincipalRecord>>;
     async fn agents_for_controller(
         &self,
         controller_principal_id: &str,
-    ) -> ServiceResult<Vec<AgentPairingState>>;
+    ) -> ServiceResult<Vec<AgentPrincipalRecord>>;
     async fn controller_account(
         &self,
         agent_id: &str,
@@ -772,31 +699,17 @@ pub trait AgentPairingPort: Send + Sync {
         through: arkret_canonical::Timestamp,
         after: Option<(arkret_canonical::Timestamp, &str)>,
         limit: u16,
-    ) -> ServiceResult<Vec<AgentPairingState>>;
-    async fn save_agent(&self, agent: AgentPairingState) -> ServiceResult<()>;
-    async fn save_accepted_agent_projection(&self, agent: AgentPairingState) -> ServiceResult<()>;
-    async fn commit_agent_pairing_preparation(
+    ) -> ServiceResult<Vec<AgentPrincipalRecord>>;
+    async fn save_agent(&self, agent: AgentPrincipalRecord) -> ServiceResult<()>;
+    async fn save_accepted_agent_projection(
         &self,
-        agent: AgentPairingState,
+        agent: AgentPrincipalRecord,
+    ) -> ServiceResult<()>;
+    async fn commit_agent_provision(
+        &self,
+        agent: AgentPrincipalRecord,
         primary: &coland_storage::IdempotencyRecord,
     ) -> ServiceResult<coland_storage::IdempotencyRecord>;
-    async fn store_runtime_approval(
-        &self,
-        command: &StoreAgentRuntimeApprovalCommand,
-    ) -> ServiceResult<Option<AgentPairingState>>;
-    async fn activate_runtime_if_current(
-        &self,
-        command: &ActivateAgentRuntimeCommand,
-    ) -> ServiceResult<bool>;
-    async fn record_pairing_commit_intent(
-        &self,
-        command: &RecordAgentPairingCommitIntentCommand,
-    ) -> ServiceResult<Option<AgentPairingState>>;
-    async fn clear_approval_notification_if_current(
-        &self,
-        agent_id: &str,
-        approval_request_id: &str,
-    ) -> ServiceResult<bool>;
     async fn enqueue_runtime_message_if_current(
         &self,
         command: &EnqueueAgentRuntimeMessage,
@@ -833,8 +746,8 @@ pub trait SidecarPort: Send + Sync {
 }
 
 #[derive(Clone)]
-pub struct AgentPairingService {
-    pairing: Arc<dyn AgentPairingPort>,
+pub struct AgentPrincipalService {
+    principals: Arc<dyn AgentPrincipalPort>,
     sidecars: Arc<dyn SidecarPort>,
 }
 
@@ -1819,49 +1732,23 @@ impl KeyBackupService {
     }
 }
 
-impl AgentPairingService {
-    pub async fn pairing_receipt(
-        &self,
-        event_id: &str,
-    ) -> ServiceResult<Option<coland_storage::AgentPairingReceipt>> {
-        self.pairing.pairing_receipt(event_id).await
-    }
-    pub async fn qualified_scope_receipt_for_pairing(
-        &self,
-        agent_id: &str,
-        pairing_request_id: &str,
-    ) -> ServiceResult<Option<coland_storage::AgentPairingReceipt>> {
-        self.pairing
-            .qualified_scope_receipt_for_pairing(agent_id, pairing_request_id)
-            .await
-    }
-    pub async fn pending_pairings_after(
-        &self,
-        after_id: &str,
-        limit: usize,
-    ) -> ServiceResult<Vec<AgentPairingState>> {
-        self.pairing.pending_pairings_after(after_id, limit).await
-    }
-    pub fn new(pairing: Arc<dyn AgentPairingPort>, sidecars: Arc<dyn SidecarPort>) -> Self {
-        Self { pairing, sidecars }
+impl AgentPrincipalService {
+    pub fn new(principals: Arc<dyn AgentPrincipalPort>, sidecars: Arc<dyn SidecarPort>) -> Self {
+        Self {
+            principals,
+            sidecars,
+        }
     }
 
-    pub async fn pairing_record(
-        &self,
-        pairing_request_id: &str,
-    ) -> ServiceResult<Option<AgentPairingState>> {
-        self.pairing.pairing_record(pairing_request_id).await
-    }
-
-    pub async fn agent(&self, agent_id: &str) -> ServiceResult<Option<AgentPairingState>> {
-        self.pairing.agent(agent_id).await
+    pub async fn agent(&self, agent_id: &str) -> ServiceResult<Option<AgentPrincipalRecord>> {
+        self.principals.agent(agent_id).await
     }
 
     pub async fn agents_for_controller(
         &self,
         controller_principal_id: &str,
-    ) -> ServiceResult<Vec<AgentPairingState>> {
-        self.pairing
+    ) -> ServiceResult<Vec<AgentPrincipalRecord>> {
+        self.principals
             .agents_for_controller(controller_principal_id)
             .await
     }
@@ -1870,7 +1757,7 @@ impl AgentPairingService {
         &self,
         agent_id: &str,
     ) -> ServiceResult<Option<arkret_wire::AccountId>> {
-        self.pairing.controller_account(agent_id).await
+        self.principals.controller_account(agent_id).await
     }
 
     pub async fn controller_agent_page(
@@ -1879,69 +1766,36 @@ impl AgentPairingService {
         through: arkret_canonical::Timestamp,
         after: Option<(arkret_canonical::Timestamp, &str)>,
         limit: u16,
-    ) -> ServiceResult<Vec<AgentPairingState>> {
-        self.pairing
+    ) -> ServiceResult<Vec<AgentPrincipalRecord>> {
+        self.principals
             .controller_agent_page(controller, through, after, limit)
             .await
     }
 
-    pub async fn save_agent(&self, agent: AgentPairingState) -> ServiceResult<()> {
-        self.pairing.save_agent(agent).await
+    pub async fn save_agent(&self, agent: AgentPrincipalRecord) -> ServiceResult<()> {
+        self.principals.save_agent(agent).await
     }
 
     pub async fn save_accepted_agent_projection(
         &self,
-        agent: AgentPairingState,
+        agent: AgentPrincipalRecord,
     ) -> ServiceResult<()> {
-        self.pairing.save_accepted_agent_projection(agent).await
+        self.principals.save_accepted_agent_projection(agent).await
     }
 
-    pub async fn commit_agent_pairing_preparation(
+    pub async fn commit_agent_provision(
         &self,
-        agent: AgentPairingState,
+        agent: AgentPrincipalRecord,
         primary: &coland_storage::IdempotencyRecord,
     ) -> ServiceResult<coland_storage::IdempotencyRecord> {
-        self.pairing
-            .commit_agent_pairing_preparation(agent, primary)
-            .await
-    }
-
-    pub async fn store_runtime_approval(
-        &self,
-        command: &StoreAgentRuntimeApprovalCommand,
-    ) -> ServiceResult<Option<AgentPairingState>> {
-        self.pairing.store_runtime_approval(command).await
-    }
-
-    pub async fn activate_runtime(
-        &self,
-        command: &ActivateAgentRuntimeCommand,
-    ) -> ServiceResult<bool> {
-        self.pairing.activate_runtime_if_current(command).await
-    }
-
-    pub async fn record_pairing_commit_intent(
-        &self,
-        command: &RecordAgentPairingCommitIntentCommand,
-    ) -> ServiceResult<Option<AgentPairingState>> {
-        self.pairing.record_pairing_commit_intent(command).await
-    }
-
-    pub async fn clear_approval_notification(
-        &self,
-        agent_id: &str,
-        approval_request_id: &str,
-    ) -> ServiceResult<bool> {
-        self.pairing
-            .clear_approval_notification_if_current(agent_id, approval_request_id)
-            .await
+        self.principals.commit_agent_provision(agent, primary).await
     }
 
     pub async fn enqueue_runtime_message_if_current(
         &self,
         command: &EnqueueAgentRuntimeMessage,
     ) -> ServiceResult<AgentRuntimeEnqueueOutcome> {
-        self.pairing
+        self.principals
             .enqueue_runtime_message_if_current(command)
             .await
     }

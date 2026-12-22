@@ -20,14 +20,6 @@ impl crate::delivery::NotificationWritePort for PersistenceNotificationWriter {
         Ok(())
     }
 
-    async fn store_account_delta(
-        &self,
-        record: AccountNotificationDeltaWrite,
-    ) -> crate::ServiceResult<()> {
-        self.0.notifications().put_account_delta(record).await?;
-        Ok(())
-    }
-
     async fn list_for_recipient(
         &self,
         recipient_id: &str,

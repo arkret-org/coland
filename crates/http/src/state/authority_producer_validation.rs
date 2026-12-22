@@ -255,49 +255,6 @@ async fn verify_self_event_producer_key_inner(
     Ok((guard, key))
 }
 
-/// Verify that one device of `account`, active at its PCR cut and at its
-/// revocation gate, signed `event`'s producer proof: the executing
-/// controller of a delegated Agent Event is judged by the same single rule
-/// as any human-device producer (device-lifecycle §8.2.2).
-pub(crate) async fn verify_account_device_producer(
-    state: &AppState,
-    account: &AccountId,
-    event: &Event,
-) -> ServiceResult<()> {
-    let proof = event
-        .producer_proof
-        .as_ref()
-        .ok_or_else(|| ServiceError::SchemaViolation("Event has no producer proof".into()))?;
-    let (key, _) = Box::pin(account_device_producer_key(
-        state,
-        account,
-        &proof.verification_method,
-    ))
-    .await?;
-    let digest_suite =
-        arkret_canonical::canonical::digest_suite(event.event_id.digest_suite_code().as_str())
-            .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-    event
-        .verify_event_id_matches_content_with_digest_suite(digest_suite)
-        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-    let bytes = arkret_signatures::EventProofBuilder::new()
-        .envelope_bytes(event)
-        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
-        proof,
-        &bytes,
-        &event.actor_id,
-        &key,
-        digest_suite,
-    )
-    .map_err(|error| {
-        ServiceError::protocol(
-            arkret_wire::ErrorCode::SignatureInvalid,
-            format!("Event producer proof invalid: {error}"),
-        )
-    })
-}
-
 /// Independently authenticated MIMI transports carry producer-signed Events,
 /// never a fabricated human session. Freeze the verified device's actual PCR gate.
 pub(crate) async fn verify_mimi_binding_producer(
@@ -334,27 +291,6 @@ pub(crate) async fn verify_mimi_binding_producer(
     Ok(guard)
 }
 
-/// Verify a detached-JWS payload proof by one device of `account`, active at
-/// its PCR cut and at its revocation gate: a controller's own proof over a
-/// private object it authorizes (device-lifecycle §8.2.2), never a key read
-/// from its DID Document, which lists no device keys.
-pub(crate) async fn verify_scope_controller(
-    state: &AppState,
-    account: &AccountId,
-    disclosure: &arkret_models_collaboration::agent_scope::AgentRequestedScopeDisclosure,
-) -> ServiceResult<()> {
-    let [proof] = &disclosure.proofs;
-    let (key, _) = account_device_producer_key(state, account, &proof.verification_method).await?;
-    arkret_signatures::agent::verify_requested_scope_disclosure_proof(disclosure, &key).map_err(
-        |_| {
-            ServiceError::protocol(
-                arkret_wire::ErrorCode::SignatureInvalid,
-                "Agent scope disclosure is not signed by the active controller device",
-            )
-        },
-    )
-}
-
 pub(crate) async fn verify_account_device_payload_proof(
     state: &AppState,
     account: &AccountId,
@@ -377,7 +313,7 @@ pub(crate) async fn verify_account_device_payload_proof(
 
 /// Resolve the human device that actually signed the Event.
 ///
-/// Decision 0107: self submit requires only that the signer is a device of the
+/// self submit requires only that the signer is a device of the
 /// authenticated principal, not the session's own device. The signing device
 /// is judged by the single §8.2.2 rule -- its local PCR
 /// `device_authorization`/`device_generation` status -- and a refusal carries
@@ -583,7 +519,7 @@ mod tests {
         )
     }
 
-    /// Decision 0107: the session's device and the signing device need only
+    /// the session's device and the signing device need only
     /// share the principal. The signer is resolved from the proof fragment and
     /// judged by its own PCR status; an unknown device or another principal's
     /// device is refused with a registered code, never a bare conflict.

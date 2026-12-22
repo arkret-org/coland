@@ -12,7 +12,7 @@ use arkret_models_collaboration::mimi_operations::{
     MimiSubmitMessageResponseBody, MimiUpdateConsentRequestBody, MimiUpdateConsentResponseBody,
 };
 use arkret_models_collaboration::objects::mimi::{
-    MimiConsentPurpose, MimiDelivery, MimiDeliveryStatus, MimiIdentifierMatch, MimiOpaquePayload,
+    MimiConsentPurpose, MimiDelivery, MimiDeliveryStatus, MimiIdentifierMatch,
 };
 use arkret_models_kernel::events_payloads::consent::ConsentPeer;
 use arkret_signatures::http_signature::{

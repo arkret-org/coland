@@ -229,7 +229,7 @@ pub async fn realm_has_member_by_id(state: &AppState, realm_id: &str, actor: &st
     }
     if matches!(&actor_typed, arkret_wire::ActorId::Account { account_id: arkret_wire::AccountId { station_id, .. } } if *station_id == state.service_core_id())
         && let Some(principal) = actor_typed.signing_principal_id()
-        && let Ok(Some(agent)) = state.agent_pairings().agent(principal.as_str()).await
+        && let Ok(Some(agent)) = state.agent_principals().agent(principal.as_str()).await
         && crate::routing::identity::agent_pcr::validate_effective_agent_realm_membership(
             state,
             &agent,

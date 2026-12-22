@@ -11,7 +11,6 @@ use coland_test_support::agent_origin::OriginFixture;
 use diesel::sql_query;
 use diesel::sql_types::Text;
 use horme::RunQueryDsl;
-use jiff::SignedDuration;
 
 async fn fixture() -> OriginFixture {
     let fixture = Box::pin(OriginFixture::new()).await;
@@ -85,7 +84,7 @@ fn candidate(fixture: &OriginFixture, label: &str) -> (AgentPrincipalRecord, Ide
 }
 
 #[tokio::test]
-async fn concurrent_provision_keeps_first_outcome_without_pairing() {
+async fn concurrent_provision_keeps_first_outcome() {
     let fixture = Box::pin(fixture()).await;
     let store = PgAgentStore {
         pool: fixture.pool.clone(),
@@ -93,8 +92,8 @@ async fn concurrent_provision_keeps_first_outcome_without_pairing() {
     let (left, left_record) = candidate(&fixture, "left-code");
     let (right, right_record) = candidate(&fixture, "right-code");
     let (a, b) = tokio::join!(
-        store.put_pairing_preparation(left, &left_record),
-        store.put_pairing_preparation(right, &right_record)
+        store.put_agent_provision(left, &left_record),
+        store.put_agent_provision(right, &right_record)
     );
     let a = a.unwrap();
     let b = b.unwrap();
@@ -106,36 +105,29 @@ async fn concurrent_provision_keeps_first_outcome_without_pairing() {
         .unwrap();
     let body: AgentProvisionResponseBody = serde_json::from_value(a.response_body.clone()).unwrap();
     assert_eq!(body.agent_account_id, fixture.agent);
-    assert!(original.pairing_request_id.is_none());
-    assert!(original.pairing_code.is_none());
-    assert!(original.pairing_expires_at.is_none());
     let (mut late, record) = candidate(&fixture, "late-unrelated-code");
-    late.pairing_code = Some("must-not-replace-original".into());
-    assert_eq!(
-        store.put_pairing_preparation(late, &record).await.unwrap(),
-        a
-    );
+    late.display_name = Some("must-not-replace-original".into());
+    assert_eq!(store.put_agent_provision(late, &record).await.unwrap(), a);
     assert_eq!(
         store
             .get(fixture.agent.principal_id.as_str())
             .await
             .unwrap()
             .unwrap()
-            .pairing_code,
-        original.pairing_code
+            .display_name,
+        original.display_name
     );
 }
 
 #[tokio::test]
-async fn accepted_agent_source_survives_controller_terminal_state_without_private_pairing_recreation()
- {
+async fn accepted_agent_source_survives_controller_terminal_state() {
     let fixture = Box::pin(fixture()).await;
     let store = PgAgentStore {
         pool: fixture.pool.clone(),
     };
     let (principal, record) = candidate(&fixture, "old-code");
     store
-        .put_pairing_preparation(principal.clone(), &record)
+        .put_agent_provision(principal.clone(), &record)
         .await
         .unwrap();
     let owner = &fixture.controller.history.account;
@@ -152,22 +144,20 @@ async fn accepted_agent_source_survives_controller_terminal_state_without_privat
     );
     assert_eq!(
         store
-            .put_pairing_preparation(principal.clone(), &record)
+            .put_agent_provision(principal.clone(), &record)
             .await
             .unwrap_err()
             .conflict_code(),
         Some(coland_storage::ConflictCode::AccountErased)
     );
     // A previously accepted public projection may finish, while its private
-    // pairing adjunct is removed rather than resurrected by the callback.
+    // private state is removed rather than resurrected by the callback.
     store.put_accepted_projection(principal).await.unwrap();
     let retained = store
         .get(fixture.agent.principal_id.as_str())
         .await
         .unwrap()
         .unwrap();
-    assert!(retained.pairing_request_id.is_none());
-    assert!(retained.pairing_code.is_none());
     assert!(retained.provision_event_refs.is_none());
     assert_eq!(retained.id, fixture.agent.principal_id.as_str());
     assert_eq!(

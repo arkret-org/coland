@@ -14,7 +14,7 @@ pub(super) async fn admitted_agent() -> (OriginFixture, AppState) {
     fixture.stage(&fixture.provision).await;
     fixture.admit_provision().await;
     let owner = &fixture.controller.history.account;
-    let mut record = coland_services::identity::AgentPairingState::new(
+    let mut record = coland_services::identity::AgentPrincipalRecord::new(
         fixture.agent.principal_id.to_string(),
         owner.principal_id.to_string(),
         fixture
@@ -30,7 +30,7 @@ pub(super) async fn admitted_agent() -> (OriginFixture, AppState) {
     record.display_name = Some("Summary".into());
     record.controller_account_pk =
         Some(state.identities().account(owner).await.unwrap().unwrap().pk);
-    state.agent_pairings().save_agent(record).await.unwrap();
+    state.agent_principals().save_agent(record).await.unwrap();
     (fixture, state)
 }
 

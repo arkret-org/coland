@@ -103,33 +103,15 @@ async fn prepare_scope(
         authorization_ref,
         verification_method: method,
     };
-    let evidence = if record.paired_pairing_request_id.is_some() {
-        Some(
-            state
-                .qualified_agent_scope_evidence(&guard)
-                .await
-                .map_err(|_| invalid())?,
-        )
-    } else {
-        None
-    };
-    let current = state
-        .authority_commits()
-        .committed_event(&guard.authorization_ref.event_id)
+    let evidence = state
+        .qualified_agent_scope_evidence(&guard)
         .await
-        .map_err(|_| invalid())?
-        .ok_or_else(invalid)?;
+        .map_err(|_| invalid())?;
     let key =
         arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(
-            &current.event,
+            evidence.authorization_event(),
         )
         .map_err(|_| invalid())?;
-    if current.commit.commit_id != guard.authorization_ref.commit_id
-        || key.agent_id != guard.agent_id
-        || key.verification_method != guard.verification_method
-    {
-        return Err(invalid());
-    }
     if !arkret_models_collaboration::agent_scope::agent_grant_scope_within_key(
         &key.agent_key_scope,
         &payload.grant.actions,
@@ -142,5 +124,5 @@ async fn prepare_scope(
             coland_storage::ConflictCode::AgentGrantExceedsKeyScope.to_string(),
         ));
     }
-    Ok(evidence)
+    Ok(Some(evidence))
 }

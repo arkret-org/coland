@@ -3992,7 +3992,7 @@ async fn validate_recipient_durable_receipt(
     receipt_matches_welcome_binding(state, body).await
 }
 
-/// device-lifecycle.md §9 consume (decision 0121): the durable receipt must
+/// device-lifecycle.md §9 consume: the durable receipt must
 /// equal, value for value, the Welcome binding the claim destination recorded
 /// when it queued the Welcome and the exact claim record with its original
 /// request. The recipient queue is never read, so consume and ACK have no
@@ -4764,7 +4764,7 @@ async fn current_agent_keypackage_trust_binding(
     principal: &arkret_wire::DidCoreId,
 ) -> Result<Option<KeyPackageTrustBinding>, AppError> {
     let Some(agent) = state
-        .agent_pairings()
+        .agent_principals()
         .agent(principal.as_str())
         .await
         .map_err(|error| AppError::internal(error.to_string()))?
@@ -4872,7 +4872,7 @@ pub(crate) async fn current_agent_key_authorization_matches_method(
         return false;
     }
     state
-        .agent_pairings()
+        .agent_principals()
         .agent(principal.as_str())
         .await
         .ok()
@@ -4922,7 +4922,7 @@ async fn current_keypackage_claim_trust_selector(
     if let Some(binding) = current_agent_keypackage_trust_binding(state, principal).await? {
         if let Some(realm_id) = intended_realm_id {
             let agent = state
-                .agent_pairings()
+                .agent_principals()
                 .agent(principal.as_str())
                 .await
                 .map_err(|error| AppError::internal(error.to_string()))?
@@ -5150,7 +5150,7 @@ async fn keypackage_claim_record(
         .is_some()
     {
         let agent = state
-            .agent_pairings()
+            .agent_principals()
             .agent(principal_id.as_str())
             .await
             .map_err(|error| AppError::internal(format!("target Agent lookup failed: {error}")))?

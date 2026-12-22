@@ -322,7 +322,7 @@ pub(super) async fn owned_consumer_queue_later_welcome(
     );
     // Read through the original persistence-to-service projection; the storage
     // record is not itself the application runtime-binding carrier.
-    let pairing = coland_services::persistence_identity::build_persistence_identity_services(
+    let principals = coland_services::persistence_identity::build_persistence_identity_services(
         std::sync::Arc::new(PgPersistenceStore::new(pool.clone())),
         std::sync::Arc::new(
             coland_http::state::did_resolver_chain::build_coland_did_resolver(
@@ -330,8 +330,8 @@ pub(super) async fn owned_consumer_queue_later_welcome(
             ),
         ),
     )
-    .agent_pairing;
-    let accepted_runtime = pairing
+    .agent_principal;
+    let accepted_runtime = principals
         .agent(agent.principal_id.as_str())
         .await
         .unwrap()
@@ -380,7 +380,7 @@ pub(super) async fn owned_consumer_queue_later_welcome(
     )
     .await
     .unwrap();
-    let retained_runtime = pairing
+    let retained_runtime = principals
         .agent(agent.principal_id.as_str())
         .await
         .unwrap()

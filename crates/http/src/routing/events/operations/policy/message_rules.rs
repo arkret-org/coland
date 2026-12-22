@@ -199,13 +199,11 @@ pub(in crate::routing::events::operations) async fn validate_agent_control_realm
         let initial_resolution =
             crate::routing::identity::agent_pcr::agent_initial_resolution_for_record(&record)
                 .map_err(|_| "agent_initial_resolution_unavailable")?;
+        let genesis = serde_json::from_value(object.clone())
+            .map_err(|_| "principal_control_realm_profile_mismatch")?;
         crate::routing::identity::agent_pcr::validate_agent_pcr_genesis_object(
-            object,
+            &genesis,
             agent_id,
-            controller_actor_id
-                .signing_principal_id()
-                .ok_or("capability_denied")?
-                .as_str(),
             expected,
             state.config().trust_domain.as_str(),
             &initial_resolution,

@@ -109,7 +109,7 @@ pub(crate) async fn resolve_agent_participation_for_scope_keys(
         .selections(agent_id)
         .await
         .ok()?;
-    let record = state.agent_pairings().agent(agent_id).await.ok()??;
+    let record = state.agent_principals().agent(agent_id).await.ok()??;
     crate::routing::identity::agent_pcr::validate_agent_controller_binding(
         state,
         &record,

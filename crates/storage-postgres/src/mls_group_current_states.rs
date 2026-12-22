@@ -1234,7 +1234,7 @@ async fn freeze_consumed_proposals(
     Ok(())
 }
 
-/// encryption-and-audit.md §2.2 (cross-station recipient) and decision 0121: in the
+/// encryption-and-audit.md §2.2 (cross-station recipient): in the
 /// replica transaction of an `ak.mls.commit`, queue each Welcome whose claim
 /// the serving layer re-verified against this Station's own ledger, and bind
 /// the claim to it. Each Welcome stands alone: one whose recipient is no
@@ -1487,7 +1487,7 @@ async fn claim_welcome_binding_in_connection(
     )
 }
 
-/// device-lifecycle.md §9.2.3 (decision 0121): record, in the transaction
+/// device-lifecycle.md §9.2.3: record, in the transaction
 /// that queues `welcome`, the one Welcome binding of its claim on that
 /// claim's ledger row. The same delivery replayed leaves the binding as it
 /// is; any other delivery naming an already bound claim reuses the claim and

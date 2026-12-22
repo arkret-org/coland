@@ -1,21 +1,9 @@
 use arkret_canonical::Timestamp;
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
-use arkret_wire::{DidUrl, EventId, Hash, OpaqueLocalId};
+use arkret_wire::{DidUrl, EventId, Hash};
 use serde_json::Value;
-use uuid::Uuid;
 
 use crate::AccountPk;
-use crate::legacy_agent_pairing::AgentRuntimeApprovalRequestBody;
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct PendingAgentPairingCommitIntent {
-    pub request_digest: String,
-    pub authorize_event_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key_authorization_event: Option<arkret_wire::Event>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope_custody_ref: Option<crate::AgentScopeCustodyRef>,
-}
 
 /// Durable projection of a Agent principal.
 ///
@@ -33,22 +21,7 @@ pub struct AgentPrincipalRecord {
     pub requested_scope: Option<Value>,
     pub accountability: Option<Value>,
     pub provision_event_refs: Option<Value>,
-    pub pairing_request_id: Option<OpaqueLocalId>,
-    pub paired_pairing_request_id: Option<OpaqueLocalId>,
-    pub paired_request_digest: Option<String>,
-    pub pending_pairing_commit_intent: Option<PendingAgentPairingCommitIntent>,
-    pub pairing_code: Option<String>,
-    pub pairing_expires_at: Option<Timestamp>,
-    pub approval_request_id: Option<OpaqueLocalId>,
     pub controller_account_pk: Option<AccountPk>,
-    pub recipient_id: Option<String>,
-    pub runtime_key_binding_digest: Option<String>,
-    pub runtime_public_key_digest: Option<String>,
-    pub runtime_attestation_digest: Option<String>,
-    pub runtime_proof_verified_at: Option<Timestamp>,
-    pub approval_notification_id: Option<Uuid>,
-    pub runtime_key_request: Option<AgentRuntimeApprovalRequestBody>,
-    pub approval_requested_at: Option<Timestamp>,
     pub authorized_event_ref: Option<String>,
     pub authorized_verification_method: Option<String>,
     pub authorized_public_key_digest: Option<String>,
@@ -95,22 +68,7 @@ impl AgentPrincipalRecord {
             requested_scope: None,
             accountability: None,
             provision_event_refs: None,
-            pairing_request_id: None,
-            paired_pairing_request_id: None,
-            paired_request_digest: None,
-            pending_pairing_commit_intent: None,
-            pairing_code: None,
-            pairing_expires_at: None,
-            approval_request_id: None,
             controller_account_pk: None,
-            recipient_id: None,
-            runtime_key_binding_digest: None,
-            runtime_public_key_digest: None,
-            runtime_attestation_digest: None,
-            runtime_proof_verified_at: None,
-            approval_notification_id: None,
-            runtime_key_request: None,
-            approval_requested_at: None,
             authorized_event_ref: None,
             authorized_verification_method: None,
             authorized_public_key_digest: None,
@@ -125,23 +83,7 @@ impl AgentPrincipalRecord {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct OpenAgentPairingHandle {
-    pub pairing_request_id: OpaqueLocalId,
-    pub pairing_code: String,
-    pub expires_at: Timestamp,
-    pub pending_runtime_key_request:
-        Option<crate::legacy_agent_pairing::AgentRuntimeApprovalRequestBody>,
-}
-
-impl OpenAgentPairingHandle {
-    pub fn is_live_at(&self, now: Timestamp) -> bool {
-        self.expires_at > now
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct ActiveAgentRuntimeBinding {
-    pub completed_pairing_request_id: Option<OpaqueLocalId>,
     pub authorized_event_ref: EventId,
     pub verification_method: DidUrl,
     pub public_key_digest: Hash,
@@ -153,18 +95,13 @@ pub struct ActiveAgentRuntimeBinding {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentRuntimeBindings {
-    pub open_handle: Option<OpenAgentPairingHandle>,
     pub active_binding: Option<ActiveAgentRuntimeBinding>,
 }
 
 impl AgentPrincipalRecord {
-    /// Reconstruct the two protocol states hidden behind the flat persistence
-    /// columns. Partial tuples are rejected instead of being interpreted as a
-    /// weaker state.
     pub fn runtime_bindings(&self) -> Result<AgentRuntimeBindings, String> {
         let active_binding = match self.authorized_event_ref.as_ref() {
             Some(authorized_event_ref) => {
-                let completed_pairing_request_id = self.paired_pairing_request_id.clone();
                 let authorized_event_ref =
                     EventId::new(authorized_event_ref.clone()).map_err(|error| {
                         format!("active Agent runtime authorized_event_ref is invalid: {error}")
@@ -227,7 +164,6 @@ impl AgentPrincipalRecord {
                     );
                 }
                 Some(ActiveAgentRuntimeBinding {
-                    completed_pairing_request_id,
                     authorized_event_ref,
                     verification_method,
                     public_key_digest,
@@ -237,8 +173,7 @@ impl AgentPrincipalRecord {
                 })
             }
             None => {
-                if self.paired_pairing_request_id.is_some()
-                    || self.authorized_verification_method.is_some()
+                if self.authorized_verification_method.is_some()
                     || self.authorized_public_key_digest.is_some()
                     || self.authorized_key_event.is_some()
                     || self.signer_resolution_evidence_ref.is_some()
@@ -253,48 +188,7 @@ impl AgentPrincipalRecord {
             }
         };
 
-        let open_handle = match self.pairing_request_id.as_ref() {
-            Some(pairing_request_id)
-                if self.paired_pairing_request_id.as_deref()
-                    != Some(pairing_request_id.as_str()) =>
-            {
-                let pairing_code = self.pairing_code.clone().ok_or_else(|| {
-                    "open Agent pairing handle is missing pairing_code".to_owned()
-                })?;
-                let expires_at = self.pairing_expires_at.ok_or_else(|| {
-                    "open Agent pairing handle is missing pairing_expires_at".to_owned()
-                })?;
-                if self.runtime_key_request.as_ref().is_some_and(|request| {
-                    request.pairing_request_id.as_str() != pairing_request_id.as_str()
-                        || request.agent_id.as_str() != self.id
-                }) {
-                    return Err(
-                        "pending Agent runtime key request does not match its open handle"
-                            .to_owned(),
-                    );
-                }
-                Some(OpenAgentPairingHandle {
-                    pairing_request_id: pairing_request_id.clone(),
-                    pairing_code,
-                    expires_at,
-                    pending_runtime_key_request: self.runtime_key_request.clone(),
-                })
-            }
-            _ => {
-                if self.runtime_key_request.is_some() {
-                    return Err(
-                        "pending Agent runtime key request has no unconsumed pairing handle"
-                            .to_owned(),
-                    );
-                }
-                None
-            }
-        };
-
-        Ok(AgentRuntimeBindings {
-            open_handle,
-            active_binding,
-        })
+        Ok(AgentRuntimeBindings { active_binding })
     }
 }
 

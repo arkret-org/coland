@@ -21,14 +21,10 @@ pub(crate) use uuid::Uuid;
 
 mod agent_membership_cascades;
 mod agent_principal;
-pub mod legacy_agent_pairing;
 
 mod records;
 pub use agent_membership_cascades::*;
-pub use agent_principal::{
-    ActiveAgentRuntimeBinding, AgentPrincipalRecord, AgentRuntimeBindings, OpenAgentPairingHandle,
-    PendingAgentPairingCommitIntent,
-};
+pub use agent_principal::{ActiveAgentRuntimeBinding, AgentPrincipalRecord, AgentRuntimeBindings};
 pub use records::*;
 
 mod account_device_signer_evidence;
@@ -851,15 +847,15 @@ pub trait MlsAgentStoreRegistry: Send + Sync {
     // G3.S1: MLS lifecycle stores.
     fn mls_key_packages(&self) -> &dyn MlsKeyPackageStore;
     fn mls_groups(&self) -> &dyn MlsGroupCurrentStore;
-    // AKP-0010 — agent participation policy.
+    // agent participation policy.
     fn agent_participation(&self) -> &dyn AgentParticipationStore;
-    // AKP-0008 — Agent principals.
+    // Agent principals.
     fn agents(&self) -> &dyn AgentStore;
     fn agent_membership_cascades(&self) -> &dyn AgentMembershipCascadeStore;
 
     /// First-class Agent Sidecar aggregates and context bindings.
     fn sidecars(&self) -> &dyn SidecarStore;
-    // AKP-0016 — per-recipient notification projection.
+    // per-recipient notification projection.
     fn notifications(&self) -> &dyn NotificationStore;
 }
 

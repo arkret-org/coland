@@ -206,36 +206,22 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
     );
     input.qualified_agent_scope_evidence = Some(evidence.clone());
     let mut wrong_custody = input.clone();
-    let mut different_ref = (&evidence
-        .legacy()
-        .expect("legacy custody fixture")
-        .custody_ref)
-        .clone();
-    different_ref.content_digest =
-        arkret_wire::Hash::new(format!("sha256:{}", "f".repeat(64))).unwrap();
+    let mut different_ref = evidence.accepted_authorization_ref().clone();
+    different_ref.event_id =
+        arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [99; 32]);
     wrong_custody.qualified_agent_scope_evidence = Some(
-        coland_storage::VerifiedAgentScopeEvidence::from_verified_custody(
-            different_ref,
-            (&evidence.legacy().expect("legacy custody fixture").command).clone(),
+        coland_storage::VerifiedAgentScopeEvidence::from_direct_authorization(
+            evidence.agent_id().clone(),
+            evidence.authorization_event().clone(),
             evidence.accepted_binding().clone(),
-            (&evidence
-                .legacy()
-                .expect("legacy custody fixture")
-                .runtime_key_binding_digest)
-                .to_owned(),
-            (&evidence
-                .legacy()
-                .expect("legacy custody fixture")
-                .request_digest)
-                .to_owned(),
-            evidence.accepted_authorization_ref().clone(),
+            different_ref,
         ),
     );
     assert!(
         fixture_delivery_step(&pool, &agent, &agent.station_id, &wrong_custody)
             .await
             .is_err(),
-        "a substituted custody reference cannot inherit the durable receipt"
+        "a substituted authorization reference cannot authorize delivery"
     );
     let mut delivery_parent = agent_join.authority_commit.clone();
     if matches!(expiry_case, DeliveryExpiryCase::NoExpiry) {

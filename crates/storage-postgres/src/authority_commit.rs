@@ -3218,7 +3218,7 @@ pub(crate) async fn accepted_current_member_joined_in_connection(
         // A row is backed by the Realm-stream Commit that installed it,
         // held here, or -- on a member Station -- by the verified
         // bootstrap snapshot the held replica is anchored on, whose rows
-        // name Commits below the replica's floor (decision 0116).
+        // name Commits below the replica's floor.
         "SELECT EXISTS (\
             SELECT 1 FROM member_state_current_states m \
             WHERE m.realm_id = $1 AND m.member_id = $2 AND m.membership = 'join' AND member_join_eligible(m.realm_id,m.member_id,m.current_commit_id) \

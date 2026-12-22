@@ -2,7 +2,6 @@
 //! The fixture accepts original controls through the native atomic stores;
 //! it never treats a staged candidate as an accepted original. Middleware/TCP
 //! authentication itself is outside this selector's proof scope.
-use arkret_canonical::Timestamp;
 use arkret_wire::{
     ActorId, AuthorityCommitStatus, AuthoritySubmitResponseBody, Did, DidUrl, Event,
     EventAdmissionSubmission, EventKind, ScopeRef, StreamCommit,
@@ -435,8 +434,7 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
         "accountable_principal_id":f.pcr.history.account.principal_id,
         "agent_key_scope":{"actions":["ak.self.events.command.submit.v1"],"resources":[{"kind":"operation","operation":"ak.self.events.command.submit.v1"}]},
         "audience":[f.state.service_core_id()],"issued_at":arkret_canonical::format_timestamp_canonical(at),
-        "approval_evidence":{"kind":"pairing_request","request_canonical_digest":format!("sha256:{}","d".repeat(64)),
-            "pairing_request_id":format!("agent_pairing_request:{}",uuid::Uuid::now_v7()),"approved_by":f.pcr.history.account.principal_id}
+        "expected_control_commit_id":f.originals.last().unwrap().1.commit_id
     }));
     f.accept(authorize).await;
     let revoke=f.control(EventKind::AgentKeyRevoke,serde_json::json!({"agent_id":f.agent.principal_id,"key_id":method,"revoked_by":f.pcr.history.account.principal_id,"revoked_at":arkret_canonical::format_timestamp_canonical(at)}));
@@ -445,7 +443,7 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
     f.accept(pause).await;
     assert!(
         f.state
-            .agent_pairings()
+            .agent_principals()
             .agent(f.agent.principal_id.as_str())
             .await
             .unwrap()

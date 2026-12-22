@@ -522,144 +522,6 @@ pub(crate) async fn authorizing_key_scope_in_connection(
             "qualified Agent genesis differs from its exact accepted source",
         ));
     }
-    let Some(legacy) = evidence.legacy() else {
-        crate::authority_commit::check_agent_endpoint_current_in_connection(
-            conn,
-            &endpoint.pcr_realm_id,
-            &endpoint.agent_id,
-            &endpoint.authorization_ref,
-            &endpoint.verification_method,
-            arkret_canonical::Timestamp::now(),
-        )
-        .await?;
-        let current = crate::committed_disclosure::accepted_full_event_in_connection(
-            conn,
-            &endpoint.authorization_ref.event_id,
-        )
-        .await?
-        .ok_or_else(|| unavailable("current Agent direct key original is unavailable"))?;
-        let key = arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(&current.event)
-            .map_err(PersistenceError::database)?;
-        if !matches_source(&current, &endpoint.authorization_ref)
-            || evidence.accepted_authorization_ref() != &endpoint.authorization_ref
-            || &current.event != evidence.authorization_event()
-            || current.event.actual_signer().as_account_id() != Some(&binding.controller_account)
-            || key.agent_id != endpoint.agent_id
-            || key.accountable_principal_id != binding.controller_account.principal_id
-            || key.verification_method != endpoint.verification_method
-        {
-            return Err(unavailable(
-                "current Agent direct key differs from its exact endpoint",
-            ));
-        }
-        return Ok(key.agent_key_scope);
-    };
-    let command = &legacy.command;
-    let disclosure = &command.requested_scope_disclosure;
-    if disclosure.agent_id != endpoint.agent_id
-        || disclosure.controller_principal_id != payload.controller_principal_id
-        || disclosure.verifier_id != *station
-        || disclosure.audience.as_str() != "ak.gate.account.command.pair_agent_key.v1"
-        || disclosure.validate_at(binding.verified_at).is_err()
-        || disclosure.challenge.as_str() != command.pairing_request_id.as_str()
-        || command
-            .pairing_request_id
-            .as_str()
-            .strip_prefix("agent_pairing_request:")
-            .is_none_or(|uuid| disclosure.request_id.as_str() != format!("ak:request:{uuid}"))
-    {
-        return Err(unavailable(
-            "delivery private scope qualification differs from its accepted binding",
-        ));
-    }
-    let accepted_authorization = crate::committed_disclosure::accepted_full_event_in_connection(
-        conn,
-        &evidence.accepted_authorization_ref().event_id,
-    )
-    .await?
-    .ok_or_else(|| unavailable("qualified pairing authorization is unavailable"))?;
-    if !matches_source(
-        &accepted_authorization,
-        evidence.accepted_authorization_ref(),
-    ) || accepted_authorization.event != command.authorize_event.event
-        || accepted_authorization
-            .event
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?
-            != endpoint.pcr_realm_id
-        || accepted_authorization
-            .event
-            .executed_by
-            .as_ref()
-            .and_then(ActorId::as_account_id)
-            != Some(&binding.controller_account)
-    {
-        return Err(unavailable(
-            "private scope custody belongs to a different accepted command",
-        ));
-    }
-    let receipt = crate::agents::pairing_scope_receipt_in_connection(
-        conn,
-        evidence.accepted_authorization_ref().event_id.as_str(),
-    )
-    .await?
-    .ok_or_else(|| unavailable("qualified pairing receipt is unavailable"))?;
-    if receipt.outcome.activation_state
-        != arkret_models_collaboration::agent_operations::AgentKeyPairActivationState::Active
-        || receipt.agent_id != endpoint.agent_id.as_str()
-        || receipt.controller_principal_id != payload.controller_principal_id.as_str()
-        || receipt.authorize_event_ref != evidence.accepted_authorization_ref().event_id.as_str()
-        || receipt.request_digest != legacy.request_digest.as_str()
-        || receipt.scope_custody_ref.as_ref() != Some(&legacy.custody_ref)
-        || receipt.encrypted_scope_custody.is_none()
-        || receipt.pairing_request_id != command.pairing_request_id
-        || receipt.approval_request_id != command.approval_request_id
-        || receipt.runtime_key_binding_digest != legacy.runtime_key_binding_digest.as_str()
-    {
-        return Err(unavailable(
-            "private scope custody differs from its durable active receipt",
-        ));
-    }
-    let paired_key =
-        arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(
-            &accepted_authorization.event,
-        )
-        .map_err(PersistenceError::database)?;
-    let runtime_binding = coland_storage::legacy_agent_pairing::agent_runtime_key_binding_digest(
-        &paired_key.agent_id,
-        &command.pairing_request_id,
-        &paired_key.verification_method,
-        &paired_key.public_key,
-        paired_key.runtime_attestation.as_ref(),
-    )
-    .map_err(PersistenceError::database)?;
-    if paired_key.agent_id != endpoint.agent_id
-        || paired_key.accountable_principal_id != payload.controller_principal_id
-        || runtime_binding.as_str() != legacy.runtime_key_binding_digest.as_str()
-        || disclosure.challenge.as_str() != command.pairing_request_id.as_str()
-        || command
-            .pairing_request_id
-            .as_str()
-            .strip_prefix("agent_pairing_request:")
-            .is_none_or(|id| disclosure.request_id.as_str() != format!("ak:request:{id}"))
-    {
-        return Err(unavailable(
-            "qualified scope command or runtime binding differs",
-        ));
-    }
-    let scope = disclosure.requested_scope.clone();
-    if arkret_models_collaboration::agent_scope::agent_requested_scope_digest(
-        &endpoint.agent_id,
-        &payload.controller_principal_id,
-        &scope,
-    )
-    .map_err(PersistenceError::database)?
-        != payload.requested_scope_digest
-    {
-        return Err(unavailable(
-            "private disclosed scope differs from the immutable DID commitment",
-        ));
-    }
     crate::authority_commit::check_agent_endpoint_current_in_connection(
         conn,
         &endpoint.pcr_realm_id,
@@ -674,18 +536,22 @@ pub(crate) async fn authorizing_key_scope_in_connection(
         &endpoint.authorization_ref.event_id,
     )
     .await?
-    .ok_or_else(|| unavailable("current Agent key original is unavailable"))?;
+    .ok_or_else(|| unavailable("current Agent direct key original is unavailable"))?;
     let key =
         arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(
             &current.event,
         )
         .map_err(PersistenceError::database)?;
     if !matches_source(&current, &endpoint.authorization_ref)
+        || evidence.accepted_authorization_ref() != &endpoint.authorization_ref
+        || &current.event != evidence.authorization_event()
+        || current.event.actual_signer().as_account_id() != Some(&binding.controller_account)
         || key.agent_id != endpoint.agent_id
+        || key.accountable_principal_id != binding.controller_account.principal_id
         || key.verification_method != endpoint.verification_method
     {
         return Err(unavailable(
-            "current Agent key differs from its exact endpoint",
+            "current Agent direct key differs from its exact endpoint",
         ));
     }
     Ok(key.agent_key_scope)

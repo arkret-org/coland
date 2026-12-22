@@ -591,12 +591,12 @@ pub(super) async fn owned_consumer_remote_barrier_scenario() {
         .qualified_agent_scope_evidence(&agent.endpoint)
         .await
         .unwrap();
-    let scope = &evidence
-        .legacy()
-        .expect("legacy custody fixture")
-        .command
-        .requested_scope_disclosure
-        .requested_scope;
+    let scope =
+        arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(
+            evidence.authorization_event(),
+        )
+        .unwrap()
+        .agent_key_scope;
     let details=serde_json::from_value(serde_json::json!({"controller_principal_id":fixture.controller.history.account.principal_id,
         "agent_key_authorization_event_id":agent.endpoint.authorization_ref.event_id,
         "realm_ids":[fixture.head.event.require_realm_id().expect("Realm fixture")],"strand_ids":[],
@@ -814,13 +814,11 @@ pub(super) async fn owned_consumer_remote_barrier_scenario() {
         arkret_canonical::canonical_json_bytes(&fixture.head.event).unwrap(),
         arkret_canonical::canonical_json_bytes(&fixture.head.commit).unwrap(),
         arkret_canonical::canonical_json_bytes(
-            &input
+            input
                 .qualified_agent_scope_evidence
                 .as_ref()
                 .unwrap()
-                .legacy()
-                .expect("legacy custody fixture")
-                .command,
+                .authorization_event(),
         )
         .unwrap(),
     ] {

@@ -26,7 +26,7 @@ use crate::{JsonResult, json_ok};
 const MAX_ACCOUNT_DATA_KEY_BYTES: usize = 256;
 const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 
-/// AKP-0008 / AKP-0009 (spec head 37ce729) — controller-private account-data
+/// controller-private account-data
 /// types. Writers MUST be the controller principal (not their own agent
 /// runtime, not an applet-bound ghost).
 struct AccountDataKeySpec {

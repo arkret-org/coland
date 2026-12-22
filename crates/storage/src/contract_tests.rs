@@ -4120,7 +4120,6 @@ pub async fn assert_realm_meta_store_contract(store: &dyn RealmMetaStore, namesp
             std::collections::BTreeSet::from([arkret_wire::PlaintextDataClassKind::HistoryPreview]),
         )]),
         plaintext_visible_service_grants: Vec::new(),
-        minimal_metadata_realm: true,
         created_at: now,
         updated_at: now,
     };

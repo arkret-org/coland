@@ -126,9 +126,8 @@ pub(super) async fn purge(
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
-    sql_query("DELETE FROM notifications WHERE recipient_actor_id=$1 OR controller_account_pk=$2")
+    sql_query("DELETE FROM notifications WHERE recipient_actor_id=$1")
         .bind::<Text, _>(&actor)
-        .bind::<BigInt, _>(pk)
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
@@ -176,16 +175,7 @@ pub(super) async fn purge(
             .await?
             .ok_or_else(|| unproved("Agent private projection disappeared"))?;
         if &owner == account {
-            // The only private presentation body belongs to this same PG
-            // boundary. Keep the minimal accepted nonce/authorization receipt.
-            sql_query(
-                "UPDATE agent_pairing_receipts SET encrypted_scope_custody=NULL WHERE agent_id=$1",
-            )
-            .bind::<Text, _>(&agent.id)
-            .execute(&mut *conn)
-            .await
-            .map_err(PersistenceError::database)?;
-            sql_query("UPDATE agent_principals SET requested_scope=NULL,pairing_request_id=NULL,paired_pairing_request_id=NULL,paired_request_digest=NULL,pending_pairing_commit_intent=NULL,pairing_code=NULL,pairing_expires_at=NULL,approval_request_id=NULL,recipient_id=NULL,runtime_key_binding_digest=NULL,approval_notification_id=NULL,runtime_key_material=NULL,approval_requested_at=NULL,provision_event_refs=NULL WHERE id=$1")
+            sql_query("UPDATE agent_principals SET requested_scope=NULL,provision_event_refs=NULL WHERE id=$1")
                 .bind::<Text,_>(&agent.id).execute(&mut *conn).await.map_err(PersistenceError::database)?;
         }
     }

@@ -419,7 +419,7 @@ async fn holder_peer(state: &AppState, session: &SessionRecord) -> Result<Contac
     let holder_principal_id = arkret_identifiers::DidCoreId::new(session.actor.clone())
         .map_err(|error| AppError::internal(format!("holder DID invalid: {error}")))?;
     if let Some(agent) = state
-        .agent_pairings()
+        .agent_principals()
         .agent(holder_principal_id.as_str())
         .await
         .map_err(|error| AppError::internal(format!("holder Agent lookup: {error}")))?
@@ -638,7 +638,7 @@ async fn contact_authority_realm(
         }
         ContactPeer::Agent { actor_id, .. } => {
             state
-                .agent_pairings()
+                .agent_principals()
                 .agent(actor_id.require_signing_principal_id()?.as_str())
                 .await
                 .map_err(|error| {

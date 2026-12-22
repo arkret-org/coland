@@ -12,7 +12,7 @@ struct PersistenceContacts(Arc<dyn PersistenceStore>);
 struct PersistenceInviteReceivePolicies(Arc<dyn PersistenceStore>);
 struct PersistenceDeviceDirectory(Arc<dyn PersistenceStore>);
 struct PersistenceAgentDirectory(Arc<dyn PersistenceStore>);
-struct PersistenceAgentPairing(Arc<dyn PersistenceStore>);
+struct PersistenceAgentPrincipal(Arc<dyn PersistenceStore>);
 struct PersistenceSidecars(Arc<dyn PersistenceStore>);
 struct PersistenceAgentParticipation(Arc<dyn PersistenceStore>);
 struct PersistenceKeyBackups(Arc<dyn PersistenceStore>);
@@ -662,58 +662,18 @@ impl crate::identity::AgentDirectoryPort for PersistenceAgentDirectory {
 }
 
 #[async_trait::async_trait]
-impl crate::identity::AgentPairingPort for PersistenceAgentPairing {
-    async fn pairing_receipt(
-        &self,
-        event_id: &str,
-    ) -> crate::ServiceResult<Option<coland_storage::AgentPairingReceipt>> {
-        Ok(self.0.agents().pairing_receipt(event_id).await?)
-    }
-    async fn qualified_scope_receipt_for_pairing(
-        &self,
-        agent_id: &str,
-        pairing_request_id: &str,
-    ) -> crate::ServiceResult<Option<coland_storage::AgentPairingReceipt>> {
-        Ok(self
-            .0
-            .agents()
-            .qualified_scope_receipt_for_pairing(agent_id, pairing_request_id)
-            .await?)
-    }
-    async fn pending_pairings_after(
-        &self,
-        after_id: &str,
-        limit: usize,
-    ) -> crate::ServiceResult<Vec<crate::identity::AgentPairingState>> {
-        Ok(self
-            .0
-            .agents()
-            .pending_pairings_after(after_id, limit)
-            .await?)
-    }
-
-    async fn pairing_record(
-        &self,
-        pairing_request_id: &str,
-    ) -> crate::ServiceResult<Option<crate::identity::AgentPairingState>> {
-        Ok(self
-            .0
-            .agents()
-            .get_by_pairing_request_id(pairing_request_id)
-            .await?)
-    }
-
+impl crate::identity::AgentPrincipalPort for PersistenceAgentPrincipal {
     async fn agent(
         &self,
         agent_id: &str,
-    ) -> crate::ServiceResult<Option<crate::identity::AgentPairingState>> {
+    ) -> crate::ServiceResult<Option<crate::identity::AgentPrincipalRecord>> {
         Ok(self.0.agents().get(agent_id).await?)
     }
 
     async fn agents_for_controller(
         &self,
         controller_principal_id: &str,
-    ) -> crate::ServiceResult<Vec<crate::identity::AgentPairingState>> {
+    ) -> crate::ServiceResult<Vec<crate::identity::AgentPrincipalRecord>> {
         Ok(self
             .0
             .agents()
@@ -734,7 +694,7 @@ impl crate::identity::AgentPairingPort for PersistenceAgentPairing {
         through: arkret_canonical::Timestamp,
         after: Option<(arkret_canonical::Timestamp, &str)>,
         limit: u16,
-    ) -> crate::ServiceResult<Vec<crate::identity::AgentPairingState>> {
+    ) -> crate::ServiceResult<Vec<crate::identity::AgentPrincipalRecord>> {
         Ok(self
             .0
             .agents()
@@ -744,7 +704,7 @@ impl crate::identity::AgentPairingPort for PersistenceAgentPairing {
 
     async fn save_agent(
         &self,
-        agent: crate::identity::AgentPairingState,
+        agent: crate::identity::AgentPrincipalRecord,
     ) -> crate::ServiceResult<()> {
         self.0.agents().put(agent).await?;
         Ok(())
@@ -752,110 +712,18 @@ impl crate::identity::AgentPairingPort for PersistenceAgentPairing {
 
     async fn save_accepted_agent_projection(
         &self,
-        agent: crate::identity::AgentPairingState,
+        agent: crate::identity::AgentPrincipalRecord,
     ) -> crate::ServiceResult<()> {
         self.0.agents().put_accepted_projection(agent).await?;
         Ok(())
     }
 
-    async fn commit_agent_pairing_preparation(
+    async fn commit_agent_provision(
         &self,
-        agent: crate::identity::AgentPairingState,
+        agent: crate::identity::AgentPrincipalRecord,
         primary: &coland_storage::IdempotencyRecord,
     ) -> crate::ServiceResult<coland_storage::IdempotencyRecord> {
-        Ok(self
-            .0
-            .agents()
-            .put_pairing_preparation(agent, primary)
-            .await?)
-    }
-
-    async fn store_runtime_approval(
-        &self,
-        command: &crate::identity::StoreAgentRuntimeApprovalCommand,
-    ) -> crate::ServiceResult<Option<crate::identity::AgentPairingState>> {
-        let write = coland_storage::AgentRuntimeApprovalWrite {
-            agent_id: command.agent_id.clone(),
-            pairing_request_id: command.pairing_request_id.clone(),
-            approval_request_id: command.approval_request_id.clone(),
-            approval_notification_id: command.approval_notification_id.clone(),
-            approval_requested_at: command.approval_requested_at,
-            proof_verified_at: command.proof_verified_at,
-            controller_account_pk: command.controller_account_pk,
-            recipient_id: command.recipient_id.clone(),
-            runtime_key_binding_digest: command.runtime_key_binding_digest.clone(),
-            runtime_public_key_digest: command.runtime_public_key_digest.clone(),
-            runtime_attestation_digest: command.runtime_attestation_digest.clone(),
-            runtime_key_request: command.runtime_key_request.clone(),
-        };
-        Ok(self
-            .0
-            .agents()
-            .put_runtime_approval_if_compatible(&write)
-            .await?)
-    }
-
-    async fn activate_runtime_if_current(
-        &self,
-        command: &crate::identity::ActivateAgentRuntimeCommand,
-    ) -> crate::ServiceResult<bool> {
-        let activation = coland_storage::AgentRuntimeActivation {
-            agent_id: command.agent_id.clone(),
-            approval_request_id: command.approval_request_id.clone(),
-            runtime_key_binding_digest: command.runtime_key_binding_digest.clone(),
-            pairing_request_id: command.pairing_request_id.clone(),
-            paired_request_digest: command.paired_request_digest.clone(),
-            authorized_event_ref: command.authorized_event_ref.clone(),
-            authorized_verification_method: command.authorized_verification_method.clone(),
-            authorized_public_key_digest: command.authorized_public_key_digest.clone(),
-            signer_resolution_evidence_ref: command.signer_resolution_evidence_ref.clone(),
-            current_signer_evidence: command.current_signer_evidence.clone(),
-            frozen_authorize_event: command.frozen_authorize_event.clone(),
-            scope_custody_ref: command.scope_custody_ref.clone(),
-            authorize_ref: command.authorize_ref.clone(),
-            status: command.status,
-            authorized_key_event: command.authorized_key_event.clone(),
-            authorized_at: command.authorized_at,
-        };
-        Ok(self
-            .0
-            .agents()
-            .activate_runtime_if_current(&activation)
-            .await?)
-    }
-
-    async fn record_pairing_commit_intent(
-        &self,
-        command: &crate::identity::RecordAgentPairingCommitIntentCommand,
-    ) -> crate::ServiceResult<Option<crate::identity::AgentPairingState>> {
-        let intent = coland_storage::AgentPairingCommitIntent {
-            agent_id: command.agent_id.clone(),
-            approval_request_id: command.approval_request_id.clone(),
-            runtime_key_binding_digest: command.runtime_key_binding_digest.clone(),
-            pairing_request_id: command.pairing_request_id.clone(),
-            request_digest: command.request_digest.clone(),
-            authorize_event_id: command.authorize_event_id.clone(),
-            key_authorization_event: command.key_authorization_event.clone(),
-            scope_custody_ref: command.scope_custody_ref.clone(),
-            prepared_scope_custody: command.prepared_scope_custody.clone(),
-        };
-        Ok(self
-            .0
-            .agents()
-            .put_pairing_commit_intent_if_compatible(&intent)
-            .await?)
-    }
-
-    async fn clear_approval_notification_if_current(
-        &self,
-        agent_id: &str,
-        approval_request_id: &str,
-    ) -> crate::ServiceResult<bool> {
-        Ok(self
-            .0
-            .agents()
-            .clear_runtime_approval_notification_if_current(agent_id, approval_request_id)
-            .await?)
+        Ok(self.0.agents().put_agent_provision(agent, primary).await?)
     }
 
     async fn enqueue_runtime_message_if_current(
@@ -1839,7 +1707,7 @@ pub struct PersistenceIdentityServices {
     pub account_data: AccountDataService,
     pub consent: ConsentService,
     pub contact: ContactService,
-    pub agent_pairing: AgentPairingService,
+    pub agent_principal: AgentPrincipalService,
     pub agent_participation: AgentParticipationService,
     pub key_backup: KeyBackupService,
     pub session: SessionService,
@@ -1875,8 +1743,8 @@ pub fn build_persistence_identity_services(
             Arc::new(PersistenceContacts(persistence.clone())),
             Arc::new(PersistenceInviteReceivePolicies(persistence.clone())),
         ),
-        agent_pairing: AgentPairingService::new(
-            Arc::new(PersistenceAgentPairing(persistence.clone())),
+        agent_principal: AgentPrincipalService::new(
+            Arc::new(PersistenceAgentPrincipal(persistence.clone())),
             Arc::new(PersistenceSidecars(persistence.clone())),
         ),
         agent_participation: AgentParticipationService::new(Arc::new(

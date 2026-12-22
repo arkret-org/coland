@@ -190,7 +190,7 @@ pub struct LocalAccountView {
 
 // Identity log / receipts outcomes are owned by the corresponding SDK model crates;
 // authoritative carrier for identity operation shapes); no coland mirrors.
-// AKP-0008 / AKP-0009 — Agent operations. Every request/response
+// Agent operations. Every request/response
 // DTO is the SDK-authoritative `arkret_models_collaboration::agent_operations` shape (spec
 // `agent-operations.schema.json`): `agent_view`/`agent_page` carry the spec
 // `agent_projection`; the `agent_key_pair` outcome is
@@ -198,7 +198,7 @@ pub struct LocalAccountView {
 // `{ok, grant_id}` / `{ok, revoked_at}`; Sidecar ensure carries the typed
 // event-derived `sidecar_id` and native `source_context_ref`. Lifecycle Events
 // use the single-Event authority submit response and its covering StreamCommit.
-// ── AKP-0010 (R3 spec-sync 2026-05-27, arkret b47ff6ec) — media
+// ── media
 // token exchange wire shapes. Both the request body and the response types
 // come straight from the SDK (`CallMediaTokenExchangeRequestBody` carries
 // typed ids `realm_id`/`call_id`/`actor_id`/`device_id` plus the optional
@@ -629,7 +629,7 @@ pub fn describe(
             // its own bundle so core tier no longer implies reachability.
             arkret_wire::OperationBundleDescriptor::STATION_INVITE_DELIVERY_V1.to_owned(),
             // The recipient's own read of the claim a Welcome names
-            // (device-lifecycle.md §9 `claims/query`, decision 0119).
+            // (device-lifecycle.md §9 `claims/query`).
             arkret_wire::OperationBundleDescriptor::STATION_KEYPACKAGE_CLAIM_READ_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_MIMI_INTEROP_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_PUSH_V1.to_owned(),
@@ -1119,12 +1119,6 @@ mod tests {
                 .as_array()
                 .expect("features array")
                 .contains(&json!("ak.feature.history_key_recovery.v1"))
-        );
-        assert!(
-            !value["supported_features"]
-                .as_array()
-                .expect("features array")
-                .contains(&json!("ak.feature.agent_runtime_approval_notifications.v1"))
         );
         let description: arkret_models_discovery::ServiceDescribe =
             serde_json::from_value(value.clone()).expect("description round-trips");

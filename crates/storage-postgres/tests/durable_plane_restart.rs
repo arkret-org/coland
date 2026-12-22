@@ -66,7 +66,6 @@ async fn postgres_realm_meta_survives_restart() {
         plaintext_visible_services: Default::default(),
         plaintext_visible_service_classes: Default::default(),
         plaintext_visible_service_grants: Default::default(),
-        minimal_metadata_realm: false,
         created_at: now,
         updated_at: now,
     };

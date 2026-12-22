@@ -117,17 +117,12 @@ pub(super) async fn acquire(
     if !public_direct_policy(&policy) {
         return Err(unavailable());
     }
-    let genesis = crate::committed_disclosure::accepted_full_event_in_connection(
+    crate::committed_disclosure::accepted_full_event_in_connection(
         held.connection(),
         &realm.event_id(),
     )
     .await?
     .ok_or_else(unavailable)?;
-    if coland_domain::kinds::payload_declares_minimal_metadata_realm(
-        &serde_json::to_value(&genesis.event.payload).map_err(PersistenceError::database)?,
-    ) {
-        return Err(unavailable());
-    }
     #[derive(QueryableByName)]
     struct Present {
         #[diesel(sql_type=Bool)]
@@ -208,7 +203,7 @@ pub(super) async fn acquire(
 }
 
 fn public_direct_policy(policy: &RealmAssetPrivacyPolicyValue) -> bool {
-    policy.direct_download_allowed == Some(true)
+    policy.permits_direct_download()
         && policy.download_mode == Some(AssetDownloadMode::Direct)
         && (policy.allowed_modes.is_empty()
             || policy.allowed_modes.contains(&AssetDownloadMode::Direct))
@@ -226,6 +221,7 @@ mod policy_tests {
         }))));
         for value in [
             serde_json::json!({}),
+            serde_json::json!({"download_mode":"direct","direct_download_allowed":true,"routing_unlinkability_required":true}),
             serde_json::json!({"direct_download_allowed":true}),
             serde_json::json!({"download_mode":"direct"}),
             serde_json::json!({"download_mode":"direct","direct_download_allowed":false}),

@@ -1,64 +1,5 @@
-use arkret_wire::OpaqueLocalId;
-
-use super::{AccountPk, AgentPrincipalRecord, PersistenceResult, Value, async_trait};
-/// Original private receipt identity and canonical plaintext integrity binding.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AgentScopeCustodyRef {
-    pub key_ref: String,
-    pub content_digest: arkret_wire::Hash,
-}
-
-/// One encrypted verifier-private body. This internal storage value is never
-/// a wire carrier or an authority source. The stable Service key is external;
-/// only this original receipt row durably owns the encrypted material.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AgentScopeEncryptedEvidence {
-    pub associated_data: serde_json::Value,
-    pub nonce: arkret_wire::Base64UrlString,
-    pub ciphertext: arkret_wire::Base64UrlString,
-}
-
-type AgentScopeCustodyValidator = dyn Fn(&AgentScopeCustodyRef, &AgentScopeEncryptedEvidence) -> PersistenceResult<()>
-    + Send
-    + Sync;
-
-#[derive(Clone)]
-pub struct PreparedAgentScopeCustody {
-    pub reference: AgentScopeCustodyRef,
-    pub evidence: AgentScopeEncryptedEvidence,
-    validator: std::sync::Arc<AgentScopeCustodyValidator>,
-}
-impl std::fmt::Debug for PreparedAgentScopeCustody {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("PreparedAgentScopeCustody([ENCRYPTED])")
-    }
-}
-impl PreparedAgentScopeCustody {
-    pub fn new(
-        reference: AgentScopeCustodyRef,
-        evidence: AgentScopeEncryptedEvidence,
-        validator: std::sync::Arc<AgentScopeCustodyValidator>,
-    ) -> Self {
-        Self {
-            reference,
-            evidence,
-            validator,
-        }
-    }
-    /// Pure local cryptographic validation at the owning receipt transaction.
-    /// No network, storage mutation or second authority lookup is performed.
-    pub fn validate_first_winner(
-        &self,
-        reference: &AgentScopeCustodyRef,
-        evidence: &AgentScopeEncryptedEvidence,
-    ) -> PersistenceResult<()> {
-        (self.validator)(reference, evidence)
-    }
-}
-
-/// Original accepted sources verified when the confidential presentation arrived.
+use super::{AgentPrincipalRecord, PersistenceResult, Value, async_trait};
+/// Accepted provision and genesis sources for the authorized Agent.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentScopeAcceptedBinding {
@@ -75,26 +16,10 @@ pub struct AgentScopeAcceptedBinding {
 /// be deserialized from a request or serialized into a public response.
 #[derive(Clone)]
 pub struct VerifiedAgentScopeEvidence {
-    source: AgentScopeEvidenceSource,
+    agent_id: arkret_wire::DidCoreId,
+    authorization: arkret_wire::Event,
     accepted_binding: AgentScopeAcceptedBinding,
     accepted_authorization_ref: arkret_wire::CommittedEventRef,
-}
-
-#[derive(Clone)]
-enum AgentScopeEvidenceSource {
-    Legacy(LegacyAgentScopeEvidence),
-    Direct {
-        agent_id: arkret_wire::DidCoreId,
-        authorization: arkret_wire::Event,
-    },
-}
-
-#[derive(Clone)]
-pub struct LegacyAgentScopeEvidence {
-    pub custody_ref: AgentScopeCustodyRef,
-    pub command: crate::legacy_agent_pairing::AgentKeyPairRequestBody,
-    pub runtime_key_binding_digest: String,
-    pub request_digest: String,
 }
 
 impl std::fmt::Debug for VerifiedAgentScopeEvidence {
@@ -103,26 +28,6 @@ impl std::fmt::Debug for VerifiedAgentScopeEvidence {
     }
 }
 impl VerifiedAgentScopeEvidence {
-    pub fn from_verified_custody(
-        custody_ref: AgentScopeCustodyRef,
-        command: crate::legacy_agent_pairing::AgentKeyPairRequestBody,
-        accepted_binding: AgentScopeAcceptedBinding,
-        runtime_key_binding_digest: String,
-        request_digest: String,
-        accepted_authorization_ref: arkret_wire::CommittedEventRef,
-    ) -> Self {
-        Self {
-            source: AgentScopeEvidenceSource::Legacy(LegacyAgentScopeEvidence {
-                custody_ref,
-                command,
-                runtime_key_binding_digest,
-                request_digest,
-            }),
-            accepted_binding,
-            accepted_authorization_ref,
-        }
-    }
-
     /// This is the current direct authorization source, verified together with
     /// the independently accepted birth facts by the owning Station. The
     /// receiving transaction re-reads the original and its current endpoint.
@@ -133,36 +38,19 @@ impl VerifiedAgentScopeEvidence {
         accepted_authorization_ref: arkret_wire::CommittedEventRef,
     ) -> Self {
         Self {
-            source: AgentScopeEvidenceSource::Direct {
-                agent_id,
-                authorization,
-            },
+            agent_id,
+            authorization,
             accepted_binding,
             accepted_authorization_ref,
         }
     }
 
-    pub fn legacy(&self) -> Option<&LegacyAgentScopeEvidence> {
-        match &self.source {
-            AgentScopeEvidenceSource::Legacy(evidence) => Some(evidence),
-            AgentScopeEvidenceSource::Direct { .. } => None,
-        }
-    }
-
     pub fn agent_id(&self) -> &arkret_wire::DidCoreId {
-        match &self.source {
-            AgentScopeEvidenceSource::Legacy(evidence) => {
-                &evidence.command.requested_scope_disclosure.agent_id
-            }
-            AgentScopeEvidenceSource::Direct { agent_id, .. } => agent_id,
-        }
+        &self.agent_id
     }
 
     pub fn authorization_event(&self) -> &arkret_wire::Event {
-        match &self.source {
-            AgentScopeEvidenceSource::Legacy(evidence) => &evidence.command.authorize_event.event,
-            AgentScopeEvidenceSource::Direct { authorization, .. } => authorization,
-        }
+        &self.authorization
     }
 
     pub fn accepted_authorization_ref(&self) -> &arkret_wire::CommittedEventRef {
@@ -173,7 +61,7 @@ impl VerifiedAgentScopeEvidence {
     }
 }
 
-/// AKP-0010 — agent participation policy persistence. Controller
+/// agent participation policy persistence. Controller
 /// selections (`ak.agent.participation.v1`) and the governance ceiling
 /// projection are stored as JSON records. A selection record contains only
 /// its agent/scope identity, CAS version and five independent selection bits;
@@ -193,66 +81,6 @@ pub trait AgentParticipationStore: Send + Sync {
     async fn ceilings_for_scope_keys(&self, scope_keys: &[String])
     -> PersistenceResult<Vec<Value>>;
 }
-/// AKP-0008 — Agent principal persistence (provision /
-/// list / get / lifecycle). The typed persistence model keeps database column
-/// names, nullability, UUIDs, and timestamps checked at compile time. The wire
-/// boundary projects it into `agent_projection`, dropping internal columns —
-/// see `routing::identity::agents::agent_projection_from_record`.
-#[derive(Clone, Debug)]
-pub struct AgentRuntimeActivation {
-    pub agent_id: String,
-    pub approval_request_id: OpaqueLocalId,
-    pub runtime_key_binding_digest: String,
-    pub pairing_request_id: OpaqueLocalId,
-    pub paired_request_digest: String,
-    pub authorized_event_ref: String,
-    pub authorized_verification_method: String,
-    pub authorized_public_key_digest: String,
-    /// Exact controller Event retained with its producer proof.
-    pub frozen_authorize_event: arkret_wire::Event,
-    pub scope_custody_ref: Option<AgentScopeCustodyRef>,
-    /// Authority-signed commit that admitted `frozen_authorize_event`,
-    /// together with the terminal lifecycle it settled. One `StreamCommit`
-    /// carries exactly one `event_ref`, so this names both the Event and the
-    /// commit that made it the activation precondition.
-    pub authorize_ref: arkret_wire::CommittedEventRef,
-    pub status: arkret_models_collaboration::agent_operations::AgentLifecycleState,
-    pub authorized_key_event: arkret_wire::Event,
-    pub signer_resolution_evidence_ref: Option<arkret_wire::SignerEvidenceRef>,
-    pub current_signer_evidence: Option<
-        arkret_models_identity::authenticated_signer_resolution_evidence::AuthenticatedSignerResolutionEvidence,
-    >,
-    pub authorized_at: arkret_canonical::Timestamp,
-}
-#[derive(Clone, Debug)]
-pub struct AgentPairingCommitIntent {
-    pub agent_id: String,
-    pub approval_request_id: OpaqueLocalId,
-    pub runtime_key_binding_digest: String,
-    pub pairing_request_id: OpaqueLocalId,
-    pub request_digest: String,
-    pub authorize_event_id: String,
-    pub key_authorization_event: arkret_wire::Event,
-    pub scope_custody_ref: Option<AgentScopeCustodyRef>,
-    /// Process-only preparation input, stored solely in the original receipt.
-    pub prepared_scope_custody: Option<PreparedAgentScopeCustody>,
-}
-#[derive(Clone, Debug)]
-pub struct AgentRuntimeApprovalWrite {
-    pub agent_id: String,
-    pub pairing_request_id: OpaqueLocalId,
-    pub approval_request_id: OpaqueLocalId,
-    pub approval_notification_id: String,
-    pub approval_requested_at: arkret_canonical::Timestamp,
-    pub proof_verified_at: arkret_canonical::Timestamp,
-    pub controller_account_pk: AccountPk,
-    pub recipient_id: String,
-    pub runtime_key_binding_digest: String,
-    pub runtime_public_key_digest: String,
-    pub runtime_attestation_digest: String,
-    pub runtime_key_request: crate::legacy_agent_pairing::AgentRuntimeApprovalRequestBody,
-}
-
 /// Exact active-runtime snapshot that a durable Agent inbox write is allowed
 /// to target.  `updated_at` is part of the guard so a pause, re-key, or
 /// endpoint replacement that races delivery cannot receive the message.
@@ -294,20 +122,6 @@ pub enum AgentRuntimeEnqueueOutcome {
     RequestConflict,
     SnapshotConflict,
 }
-/// Durable terminal outcome of one exact controller authorize command.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct AgentPairingReceipt {
-    pub agent_id: String,
-    pub controller_principal_id: String,
-    pub request_digest: String,
-    pub authorize_event_ref: String,
-    pub pairing_request_id: OpaqueLocalId,
-    pub approval_request_id: OpaqueLocalId,
-    pub runtime_key_binding_digest: String,
-    pub outcome: crate::legacy_agent_pairing::AgentKeyPairResponseBody,
-    pub scope_custody_ref: Option<AgentScopeCustodyRef>,
-    pub encrypted_scope_custody: Option<AgentScopeEncryptedEvidence>,
-}
 /// Process-only authenticated AA observations, never a caller wire proof or TTL.
 #[derive(Clone)]
 pub struct ManagementReviewCurrent {
@@ -345,25 +159,10 @@ pub trait AgentStore: Send + Sync {
         signatures: &[arkret_wire::ApprovalSignature],
         actor: &arkret_wire::ActorId,
     ) -> PersistenceResult<bool>;
-    async fn pairing_receipt(
-        &self,
-        event_id: &str,
-    ) -> PersistenceResult<Option<AgentPairingReceipt>>;
-    async fn qualified_scope_receipt_for_pairing(
-        &self,
-        agent_id: &str,
-        pairing_request_id: &str,
-    ) -> PersistenceResult<Option<AgentPairingReceipt>>;
-    /// Bounded durable scan; cursor wraps after an empty page.
-    async fn pending_pairings_after(
-        &self,
-        after_id: &str,
-        limit: usize,
-    ) -> PersistenceResult<Vec<AgentPrincipalRecord>>;
     async fn put(&self, record: AgentPrincipalRecord) -> PersistenceResult<()>;
-    /// Bind a newly created private pairing handle and its first provision
+    /// Bind the accepted Agent projection and its first provision
     /// outcome in the same transaction, before either becomes observable.
-    async fn put_pairing_preparation(
+    async fn put_agent_provision(
         &self,
         record: AgentPrincipalRecord,
         primary: &crate::IdempotencyRecord,
@@ -376,10 +175,6 @@ pub trait AgentStore: Send + Sync {
         agent_id: &str,
     ) -> PersistenceResult<Option<arkret_wire::AccountId>>;
     async fn get(&self, agent_id: &str) -> PersistenceResult<Option<AgentPrincipalRecord>>;
-    async fn get_by_pairing_request_id(
-        &self,
-        pairing_request_id: &str,
-    ) -> PersistenceResult<Option<AgentPrincipalRecord>>;
     async fn page_for_controller(
         &self,
         controller_principal_id: &str,
@@ -397,29 +192,6 @@ pub trait AgentStore: Send + Sync {
         state: arkret_models_collaboration::agent_operations::AgentLifecycleState,
         changed_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool>;
-    async fn activate_runtime_if_current(
-        &self,
-        activation: &AgentRuntimeActivation,
-    ) -> PersistenceResult<bool>;
-    /// Durably bind the one open pairing handle to the exact final request
-    /// before Event admission. Exact retries are idempotent; a different
-    /// request or Event id cannot replace an existing intent.
-    async fn put_pairing_commit_intent_if_compatible(
-        &self,
-        intent: &AgentPairingCommitIntent,
-    ) -> PersistenceResult<Option<AgentPrincipalRecord>>;
-    /// Clear the retained approval/notification correlation only after the
-    /// terminal account-notification delta is durable. Retaining it across the
-    /// activation write makes a crash between those writes reconcilable.
-    async fn clear_runtime_approval_notification_if_current(
-        &self,
-        agent_id: &str,
-        approval_request_id: &str,
-    ) -> PersistenceResult<bool>;
-    async fn put_runtime_approval_if_compatible(
-        &self,
-        write: &AgentRuntimeApprovalWrite,
-    ) -> PersistenceResult<Option<AgentPrincipalRecord>>;
     /// Check exact replay first, then atomically validate the unique current
     /// active runtime snapshot and append one inbox message.
     async fn enqueue_runtime_message_if_current(

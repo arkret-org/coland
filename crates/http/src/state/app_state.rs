@@ -26,7 +26,7 @@ use coland_services::federation::FederationService;
 use coland_services::governance::{GovernanceService, RuntimeSettingsPort};
 use coland_services::hydration::HydrationProjectionAdapter;
 use coland_services::identity::{
-    AccountDataService, AgentPairingService, AgentParticipationService, ConsentService,
+    AccountDataService, AgentParticipationService, AgentPrincipalService, ConsentService,
     ContactService, DidService, IdentityService, KeyBackupService, RecoveryPolicyService,
     RecoverySessionService, SecurityTransactionService, SessionService,
 };
@@ -113,7 +113,7 @@ pub struct AppState {
     /// Every delivery rechecks live authority and reader cuts in its handler.
     pub(crate) verified_roster_installations: Arc<Mutex<BTreeMap<String, std::time::Instant>>>,
     contacts: ContactService,
-    agent_pairings: AgentPairingService,
+    agent_principals: AgentPrincipalService,
     account_authority_device_pairing: Arc<dyn AccountAuthorityDevicePairingPort>,
     agent_participations: AgentParticipationService,
     key_backups: KeyBackupService,
@@ -595,7 +595,6 @@ mod test_construction {
                         plaintext_visible_services: BTreeSet::new(),
                         plaintext_visible_service_classes: BTreeMap::new(),
                         plaintext_visible_service_grants: Vec::new(),
-                        minimal_metadata_realm: false,
                         created_at: now,
                         updated_at: now,
                     },
@@ -1071,23 +1070,6 @@ impl AppState {
             )
         })
     }
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn prepare_agent_scope_custody(
-        &self,
-        body: &coland_storage::legacy_agent_pairing::AgentKeyPairRequestBody,
-    ) -> Result<coland_storage::PreparedAgentScopeCustody, crate::error::AppError> {
-        crate::routing::identity::agents::prepare_agent_scope_custody(self, body).await
-    }
-    /// Drive the same pending-receipt reconciliation as the original pairing
-    /// reader without adding a public pairing endpoint.
-    #[cfg(feature = "test-support")]
-    pub async fn reconcile_pending_agent_receipt(
-        &self,
-        record: coland_storage::AgentPrincipalRecord,
-    ) -> Result<coland_storage::AgentPrincipalRecord, crate::error::AppError> {
-        crate::routing::identity::agents::reconcile_accepted_agent_authorization(self, record).await
-    }
-
     pub async fn qualified_agent_scope_evidence(
         &self,
         guard: &coland_storage::AgentEndpointGuard,
@@ -1211,7 +1193,7 @@ impl AppState {
             account_data,
             consent: consents,
             contact: contacts,
-            agent_pairing: agent_pairings,
+            agent_principal: agent_principals,
             agent_participation: agent_participations,
             key_backup: key_backups,
             session: sessions,
@@ -1265,7 +1247,7 @@ impl AppState {
             account_data,
             consents,
             contacts,
-            agent_pairings,
+            agent_principals,
             account_authority_device_pairing: Arc::new(PrivateAccountAuthorityDevicePairing),
             agent_participations,
             key_backups,
@@ -1554,8 +1536,8 @@ impl AppState {
         self.organization_registrations = service;
     }
 
-    pub(crate) fn agent_pairings(&self) -> &AgentPairingService {
-        &self.agent_pairings
+    pub(crate) fn agent_principals(&self) -> &AgentPrincipalService {
+        &self.agent_principals
     }
 
     pub(crate) fn account_authority_device_pairing(

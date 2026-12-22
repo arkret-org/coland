@@ -554,7 +554,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
                 verification_method: method.clone(),
             };
             let scope = content_scope.as_ref().unwrap();
-            let (vault, evidence) = fixture_future(|| retain_delivery_scope_for_runtime(agent_scope_custody::DeliveryScopeFixture { pool: &pool, station: &historical_station, principal: &principal.history, agent: &agent, key_event: &key_event, scope, endpoint: &endpoint }, true)).await;
+            let (vault, evidence) = fixture_future(|| retain_delivery_scope(agent_scope_custody::DeliveryScopeFixture { pool: &pool, station: &historical_station, principal: &principal.history, agent: &agent, key_event: &key_event, scope, endpoint: &endpoint })).await;
             if matches!(case, OwnedWelcomeCase::DeviceMessagesContinuationOwnerLeave | OwnedWelcomeCase::DeviceMessagesContinuationPolicyDeny | OwnedWelcomeCase::DeviceMessagesOwnerLeave | OwnedWelcomeCase::DeviceMessagesPolicyDeny) {
                 let input = Box::new(OwnedConsumerDeviceFlow {
                     pool: pool.clone(), station: historical_station.clone(),
@@ -908,18 +908,15 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         };
         let scope = content_scope.as_ref().unwrap();
         let (_vault, evidence) = fixture_future(|| {
-            retain_delivery_scope_for_runtime(
-                agent_scope_custody::DeliveryScopeFixture {
-                    pool: &pool,
-                    station: &historical_station,
-                    principal: &principal.history,
-                    agent: &agent,
-                    key_event: &key_event,
-                    scope,
-                    endpoint: &endpoint,
-                },
-                true,
-            )
+            retain_delivery_scope(agent_scope_custody::DeliveryScopeFixture {
+                pool: &pool,
+                station: &historical_station,
+                principal: &principal.history,
+                agent: &agent,
+                key_event: &key_event,
+                scope,
+                endpoint: &endpoint,
+            })
         })
         .await;
         let details = serde_json::from_value(serde_json::json!({

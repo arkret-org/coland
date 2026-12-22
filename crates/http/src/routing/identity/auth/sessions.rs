@@ -875,7 +875,7 @@ async fn enforce_agent_session_authority(
         ));
     }
     let record = state
-        .agent_pairings()
+        .agent_principals()
         .agent(agent_id.as_str())
         .await
         .map_err(|_| {

@@ -811,14 +811,14 @@ async fn reply_agent_lifecycle_state_blocks_writes_even_with_participation() {
     )
     .await;
     let mut record = state
-        .agent_pairings()
+        .agent_principals()
         .agent(agent)
         .await
         .expect("agent lookup")
         .expect("agent record");
     record.state = AgentLifecycleState::Paused;
     state
-        .agent_pairings()
+        .agent_principals()
         .save_agent(record)
         .await
         .expect("agent record update");

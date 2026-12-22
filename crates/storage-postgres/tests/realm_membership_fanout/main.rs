@@ -1671,7 +1671,7 @@ async fn committed_replication_persists_exact_source_bytes_and_remote_authority(
 
     // Alice joins again after a position this Station has no right to: her
     // own join re-opens the held stream at the join, pending a new anchor,
-    // and the gap is never pulled (decision 0122).
+    // and the gap is never pulled.
     let rejoin = membership_request(&later.authority_commit, alice.clone(), &alice, "join");
     assert_eq!(
         store
@@ -2304,7 +2304,7 @@ fn read_shape(read: coland_storage::MemberCommittedEventRead) -> Option<bool> {
 }
 
 /// Real PostgreSQL: under `since_join` a second member's readable interval
-/// starts at its own join Commit (`membership_join`, decision 0108 §1045),
+/// starts at its own join Commit (`membership_join`),
 /// with the founder still reading from genesis (`stream_start`); pages stop
 /// at the floor without truncation, another member's grant Event is disclosed
 /// in full like every Realm-shared Event of a disclosed kind, the stream list
@@ -4148,7 +4148,7 @@ async fn account_snapshot_serves_joined_member_floor() {
 /// whole readable interval starts exactly at the floor, above genesis: no
 /// prefix state inside the member's readable range can back it, so the
 /// window is `preview_only` without a basis, which is the formal rule
-/// (`sync/client-sync.md` §5.2, decision 0113). A window above the floor
+/// (`sync/client-sync.md` §5.2). A window above the floor
 /// names the committed prefix through its anchor, backed by a snapshot
 /// already issued to the member at that anchor, whose floor is the scan
 /// floor.
@@ -5516,7 +5516,7 @@ async fn recipient_winner_count(pool: &PgPool) -> i64 {
         .count
 }
 
-/// encryption-and-audit.md §2.2 (cross-station recipient) and decision 0121 on the
+/// encryption-and-audit.md §2.2 (cross-station recipient) on the
 /// member Station, which is the claim destination of its hosted recipients:
 /// the re-verified Welcomes of a replicated `ak.mls.commit` are queued and
 /// their claims bound in the replica transaction; a Welcome whose claim is no

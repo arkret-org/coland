@@ -1,10 +1,6 @@
 //! Agent aggregate Event fan-out.
 //!
-//! Provisioning accepts only the closed controller-signed Event pair carried
-//! by the SDK request type. Older aggregate operations that do not yet carry a
-//! signed Event fail closed instead of asking Coland to impersonate a
-//! controller or writing a development-only proof shape into durable history.
-
+//! Provisioning accepts the controller-signed Event pair from the SDK request.
 use coland_http::error::AppError;
 
 use super::SessionRecord;
@@ -166,111 +162,6 @@ pub(super) async fn prepare_provision_event(
         commit: transaction,
         queued_at: committed_at,
     })
-}
-
-/// Admit an already validated, controller-signed Agent PCR control Event
-/// (`ak.agent.key.*`, `ak.agent.{pause,resume,deactivate}`) through the Agent control unit: the
-/// unit decides the provision binding, the controller device, accountability
-/// and the kind's lifecycle or key-set gate at the Agent PCR cut.
-pub(super) async fn submit_signed_agent_event(
-    state: &AppState,
-    session: &SessionRecord,
-    submission: arkret_wire::EventAdmissionSubmission,
-) -> Result<String, AppError> {
-    let event = &submission.event;
-    if submission.approval_signatures.is_some() {
-        return Err(AppError::schema_violation(
-            "an Agent control Event carries no approval signatures",
-        ));
-    }
-    let account_pk = session
-        .account_pk
-        .ok_or_else(|| AppError::unauthenticated("session account binding is missing"))?;
-    let authenticated = state
-        .identities()
-        .account_by_id(account_pk)
-        .await
-        .map_err(|error| AppError::internal(format!("session account lookup failed: {error}")))?
-        .ok_or_else(|| AppError::unauthenticated("session account no longer exists"))?;
-    if authenticated.pk != account_pk
-        || authenticated.account_id.principal_id.as_str() != session.actor
-        || authenticated.account_id.station_id.as_str() != session.audience
-        || authenticated.account_id.station_id != state.service_core_id()
-        || event.executed_by.as_ref()
-            != Some(&arkret_wire::ActorId::account(authenticated.account_id))
-    {
-        return Err(AppError::capability_denied(
-            "an Agent control Event is executed by the authenticated full Account",
-        ));
-    }
-    // Authentication and submission shape still precede the exact original
-    // witness; accepted retries never refresh today's Directory or issuer cut.
-    if state
-        .exact_accepted_agent_control_original(event)
-        .await
-        .map_err(|error| agent_control_admission_error(error.conflict_code(), error.detail()))?
-        .is_some()
-    {
-        return Ok(event.event_id.to_string());
-    }
-    let original_source = state
-        .prepare_agent_control_original_source(event)
-        .await
-        .map_err(|error| agent_control_admission_error(error.conflict_code(), error.detail()))?;
-    let event_id = event.event_id.to_string();
-    let committed_at = arkret_canonical::Timestamp::now();
-    let method = arkret_wire::DidUrl::new(
-        crate::routing::federation::federation_service_signature_key_id(
-            state.service_did().as_str(),
-        ),
-    )
-    .map_err(|error| AppError::internal(error.to_string()))?;
-    let transaction = state
-        .authority_commits()
-        .prepare_self_event_transaction(
-            event,
-            &state.service_core_id(),
-            method,
-            state.station_signing_key().as_ref(),
-            committed_at,
-        )
-        .await
-        .map_err(|error| agent_control_admission_error(error.conflict_code(), error.detail()))?;
-    state
-        .stage_agent_control_original_source(&transaction, original_source)
-        .await
-        .map_err(|error| agent_control_admission_error(error.conflict_code(), error.detail()))?;
-    state
-        .actor_control()
-        .admit_agent_control_event(coland_storage::AgentControlAdmissionWrite {
-            commit: transaction,
-            queued_at: committed_at,
-            agent_runtime_key_claim: None,
-        })
-        .await
-        .map_err(|error| {
-            agent_control_admission_error(error.conflict_code(), &error.to_string())
-        })?;
-    Ok(event_id)
-}
-
-/// The Agent control unit's refusals: a registered reducer projection that
-/// cannot apply (a stale `supersedes`, a revoke with nothing active, a status
-/// edge outside the FSM) and a missing accountability record are
-/// `failed_precondition` with their reason; the rest share the PCR self-Event
-/// mapping.
-fn agent_control_admission_error(
-    code: Option<coland_storage::ConflictCode>,
-    detail: &str,
-) -> AppError {
-    use coland_storage::ConflictCode;
-    match code {
-        Some(ConflictCode::ReducerProjectionFailed) => {
-            crate::app_error!(FailedPrecondition, detail)
-                .with_reason_code(arkret_wire::ReasonCode::REDUCER_PROJECTION_FAILED)
-        }
-        other => crate::routing::identity::account::profile_admission_error(other, detail),
-    }
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-//! AKP-0008 / AKP-0009 — Agent provisioning + lifecycle surface.
+//! Agent provisioning + lifecycle surface.
 //!
 //! Provisioning accepts the signed controller declaration and Agent PCR
 //! genesis in a single command. The two streams, the private projection
@@ -19,9 +19,7 @@
 
 use std::collections::BTreeSet;
 
-#[cfg(test)]
-use arkret_identifiers::Did;
-use arkret_identifiers::{BlobRef, DidCoreId, EventId, Hash, RealmId};
+use arkret_identifiers::{BlobRef, DidCoreId, EventId, RealmId};
 use arkret_models_collaboration::agent_operations::{
     AgentControllerProjectionKind, AgentControllerView, AgentGetResponseBody,
     AgentIssuerProjectionKind, AgentIssuerView, AgentLifecycleState, AgentPage, AgentPresence,
@@ -31,25 +29,23 @@ use arkret_models_collaboration::agent_operations::{
     KeyState,
 };
 use arkret_models_collaboration::events_payloads::agent::AgentKeyScope;
-use arkret_models_identity::{AgentRuntimePublicKey as PublicKey, validate_agent_slug};
+use arkret_models_identity::validate_agent_slug;
 use arkret_models_kernel::governance::agent_artifacts::AgentGrantView;
 use arkret_models_kernel::governance::agent_participation::{
     AgentParticipationResponseBody, AgentParticipationView, ParticipationBits,
     ParticipationNextReplaceInput, ParticipationScope,
 };
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
-use coland_services::identity::{
-    AgentPairingState as AgentPrincipalRecord, SessionIdentityState as SessionRecord,
-};
+use coland_services::identity::{AgentPrincipalRecord, SessionIdentityState as SessionRecord};
 use salvo::extract::{JsonBody, PathParam};
 use salvo::http::StatusCode;
 use salvo::prelude::*;
 use serde_json::{Value, json};
 
-use super::{AuthArgs, append_audit_log, now};
+#[cfg(test)]
+use super::now;
+use super::{AuthArgs, append_audit_log};
 use crate::state::AppState;
 
 mod dev_fanout;
@@ -61,16 +57,18 @@ use dev_fanout::{
 mod common;
 pub(crate) use common::agent_grant_within_key_scope;
 pub(crate) mod action_requests;
+mod authorization;
 pub(crate) mod evidence;
 mod lifecycle;
-mod pairing;
-pub(crate) use pairing::accepted_active_agent_key_authorizations;
+pub(crate) use authorization::{
+    ActiveAgentKey, accepted_active_agent_key_authorizations, accepted_agent_keys,
+};
 mod participation;
 pub(crate) mod sidecar;
 
+use authorization::*;
 use common::*;
 use lifecycle::*;
-use pairing::*;
 pub(crate) use participation::load_agent_participation_outcome;
 use participation::*;
 use sidecar::*;
@@ -226,8 +224,4 @@ pub(super) fn protocol_router() -> Router {
 #[cfg(test)]
 mod tests;
 
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) use pairing::prepare_agent_scope_custody;
-pub(crate) use pairing::qualified_agent_scope_evidence;
-#[cfg(feature = "test-support")]
-pub(crate) use pairing::reconcile_accepted_agent_authorization;
+pub(crate) use authorization::qualified_agent_scope_evidence;

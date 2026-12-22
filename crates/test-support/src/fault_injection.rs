@@ -16,8 +16,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use coland_storage::{
-    AgentPairingCommitIntent, AgentPrincipalRecord, AgentRuntimeActivation,
-    AgentRuntimeApprovalWrite, AgentRuntimeEnqueueOutcome, AgentStore, EnqueueAgentRuntimeMessage,
+    AgentPrincipalRecord, AgentRuntimeEnqueueOutcome, AgentStore, EnqueueAgentRuntimeMessage,
     EventBatchCommitRequest, EventCommitOutcome, EventCommitRequest, EventCommitUnitOfWork,
     PersistenceError, PersistenceResult, PersistenceStore, ServiceRegistrationCommitOutcome,
     WebvhDocumentRecord, WebvhLogCommitOutcome, WebvhLogRecord, WebvhStore,
@@ -397,33 +396,6 @@ impl AgentStore for FaultAgentStore {
             .accepted_management_votes(event, signatures, actor)
             .await
     }
-    async fn pairing_receipt(
-        &self,
-        event_id: &str,
-    ) -> PersistenceResult<Option<coland_storage::AgentPairingReceipt>> {
-        self.inner.agents().pairing_receipt(event_id).await
-    }
-    async fn qualified_scope_receipt_for_pairing(
-        &self,
-        agent_id: &str,
-        pairing_request_id: &str,
-    ) -> PersistenceResult<Option<coland_storage::AgentPairingReceipt>> {
-        self.inner
-            .agents()
-            .qualified_scope_receipt_for_pairing(agent_id, pairing_request_id)
-            .await
-    }
-    async fn pending_pairings_after(
-        &self,
-        after_id: &str,
-        limit: usize,
-    ) -> PersistenceResult<Vec<AgentPrincipalRecord>> {
-        self.inner
-            .agents()
-            .pending_pairings_after(after_id, limit)
-            .await
-    }
-
     async fn put(&self, record: AgentPrincipalRecord) -> PersistenceResult<()> {
         self.injector
             .check(FaultPoint::AgentPut, FaultTiming::Before)?;
@@ -432,7 +404,7 @@ impl AgentStore for FaultAgentStore {
             .check(FaultPoint::AgentPut, FaultTiming::After)?;
         Ok(outcome)
     }
-    async fn put_pairing_preparation(
+    async fn put_agent_provision(
         &self,
         record: AgentPrincipalRecord,
         primary: &coland_storage::IdempotencyRecord,
@@ -442,7 +414,7 @@ impl AgentStore for FaultAgentStore {
         let result = self
             .inner
             .agents()
-            .put_pairing_preparation(record, primary)
+            .put_agent_provision(record, primary)
             .await?;
         self.injector
             .check(FaultPoint::AgentPut, FaultTiming::After)?;
@@ -464,15 +436,6 @@ impl AgentStore for FaultAgentStore {
     }
     async fn get(&self, agent_id: &str) -> PersistenceResult<Option<AgentPrincipalRecord>> {
         self.inner.agents().get(agent_id).await
-    }
-    async fn get_by_pairing_request_id(
-        &self,
-        pairing_request_id: &str,
-    ) -> PersistenceResult<Option<AgentPrincipalRecord>> {
-        self.inner
-            .agents()
-            .get_by_pairing_request_id(pairing_request_id)
-            .await
     }
     async fn page_for_controller(
         &self,
@@ -505,43 +468,6 @@ impl AgentStore for FaultAgentStore {
         self.inner
             .agents()
             .set_state(agent_id, state, changed_at)
-            .await
-    }
-    async fn activate_runtime_if_current(
-        &self,
-        activation: &AgentRuntimeActivation,
-    ) -> PersistenceResult<bool> {
-        self.inner
-            .agents()
-            .activate_runtime_if_current(activation)
-            .await
-    }
-    async fn put_pairing_commit_intent_if_compatible(
-        &self,
-        intent: &AgentPairingCommitIntent,
-    ) -> PersistenceResult<Option<AgentPrincipalRecord>> {
-        self.inner
-            .agents()
-            .put_pairing_commit_intent_if_compatible(intent)
-            .await
-    }
-    async fn clear_runtime_approval_notification_if_current(
-        &self,
-        agent_id: &str,
-        approval_request_id: &str,
-    ) -> PersistenceResult<bool> {
-        self.inner
-            .agents()
-            .clear_runtime_approval_notification_if_current(agent_id, approval_request_id)
-            .await
-    }
-    async fn put_runtime_approval_if_compatible(
-        &self,
-        write: &AgentRuntimeApprovalWrite,
-    ) -> PersistenceResult<Option<AgentPrincipalRecord>> {
-        self.inner
-            .agents()
-            .put_runtime_approval_if_compatible(write)
             .await
     }
     async fn enqueue_runtime_message_if_current(

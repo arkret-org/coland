@@ -831,20 +831,6 @@ impl ProjectionState {
         out
     }
 
-    /// Profiles the Realm object declares in `schema_refs[]`.
-    pub fn realm_schema_refs(&self, realm_id: &str) -> Vec<String> {
-        self.realm_genesis_value(realm_id)
-            .and_then(|genesis| genesis.get("schema_refs"))
-            .and_then(Value::as_array)
-            .map(|refs| {
-                refs.iter()
-                    .filter_map(Value::as_str)
-                    .map(ToOwned::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
     /// Create-locked digest suite of the Realm.
     ///
     /// `models/realm-and-space.md` line 123 marks `digest_algorithm` optional

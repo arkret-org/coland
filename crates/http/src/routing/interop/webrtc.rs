@@ -2,7 +2,7 @@
 //!
 //! Surfaces:
 //! - `POST /_arkret/self/calls/ice-configurations/resolve` (TURN / STUN list)
-//! - `POST /_arkret/self/calls/media-tokens/issue` (media token exchange, AKP-0010)
+//! - `POST /_arkret/self/calls/media-tokens/issue` (media token exchange)
 //!
 //! - `POST /_arkret/peer/calls/media-tokens/issue` (home Station exchange at the assigned issuer)
 //!
@@ -60,7 +60,7 @@ pub(super) fn protocol_router() -> Router {
     Router::new()
         // Home Station ICE config (`/_arkret/self/calls/ice-configurations/resolve`).
         .push(Router::with_path("calls/ice-configurations/resolve").post(arkret_ice_config))
-        // AKP-0010 — media token exchange (`/_arkret/self/calls/media-tokens/issue`).
+        // media token exchange (`/_arkret/self/calls/media-tokens/issue`).
         .push(Router::with_path("calls/media-tokens/issue").post(arkret_rtc_token))
 }
 
@@ -675,7 +675,7 @@ fn turn_rest_credential(state: &AppState, username: &str) -> Result<String, AppE
     Ok(base64::engine::general_purpose::STANDARD.encode(hmac_sha256(secret, username.as_bytes())))
 }
 
-// ── AKP-0010 (R3 spec-sync 2026-05-27, arkret b47ff6ec) — media
+// ── media
 // token exchange. Issues a backend_token + ParticipantBinding for a
 // caller that already has a committed `ak.component.call.focus.v1` value.
 //

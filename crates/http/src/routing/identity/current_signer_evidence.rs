@@ -8,9 +8,7 @@ use arkret_models_identity::{
     SignerKeyQueryResponseBody, SignerKeyQuerySelector, SignerKeyResolution,
     SignerKeysQueryRequestBody,
 };
-use arkret_wire::{
-    CommittedEventRef, CurrentSelector, CurrentState, EventId, RealmId, StationSigningKey,
-};
+use arkret_wire::{CommittedEventRef, RealmId, StationSigningKey};
 use coland_http::error::AppError;
 use coland_http::result::{GuardedJsonResult, guarded_json_ok};
 use salvo::extract::JsonBody;
@@ -742,7 +740,7 @@ async fn current_agent_key(
 ) -> Option<SignerKeyResolution> {
     let agent_id = &selector.actor().as_account_id()?.principal_id;
     let agent = state
-        .agent_pairings()
+        .agent_principals()
         .agent(agent_id.as_str())
         .await
         .ok()??;
@@ -755,70 +753,21 @@ async fn current_agent_key(
         .realm_state_snapshot_material(&pcr_realm_id)
         .await
         .ok()??;
-    let mut status = None;
-    let mut active = Vec::new();
-    for entry in &material.current_state_entries {
-        let CurrentState::Value {
-            selector: current,
-            value,
-            revision,
-            ..
-        } = entry;
-        match current {
-            CurrentSelector::AgentStatus { agent_id: subject } if subject == agent_id => {
-                if status
-                    .replace(serde_json::from_value::<AgentLifecycleState>(value.clone()).ok()?)
-                    .is_some()
-                {
-                    return None;
-                }
-            }
-            CurrentSelector::AgentKey {
-                agent_id: subject,
-                agent_key_id,
-            } if subject == agent_id => {
-                for authorization in value.get("authorizations")?.as_array()? {
-                    let entry_value = authorization.get("value")?;
-                    // Keyed-set revoke markers share this family but have no
-                    // verification_method; they are not active authorizations.
-                    if entry_value.get("verification_method").is_none() {
-                        continue;
-                    }
-                    let payload: AgentKeyAuthorizePayload =
-                        serde_json::from_value(entry_value.clone()).ok()?;
-                    if payload.agent_id != *agent_id
-                        || payload.key_id.as_str() != agent_key_id.as_str()
-                    {
-                        return None;
-                    }
-                    if payload
-                        .expires_at
-                        .is_some_and(|expiry| expiry <= arkret_canonical::Timestamp::now())
-                    {
-                        continue;
-                    }
-                    let event_id =
-                        EventId::new(authorization.get("tag_id")?.as_str()?.strip_suffix(":1")?)
-                            .ok()?;
-                    active.push((payload, event_id, revision.clone()));
-                }
-            }
-            _ => {}
-        }
-    }
+    let (status, mut active) =
+        super::agents::accepted_agent_keys(&material.current_state_entries, agent_id.as_str())
+            .ok()?;
     if status != Some(AgentLifecycleState::Active) || active.len() != 1 {
         return None;
     }
-    let (payload, event_id, revision) = active.pop()?;
+    let super::agents::ActiveAgentKey {
+        payload,
+        event_id,
+        revision,
+        raw_key,
+    } = active.pop()?;
     if payload.verification_method != *selector.verification_method() {
         return None;
     }
-    let raw_key = arkret_signatures::agent::validate_agent_runtime_public_key(
-        &payload.public_key,
-        &payload.verification_method,
-    )
-    .ok()?
-    .raw_public_key;
     let record = state
         .authority_commits()
         .committed_event(&event_id)
@@ -931,7 +880,7 @@ pub(crate) async fn current_agent_endpoint_key(
         .ok_or_else(|| "Agent producer is not an account ActorId".to_owned())?
         .principal_id;
     let agent = state
-        .agent_pairings()
+        .agent_principals()
         .agent(agent_id.as_str())
         .await
         .map_err(|error| error.to_string())?

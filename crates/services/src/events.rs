@@ -1553,7 +1553,7 @@ impl MlsKeyPackageService {
         self.key_packages.peer_claim_by_claim_id(claim_id).await
     }
     /// The Welcome binding the claim destination recorded for `claim_id`
-    /// when it queued that claim's Welcome (decision 0121).
+    /// when it queued that claim's Welcome.
     pub async fn claim_welcome_binding(
         &self,
         claim_id: &str,

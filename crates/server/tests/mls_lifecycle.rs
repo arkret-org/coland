@@ -1267,7 +1267,7 @@ async fn mls_lifecycle_body() {
     );
 
     // ACK first: consume reads the claim's Welcome binding, never the queue
-    // row, so it has no order against the ACK (decision 0121).
+    // row, so it has no order against the ACK.
     let acknowledgement_token = page
         .acknowledgement_token
         .clone()

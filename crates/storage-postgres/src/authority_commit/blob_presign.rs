@@ -128,24 +128,21 @@ async fn realm_denial(
         return Ok(Some(Denial::ReadBanned));
     }
 
-    let Some(genesis) =
+    let Some(_) =
         crate::committed_disclosure::accepted_full_event_in_connection(conn, &realm.event_id())
             .await?
     else {
         return Ok(Some(Denial::Unconfirmed));
     };
-    if coland_domain::kinds::payload_declares_minimal_metadata_realm(
-        &serde_json::to_value(&genesis.event.payload).map_err(PersistenceError::database)?,
-    ) {
-        return Ok(Some(Denial::RoutingUnlinkability));
-    }
     match crate::realm_bootstrap_current_states::asset_privacy_policy_at_snapshot(conn, realm)
         .await?
     {
         Some(CurrentState::Value { value, .. }) => {
             let policy: RealmAssetPrivacyPolicyValue =
                 serde_json::from_value(value).map_err(PersistenceError::database)?;
-            if policy.direct_download_allowed == Some(true) {
+            if policy.routing_unlinkability_required == Some(true) {
+                Ok(Some(Denial::RoutingUnlinkability))
+            } else if policy.permits_direct_download() {
                 Ok(None)
             } else {
                 Ok(Some(Denial::DirectDownloadDisallowed))

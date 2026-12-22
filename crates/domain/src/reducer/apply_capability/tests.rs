@@ -137,7 +137,7 @@ mod agent_key_tests {
     }
 
     #[test]
-    fn pairing_replacement_of_same_key_requires_exact_supersedes() {
+    fn renewal_of_same_key_requires_exact_supersedes() {
         let mut state = ProjectionState::default();
         let old_event = "ak:event:AV97PI2Y6Qum1pZ62jB1P6M_I7KjPy5KVQxs3bDBUkws";
         let new_event = "ak:event:AcQWkV0enAXbpr18oGw1oRi_yX4oOxV_-eTJTh_5RzRv";
@@ -161,7 +161,6 @@ mod agent_key_tests {
                 "agent_id": AGENT,
                 "key_id": key_id,
                 "accepted_event_id": new_event,
-                "approval_evidence": { "kind": "pairing_request" },
             }),
         ));
         assert!(matches!(
@@ -180,7 +179,6 @@ mod agent_key_tests {
                 "agent_id": AGENT,
                 "key_id": key_id,
                 "accepted_event_id": new_event,
-                "approval_evidence": { "kind": "pairing_request" },
                 "supersedes": [{
                     "key_id": key_id,
                     "authorized_event_id": old_event,

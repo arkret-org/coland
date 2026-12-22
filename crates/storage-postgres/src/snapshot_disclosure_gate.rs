@@ -2678,7 +2678,7 @@ fn disclose_proved_rows(
             | CurrentSelector::InviteDirectedInvitee { .. }
             | CurrentSelector::CapabilityGrant { .. } => {}
             CurrentSelector::RealmSchema => {
-                let schema_val: arkret_models_kernel::governance::realm_lifecycle::RealmSchemaValue =
+                let schema_val: arkret_models_kernel::governance::realm_lifecycle::RealmSchemaPayload =
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
                 if !schema_val
                     .schema_refs

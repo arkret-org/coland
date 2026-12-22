@@ -257,7 +257,7 @@ pub use accounts::*;
 pub use actor_private_events::PgActorPrivateEventStore;
 pub use actor_profiles::PgActorProfileStore;
 pub use agent_membership_cascades::*;
-pub(crate) use agent_principal_row::{AgentPrincipalRow, pack_runtime_key_material};
+pub(crate) use agent_principal_row::AgentPrincipalRow;
 pub use agents::*;
 pub use applets::*;
 pub use audit::*;

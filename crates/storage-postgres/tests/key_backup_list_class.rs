@@ -1,6 +1,6 @@
 //! `KeysBackupsPage` has exactly one backup class on real PostgreSQL.
 //!
-//! key-management §7.5.0 / §7.6.1 (decision 0097): the list producer returns
+//! key-management §7.5.0 / §7.6.1: the list producer returns
 //! the confirmed `secret_storage` pointer and nothing else, and the metadata
 //! page it serves can only hold `secret_storage` envelopes. `mls_history`,
 //! private classes and unclassifiable rows are rejected by the initial schema,

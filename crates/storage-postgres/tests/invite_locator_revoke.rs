@@ -426,3 +426,126 @@ async fn issuance_replays_only_while_the_exact_credential_is_live() {
         IssuedLocator::Conflict
     ));
 }
+
+#[tokio::test]
+async fn manageable_page_rechecks_live_owner_expiry_and_first_binding_after_a_deleted_boundary() {
+    use arkret_models_kernel::governance::invite_addressing::{
+        InviteLocatorListState::{Active, ConsumedRevocable},
+        PrincipalLocatorDisplayHint,
+    };
+    let db = TestDatabase::lease().await;
+    let owner = account("home");
+    let other = account("other");
+    seed_private_owner(&db, &owner).await;
+    seed_private_owner(&db, &other).await;
+    let store = PgInviteLocatorStore { pool: db.pool() };
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    let make = |id: u8, minutes: i64, single_use: bool| InviteLocatorRecord {
+        locator_id: format!("ak:invite_locator:01964137-0000-7000-8000-{id:012}"),
+        token_digest: digest(&format!("secret-{id}")).to_string(),
+        subject_id: owner.principal_id.to_string(),
+        recipient_id: owner.station_id.to_string(),
+        service_resolution: None,
+        issued_at: now - SignedDuration::from_mins(1),
+        expires_at: now + SignedDuration::from_mins(minutes),
+        one_time_use: single_use,
+        display_hint: Some(PrincipalLocatorDisplayHint {
+            display_name_hint: Some(format!("label-{id}")),
+            avatar_blob_ref: None,
+        }),
+        revoked_at: None,
+        consumed_at: None,
+    };
+    let boundary = make(2, 5, false);
+    let consumed = make(3, 5, true);
+    let reusable = make(1, 6, false);
+    let expired = make(4, 0, false);
+    let mut foreign = make(5, 1, false);
+    foreign.recipient_id = other.station_id.to_string();
+    for r in [&foreign, &expired, &reusable, &consumed, &boundary] {
+        store.insert(r, 16, now).await.unwrap();
+    }
+    let signed = digest("one-use");
+    assert!(
+        store
+            .register_resolution(&consumed, &signed, now)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .register_resolution(&reusable, &digest("multi-use"), now)
+            .await
+            .unwrap()
+    );
+    let first = store.manageable_page(&owner, None, 1).await.unwrap();
+    assert_eq!(first.len(), 2, "page plus a single visible lookahead");
+    assert_eq!(first[0].locator_id.as_str(), boundary.locator_id);
+    assert_eq!(first[0].state, Active);
+    assert_eq!(first[1].locator_id.as_str(), consumed.locator_id);
+    assert_eq!(first[1].state, ConsumedRevocable);
+    assert_eq!(first[1].display_hint, consumed.display_hint);
+    let encoded = serde_json::to_string(&first).unwrap();
+    for forbidden in [
+        "token",
+        "digest",
+        "reference",
+        "delivery",
+        "principal_id",
+        "station_id",
+        "service_resolution",
+    ] {
+        assert!(!encoded.contains(forbidden));
+    }
+    assert_eq!(
+        store.manageable_page(&other, None, 64).await.unwrap().len(),
+        1
+    );
+    let after = Some((first[0].expires_at, first[0].locator_id.as_str()));
+    store
+        .revoke(&owner, &boundary.locator_id, now)
+        .await
+        .unwrap()
+        .unwrap();
+    let earlier = make(6, 4, false);
+    store.insert(&earlier, 16, now).await.unwrap();
+    let page = store.manageable_page(&owner, after, 64).await.unwrap();
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[0], first[1]);
+    assert_eq!(page[1].state, Active);
+    assert_eq!(page[1].locator_id.as_str(), reusable.locator_id);
+    assert!(
+        store
+            .pending_resolution(&consumed.token_digest, now)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let bind = async {
+        store
+            .bind_delivery(
+                &owner,
+                &signed,
+                &digest("intent"),
+                coland_storage::InviteTransportAttempt {
+                    key_digest: &digest("key"),
+                    request_digest: &digest("body"),
+                },
+                consumed.expires_at,
+                now,
+            )
+            .await
+            .unwrap()
+    };
+    let (bound, revoked) = tokio::join!(bind, store.revoke(&owner, &consumed.locator_id, now));
+    assert_ne!(
+        bound.is_some(),
+        revoked.unwrap().is_some(),
+        "exactly one operation wins"
+    );
+    let tail = store.manageable_page(&owner, after, 64).await.unwrap();
+    assert_eq!(tail, vec![page[1].clone()]);
+    let refreshed = store.manageable_page(&owner, None, 64).await.unwrap();
+    assert_eq!(refreshed.len(), 2);
+    assert_eq!(refreshed[0].locator_id.as_str(), earlier.locator_id);
+}

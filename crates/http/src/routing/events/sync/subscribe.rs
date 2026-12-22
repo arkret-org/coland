@@ -99,19 +99,6 @@ fn refresh_private_windows(body: &AccountSubscribeParameters, opening: bool) -> 
         || body.replace_filter == Some(true)
 }
 
-fn delta_line(
-    frame: &arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame,
-    originals: bool,
-) -> Bytes {
-    if originals {
-        return ndjson_line(frame);
-    }
-    let projected =
-        arkret_models_collaboration::sync_frames::committed_event_subscribe::project_delta(frame)
-            .expect("validated account delta must retain its typed event windows");
-    ndjson_line(&projected)
-}
-
 pub(super) async fn account_response(
     depot: &mut Depot,
     req: &Request,
@@ -448,7 +435,6 @@ pub(super) async fn account_response(
             return;
         }
     };
-    let originals = body.include_authority_signatures.unwrap_or(false);
     let initial_cursor = response.cursor.clone();
     // An unavailable detail has no new data or durable detail position. If
     // returned immediately on every continuation, the detail/global turn
@@ -480,7 +466,7 @@ pub(super) async fn account_response(
                     return;
                 }
             };
-            let line = delta_line(&response, originals);
+            let line = ndjson_line(&super::segment_page::AccountDelta(&response,body.include_authority_signatures.unwrap_or(false)));
             if let Some(guard) = delivery.as_mut() && !guard.prepare_handoff().await {
                 yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
                 return;
@@ -579,7 +565,7 @@ pub(super) async fn account_response(
                                 return;
                             }
                         };
-                        let line = delta_line(&final_snapshot, originals);
+                        let line = ndjson_line(&super::segment_page::AccountDelta(&final_snapshot,body.include_authority_signatures.unwrap_or(false)));
                         if let Some(guard) = delivery.as_mut() && !guard.prepare_handoff().await {
                             yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
                             return;
@@ -696,7 +682,7 @@ pub(super) async fn account_response(
                                 return;
                             }
                         };
-                        let line = delta_line(&delta, originals);
+                        let line = ndjson_line(&super::segment_page::AccountDelta(&delta,body.include_authority_signatures.unwrap_or(false)));
                         if let Some(guard) = delivery.as_mut() && !guard.prepare_handoff().await {
                             yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
                             return;

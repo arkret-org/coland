@@ -67,11 +67,11 @@ struct PriorIssue {
 
 #[async_trait]
 impl InviteLocatorStore for PgInviteLocatorStore {
-    async fn manageable(
+    async fn manageable_page(
         &self,
         owner: &arkret_wire::AccountId,
-        after: Option<(arkret_canonical::Timestamp, String)>,
-        limit: u32,
+        after: Option<(arkret_canonical::Timestamp, &str)>,
+        limit: u16,
     ) -> PersistenceResult<
         Vec<arkret_models_kernel::governance::invite_addressing::InviteLocatorListEntry>,
     > {
@@ -87,37 +87,46 @@ impl InviteLocatorStore for PgInviteLocatorStore {
             #[diesel(sql_type = Timestamptz)]
             expires_at: arkret_canonical::Timestamp,
             #[diesel(sql_type = Bool)]
-            single_use: bool,
+            one_time_use: bool,
             #[diesel(sql_type = Bool)]
             consumed: bool,
             #[diesel(sql_type = Nullable<Jsonb>)]
             display_hint: Option<Value>,
         }
-        let (expiry, id) = after.unzip();
         let mut conn = pg_conn(&self.pool).await?;
-        let rows = conn.transaction::<_,PgTransactionError,_>(async move |conn| {
-            // The account lock rechecks lifecycle after waiting under READ COMMITTED.
-            // While held, one statement snapshots every eligibility predicate.
-            crate::pcr_private_authority::require_active_account_owner(conn, owner).await?;
-            let rows = sql_query(
-                "SELECT l.locator_id, l.issued_at, l.expires_at, l.one_time_use AS single_use,
-                        l.consumed_at IS NOT NULL AS consumed, l.record_payload->'display_hint' AS display_hint
-                 FROM invite_locators l
-                 WHERE l.subject_id=$1 AND l.recipient_id=$2 AND l.revoked_at IS NULL
-                   AND l.expires_at>statement_timestamp()
-                   AND (l.consumed_at IS NULL OR (l.one_time_use AND NOT EXISTS (
-                       SELECT 1 FROM invite_locator_bindings b WHERE b.one_time_locator=l.locator_id)))
-                   AND ($3::timestamptz IS NULL OR (l.expires_at,l.locator_id COLLATE \"C\")>($3,$4))
-                 ORDER BY l.expires_at,l.locator_id COLLATE \"C\" LIMIT $5"
-            )
-            .bind::<Text,_>(owner.principal_id.as_str())
-            .bind::<Text,_>(owner.station_id.as_str())
-            .bind::<Nullable<Timestamptz>,_>(expiry)
-            .bind::<Nullable<Text>,_>(id)
-            .bind::<BigInt,_>(i64::from(limit.min(64))+1)
-            .load::<Metadata>(&mut *conn).await?;
-            Ok(rows)
-        }).await.map_err(PgTransactionError::into_persistence)?;
+        let rows = conn
+            .transaction::<_, PgTransactionError, _>(async |conn| {
+                crate::pcr_private_authority::require_active_account_owner(conn, owner).await?;
+                // One statement snapshot for revocation, first binding and expiry.
+                // Older rows may carry sub-millisecond precision. Compare the
+                // canonical timestamp that the caller sees, even for those rows.
+                let rows = sql_query(
+                    r#"SELECT locator_id, date_trunc('milliseconds', issued_at) AS issued_at,
+                       date_trunc('milliseconds', expires_at) AS expires_at, one_time_use,
+                       consumed_at IS NOT NULL AS consumed,
+                       NULLIF(record_payload->'display_hint','null'::jsonb) AS display_hint
+                   FROM invite_locators l
+                   WHERE subject_id=$1 AND recipient_id=$2 AND revoked_at IS NULL
+                     AND date_trunc('milliseconds', expires_at)>statement_timestamp()
+                     AND (consumed_at IS NULL OR one_time_use)
+                     AND NOT EXISTS (SELECT 1 FROM invite_locator_bindings b
+                                     WHERE b.one_time_locator=l.locator_id)
+                     AND ($3::timestamptz IS NULL OR
+                         (date_trunc('milliseconds', expires_at), locator_id COLLATE "C") > ($3,$4))
+                   ORDER BY date_trunc('milliseconds', l.expires_at), locator_id COLLATE "C"
+                   LIMIT $5"#,
+                )
+                .bind::<Text, _>(owner.principal_id.as_str())
+                .bind::<Text, _>(owner.station_id.as_str())
+                .bind::<Nullable<Timestamptz>, _>(after.map(|(t, _)| t))
+                .bind::<Nullable<Text>, _>(after.map(|(_, id)| id))
+                .bind::<BigInt, _>(i64::from(limit.min(64)) + 1)
+                .load::<Metadata>(conn)
+                .await?;
+                Ok(rows)
+            })
+            .await
+            .map_err(PgTransactionError::into_persistence)?;
         rows.into_iter()
             .map(|row| {
                 Ok(InviteLocatorListEntry {
@@ -125,13 +134,16 @@ impl InviteLocatorStore for PgInviteLocatorStore {
                         .map_err(PersistenceError::database)?,
                     issued_at: row.issued_at,
                     expires_at: row.expires_at,
-                    single_use: row.single_use,
+                    single_use: row.one_time_use,
                     state: if row.consumed {
                         InviteLocatorListState::ConsumedRevocable
                     } else {
                         InviteLocatorListState::Active
                     },
-                    display_hint: serde_json::from_value(row.display_hint.unwrap_or(Value::Null))
+                    display_hint: row
+                        .display_hint
+                        .map(serde_json::from_value)
+                        .transpose()
                         .map_err(PersistenceError::database)?,
                 })
             })

@@ -83,11 +83,12 @@ pub enum IssuedLocator {
 }
 #[async_trait]
 pub trait InviteLocatorStore: Send + Sync {
-    async fn manageable(
+    /// Live metadata in wire order, including at most one lookahead entry.
+    async fn manageable_page(
         &self,
         owner: &arkret_wire::AccountId,
-        after: Option<(Timestamp, String)>,
-        limit: u32,
+        after: Option<(Timestamp, &str)>,
+        limit: u16,
     ) -> PersistenceResult<
         Vec<arkret_models_kernel::governance::invite_addressing::InviteLocatorListEntry>,
     >;

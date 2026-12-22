@@ -314,18 +314,45 @@ async fn send_unmetered(
     send_encoded(socket, bytes).await
 }
 
-async fn send_projected_delta(
-    socket: &mut WebSocket,
+fn delivery_bytes(
     frame: &WebSocketServerFrame,
-    delta: &AccountSubscribeFrame,
-) -> Result<(), WebSocketCloseCode> {
-    let mut value = serde_json::to_value(frame).map_err(|_| WebSocketCloseCode::InternalError)?;
-    value["payload"] =
-        arkret_models_collaboration::sync_frames::committed_event_subscribe::project_delta(delta)
-            .map_err(|_| WebSocketCloseCode::InternalError)?;
-    let bytes = arkret_canonical::canonical_json_bytes(&value)
-        .map_err(|_| WebSocketCloseCode::InternalError)?;
-    send_encoded(socket, bytes).await
+    parameters: &WebSocketOpenParameters,
+) -> Result<Vec<u8>, WebSocketCloseCode> {
+    match (frame, parameters) {
+        (
+            WebSocketServerFrame::Data {
+                payload: WebSocketDataPayload::Events(events),
+                channel_id,
+            },
+            WebSocketOpenParameters::Events(params),
+        ) if !params.include_authority_signatures.unwrap_or(false) => {
+            let mut projected = events.clone();
+            projected.project_ordinary_event();
+            let delivered = events_frame(channel_id, *projected);
+            delivered
+                .validate()
+                .map_err(|_| WebSocketCloseCode::InternalError)?;
+            arkret_canonical::canonical_json_bytes(&delivered)
+        }
+        (
+            WebSocketServerFrame::Data {
+                payload: WebSocketDataPayload::Account(delta),
+                ..
+            },
+            WebSocketOpenParameters::Account(params),
+        ) if !params.include_authority_signatures.unwrap_or(false) => {
+            let mut value =
+                serde_json::to_value(frame).map_err(|_| WebSocketCloseCode::InternalError)?;
+            value["payload"] =
+                arkret_models_collaboration::sync_frames::committed_event_subscribe::project_delta(
+                    delta,
+                )
+                .map_err(|_| WebSocketCloseCode::InternalError)?;
+            arkret_canonical::canonical_json_bytes(&value)
+        }
+        _ => arkret_canonical::canonical_json_bytes(frame),
+    }
+    .map_err(|_| WebSocketCloseCode::InternalError)
 }
 
 async fn send_encoded(socket: &mut WebSocket, bytes: Vec<u8>) -> Result<(), WebSocketCloseCode> {
@@ -1382,8 +1409,9 @@ async fn connection_inner(
                             ready.notify_one();continue;
                         }
                     };
-                    let actual_length=match frame.length(){Ok(length)=>length,Err(_)=>return WebSocketCloseCode::InternalError};
                     let PendingFrame::Ready(ready_frame)=&frame else{return WebSocketCloseCode::InternalError;};
+                    let wire=match delivery_bytes(ready_frame,&read_inputs){Ok(bytes)=>bytes,Err(code)=>return code};
+                    let actual_length=wire.len();
                     if actual_length>MAX_FRAME as usize || ready_frame.validate().is_err() {
                         channels.remove(&channel_id);schedule.retain(|id|id!=&channel_id);
                         if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_id,ErrorCode::RateLimited)).await{return code;}
@@ -1399,20 +1427,7 @@ async fn connection_inner(
                     if delivery.as_ref().is_some_and(|guard| !guard.permits_handoff()) {
                         return WebSocketCloseCode::PolicyViolation;
                     }
-                    let transmission = match (ready_frame, &read_inputs) {
-                        (WebSocketServerFrame::Data {payload: WebSocketDataPayload::Events(events), channel_id}, WebSocketOpenParameters::Events(params))
-                            if !params.include_authority_signatures.unwrap_or(false) => {
-                            let mut projected = events.clone();
-                            projected.project_ordinary_event();
-                            send_unmetered(socket, &events_frame(channel_id, *projected)).await
-                        }
-                        (WebSocketServerFrame::Data {payload: WebSocketDataPayload::Account(delta), ..}, WebSocketOpenParameters::Account(params))
-                            if !params.include_authority_signatures.unwrap_or(false) => {
-                            send_projected_delta(socket, ready_frame, delta).await
-                        }
-                        _ => send_unmetered(socket,ready_frame).await,
-                    };
-                    if let Err(code)=transmission{return code;}
+                    if let Err(code)=send_encoded(socket,wire).await{return code;}
                     if let Some(guard) = delivery && guard.finish().await.is_err() {return WebSocketCloseCode::InternalError;}
                     if ending {
                         channels.remove(&channel_id);schedule.retain(|id|id!=&channel_id);

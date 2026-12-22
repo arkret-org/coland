@@ -11,6 +11,7 @@ use salvo::http::StatusCode;
 use salvo::prelude::*;
 use serde::Serialize;
 
+use crate::routing::events::sync::segment_page::SelfScan;
 use crate::state::AppState;
 
 #[cfg(feature = "conformance-harness")]
@@ -1291,17 +1292,23 @@ async fn submit_applet_control(
 
 #[handler]
 async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
-    let originals = match req.uri().query() {
-        None | Some("") | Some("include_authority_signatures=false") => false,
-        Some("include_authority_signatures=true") => true,
-        _ => {
+    let mut signatures = None;
+    for (key, value) in
+        url::form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes())
+    {
+        if key != "include_authority_signatures"
+            || signatures.is_some()
+            || !matches!(value.as_ref(), "true" | "false")
+        {
             return crate::error::render_error_code(
                 ErrorCode::ParamInvalid,
                 res,
-                "invalid stream scan signature query",
+                "invalid stream scan query",
             );
         }
-    };
+        signatures = Some(value == "true");
+    }
+    let originals = signatures.unwrap_or(false);
     let app_state = match state(depot) {
         Ok(state) => state,
         Err(error) => {
@@ -1396,7 +1403,7 @@ async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
         );
     };
     if let Some(outcome) =
-        crate::routing::events::pcr_history::page(app_state, &session, &request).await
+        crate::routing::events::pcr_history::page(app_state, &session, &request, originals).await
     {
         match outcome {
             Ok(outcome) => {
@@ -1479,8 +1486,10 @@ async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
             match crate::routing::events::sync::content_delivery_guard(app_state, &session, &input)
                 .await
             {
-                Ok(Some(guard)) => project_self_scan(page, originals)
-                    .and_then(|payload| coland_http::result::guarded_json_ok(payload, Some(guard))),
+                Ok(Some(guard)) => coland_http::result::guarded_json_ok(
+                    SelfScan(page.clone(), originals),
+                    Some(guard),
+                ),
                 Ok(None) => Err(crate::error::AppError::capability_denied(
                     "no private delivery authority",
                 )),
@@ -1729,6 +1738,9 @@ async fn hosted_project_scan(
     let account = account.clone();
     let governor = governor.clone();
     let scan = scan.clone();
+    let originals = req
+        .query::<bool>("include_authority_signatures")
+        .unwrap_or(false);
     no_store(res);
     res.headers_mut().insert(
         salvo::http::header::CONTENT_TYPE,
@@ -1755,7 +1767,7 @@ async fn hosted_project_scan(
             )
             .await
             .map_err(|_| refused())?;
-            let bytes = arkret_canonical::canonical_json_bytes(&page).map_err(|_| refused())?;
+            let bytes = arkret_canonical::canonical_json_bytes(&SelfScan(page,originals)).map_err(|_| refused())?;
             crate::routing::identity::auth::revalidate_current_read_session(
                 &state, &session, Some(&secret),
             )
@@ -1779,22 +1791,12 @@ async fn hosted_project_scan(
     Ok(())
 }
 
-fn project_self_scan(
-    page: &arkret_wire::StreamScanResponseBody,
-    originals: bool,
-) -> Result<serde_json::Value, coland_http::error::AppError> {
-    arkret_models_collaboration::sync_frames::committed_event_subscribe::project_scan(
-        page, originals,
-    )
-    .map_err(|err| coland_http::error::AppError::schema_violation(err.to_string()))
-}
-
 async fn native_stream_scan(
     state: &AppState,
     device: &crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice,
     request: StreamScanRequestBody,
     originals: bool,
-) -> coland_http::result::GuardedJsonResult<serde_json::Value> {
+) -> coland_http::result::GuardedJsonResult<SelfScan> {
     let unavailable = self_scan_target_not_found;
     request
         .validate()
@@ -1859,7 +1861,7 @@ async fn native_stream_scan(
     )
     .await
     .map_err(|_| unavailable())?;
-    coland_http::result::guarded_json_ok(project_self_scan(&outcome, originals)?, Some(guard))
+    coland_http::result::guarded_json_ok(SelfScan(outcome, originals), Some(guard))
 }
 
 const SELF_SCAN_NOT_FOUND: &str = "committed stream not found";
@@ -1897,10 +1899,7 @@ fn render_stream_scan(
                 return render_service_error(res, invalid_application_output(error));
             }
             no_store(res);
-            match project_self_scan(&outcome, originals) {
-                Ok(value) => res.render(Json(value)),
-                Err(error) => render_self_scan_target_error(res, error),
-            }
+            res.render(Json(SelfScan(outcome, originals)));
         }
         Ok(coland_storage::AccountStreamScan::NotAuthorized) => {
             #[cfg(feature = "conformance-harness")]

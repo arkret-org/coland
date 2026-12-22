@@ -562,6 +562,7 @@ mod subscribe;
 pub(crate) use subscribe::*;
 mod committed_subscription;
 mod events_query;
+pub(crate) mod segment_page;
 pub(crate) mod websocket;
 pub(crate) use events_query::*;
 

@@ -901,6 +901,15 @@ mod tests {
         );
         assert_eq!(cache.page_plans.lock().unwrap().len(), cached_plans);
 
+        for field in ["installation_nonce", "full_manifest_digest"] {
+            let mut legacy = serde_json::to_value(&request).unwrap();
+            legacy[field] = if field == "installation_nonce" {
+                serde_json::json!(arkret_canonical::base64url_encode([9; 32]))
+            } else {
+                serde_json::json!(arkret_canonical::canonical_sha256(&first.manifest).unwrap())
+            };
+            assert!(serde_json::from_value::<MlsRosterAuthorityReadRequestBody>(legacy).is_err());
+        }
         assert_eq!((first.page_index, first.records.len()), (0, 256));
         assert_eq!(
             (first.manifest.total_record_count, first.manifest.page_count),
@@ -916,6 +925,20 @@ mod tests {
         request.cursor = first.next_cursor.clone();
         let second = page(sign_page(&request, &issuer, &method, &key, now, facts.clone()).unwrap());
         assert_eq!((second.page_index, second.records.len()), (1, 1));
+        for page in [&first, &second] {
+            assert!(
+                serde_json::to_value(page)
+                    .unwrap()
+                    .get("installation")
+                    .is_none()
+            );
+            assert_eq!(page.manifest.signature, first.manifest.signature);
+        }
+        let records: Vec<_> = first.records.iter().chain(&second.records).collect();
+        assert_eq!(
+            arkret_canonical::canonical_sha256(&records).unwrap(),
+            first.manifest.records_digest.as_str()
+        );
         assert!(second.next_cursor.is_none());
         assert_eq!(
             arkret_canonical::canonical_json_bytes(&first.manifest).unwrap(),
@@ -1008,6 +1031,20 @@ mod tests {
         request.cursor = first.next_cursor.clone();
         let second = page(sign_page(&request, &issuer, &method, &key, now, facts.clone()).unwrap());
         assert_eq!((second.page_index, second.records.len()), (1, 1));
+        for page in [&first, &second] {
+            assert!(
+                serde_json::to_value(page)
+                    .unwrap()
+                    .get("installation")
+                    .is_none()
+            );
+            assert_eq!(page.manifest.signature, first.manifest.signature);
+        }
+        let records: Vec<_> = first.records.iter().chain(&second.records).collect();
+        assert_eq!(
+            arkret_canonical::canonical_sha256(&records).unwrap(),
+            first.manifest.records_digest.as_str()
+        );
         assert!(second.next_cursor.is_none());
         assert_eq!(
             arkret_canonical::canonical_json_bytes(&first.manifest).unwrap(),

@@ -760,7 +760,7 @@ pub enum OrdinaryRealmBootstrapCommitOutcome {
 }
 
 /// The peer and HTTP key form the replay namespace. The digest commits to
-/// the complete, canonical request, including the four dynamic attestations.
+/// the complete canonical request, including its founding evidence.
 pub struct DirectForwardKey {
     pub peer: arkret_wire::DidCoreId,
     pub key: arkret_wire::UuidV7,
@@ -1019,6 +1019,20 @@ impl DirectConversationFoundingCommitUnit {
         }
         for (submitted, transaction) in self.submission.events.iter().zip(&self.transactions) {
             transaction.validate()?;
+            match (
+                first
+                    .producer_signer_fact
+                    .as_ref()
+                    .and_then(|fact| fact.as_account_device()),
+                transaction
+                    .producer_signer_fact
+                    .as_ref()
+                    .and_then(|fact| fact.as_account_device()),
+            ) {
+                (Some(a), Some(b)) if arkret_models_collaboration::authority_commit::same_founding_device_authority(a, b) => {}
+                (None, None) => {}
+                _ => return Err(founding_unit_invalid("mixed founding Device authority")),
+            }
             if submitted.event != transaction.event
                 || transaction.expected_authority != *authority
                 || transaction.mls_state.is_some()

@@ -13,8 +13,6 @@ use coland_services::authority_commit::{
 use super::*;
 use crate::routing::collection_cursor;
 
-mod installation_replay;
-
 const MAX_PEER_PAGE_BYTES: usize = 2 * 1024 * 1024;
 
 fn not_found() -> AppError {
@@ -422,17 +420,8 @@ pub(super) async fn resolve_self_mls_roster_authority(
             .await?
         }
     };
-    let mut page = if member_request.installation_nonce.is_some() {
-        Box::pin(verified_installation_page(
-            state,
-            &member_request,
-            governor_cursor.as_deref(),
-        ))
-        .await?
-    } else {
-        member_request.cursor = governor_cursor;
-        member_page(state, &member_request).await?
-    };
+    member_request.cursor = governor_cursor;
+    let mut page = member_page(state, &member_request).await?;
     cursor.issue(state, &mut page.roster.next_cursor).await?;
     guarded_json_ok(
         serde_json::to_value(page).map_err(|_| unavailable())?,
@@ -614,183 +603,6 @@ fn governor_cursor_problem(status: u16, body: &[u8]) -> AppError {
     }
 }
 
-/// A private continuation is useful only after H has verified the exact
-/// signed installation binding. The caller cannot supply a verification flag
-/// or substitute a governor cursor or page hash.
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InstallationContinuation {
-    full_manifest_digest: arkret_wire::Hash,
-    page_index: u64,
-    record_index: u64,
-}
-
-async fn verified_installation_page(
-    state: &AppState,
-    selector: &MlsMemberRosterAuthorityReadRequestBody,
-    cursor: Option<&str>,
-) -> Result<
-    arkret_models_kernel::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody,
-    AppError,
-> {
-    let position: Option<InstallationContinuation> = cursor
-        .map(serde_json::from_str)
-        .transpose()
-        .map_err(|_| invalid_cursor())?;
-    let (peer, mut excerpt) = Box::pin(complete_member_pages(state, selector))
-        .await
-        .inspect_err(|_error| {
-            #[cfg(feature = "conformance-harness")]
-            tracing::warn!(
-                stage = "installation_excerpt",
-                code = _error.wire_code(),
-                "MLS installation verification unavailable"
-            );
-        })?;
-    let manifest = &excerpt[0]
-        .roster
-        .installation
-        .as_ref()
-        .ok_or_else(unavailable)?
-        .manifest;
-    let digest = &manifest.full_manifest_digest;
-    let index = match position {
-        None => 0,
-        Some(position) => {
-            let index = usize::try_from(position.page_index).map_err(|_| invalid_cursor())?;
-            if position.full_manifest_digest != *digest
-                || index == 0
-                || excerpt
-                    .get(index)
-                    .and_then(|page| page.roster.installation.as_ref())
-                    .and_then(|view| view.sources.first())
-                    .map(|source| source.record_index)
-                    != Some(position.record_index)
-            {
-                return Err(invalid_cursor());
-            }
-            index
-        }
-    };
-    let mut exact_excerpt = excerpt.clone();
-    for page in &mut exact_excerpt {
-        page.roster.next_cursor = None;
-    }
-    let cache_key = arkret_canonical::canonical_sha256(&(selector, &peer, &exact_excerpt))
-        .map_err(|_| unavailable())?;
-    let previously_verified = {
-        let mut cache = state.verified_roster_installations.lock();
-        cache.retain(|_, verified_at| verified_at.elapsed() < std::time::Duration::from_secs(120));
-        cache.contains_key(&cache_key)
-    };
-    if !previously_verified {
-        let mut full_selector = selector.clone();
-        full_selector.installation_nonce = None;
-        full_selector.full_manifest_digest = Some(digest.clone());
-        let (full_peer, full) = Box::pin(complete_member_pages(state, &full_selector))
-            .await
-            .inspect_err(|_error| {
-                #[cfg(feature = "conformance-harness")]
-                tracing::warn!(
-                    stage = "installation_frozen_full",
-                    code = _error.wire_code(),
-                    "MLS installation verification unavailable"
-                );
-            })?;
-        if peer.genesis_event_ref != full_peer.genesis_event_ref {
-            return Err(unavailable());
-        }
-        // Prefer the exact native projection when this Station retained all
-        // accepted public state and allocation evidence. Otherwise replay the
-        // complete independent RFC history before accepting the excerpt.
-        let mut verified = state
-            .authority_commits()
-            .verify_roster_projection(&peer, &full, &excerpt, None)
-            .await
-            .map_err(|error| internal_read_error(error, "verify_native_roster_projection"))?;
-        if !verified && full[0].roster.manifest.governance_station_id != state.service_core_id() {
-            if let Some(projection) = installation_replay::replay_history(state, &peer, &full)
-                .await
-                .inspect_err(|_error| {
-                    #[cfg(feature = "conformance-harness")]
-                    tracing::warn!(
-                        stage = "installation_public_replay",
-                        code = _error.wire_code(),
-                        "MLS installation verification unavailable"
-                    );
-                })?
-            {
-                verified = state
-                    .authority_commits()
-                    .verify_roster_projection(&peer, &full, &excerpt, Some(projection))
-                    .await
-                    .map_err(|error| {
-                        internal_read_error(error, "verify_replayed_roster_projection")
-                    })?;
-            }
-        }
-        if !verified {
-            #[cfg(feature = "conformance-harness")]
-            tracing::warn!(
-                stage = "installation_projection",
-                "MLS installation verification unavailable"
-            );
-            return Err(unavailable());
-        }
-    }
-    let authority = state
-        .authority_commits()
-        .current_authority(
-            selector
-                .effective_scope
-                .as_realm_scope()
-                .ok_or_else(not_found)?,
-        )
-        .await
-        .map_err(|error| internal_read_error(error, "current_authority"))?
-        .ok_or_else(not_found)?;
-    if authority.generation != manifest.governance_generation
-        || authority.service_id != excerpt[0].roster.manifest.governance_station_id
-    {
-        return Err(unavailable());
-    }
-    recheck_self_cut(state, selector, &peer, &authority).await?;
-    if !previously_verified {
-        let mut cache = state.verified_roster_installations.lock();
-        if cache.len() >= 256 {
-            if let Some(oldest) = cache
-                .iter()
-                .min_by_key(|(_, at)| **at)
-                .map(|(key, _)| key.clone())
-            {
-                cache.remove(&oldest);
-            }
-        }
-        cache.insert(cache_key, std::time::Instant::now());
-    }
-    let next = if let Some(page) = excerpt.get(index + 1) {
-        let source = page
-            .roster
-            .installation
-            .as_ref()
-            .and_then(|view| view.sources.first())
-            .ok_or_else(unavailable)?;
-        Some(
-            serde_json::to_string(&InstallationContinuation {
-                full_manifest_digest: digest.clone(),
-                page_index: page.roster.page_index,
-                record_index: source.record_index,
-            })
-            .map_err(|_| unavailable())?,
-        )
-    } else {
-        None
-    };
-    let mut page = excerpt.swap_remove(index);
-    page.roster.next_cursor = next;
-    Ok(page)
-}
-
 async fn complete_member_pages(
     state: &AppState,
     selector: &MlsMemberRosterAuthorityReadRequestBody,
@@ -851,8 +663,6 @@ pub(super) async fn reservation_roster(
         return Err(unavailable());
     }
     let selector = MlsMemberRosterAuthorityReadRequestBody {
-        installation_nonce: None,
-        full_manifest_digest: None,
         effective_scope: reservation.effective_scope.clone(),
         target_commit_event_ref: cut.current_mls_commit_event_ref.clone(),
         target_epoch: cut.epoch,
@@ -987,8 +797,6 @@ pub(super) async fn leaf_creation_history(
         return Ok(None);
     }
     let selector = MlsMemberRosterAuthorityReadRequestBody {
-        installation_nonce: None,
-        full_manifest_digest: None,
         effective_scope: grant.effective_scope.clone(),
         target_commit_event_ref: cut.current_mls_commit_event_ref.clone(),
         target_epoch: cut.epoch,

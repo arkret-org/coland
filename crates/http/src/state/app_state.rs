@@ -109,9 +109,6 @@ pub struct AppState {
     identities: IdentityService,
     account_data: AccountDataService,
     consents: ConsentService,
-    /// Only immutable, independently verified installation bindings are cached.
-    /// Every delivery rechecks live authority and reader cuts in its handler.
-    pub(crate) verified_roster_installations: Arc<Mutex<BTreeMap<String, std::time::Instant>>>,
     contacts: ContactService,
     agent_principals: AgentPrincipalService,
     account_authority_device_pairing: Arc<dyn AccountAuthorityDevicePairingPort>,
@@ -1266,7 +1263,6 @@ impl AppState {
             jobs,
             projections,
             device_history_cache: Default::default(),
-            verified_roster_installations: Default::default(),
             realm_directory,
             account_registration_policy: AccountRegistrationPolicy::default(),
             runtime_guards: RuntimeGuardService::default(),

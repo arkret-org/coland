@@ -45,6 +45,9 @@ fn operations(
                 message_id,
             },
         ) => vec![object_target(realm, message_id.as_str())],
+        Selector::ActorProfileRealmOverride(selector) => {
+            vec![object_target(realm, selector.actor_profile_id.as_str())]
+        }
         Selector::StrandWatch(_)
         | Selector::MemberJoinOrigin(_)
         | Selector::MemberCleanupBasis(_) => {

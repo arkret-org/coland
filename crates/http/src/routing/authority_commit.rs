@@ -1291,6 +1291,17 @@ async fn submit_applet_control(
 
 #[handler]
 async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
+    let originals = match req.uri().query() {
+        None | Some("") | Some("include_authority_signatures=false") => false,
+        Some("include_authority_signatures=true") => true,
+        _ => {
+            return crate::error::render_error_code(
+                ErrorCode::ParamInvalid,
+                res,
+                "invalid stream scan signature query",
+            );
+        }
+    };
     let app_state = match state(depot) {
         Ok(state) => state,
         Err(error) => {
@@ -1303,7 +1314,7 @@ async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
         let Some(request) = parse_closed_body::<StreamScanRequestBody>(req, res).await else {
             return;
         };
-        match native_stream_scan(app_state, device, request).await {
+        match native_stream_scan(app_state, device, request, originals).await {
             Ok(outcome) => {
                 no_store(res);
                 salvo::Scribe::render(outcome, res);
@@ -1468,7 +1479,8 @@ async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
             match crate::routing::events::sync::content_delivery_guard(app_state, &session, &input)
                 .await
             {
-                Ok(Some(guard)) => coland_http::result::guarded_json_ok(page.clone(), Some(guard)),
+                Ok(Some(guard)) => project_self_scan(page, originals)
+                    .and_then(|payload| coland_http::result::guarded_json_ok(payload, Some(guard))),
                 Ok(None) => Err(crate::error::AppError::capability_denied(
                     "no private delivery authority",
                 )),
@@ -1483,7 +1495,7 @@ async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
         }
         return;
     }
-    render_stream_scan(res, &request, result);
+    render_stream_scan(res, &request, result, originals);
 }
 
 /// A loopback-only conformance observer postpones one actual transport poll.
@@ -1767,11 +1779,22 @@ async fn hosted_project_scan(
     Ok(())
 }
 
+fn project_self_scan(
+    page: &arkret_wire::StreamScanResponseBody,
+    originals: bool,
+) -> Result<serde_json::Value, coland_http::error::AppError> {
+    arkret_models_collaboration::sync_frames::committed_event_subscribe::project_scan(
+        page, originals,
+    )
+    .map_err(|err| coland_http::error::AppError::schema_violation(err.to_string()))
+}
+
 async fn native_stream_scan(
     state: &AppState,
     device: &crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice,
     request: StreamScanRequestBody,
-) -> coland_http::result::GuardedJsonResult<arkret_wire::StreamScanResponseBody> {
+    originals: bool,
+) -> coland_http::result::GuardedJsonResult<serde_json::Value> {
     let unavailable = self_scan_target_not_found;
     request
         .validate()
@@ -1836,7 +1859,7 @@ async fn native_stream_scan(
     )
     .await
     .map_err(|_| unavailable())?;
-    coland_http::result::guarded_json_ok(outcome, Some(guard))
+    coland_http::result::guarded_json_ok(project_self_scan(&outcome, originals)?, Some(guard))
 }
 
 const SELF_SCAN_NOT_FOUND: &str = "committed stream not found";
@@ -1866,6 +1889,7 @@ fn render_stream_scan(
     res: &mut Response,
     request: &StreamScanRequestBody,
     result: ServiceResult<coland_storage::AccountStreamScan>,
+    originals: bool,
 ) {
     match result {
         Ok(coland_storage::AccountStreamScan::Page(outcome)) => {
@@ -1873,7 +1897,10 @@ fn render_stream_scan(
                 return render_service_error(res, invalid_application_output(error));
             }
             no_store(res);
-            res.render(Json(outcome));
+            match project_self_scan(&outcome, originals) {
+                Ok(value) => res.render(Json(value)),
+                Err(error) => render_self_scan_target_error(res, error),
+            }
         }
         Ok(coland_storage::AccountStreamScan::NotAuthorized) => {
             #[cfg(feature = "conformance-harness")]

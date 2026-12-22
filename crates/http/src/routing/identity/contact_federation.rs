@@ -655,7 +655,7 @@ pub(crate) async fn verify_original_contact_operation(
     )
     .map_err(|error| super::super::events::peer::schema_violation(error.to_string()))
 }
-async fn verify_round_originals(
+pub(crate) async fn verify_round_originals(
     state: &AppState,
     basis: &ContactRoundBasis,
     events: &[Event],

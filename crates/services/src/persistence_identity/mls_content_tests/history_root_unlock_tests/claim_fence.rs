@@ -480,23 +480,10 @@ async fn prepare(
     request.validate_shape().unwrap();
     let digest = Hash::new(arkret_canonical::canonical_sha256(&request).unwrap()).unwrap();
     let claim_id = format!("ak:keypackage_claim:{}", uuid::Uuid::now_v7());
-    let issuer = arkret_identity::build_authenticated_did_key_service_resolution(
-        account.station_id.clone(),
-        "station".into(),
-        history.station_did.clone(),
-        at,
-    )
-    .unwrap();
-    let station_method = DidUrl::new(format!(
-        "{}#{}",
-        history.station_did,
-        history
-            .station_did
-            .as_str()
-            .strip_prefix("did:key:")
-            .unwrap()
-    ))
-    .unwrap();
+    let fixture = arkret_test_kit::service_identity::ServiceIdentityFixture::station(83);
+    assert_eq!(fixture.service_id, account.station_id);
+    let issuer = fixture.resolution;
+    let station_method = fixture.verification_method;
     let leaf = arkret_mls::author_leaf_from_key_package_bytes(&row.key_package_bytes, 0).unwrap();
     let mut claim_attestation = KeyPackageClaimAttestation {
         endpoint_bundle_id: None,

@@ -179,13 +179,10 @@ async fn verify_mls_source(
     {
         return Err(denied());
     }
-    let (_, leaves) = crate::mls_roster_authority_read::installation::accepted_public_leaves(
-        conn,
-        &full.event,
-        epoch,
-    )
-    .await?
-    .ok_or_else(missing)?;
+    let (_, leaves) =
+        crate::mls_roster_authority_read::accepted_public_leaves(conn, &full.event, epoch)
+            .await?
+            .ok_or_else(missing)?;
     let mut matching = leaves
         .iter()
         .filter(|leaf| &leaf.actor_id == event.actual_signer());

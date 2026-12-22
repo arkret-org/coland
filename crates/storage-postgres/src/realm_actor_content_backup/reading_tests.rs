@@ -1,7 +1,5 @@
 //! Host-directory tests; original Commit crypto remains the SDK verifier's job.
-use arkret_identity::{
-    DidKeyResolver, DidResolver, RealmAuthorityKeyDirectory, RealmAuthorityKeyMap,
-};
+use arkret_identity::{RealmAuthorityKeyDirectory, RealmAuthorityKeyMap};
 use arkret_models_identity::*;
 use arkret_signatures::PublicKeyMaterial;
 use arkret_wire::*;
@@ -9,38 +7,10 @@ use arkret_wire::*;
 use super::insert_archive_signature_key;
 
 fn fixture() -> (AuthenticatedServiceResolution, DetachedObjectSignature) {
-    let key = ed25519_dalek::SigningKey::from_bytes(&[118; 32]);
-    let multibase =
-        arkret_canonical::ed25519_pubkey_to_did_key_multibase(key.verifying_key().as_bytes());
-    let did = Did::new(format!("did:key:{multibase}")).unwrap();
-    let service_id = project_did_to_core_id(&did).unwrap();
-    let document = DidKeyResolver::new().resolve_did(&did).unwrap().document;
-    let head = arkret_canonical::sha256_digest(did.as_str().as_bytes());
-    let version = format!(
-        "synthetic-did-sha256:{}",
-        head.trim_start_matches("sha256:")
-    );
-    let resolution = AuthenticatedServiceResolution {
-        service_id,
-        service_kind: ServiceKind::Station.as_str().into(),
-        method_history_evidence: ResolutionMethodHistoryEvidence::DidKeyExpansion {
-            boundary: ResolutionMethodEvidenceBoundary {
-                from_method_history_head: head.clone(),
-                to_method_history_head: head,
-                from_version_id: version.clone(),
-                to_version_id: version,
-            },
-            evidence: DidBindingEvidenceReceipt {
-                kind: DidBindingEvidenceKind::AkDidBindingEvidenceV1,
-                method: "key".into(),
-                document_digest: normalized_did_document_digest(&document).unwrap(),
-                method_proofs: vec![],
-            },
-        },
-        normalized_did_document: document.try_into().unwrap(),
-    };
+    let fixture = arkret_test_kit::service_identity::ServiceIdentityFixture::station(118);
+    let resolution = fixture.resolution;
     let signature = DetachedObjectSignature {
-        verification_method: DidUrl::new(format!("{did}#{multibase}")).unwrap(),
+        verification_method: fixture.verification_method,
         created_at: "2026-11-15T00:00:00.000Z"
             .parse::<arkret_canonical::Timestamp>()
             .unwrap(),

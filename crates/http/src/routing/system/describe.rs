@@ -655,7 +655,7 @@ mod tests {
     #[test]
     fn conformance_discovery_tokens_are_not_wire_features() {
         let mut description = ServiceDescribe::development(
-            Did::new("did:web:coland.example".to_owned()).unwrap(),
+            Did::new("did:webvh:z6mkfixture:coland.example".to_owned()).unwrap(),
             TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
             ServiceKind::Station,
             vec!["ak.operation_bundle.station.core_base.v1".to_owned()],
@@ -685,7 +685,7 @@ mod tests {
     #[test]
     fn sovereign_security_posture_is_not_a_conformance_claim() {
         let mut description = ServiceDescribe::development(
-            Did::new("did:web:coland.example".to_owned()).unwrap(),
+            Did::new("did:webvh:z6mkfixture:coland.example".to_owned()).unwrap(),
             TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
             ServiceKind::Station,
             vec!["ak.operation_bundle.station.core_base.v1".to_owned()],

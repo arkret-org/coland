@@ -961,12 +961,9 @@ async fn recover_encrypted_message(unresolved_claim: bool) {
     use arkret_crypto::content_history::*;
     use arkret_models_crypto::*;
     let database = TestDatabase::lease().await;
-    let multibase = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
-        ed25519_dalek::SigningKey::from_bytes(&[83; 32])
-            .verifying_key()
-            .as_bytes(),
-    );
-    let station = arkret_wire::Did::new(format!("did:key:{multibase}")).unwrap();
+    let station = arkret_test_kit::service_identity::ServiceIdentityFixture::station(83)
+        .history
+        .did;
     database.bind_device_inventory_station(
         arkret_wire::project_did_to_core_id(&station)
             .unwrap()

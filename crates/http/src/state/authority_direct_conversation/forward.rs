@@ -2,8 +2,9 @@
 //! executes admission. A lost acknowledgement reuses the original signed body.
 
 use arkret_models_collaboration::authority_commit::{
-    DirectConversationFoundingForward, PeerAuthorityForwardDirectConversationRequestBody,
-    PeerAuthoritySubmitHttpBody, PeerAuthoritySubmitRequestBody, PeerAuthoritySubmitResponseBody,
+    DirectConversationFoundingForward, FoundingUnitDeviceEvidence,
+    PeerAuthorityForwardDirectConversationRequestBody, PeerAuthoritySubmitHttpBody,
+    PeerAuthoritySubmitRequestBody, PeerAuthoritySubmitResponseBody,
     direct_founding_device_forward_body_digest,
 };
 use arkret_models_kernel::authority_commit::{
@@ -84,8 +85,9 @@ async fn freeze(
                 .as_str()
                 .cmp(b.endpoint_bundle_id.as_str())
         });
-        // All four origin attestations are issued by this Station under one
-        // pinned method version, so every index is zero.
+        if bundles.len() != 1 {
+            return Err(invalid("Direct founding requires one Device authorization"));
+        }
         resolutions.push(
             crate::routing::system::service_resolution::current_authenticated_service_resolution(
                 state,
@@ -101,20 +103,17 @@ async fn freeze(
             crate::routing::session_budget::anchor(session),
         )
         .map_err(wire_refusal)?;
-        let mut devices = Vec::with_capacity(4);
-        for item in &unit.events {
-            let source =
-                fresh_non_managed_device_evidence(state, &item.event, target, &hash, &resolutions)
-                    .await?
-                    .ok_or_else(|| {
-                        missing("founding Event lacks its own producer authorization")
-                    })?;
-            devices.push(source);
-        }
+        let first = fresh_non_managed_device_evidence(state, first, target, &hash, &resolutions)
+            .await?
+            .ok_or_else(|| missing("missing founding Device authorization"))?;
         Some(
-            devices
-                .try_into()
-                .map_err(|_| invalid("expected four founding device attestations"))?,
+            FoundingUnitDeviceEvidence::from_first(
+                first,
+                unit.events
+                    .each_ref()
+                    .map(|item| item.event.event_id.clone()),
+            )
+            .map_err(wire_refusal)?,
         )
     };
     let request = PeerAuthoritySubmitRequestBody::AuthorityForwardDirectConversation(Box::new(
@@ -124,7 +123,7 @@ async fn freeze(
             direct_conversation_founding_forward: DirectConversationFoundingForward {
                 unit: unit.clone(),
                 founding_authority_evidence: authority,
-                producer_device_evidences: devices,
+                producer_device_evidence: devices,
                 producer_agent_evidence: agent,
             },
             endpoint_auth_bundles: bundles,
@@ -286,7 +285,7 @@ pub(in crate::state) async fn accept(
     )
     .await
     .map_err(invalid)?;
-    let hash = if forward.producer_device_evidences.is_some() {
+    let hash = if forward.producer_device_evidence.is_some() {
         direct_founding_device_forward_body_digest(
             &forward.unit.http_body(),
             authority,
@@ -301,7 +300,13 @@ pub(in crate::state) async fn accept(
     let mut producers = Vec::with_capacity(4);
     let now = arkret_canonical::Timestamp::now();
     for (i, item) in forward.unit.events.iter().enumerate() {
-        let device = forward.producer_device_evidences.as_ref().map(|d| &d[i]);
+        let evidence = forward
+            .producer_device_evidence
+            .as_ref()
+            .map(|d| d.for_event(i))
+            .transpose()
+            .map_err(wire_refusal)?;
+        let device = evidence.as_ref();
         let id = device
             .map(|d| &d.endpoint_liveness_attestation.endpoint_bundle_id)
             .or_else(|| {

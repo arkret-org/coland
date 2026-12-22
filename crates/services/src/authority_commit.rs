@@ -502,21 +502,49 @@ impl AuthorityCommitApplication {
         committed_at: Timestamp,
         forwarded: Option<&coland_storage::DirectForwardAdmission>,
     ) -> ServiceResult<coland_storage::DirectConversationFoundingCommitUnit> {
+        submission.validate().map_err(|error| {
+            ServiceError::protocol(arkret_wire::ErrorCode::SchemaViolation, error.to_string())
+        })?;
+        let mut device_authorization: Option<AccountDeviceHistoricalSignerFact> = None;
         let mut previous_head: Option<CommitStreamHead> = None;
         let mut transactions = Vec::with_capacity(4);
         for (index, submitted) in submission.events.iter().enumerate() {
-            let producer_signer_fact = match forwarded.map(|admission| &admission.producers[index])
-            {
+            let fact = match forwarded.map(|admission| &admission.producers[index]) {
                 Some(coland_storage::DirectForwardProducer::Device(source)) => {
-                    Some(source.producer_signer_fact.clone().into())
+                    Some(source.producer_signer_fact.clone())
                 }
                 Some(coland_storage::DirectForwardProducer::Agent(_)) => None,
-                None => self
-                    .store()
-                    .prepare_account_device_signer_fact(&submitted.event, committed_at)
-                    .await?
-                    .map(Into::into),
+                None => {
+                    self.store()
+                        .prepare_account_device_signer_fact(&submitted.event, committed_at)
+                        .await?
+                }
             };
+            if let Some(current) = &fact {
+                if device_authorization.is_none() && index == 0 {
+                    device_authorization = Some(current.clone());
+                }
+                if !device_authorization.as_ref().is_some_and(|first| {
+                    first.actor == current.actor
+                        && first.device_id == current.device_id
+                        && first.verification_method == current.verification_method
+                        && first.key == current.key
+                        && first.accepted_at == current.accepted_at
+                        && first.endpoint_bundle_id == current.endpoint_bundle_id
+                        && current.event_id == submitted.event.event_id
+                }) {
+                    return Err(ServiceError::protocol(
+                        arkret_wire::ErrorCode::FailedPrecondition,
+                        "mixed Direct founding authorizations",
+                    ));
+                }
+            } else if device_authorization.is_some() {
+                return Err(ServiceError::protocol(
+                    arkret_wire::ErrorCode::FailedPrecondition,
+                    "mixed Direct founding producers",
+                ));
+            }
+            let producer_signer_fact = fact.map(Into::into);
             let commit = build_signed_event_commit(
                 &submitted.event,
                 authority,

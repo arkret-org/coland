@@ -1,7 +1,6 @@
 DROP TABLE IF EXISTS blob_creation_keys;
 DROP TABLE IF EXISTS resumable_blob_reservations;
 DROP TABLE IF EXISTS public.tus_staging_volume;
-DROP TABLE IF EXISTS mls_roster_frozen_manifests;
 DROP TABLE IF EXISTS mls_roster_leaf_origins;
 DROP FUNCTION IF EXISTS member_join_eligible(text,text,text);
 DROP TABLE IF EXISTS member_join_dispositions;

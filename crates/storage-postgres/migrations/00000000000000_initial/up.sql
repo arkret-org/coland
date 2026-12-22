@@ -2381,6 +2381,7 @@ CREATE TABLE public.invite_locators (
     consumed_at timestamp with time zone
 );
 
+CREATE INDEX invite_locators_manageable_idx ON public.invite_locators (subject_id, recipient_id, expires_at, locator_id COLLATE "C") WHERE revoked_at IS NULL;
 CREATE INDEX invite_locators_subject_active_idx ON public.invite_locators USING btree (subject_id, expires_at) WHERE revoked_at IS NULL AND consumed_at IS NULL;
 
 -- The index stores H(D), never the bearer proof or D. Resolve and first use
@@ -5396,15 +5397,6 @@ CREATE TABLE mls_roster_leaf_origins (
     PRIMARY KEY (scope_key, origin_event_ref, origin_signature_key),
     UNIQUE (scope_key, created_epoch, leaf_index)
 );
-
--- Freeze the complete signed manifest at issuance. The records themselves
--- remain the immutable native originals and are rechecked at every read.
-CREATE TABLE mls_roster_frozen_manifests (
-    selector jsonb PRIMARY KEY,
-    full_manifest_digest text NOT NULL,
-    manifest jsonb NOT NULL
-);
-CREATE INDEX mls_roster_frozen_by_manifest ON mls_roster_frozen_manifests(full_manifest_digest);
 
 CREATE TABLE mls_roster_add_claims (
  scope_key TEXT COLLATE "C" NOT NULL,

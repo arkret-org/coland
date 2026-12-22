@@ -2055,6 +2055,7 @@ async fn revalidate_projection_inputs_in_connection(
         let (stream, revision) = match entry {
             Entry::MessageRevision(row) => (&request.stream_ref, &row.revision),
             Entry::Relation(row) => (&request.stream_ref, &row.revision),
+            Entry::ActorProfileRealmOverride(row) => (&request.stream_ref, &row.revision),
             Entry::StrandWatch(row) => (&request.stream_ref, &row.revision),
             Entry::MemberJoinOrigin(row) => (&request.stream_ref, &row.revision),
             Entry::Sidecar(row) => (&request.stream_ref, &row.revision),

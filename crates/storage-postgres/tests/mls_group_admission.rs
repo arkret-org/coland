@@ -1064,8 +1064,6 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
     use arkret_models_kernel::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody;
     use coland_storage::MlsMemberRosterSelectorRead as Selected;
     let member = MlsMemberRosterAuthorityReadRequestBody {
-        installation_nonce: None,
-        full_manifest_digest: None,
         effective_scope: realm_scope(&realm_id),
         target_commit_event_ref: target.authority_commit.event.event_id.clone(),
         target_epoch: 1,
@@ -2381,10 +2379,9 @@ fn signed_claim_batch(
     let expires_at = allocation.map_or(at + jiff::SignedDuration::from_hours(1), |grant| {
         grant.expires_at
     });
-    let signer = ed25519_dalek::SigningKey::from_bytes(&[19; 32]);
-    let multibase =
-        arkret_canonical::ed25519_pubkey_to_did_key_multibase(signer.verifying_key().as_bytes());
-    let method = format!("did:key:{multibase}#{multibase}");
+    let method = arkret_test_kit::service_identity::ServiceIdentityFixture::station(19)
+        .verification_method
+        .to_string();
     let placeholder = || KeyOperationSignature {
         kid: arkret_wire::NonEmptyString::new(method.clone()).unwrap(),
         signature_algorithm: None,
@@ -2999,8 +2996,6 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
     let governance = PgAuthorityCommitStore { pool: pool.clone() };
     let roster_request =
         arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityReadRequestBody {
-            installation_nonce: None,
-            full_manifest_digest: None,
             effective_scope: realm_scope(&realm_id),
             genesis_event_ref: genesis_ref.clone(),
             target_commit_event_ref: commit.authority_commit.event.event_id.clone(),

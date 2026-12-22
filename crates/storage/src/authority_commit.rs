@@ -1301,20 +1301,6 @@ pub struct VerifiedMlsWelcome {
 /// The Station service signs a manifest over these complete ordered records;
 /// leaf indices and the claim batch never enter this result.
 #[derive(Clone, Debug)]
-pub struct MlsRosterProjection {
-    pub governance_generation: u64,
-    pub target_ratchet_tree_ref: arkret_wire::BlobRef,
-    pub sources: Vec<arkret_models_kernel::mls_roster_authority::MlsRosterInstallationSource>,
-}
-
-/// Exact original allocation preimage retained by the claim issuer. None in
-/// the predecessor field denotes the accepted first leaf of its generation.
-#[derive(Clone, Debug)]
-pub struct MlsRosterAllocationOrigin {
-    pub predecessor: Option<arkret_wire::MlsReplacedLeaf>,
-}
-
-#[derive(Clone, Debug)]
 pub struct MlsRosterAuthorityFacts {
     pub endpoint_auth_bundles: Vec<arkret_wire::EndpointAuthBundleEntry>,
     pub group_info_ref: arkret_wire::BlobRef,

@@ -72,9 +72,90 @@ pub(crate) fn open_router() -> Router {
 
 pub(crate) fn self_router() -> Router {
     Router::new()
-        .push(Router::with_path("invite-locators").post(issue_invite_locator))
+        .push(
+            Router::with_path("invite-locators")
+                .get(list_invite_locators)
+                .post(issue_invite_locator),
+        )
         .push(Router::with_path("invite-locators/revoke").post(revoke_invite_locator))
         .push(Router::with_path("invites/dispatch").post(self_invites_dispatch))
+}
+
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(summary = "List manageable invite locators", tags("invites"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
+async fn list_invite_locators(
+    aa: AuthArgs,
+    depot: &mut Depot,
+    req: &mut Request,
+    res: &mut Response,
+) -> JsonResult<arkret_models_kernel::governance::invite_addressing::InviteLocatorListResponseBody>
+{
+    use arkret_models_kernel::governance::invite_addressing::InviteLocatorListResponseBody;
+
+    use super::collection_cursor;
+    let state = depot.get_typed::<AppState>().expect("state injected");
+    let session = aa.authenticated_session(state, req).await?;
+    let owner = invite_locator_owner(state, &session)?;
+    let query = super::frozen_self_list::query(req, 64, &[])?;
+    let limit = query.limit.unwrap_or(32);
+    let grant = session
+        .session_grant
+        .as_ref()
+        .ok_or_else(|| AppError::capability_denied("locator management requires a session"))?;
+    let filter = arkret_server::cursor_filter_digest(&(
+        "ak.self.invite_locator.read.list.v1",
+        limit,
+        &grant.issuer_id,
+        &grant.session_id,
+        &grant.audience_id,
+        &grant.holder_binding,
+    ))
+    .map_err(collection_cursor::cursor_error)?;
+    let context = arkret_server::CursorBindingContext::new(
+        canonical::canonical_json_string(&owner).map_err(|e| AppError::internal(e.to_string()))?,
+        session.human_device_id().cloned(),
+        owner.station_id.clone(),
+        filter,
+    );
+    let (after, expiry) = collection_cursor::resolve(state, query.cursor.as_deref(), &context)
+        .await?
+        .unzip();
+    let mut locators = state
+        .invite_requests()
+        .manageable_locators(&owner, after, limit)
+        .await
+        .map_err(|error| crate::state::actor_private_refusal(error.into()))?;
+    let has_more = locators.len() > limit as usize;
+    locators.truncate(limit as usize);
+    let next_cursor = if has_more {
+        let tail = locators
+            .last()
+            .ok_or_else(|| AppError::internal("empty nonterminal locator page"))?;
+        Some(
+            collection_cursor::issue(
+                state,
+                context,
+                (tail.expires_at, tail.locator_id.as_str()),
+                expiry,
+                Some(session.token_hash.clone()),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let page = InviteLocatorListResponseBody {
+        locators,
+        next_cursor,
+        has_more,
+    };
+    page.validate(limit)
+        .map_err(|e| AppError::internal(e.to_string()))?;
+    set_invite_locator_secret_response_headers(res);
+    json_ok(page)
 }
 
 fn new_invite_locator(

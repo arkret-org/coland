@@ -335,14 +335,37 @@ pub(crate) async fn list_contacts(
 fn optional_contact_event_ref(value: &Option<EventId>) -> Option<EventId> {
     value.clone()
 }
-fn contact_peer_endpoint(
+async fn contact_peer_endpoint(
+    state: &AppState,
     record: &ContactRecord,
     peer: &arkret_wire::ActorId,
 ) -> Option<arkret_models_collaboration::contact_operations::ContactPeerEndpoint> {
     use arkret_models_collaboration::contact_operations::ContactPeerEndpoint;
     let account = peer.as_account_id()?;
-    let bundle = record.contact_round_evidence.as_ref()?;
-    if record.contact_round_id.as_ref() != Some(&bundle.contact_round_id) {
+    // The selector is historical provenance, independent of the two
+    // current proofs required for a new authorization decision. A glare
+    // responder can hold the accepted originals before current refresh.
+    let bundle = record.current_state.round_basis.as_ref()?;
+    if record.contact_round_id.as_ref() != Some(&bundle.contact_round_id)
+        || !bundle.request_receipts.iter().all(|receipt| {
+            let holder = receipt.core.holder.contact_actor_id();
+            let target = receipt.core.peer.contact_actor_id();
+            (holder == record.requester_id && target == record.target_id)
+                || (holder == record.target_id && target == record.requester_id)
+        })
+    {
+        return None;
+    }
+    if let Err(error) = Box::pin(
+        crate::routing::identity::contact_federation::verify_round_originals(
+            state,
+            bundle,
+            &record.current_state.round_events,
+        ),
+    )
+    .await
+    {
+        tracing::debug!(%error, "stored Contact peer endpoint evidence unavailable");
         return None;
     }
     if let Some(response) = &bundle.normal_response_receipt {
@@ -483,19 +506,7 @@ async fn contact_list_rows(
         let peer_endpoint = if row_state == ContactState::Accepted
             && matches!(peer_model, ContactPeer::Human { .. })
         {
-            // Reverify the selected durable round before projecting its peer
-            // producer. Failure omits a selector instead of guessing a device.
-            match Box::pin(contact_write::verify_stored_contact_evidence_for_read(
-                state, &record,
-            ))
-            .await
-            {
-                Ok(()) => contact_peer_endpoint(&record, &peer),
-                Err(error) => {
-                    tracing::debug!(%error, "stored Contact peer endpoint evidence unavailable");
-                    None
-                }
-            }
+            Box::pin(contact_peer_endpoint(state, &record, &peer)).await
         } else {
             None
         };

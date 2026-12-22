@@ -36,29 +36,6 @@ pub trait MlsPort: Send + Sync {
         source_peer: Option<&arkret_wire::DidCoreId>,
     ) -> PersistenceResult<MlsRosterAuthorityRead>;
 
-    /// Rebuild the original sources from this Station's authenticated public
-    /// transitions. Caller authorization is repeated by the enclosing read.
-    async fn mls_roster_projection(
-        &self,
-        request: &arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
-        records: &[arkret_models_kernel::mls_roster_authority::MlsRosterRecord],
-    ) -> PersistenceResult<Option<MlsRosterProjection>>;
-
-    /// Read the exact issuer-held allocation relation for an independently
-    /// authenticated signed claim. It never grants caller visibility itself.
-    async fn mls_roster_retained_allocation(
-        &self,
-        claim: &arkret_wire::KeyPackageClaimAttestation,
-    ) -> PersistenceResult<Option<MlsRosterAllocationOrigin>>;
-
-    async fn mls_roster_frozen_manifest(
-        &self,
-        request: &arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
-        issue: Option<&arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityManifest>,
-    ) -> PersistenceResult<
-        Option<arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityManifest>,
-    >;
-
     /// Evaluate current and target-cut membership, history and policy in one
     /// repeatable-read transaction. `source_peer` additionally requires the
     /// peer's replication right at that cut. Caller-bearing requests must

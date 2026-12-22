@@ -83,6 +83,15 @@ pub enum IssuedLocator {
 }
 #[async_trait]
 pub trait InviteLocatorStore: Send + Sync {
+    async fn manageable(
+        &self,
+        owner: &arkret_wire::AccountId,
+        after: Option<(Timestamp, String)>,
+        limit: u32,
+    ) -> PersistenceResult<
+        Vec<arkret_models_kernel::governance::invite_addressing::InviteLocatorListEntry>,
+    >;
+
     async fn issue_or_replay(
         &self,
         issue: InviteLocatorIssue<'_>,

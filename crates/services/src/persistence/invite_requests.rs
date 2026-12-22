@@ -6,6 +6,20 @@ pub struct InviteRequests<'store> {
 
 use arkret_models_collaboration::call_invitation::CallInvitationSendRequestBody;
 impl InviteRequests<'_> {
+    pub async fn manageable_locators(
+        &self,
+        owner: &arkret_wire::AccountId,
+        after: Option<(arkret_canonical::Timestamp, String)>,
+        limit: u32,
+    ) -> PersistenceResult<
+        Vec<arkret_models_kernel::governance::invite_addressing::InviteLocatorListEntry>,
+    > {
+        self.persistence
+            .invite_locators()
+            .manageable(owner, after, limit)
+            .await
+    }
+
     pub async fn retain_call(
         &self,
         request: &CallInvitationSendRequestBody,

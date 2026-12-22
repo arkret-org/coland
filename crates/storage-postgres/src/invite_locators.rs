@@ -67,6 +67,77 @@ struct PriorIssue {
 
 #[async_trait]
 impl InviteLocatorStore for PgInviteLocatorStore {
+    async fn manageable(
+        &self,
+        owner: &arkret_wire::AccountId,
+        after: Option<(arkret_canonical::Timestamp, String)>,
+        limit: u32,
+    ) -> PersistenceResult<
+        Vec<arkret_models_kernel::governance::invite_addressing::InviteLocatorListEntry>,
+    > {
+        use arkret_models_kernel::governance::invite_addressing::{
+            InviteLocatorListEntry, InviteLocatorListState,
+        };
+        #[derive(QueryableByName)]
+        struct Metadata {
+            #[diesel(sql_type = Text)]
+            locator_id: String,
+            #[diesel(sql_type = Timestamptz)]
+            issued_at: arkret_canonical::Timestamp,
+            #[diesel(sql_type = Timestamptz)]
+            expires_at: arkret_canonical::Timestamp,
+            #[diesel(sql_type = Bool)]
+            single_use: bool,
+            #[diesel(sql_type = Bool)]
+            consumed: bool,
+            #[diesel(sql_type = Nullable<Jsonb>)]
+            display_hint: Option<Value>,
+        }
+        let (expiry, id) = after.unzip();
+        let mut conn = pg_conn(&self.pool).await?;
+        let rows = conn.transaction::<_,PgTransactionError,_>(async move |conn| {
+            // The account lock rechecks lifecycle after waiting under READ COMMITTED.
+            // While held, one statement snapshots every eligibility predicate.
+            crate::pcr_private_authority::require_active_account_owner(conn, owner).await?;
+            let rows = sql_query(
+                "SELECT l.locator_id, l.issued_at, l.expires_at, l.one_time_use AS single_use,
+                        l.consumed_at IS NOT NULL AS consumed, l.record_payload->'display_hint' AS display_hint
+                 FROM invite_locators l
+                 WHERE l.subject_id=$1 AND l.recipient_id=$2 AND l.revoked_at IS NULL
+                   AND l.expires_at>statement_timestamp()
+                   AND (l.consumed_at IS NULL OR (l.one_time_use AND NOT EXISTS (
+                       SELECT 1 FROM invite_locator_bindings b WHERE b.one_time_locator=l.locator_id)))
+                   AND ($3::timestamptz IS NULL OR (l.expires_at,l.locator_id COLLATE \"C\")>($3,$4))
+                 ORDER BY l.expires_at,l.locator_id COLLATE \"C\" LIMIT $5"
+            )
+            .bind::<Text,_>(owner.principal_id.as_str())
+            .bind::<Text,_>(owner.station_id.as_str())
+            .bind::<Nullable<Timestamptz>,_>(expiry)
+            .bind::<Nullable<Text>,_>(id)
+            .bind::<BigInt,_>(i64::from(limit.min(64))+1)
+            .load::<Metadata>(&mut *conn).await?;
+            Ok(rows)
+        }).await.map_err(PgTransactionError::into_persistence)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(InviteLocatorListEntry {
+                    locator_id: arkret_identifiers::InviteLocatorId::new(row.locator_id)
+                        .map_err(PersistenceError::database)?,
+                    issued_at: row.issued_at,
+                    expires_at: row.expires_at,
+                    single_use: row.single_use,
+                    state: if row.consumed {
+                        InviteLocatorListState::ConsumedRevocable
+                    } else {
+                        InviteLocatorListState::Active
+                    },
+                    display_hint: serde_json::from_value(row.display_hint.unwrap_or(Value::Null))
+                        .map_err(PersistenceError::database)?,
+                })
+            })
+            .collect()
+    }
+
     async fn issue_or_replay(
         &self,
         issue: coland_storage::InviteLocatorIssue<'_>,

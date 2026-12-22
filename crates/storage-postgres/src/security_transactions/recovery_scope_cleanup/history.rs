@@ -47,8 +47,6 @@ pub(super) async fn participation(
         original_in_scope(conn, &group.value.current_mls_commit_event_ref, scope).await?;
     scope.canonical_mls_group_id().map_err(unavailable)?;
     let selector = MlsRosterAuthorityReadRequestBody {
-        installation_nonce: None,
-        full_manifest_digest: None,
         effective_scope: scope.clone(),
         genesis_event_ref: genesis.event_id.clone(),
         target_commit_event_ref: head.event_id.clone(),

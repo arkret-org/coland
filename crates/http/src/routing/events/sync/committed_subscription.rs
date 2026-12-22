@@ -48,6 +48,8 @@ pub(super) struct Selection {
     actors: BTreeSet<String>,
     after: Option<String>,
     catchup: bool,
+    originals: bool,
+    websocket: bool,
 }
 
 fn invalid(message: impl Into<String>) -> AppError {
@@ -82,6 +84,8 @@ fn selection(parameters: Parameters) -> Result<Selection, AppError> {
             .collect(),
         after: parameters.after,
         catchup: parameters.catchup.unwrap_or(false),
+        originals: parameters.include_authority_signatures.unwrap_or(false),
+        websocket: false,
     };
     if selected.catchup && selected.after.is_none() {
         return Err(invalid("catchup requires after"));
@@ -285,6 +289,7 @@ fn control(kind: Kind, cursor: Option<String>) -> Frame {
         cursor,
         payload: None,
         stream_heads: None,
+        anchored_stream_commits: None,
         reconnect_after_ms: None,
     }
 }
@@ -297,6 +302,7 @@ fn drain_control(progress: &[StreamProgress], cursor: &str, reconnect_after_ms: 
             cursor: Some(cursor.to_owned()),
             payload: None,
             stream_heads: None,
+            anchored_stream_commits: None,
             reconnect_after_ms: Some(reconnect_after_ms),
         }
     } else {
@@ -306,6 +312,7 @@ fn drain_control(progress: &[StreamProgress], cursor: &str, reconnect_after_ms: 
             cursor: None,
             payload: None,
             stream_heads: None,
+            anchored_stream_commits: None,
             reconnect_after_ms: Some(reconnect_after_ms),
         }
     }
@@ -343,13 +350,15 @@ pub(super) async fn websocket_response(
     parameters: arkret_models_collaboration::sync_frames::websocket::WebSocketEventsOpenParameters,
     res: &mut Response,
 ) {
-    let selected = match selection(parameters) {
+    let mut selected = match selection(parameters) {
         Ok(selected) => selected,
         Err(error) => {
             render(res, error);
             return;
         }
     };
+    // Keep originals through the second, socket-side disclosure gate.
+    selected.websocket = true;
     response(state, session, Some(grant), selected, res).await;
 }
 
@@ -429,6 +438,8 @@ async fn response(
         let deadline = tokio::time::Instant::now() + WAIT;
         let mut caught_up = selected.after.is_none();
         let mut delivered = 0usize;
+        let mut anchors = arkret_models_collaboration::sync_frames::committed_event_subscribe::SegmentAnchors::default();
+        let mut confirmed_token = token.clone();
         if caught_up {
             let mut boundary = control(Kind::Checkpoint,Some(token.clone()));
             if !selected.streams.is_empty() {
@@ -490,8 +501,8 @@ async fn response(
                     let next_token = match cursor(&state,&session,&digest,&next).await {
                         Ok(token) => token, Err(_) => {
                             yield Ok(super::events_query::ndjson_line(&Frame { kind:Kind::Dropped,
-                                stream_ref:Some(progress[index].stream_ref.clone()),cursor:Some(token.clone()),payload:None,
-                                stream_heads:None,reconnect_after_ms:Some(1) }));
+                                stream_ref:Some(progress[index].stream_ref.clone()),cursor:Some(confirmed_token.clone()),payload:None,
+                                stream_heads: None, anchored_stream_commits: None,reconnect_after_ms:Some(1) }));
                             failed=true; break;
                         }
                     };
@@ -500,26 +511,17 @@ async fn response(
                         _ => false,
                     };
                     // client-sync §committed_event: only the signed Commit carries the stream.
-                    let frame = if visible {
+                    let mut frame = if visible {
                         Frame {
                             kind: Kind::CommittedEvent,
                             stream_ref: None,
                             cursor: None,
                             payload: Some(Payload::CommittedEvent(Box::new(row))),
-                            stream_heads: None,
+                            stream_heads: None, anchored_stream_commits: None,
                             reconnect_after_ms: None,
                         }
                     }
                         else { control(Kind::Checkpoint,Some(next_token.clone())) };
-                    let line = super::events_query::ndjson_line(&frame);
-                    if bytes + line.len() > RESPONSE_BYTES {
-                        // The last delivered cursor remains authoritative; no
-                        // undelivered row is covered by this rollover.
-                        yield Ok(super::events_query::ndjson_line(&Frame { kind:Kind::Dropped,
-                            stream_ref:Some(progress[index].stream_ref.clone()),cursor:Some(token.clone()),payload:None,
-                            stream_heads:None,reconnect_after_ms:Some(1) }));
-                        failed=true; break;
-                    }
                     let delivery = if let Some(Payload::CommittedEvent(row)) = &frame.payload {
                         let input = coland_storage::AccountContentDeliveryInput::committed(std::slice::from_ref(row.as_ref()));
                         match super::content_delivery_guard(&state, &session, &input).await {
@@ -530,6 +532,23 @@ async fn response(
                             }
                         }
                     } else { None };
+                    if !selected.originals {
+                        if let Some(row) = frame.committed_event() {
+                            anchors.observe(row);
+                            if !selected.websocket { frame.project_ordinary_event(); }
+                        } else {
+                            frame.anchored_stream_commits = anchors.take();
+                        }
+                    }
+                    let line = super::events_query::ndjson_line(&frame);
+                    if bytes + line.len() > RESPONSE_BYTES {
+                        // The last delivered cursor remains authoritative; no
+                        // undelivered row is covered by this rollover.
+                        yield Ok(super::events_query::ndjson_line(&Frame { kind:Kind::Dropped,
+                            stream_ref:Some(progress[index].stream_ref.clone()),cursor:Some(confirmed_token.clone()),payload:None,
+                            stream_heads: None, anchored_stream_commits: None,reconnect_after_ms:Some(1) }));
+                        failed=true; break;
+                    }
                     if delivery.as_ref().is_some_and(|guard| !guard.permits_handoff()) {
                         yield Ok(super::events_query::ndjson_line(&control(Kind::Unauthorized,None)));
                         failed=true; break;
@@ -540,12 +559,16 @@ async fn response(
                     if visible {
                         delivered += 1;
                         if delivered == 64 {
-                            let checkpoint = super::events_query::ndjson_line(&control(Kind::Checkpoint,Some(token.clone())));
+                            let mut boundary = control(Kind::Checkpoint,Some(token.clone()));
+                            boundary.anchored_stream_commits = anchors.take();
+                            let checkpoint = super::events_query::ndjson_line(&boundary);
+                            confirmed_token = token.clone();
                             bytes += checkpoint.len();
                             yield Ok(checkpoint);
                             delivered = 0;
                         }
                     } else {
+                        confirmed_token = token.clone();
                         delivered = 0;
                     }
                 }
@@ -555,7 +578,10 @@ async fn response(
             if failed { break; }
             if more { continue; }
             if !caught_up || delivered > 0 {
-                yield Ok(super::events_query::ndjson_line(&control(Kind::Checkpoint,Some(token.clone()))));
+                let mut boundary = control(Kind::Checkpoint,Some(token.clone()));
+                boundary.anchored_stream_commits = anchors.take();
+                confirmed_token = token.clone();
+                yield Ok(super::events_query::ndjson_line(&boundary));
                 if !caught_up && selected.catchup { yield Ok(super::events_query::ndjson_line(&control(Kind::CatchupComplete,Some(token.clone())))); }
                 caught_up=true; delivered=0;
             }
@@ -614,7 +640,10 @@ async fn response(
                                 current_rows=rows;
                                 if matches!(notification.kind,crate::state::EventNotificationKind::RealmRefreshHint) {
                                     metrics::counter!("coland_mimi_notify_refresh_consumed_total", "transport" => "committed_events").increment(1);
-                                    yield Ok(super::events_query::ndjson_line(&control(Kind::Checkpoint,Some(token.clone()))));
+                                    let mut boundary = control(Kind::Checkpoint,Some(token.clone()));
+                boundary.anchored_stream_commits = anchors.take();
+                confirmed_token = token.clone();
+                yield Ok(super::events_query::ndjson_line(&boundary));
                                 }
                             },
                             Err(_) => { yield Ok(super::events_query::ndjson_line(&control(Kind::Unauthorized,None))); break; }

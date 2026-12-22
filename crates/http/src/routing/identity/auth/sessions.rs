@@ -494,6 +494,9 @@ fn agent_recipient_operation(method: &str, path: &str) -> Option<&'static str> {
             Some(ServiceOperationId::SelfContactPrestateReadResolveV1.as_str())
         }
         ("GET", "/_arkret/self/contacts") => Some(ServiceOperationId::SELF_CONTACT_READ_LIST_V1),
+        ("POST", "/_arkret/self/contacts/request") => {
+            Some(ServiceOperationId::SELF_CONTACT_COMMAND_REQUEST_V1)
+        }
         ("POST", "/_arkret/self/contacts/respond") => {
             Some(ServiceOperationId::SELF_CONTACT_COMMAND_RESPOND_V1)
         }
@@ -1034,6 +1037,11 @@ mod tests {
                 "GET",
                 "/_arkret/self/contacts",
                 ServiceOperationId::SELF_CONTACT_READ_LIST_V1,
+            ),
+            (
+                "POST",
+                "/_arkret/self/contacts/request",
+                ServiceOperationId::SELF_CONTACT_COMMAND_REQUEST_V1,
             ),
             (
                 "POST",

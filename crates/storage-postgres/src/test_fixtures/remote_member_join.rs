@@ -52,8 +52,6 @@ pub async fn prepare_remote_member_join(
     }
 
     let key = ed25519_dalek::SigningKey::from_bytes(&[19; 32]);
-    let multibase =
-        arkret_canonical::ed25519_pubkey_to_did_key_multibase(key.verifying_key().as_bytes());
     let attestation = arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
         source.endpoint_bundle_id.clone(),
         source.device_authorize_event_id.clone(),
@@ -61,7 +59,11 @@ pub async fn prepare_remote_member_join(
         source.expires_at,
         source.min_chain_cert_expires_at,
         None,
-        arkret_wire::DidUrl::new(format!("did:key:{multibase}#{multibase}")).unwrap(),
+        arkret_wire::DidUrl::new(format!(
+            "{}#station-key",
+            service_resolution.normalized_did_document.id
+        ))
+        .unwrap(),
         &key,
     )
     .unwrap();
@@ -106,40 +108,5 @@ pub async fn prepare_remote_member_join(
 
 pub fn historical_claim_issuer_resolution() -> arkret_models_identity::AuthenticatedServiceResolution
 {
-    use arkret_identity::{DidKeyResolver, DidResolver};
-    use arkret_models_identity::{
-        AuthenticatedServiceResolution, DidBindingEvidenceKind, DidBindingEvidenceReceipt,
-        ResolutionMethodEvidenceBoundary, ResolutionMethodHistoryEvidence, W3cDidDocument,
-    };
-    let signer = ed25519_dalek::SigningKey::from_bytes(&[19; 32]);
-    let multibase =
-        arkret_canonical::ed25519_pubkey_to_did_key_multibase(signer.verifying_key().as_bytes());
-    let did = arkret_wire::Did::new(format!("did:key:{multibase}")).unwrap();
-    let station = arkret_wire::project_did_to_core_id(&did).unwrap();
-    let document: W3cDidDocument = DidKeyResolver::new().resolve_did(&did).unwrap().document;
-    let digest = arkret_models_identity::normalized_did_document_digest(&document).unwrap();
-    let head = arkret_canonical::sha256_digest(did.as_str().as_bytes());
-    let version = format!(
-        "synthetic-did-sha256:{}",
-        head.trim_start_matches("sha256:")
-    );
-    AuthenticatedServiceResolution {
-        service_id: station,
-        service_kind: "station".to_owned(),
-        normalized_did_document: document.try_into().unwrap(),
-        method_history_evidence: ResolutionMethodHistoryEvidence::DidKeyExpansion {
-            boundary: ResolutionMethodEvidenceBoundary {
-                from_method_history_head: head.clone(),
-                to_method_history_head: head,
-                from_version_id: version.clone(),
-                to_version_id: version,
-            },
-            evidence: DidBindingEvidenceReceipt {
-                kind: DidBindingEvidenceKind::AkDidBindingEvidenceV1,
-                method: "key".to_owned(),
-                document_digest: digest,
-                method_proofs: vec![],
-            },
-        },
-    }
+    arkret_test_kit::service_identity::ServiceIdentityFixture::station(19).resolution
 }

@@ -466,7 +466,7 @@ pub(super) async fn account_response(
                     return;
                 }
             };
-            let line = ndjson_line(&response);
+            let line = ndjson_line(&super::segment_page::AccountDelta(&response,body.include_authority_signatures.unwrap_or(false)));
             if let Some(guard) = delivery.as_mut() && !guard.prepare_handoff().await {
                 yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
                 return;
@@ -565,7 +565,7 @@ pub(super) async fn account_response(
                                 return;
                             }
                         };
-                        let line = ndjson_line(&final_snapshot);
+                        let line = ndjson_line(&super::segment_page::AccountDelta(&final_snapshot,body.include_authority_signatures.unwrap_or(false)));
                         if let Some(guard) = delivery.as_mut() && !guard.prepare_handoff().await {
                             yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
                             return;
@@ -682,7 +682,7 @@ pub(super) async fn account_response(
                                 return;
                             }
                         };
-                        let line = ndjson_line(&delta);
+                        let line = ndjson_line(&super::segment_page::AccountDelta(&delta,body.include_authority_signatures.unwrap_or(false)));
                         if let Some(guard) = delivery.as_mut() && !guard.prepare_handoff().await {
                             yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
                             return;

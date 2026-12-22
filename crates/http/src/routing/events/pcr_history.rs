@@ -1,6 +1,6 @@
 //! Own-Human PCR archive reads on the existing committed-Event surfaces.
 
-use arkret_wire::{CommittedEventView, EventId, StreamScanRequestBody, StreamScanResponseBody};
+use arkret_wire::{CommittedEventView, EventId, StreamScanRequestBody};
 use coland_http::error::AppError;
 use coland_http::result::GuardedJsonResult;
 use coland_services::identity::SessionIdentityState;
@@ -207,7 +207,8 @@ pub(crate) async fn page(
     state: &AppState,
     session: &SessionIdentityState,
     request: &StreamScanRequestBody,
-) -> Option<GuardedJsonResult<StreamScanResponseBody>> {
+    originals: bool,
+) -> Option<GuardedJsonResult<super::sync::segment_page::SelfScan>> {
     let mut reader = match reader(state, session).await {
         Ok(Some(reader)) => reader,
         Ok(None) => return None,
@@ -230,7 +231,10 @@ pub(crate) async fn page(
     match result {
         Ok(HumanPcrHistoryRead::NotApplicable) if !pcr_matched => None,
         Ok(HumanPcrHistoryRead::Ready { value, guard }) => {
-            Some(coland_http::result::guarded_json_ok(value, Some(guard)))
+            Some(coland_http::result::guarded_json_ok(
+                super::sync::segment_page::SelfScan(value, originals),
+                Some(guard),
+            ))
         }
         Ok(HumanPcrHistoryRead::NotApplicable | HumanPcrHistoryRead::CurrentStatusRequired)
         | Err(_) => Some(Err(unavailable())),

@@ -311,6 +311,10 @@ async fn send_unmetered(
         .map_err(|_| WebSocketCloseCode::InternalError)?;
     let bytes = arkret_canonical::canonical_json_bytes(frame)
         .map_err(|_| WebSocketCloseCode::InternalError)?;
+    send_bytes(socket, bytes).await
+}
+
+async fn send_bytes(socket: &mut WebSocket, bytes: Vec<u8>) -> Result<(), WebSocketCloseCode> {
     if bytes.len() > MAX_FRAME as usize {
         return Err(WebSocketCloseCode::MessageTooBig);
     }
@@ -797,6 +801,8 @@ struct Channel {
     worker: tokio::task::JoinHandle<()>,
 }
 struct QueuedFrame {
+    // Authorization is rechecked against the full signed frame below.
+    projected: Option<Box<WebSocketServerFrame>>,
     frame: PendingFrame,
     read_inputs: WebSocketOpenParameters,
     _permit: OwnedSemaphorePermit,
@@ -857,7 +863,8 @@ async fn response_for(
             }
             let request = Request::new();
             let body = AccountSubscribeParameters {
-                include_authority_signatures: p.include_authority_signatures,
+                // Preserve signed authorization inputs until physical handoff.
+                include_authority_signatures: Some(true),
                 after: p.after.clone(),
                 catchup: p.catchup,
                 filter: p.filter.clone(),
@@ -1007,6 +1014,7 @@ fn start_channel(
                         })
                         .boxed()
                 };
+            let mut segment_delivery = super::committed_subscription::SegmentDelivery::default();
             let mut event_trace = match &parameters {
                 WebSocketOpenParameters::Events(p) => {
                     Some(CommittedEventStreamTrace::for_selection(
@@ -1047,6 +1055,7 @@ fn start_channel(
                     ready.notify_one();
                     return;
                 };
+                let mut projected = None;
                 let converted = match chunk {
                     ChannelInput::Signal(candidate) => match *candidate {
                         super::signal::SignalCandidate::Envelope(envelope) => {
@@ -1086,6 +1095,12 @@ fn start_channel(
                             if let Some(cursor) = frame.cursor.as_ref() {
                                 p.after = Some(cursor.clone());
                             }
+                            if !p.include_authority_signatures.unwrap_or(false) {
+                                let delivery = segment_delivery.project(frame.clone());
+                                if delivery != frame {
+                                    projected = Some(Box::new(events_frame(&id, delivery)));
+                                }
+                            }
                             Ok(events_frame(&id, frame))
                         }),
                         WebSocketOpenParameters::Signal(_) => unreachable!(),
@@ -1105,6 +1120,7 @@ fn start_channel(
                     .length()
                     .is_ok_and(|length| length <= MAX_FRAME as usize);
                 let queued = QueuedFrame {
+                    projected,
                     frame,
                     read_inputs: read_inputs.clone(),
                     _permit: permit,
@@ -1338,7 +1354,7 @@ async fn connection_inner(
                         channel.pending=Some(queued);continue;
                     }
                     if let Err(code)=outgoing.wait(length).await{return code;}
-                    let QueuedFrame {mut frame,read_inputs,_permit}=queued;
+                    let QueuedFrame {mut frame,read_inputs,_permit,projected}=queued;
                     let current=credential.as_ref().unwrap();
                     #[cfg(feature = "conformance-harness")]
                     if let PendingFrame::Ready(ready_frame)=&frame && let Err(error)=cursor_emission_probe::pause(&state,&read_inputs,ready_frame).await {
@@ -1358,8 +1374,20 @@ async fn connection_inner(
                             ready.notify_one();continue;
                         }
                     };
-                    let actual_length=match frame.length(){Ok(length)=>length,Err(_)=>return WebSocketCloseCode::InternalError};
-                    let PendingFrame::Ready(ready_frame)=&frame else{return WebSocketCloseCode::InternalError;};
+                    let PendingFrame::Ready(original)=&frame else{return WebSocketCloseCode::InternalError;};
+                    let ready_frame = projected.as_deref().unwrap_or(original);
+                    let wire = match (&read_inputs,ready_frame) {
+                        (WebSocketOpenParameters::Account(params),
+                         WebSocketServerFrame::Data{payload:WebSocketDataPayload::Account(delta),..})
+                         if !params.include_authority_signatures.unwrap_or(false) => {
+                            let Ok(mut value) = serde_json::to_value(ready_frame) else {return WebSocketCloseCode::InternalError;};
+                            super::segment_page::project_account(delta,&mut value["payload"]);
+                            arkret_canonical::canonical_json_bytes(&value)
+                        }
+                        _ => arkret_canonical::canonical_json_bytes(ready_frame),
+                    };
+                    let Ok(wire)=wire else{return WebSocketCloseCode::InternalError;};
+                    let actual_length=wire.len();
                     if actual_length>MAX_FRAME as usize || ready_frame.validate().is_err() {
                         channels.remove(&channel_id);schedule.retain(|id|id!=&channel_id);
                         if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_id,ErrorCode::RateLimited)).await{return code;}
@@ -1368,14 +1396,14 @@ async fn connection_inner(
                     }
                     if actual_length>length && (!outgoing.add_bytes(actual_length-length)
                         || (operation==WebSocketOperationId::SignalStreamSubscribe && !signal_budget.add_bytes(actual_length-length))) {
-                        if let Some(channel)=channels.get_mut(&channel_id){channel.pending=Some(QueuedFrame {frame,read_inputs,_permit});}
+                        if let Some(channel)=channels.get_mut(&channel_id){channel.pending=Some(QueuedFrame {frame,read_inputs,_permit,projected});}
                         continue;
                     }
                     let ending=terminal(ready_frame);
                     if delivery.as_ref().is_some_and(|guard| !guard.permits_handoff()) {
                         return WebSocketCloseCode::PolicyViolation;
                     }
-                    if let Err(code)=send_unmetered(socket,ready_frame).await{return code;}
+                    if let Err(code)=send_bytes(socket,wire).await{return code;}
                     if let Some(guard) = delivery && guard.finish().await.is_err() {return WebSocketCloseCode::InternalError;}
                     if ending {
                         channels.remove(&channel_id);schedule.retain(|id|id!=&channel_id);

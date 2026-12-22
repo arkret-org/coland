@@ -11,6 +11,50 @@ use coland_http::error::AppError;
 
 use super::*;
 
+use arkret_models_collaboration::sync_frames::committed_event_subscribe::{
+    AnchoredStreamCommit, SelfReadCommit, SelfReadEvent,
+};
+
+/// One cycle of at most 64 delivered events. Never copy proofs from hidden rows.
+#[derive(Default)]
+pub(super) struct SegmentDelivery {
+    pending: Vec<AnchoredStreamCommit>,
+}
+
+impl SegmentDelivery {
+    pub(super) fn project(&mut self, mut frame: Frame) -> Frame {
+        match frame.payload.as_ref() {
+            Some(Payload::CommittedEvent(row)) => {
+                let commit = row.commit();
+                let omit = super::segment_page::may_omit(row);
+                let previous = self.pending.iter().position(|tail| {
+                    tail.stream_ref == commit.stream_ref
+                        && tail.governance_generation == commit.governance_generation
+                });
+                if let Some(index) = previous {
+                    self.pending.remove(index);
+                }
+                if omit || previous.is_some() {
+                    self.pending.push(AnchoredStreamCommit::from(commit));
+                }
+                if omit && let arkret_wire::CommittedEventView::Full(full) = row.as_ref() {
+                    frame.payload = Some(Payload::Projection(Box::new(SelfReadEvent::Full {
+                        commit: SelfReadCommit::from(commit),
+                        event: Box::new(full.event.clone()),
+                    })));
+                }
+            }
+            _ if matches!(frame.kind, Kind::Checkpoint | Kind::CatchupComplete)
+                && !self.pending.is_empty() =>
+            {
+                frame.anchored_stream_commits = Some(std::mem::take(&mut self.pending));
+            }
+            _ => {}
+        }
+        frame
+    }
+}
+
 const PAGE_ITEMS: u16 = 64;
 const RESPONSE_BYTES: usize = 1_048_576;
 const WAIT: Duration = Duration::from_secs(30);
@@ -48,6 +92,7 @@ pub(super) struct Selection {
     actors: BTreeSet<String>,
     after: Option<String>,
     catchup: bool,
+    originals: bool,
 }
 
 fn invalid(message: impl Into<String>) -> AppError {
@@ -82,6 +127,7 @@ fn selection(parameters: Parameters) -> Result<Selection, AppError> {
             .collect(),
         after: parameters.after,
         catchup: parameters.catchup.unwrap_or(false),
+        originals: parameters.include_authority_signatures.unwrap_or(false),
     };
     if selected.catchup && selected.after.is_none() {
         return Err(invalid("catchup requires after"));
@@ -285,6 +331,7 @@ fn control(kind: Kind, cursor: Option<String>) -> Frame {
         cursor,
         payload: None,
         stream_heads: None,
+        anchored_stream_commits: None,
         reconnect_after_ms: None,
     }
 }
@@ -297,6 +344,7 @@ fn drain_control(progress: &[StreamProgress], cursor: &str, reconnect_after_ms: 
             cursor: Some(cursor.to_owned()),
             payload: None,
             stream_heads: None,
+            anchored_stream_commits: None,
             reconnect_after_ms: Some(reconnect_after_ms),
         }
     } else {
@@ -306,6 +354,7 @@ fn drain_control(progress: &[StreamProgress], cursor: &str, reconnect_after_ms: 
             cursor: None,
             payload: None,
             stream_heads: None,
+            anchored_stream_commits: None,
             reconnect_after_ms: Some(reconnect_after_ms),
         }
     }
@@ -350,6 +399,10 @@ pub(super) async fn websocket_response(
             return;
         }
     };
+    // The socket's final handoff guard must recheck the original signed
+    // row. The socket worker prepares the outgoing projection separately.
+    let mut selected = selected;
+    selected.originals = true;
     response(state, session, Some(grant), selected, res).await;
 }
 
@@ -424,6 +477,8 @@ async fn response(
             StreamRef::Realm{realm_id}=>Some(realm_id.clone()),_=>None
         }));
         let mut token = initial_cursor;
+        let mut recoverable = token.clone();
+        let mut delivery_segments = SegmentDelivery::default();
         let mut current_rows = rows;
         let mut bytes = 0usize;
         let deadline = tokio::time::Instant::now() + WAIT;
@@ -490,8 +545,8 @@ async fn response(
                     let next_token = match cursor(&state,&session,&digest,&next).await {
                         Ok(token) => token, Err(_) => {
                             yield Ok(super::events_query::ndjson_line(&Frame { kind:Kind::Dropped,
-                                stream_ref:Some(progress[index].stream_ref.clone()),cursor:Some(token.clone()),payload:None,
-                                stream_heads:None,reconnect_after_ms:Some(1) }));
+                                stream_ref:Some(progress[index].stream_ref.clone()),cursor:Some(recoverable.clone()),payload:None,
+                                stream_heads:None,anchored_stream_commits:None,reconnect_after_ms:Some(1) }));
                             failed=true; break;
                         }
                     };
@@ -506,18 +561,19 @@ async fn response(
                             stream_ref: None,
                             cursor: None,
                             payload: Some(Payload::CommittedEvent(Box::new(row))),
-                            stream_heads: None,
+                            stream_heads: None, anchored_stream_commits: None,
                             reconnect_after_ms: None,
                         }
                     }
                         else { control(Kind::Checkpoint,Some(next_token.clone())) };
-                    let line = super::events_query::ndjson_line(&frame);
+                    let projected = (!selected.originals).then(||delivery_segments.project(frame.clone()));
+                    let line = super::events_query::ndjson_line(projected.as_ref().unwrap_or(&frame));
                     if bytes + line.len() > RESPONSE_BYTES {
                         // The last delivered cursor remains authoritative; no
                         // undelivered row is covered by this rollover.
                         yield Ok(super::events_query::ndjson_line(&Frame { kind:Kind::Dropped,
-                            stream_ref:Some(progress[index].stream_ref.clone()),cursor:Some(token.clone()),payload:None,
-                            stream_heads:None,reconnect_after_ms:Some(1) }));
+                            stream_ref:Some(progress[index].stream_ref.clone()),cursor:Some(recoverable.clone()),payload:None,
+                            stream_heads:None,anchored_stream_commits:None,reconnect_after_ms:Some(1) }));
                         failed=true; break;
                     }
                     let delivery = if let Some(Payload::CommittedEvent(row)) = &frame.payload {
@@ -540,12 +596,14 @@ async fn response(
                     if visible {
                         delivered += 1;
                         if delivered == 64 {
-                            let checkpoint = super::events_query::ndjson_line(&control(Kind::Checkpoint,Some(token.clone())));
+                            let checkpoint = super::events_query::ndjson_line(&delivery_segments.project(control(Kind::Checkpoint,Some(token.clone()))));
+                            recoverable.clone_from(&token);
                             bytes += checkpoint.len();
                             yield Ok(checkpoint);
                             delivered = 0;
                         }
                     } else {
+                        recoverable.clone_from(&token);
                         delivered = 0;
                     }
                 }
@@ -555,7 +613,8 @@ async fn response(
             if failed { break; }
             if more { continue; }
             if !caught_up || delivered > 0 {
-                yield Ok(super::events_query::ndjson_line(&control(Kind::Checkpoint,Some(token.clone()))));
+                yield Ok(super::events_query::ndjson_line(&delivery_segments.project(control(Kind::Checkpoint,Some(token.clone())))));
+                recoverable.clone_from(&token);
                 if !caught_up && selected.catchup { yield Ok(super::events_query::ndjson_line(&control(Kind::CatchupComplete,Some(token.clone())))); }
                 caught_up=true; delivered=0;
             }
@@ -710,6 +769,67 @@ mod tests {
         let frame: Frame = serde_json::from_slice(&chunk.into_data().unwrap()).unwrap();
         frame.validate().unwrap();
         frame
+    }
+
+    #[tokio::test]
+    async fn projection_keeps_sensitive_rows_and_anchors_the_last_original_once() {
+        use super::super::segment_page::SelfScan;
+        use arkret_models_collaboration::sync_frames::committed_event_subscribe::CommittedEventStreamTrace;
+        let (state, _, realm) = fixture_task().await.unwrap();
+        let page = state
+            .test_persistence()
+            .authority_commits()
+            .scan_stream(&StreamScanRequestBody {
+                stream_ref: realm.head.commit.stream_ref.clone(),
+                direction: StreamScanDirection::After(None),
+                limit: 64,
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.committed_events.len(), 7);
+        let full = serde_json::to_value(SelfScan(page.clone(), true)).unwrap();
+        assert_eq!(full, serde_json::to_value(&page).unwrap());
+        let projected = serde_json::to_value(SelfScan(page.clone(), false)).unwrap();
+        for i in 0..7 {
+            // RealmPolicyBundle and MemberState always keep their originals.
+            assert_eq!(
+                projected["committed_events"][i]["commit"]
+                    .get("signature")
+                    .is_some(),
+                matches!(i, 2 | 6)
+            );
+        }
+        let mut reversed = page.clone();
+        reversed.committed_events.reverse();
+        let backwards = serde_json::to_value(SelfScan(reversed, false)).unwrap();
+        for i in 0..7 {
+            assert_eq!(
+                backwards["committed_events"][6 - i],
+                projected["committed_events"][i]
+            );
+        }
+        let mut producer = SegmentDelivery::default();
+        let mut consumer = CommittedEventStreamTrace::new(false, Some("ak:cursor:YQ".into()));
+        for (i, row) in page.committed_events.into_iter().enumerate() {
+            let mut frame = control(Kind::CommittedEvent, None);
+            frame.payload = Some(Payload::CommittedEvent(Box::new(row)));
+            let outgoing = producer.project(frame);
+            assert_eq!(outgoing.committed_event().is_some(), matches!(i, 2 | 6));
+            consumer.push(&outgoing).unwrap();
+        }
+        let boundary = producer.project(control(Kind::Checkpoint, Some("ak:cursor:Yg".into())));
+        assert_eq!(
+            boundary.anchored_stream_commits.as_ref().unwrap(),
+            &vec![AnchoredStreamCommit::from(&realm.head.commit)]
+        );
+        consumer.push(&boundary).unwrap();
+        consumer.finish().unwrap();
+        assert!(
+            producer
+                .project(control(Kind::CatchupComplete, Some("ak:cursor:Yg".into())))
+                .anchored_stream_commits
+                .is_none()
+        );
     }
 
     #[tokio::test]

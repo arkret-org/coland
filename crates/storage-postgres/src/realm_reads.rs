@@ -66,6 +66,9 @@ pub(crate) async fn revalidate_in_connection(
     input: &AccountContentDeliveryInput,
 ) -> PersistenceResult<Vec<CommittedEventFullView>> {
     let mut sources = Vec::new();
+    if input.frozen_link_commits.is_some() && input.realm_link_reads.len() != 1 {
+        return Err(unavailable("invalid frozen link request"));
+    }
     for (list, allow) in &input.realm_link_reads {
         let (fresh, originals) = crate::object_projection_reads::realm_link_list_in_connection(
             conn,
@@ -74,6 +77,7 @@ pub(crate) async fn revalidate_in_connection(
             station,
             list.direction,
             allow.as_deref(),
+            input.frozen_link_commits.as_deref(),
         )
         .await?
         .ok_or_else(|| unavailable("Realm link reader changed"))?;

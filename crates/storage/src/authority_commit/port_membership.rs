@@ -109,7 +109,28 @@ pub trait MembershipPort: Send + Sync {
         station: &arkret_wire::DidCoreId,
         direction: arkret_models_kernel::governance::realm_governance::RealmLinkDirection,
         allow: Option<&[String]>,
-    ) -> PersistenceResult<Option<arkret_models_kernel::governance::realm_governance::RealmLinkList>>;
+    ) -> PersistenceResult<Option<arkret_models_kernel::governance::realm_governance::RealmLinkList>>
+    {
+        Ok(self
+            .accepted_realm_link_snapshot(realm, actor, station, direction, allow, None)
+            .await?
+            .map(|(list, _)| list))
+    }
+
+    async fn accepted_realm_link_snapshot(
+        &self,
+        realm: &arkret_wire::RealmId,
+        actor: &arkret_wire::ActorId,
+        station: &arkret_wire::DidCoreId,
+        direction: arkret_models_kernel::governance::realm_governance::RealmLinkDirection,
+        allow: Option<&[String]>,
+        frozen: Option<&[arkret_wire::StreamCommitId]>,
+    ) -> PersistenceResult<
+        Option<(
+            arkret_models_kernel::governance::realm_governance::RealmLinkList,
+            Vec<arkret_wire::StreamCommitId>,
+        )>,
+    >;
 
     async fn accepted_realm_organization_read(
         &self,

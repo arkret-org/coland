@@ -103,8 +103,7 @@ fn signed_account_data_event(
         json!({
             "key": key,
             "expected_server_revision": "0",
-            "body": encrypted,
-            "updated_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),
+            "encrypted_payload": encrypted,
         }),
         arkret_canonical::Timestamp::now(),
     )
@@ -255,7 +254,12 @@ async fn sdk_lists_live_cas_only_and_encrypted_registers_without_disclosing_inte
         .request(
             "POST",
             PRIVATE_EVENT_OPERATION,
-            Some(json!({"event":event.clone()})),
+            Some(
+                serde_json::to_value(arkret_wire::ActorPrivateEventSubmitRequestBody::new(
+                    event.clone(),
+                ))
+                .unwrap(),
+            ),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{outcome}");
@@ -302,7 +306,7 @@ async fn sdk_lists_live_cas_only_and_encrypted_registers_without_disclosing_inte
             .iter()
             .find(|row| row.account_data_key == "ak.push_rules")
             .unwrap();
-        assert_eq!(encrypted.content, event.payload["body"]);
+        assert_eq!(encrypted.content, event.payload["encrypted_payload"]);
         assert_eq!(encrypted.revision, 1);
     }
     assert_eq!(
@@ -358,7 +362,12 @@ async fn account_data_pages_keep_the_frozen_cut_and_require_an_explicit_restart(
         .request(
             "POST",
             PRIVATE_EVENT_OPERATION,
-            Some(json!({"event":event})),
+            Some(
+                serde_json::to_value(arkret_wire::ActorPrivateEventSubmitRequestBody::new(
+                    event.clone(),
+                ))
+                .unwrap(),
+            ),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -387,7 +396,12 @@ async fn account_data_pages_keep_the_frozen_cut_and_require_an_explicit_restart(
         .request(
             "POST",
             PRIVATE_EVENT_OPERATION,
-            Some(json!({"event":removed})),
+            Some(
+                serde_json::to_value(arkret_wire::ActorPrivateEventSubmitRequestBody::new(
+                    removed,
+                ))
+                .unwrap(),
+            ),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -413,22 +427,39 @@ async fn account_data_pages_keep_the_frozen_cut_and_require_an_explicit_restart(
     );
     assert_eq!(
         second.account_data_entries[0].content,
-        event.payload["body"]
+        event.payload["encrypted_payload"]
     );
     assert_eq!(second.account_data_entries[0].revision, 1);
     assert!(!second.has_more);
     assert!(second.next_cursor.is_none());
-    session
-        .state
-        .test_persistence()
-        .sync_cursors()
+    let persistence = session.state.test_persistence();
+    let store = persistence.sync_cursors();
+    let handle = arkret_server::CursorAuthority::decode_stream(&cursor)
+        .unwrap()
+        .h;
+    let binding = store.get(&handle).await.unwrap().unwrap();
+    // Synthetic GC removes both records while the wire token remains unexpired.
+    store
         .prune_expired(now.as_millisecond() + 7_200_000)
         .await
         .unwrap();
-    let (status, missing_cut) = session
+    assert!(store.get(&handle).await.unwrap().is_none());
+    let (status, missing_handle) = session
         .request_path("GET", &continuation("1"), operation, None)
         .await;
     assert_ne!(status, StatusCode::OK);
+    let missing_handle: arkret_wire::Problem = serde_json::from_value(missing_handle).unwrap();
+    assert_eq!(
+        missing_handle.error_code(),
+        Some(arkret_wire::ErrorCode::CursorIntegrityInvalid)
+    );
+
+    // Restore only the original binding to isolate loss of the underlying cut.
+    store.upsert(&binding).await.unwrap();
+    let (status, missing_cut) = session
+        .request_path("GET", &continuation("1"), operation, None)
+        .await;
+    assert_eq!(status, StatusCode::GONE, "{missing_cut}");
     let missing_cut: arkret_wire::Problem = serde_json::from_value(missing_cut).unwrap();
     assert_eq!(
         missing_cut.error_code(),
@@ -590,7 +621,7 @@ async fn signed_account_data_round_trip_enforces_cas_and_tombstone() {
         .await;
     assert_eq!(status, StatusCode::OK, "{read}");
     assert_eq!(read["revision"], "1", "{read}");
-    assert_eq!(read["content"], set.payload["body"], "{read}");
+    assert_eq!(read["content"], set.payload["encrypted_payload"], "{read}");
     assert_eq!(conflict["account_data_key"], key, "{conflict}");
     assert_eq!(conflict["current_revision"], "1", "{conflict}");
     assert_eq!(conflict["current_entry"], read, "{conflict}");
@@ -888,9 +919,6 @@ async fn signed_read_cursor_round_trip_replays_without_entering_the_realm_log() 
         fixture.history.account.principal_id.clone(),
         session.state.service_core_id(),
         json!({
-            "schema":"ak.schema.read_cursor.v1",
-            "actor_id":arkret_wire::ActorId::account(fixture.history.account.clone()),
-            "device_id":fixture.history.founding_device_id, "realm_id":realm_id,
             "read_scope":{"kind":"realm"},
             "position":{"event_id":initial.event.event_id,"hlc":"019041000000-0001-1dae0001"},
         }),

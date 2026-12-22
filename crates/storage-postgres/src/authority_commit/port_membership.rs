@@ -208,27 +208,43 @@ impl MembershipPort for PgAuthorityCommitStore {
         .map_err(PgTransactionError::into_persistence)
     }
 
-    async fn accepted_realm_links(
+    async fn accepted_realm_link_snapshot(
         &self,
         realm: &arkret_wire::RealmId,
         actor: &arkret_wire::ActorId,
         station: &arkret_wire::DidCoreId,
         direction: arkret_models_kernel::governance::realm_governance::RealmLinkDirection,
         allow: Option<&[String]>,
-    ) -> PersistenceResult<Option<arkret_models_kernel::governance::realm_governance::RealmLinkList>>
-    {
+        frozen: Option<&[arkret_wire::StreamCommitId]>,
+    ) -> PersistenceResult<
+        Option<(
+            arkret_models_kernel::governance::realm_governance::RealmLinkList,
+            Vec<arkret_wire::StreamCommitId>,
+        )>,
+    > {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                .execute(&mut *conn)
+                .await?;
             if !accepted_realm_reader_in_connection(conn, realm, actor).await? {
                 return Ok(None);
             }
             crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
             Ok(
                 crate::object_projection_reads::realm_link_list_in_connection(
-                    conn, realm, actor, station, direction, allow,
+                    conn, realm, actor, station, direction, allow, frozen,
                 )
                 .await?
-                .map(|(list, _)| list),
+                .map(|(list, sources)| {
+                    (
+                        list,
+                        sources
+                            .into_iter()
+                            .map(|full| full.commit.commit_id)
+                            .collect(),
+                    )
+                }),
             )
         })
         .await

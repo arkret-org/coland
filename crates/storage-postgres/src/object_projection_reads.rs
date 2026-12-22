@@ -1392,8 +1392,29 @@ struct RealmLinkCurrentRow {
     commit_json: Option<Value>,
 }
 
+async fn link_projection_allowed(
+    conn: &mut diesel_async::AsyncPgConnection,
+    realm: &RealmId,
+    actor: &ActorId,
+) -> PersistenceResult<bool> {
+    let cut =
+        crate::realm_authorization_cut::RealmAuthorizationCut::read_accepted(conn, realm, actor)
+            .await?;
+    match cut.require_realm_projection_read(arkret_canonical::Timestamp::now()) {
+        Ok(()) => Ok(true),
+        Err(err) if err.conflict_code() == Some(coland_storage::ConflictCode::CapabilityDenied) => {
+            Ok(false)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 /// Registered link lists consume the durable latest row and its original
 /// accepted Event/Commit. Missing provenance is unavailable, never an empty list.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The frozen sources retain the same caller and query checks as the initial read."
+)]
 pub(crate) async fn realm_link_list_in_connection(
     conn: &mut diesel_async::AsyncPgConnection,
     realm: &RealmId,
@@ -1401,6 +1422,7 @@ pub(crate) async fn realm_link_list_in_connection(
     station: &arkret_wire::DidCoreId,
     direction: arkret_models_kernel::governance::realm_governance::RealmLinkDirection,
     allow: Option<&[String]>,
+    frozen: Option<&[arkret_wire::StreamCommitId]>,
 ) -> PersistenceResult<
     Option<(
         arkret_models_kernel::governance::realm_governance::RealmLinkList,
@@ -1413,39 +1435,79 @@ pub(crate) async fn realm_link_list_in_connection(
     if !crate::authority_commit::accepted_realm_reader_in_connection(conn, realm, actor).await? {
         return Ok(None);
     }
-    crate::realm_authorization_cut::RealmAuthorizationCut::read_accepted(conn, realm, actor)
-        .await?
-        .require_realm_projection_read(arkret_canonical::Timestamp::now())?;
-    let rows = diesel::sql_query(
-        "SELECT l.realm_id,l.target_realm_id,l.link_kind,l.status,l.value,e.envelope,c.commit_json \
-         FROM realm_link_current_states l \
-         LEFT JOIN stream_commits c ON c.realm_id=l.realm_id AND c.commit_id=l.current_commit_id \
-           AND c.stream_position=l.current_stream_position \
-           AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',l.realm_id) \
-         LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
-         WHERE (($2 IN ('outbound','both') AND l.realm_id=$1) \
-            OR ($2 IN ('inbound','both') AND l.target_realm_id=$1)) \
-         ORDER BY l.target_realm_id,l.link_kind,l.realm_id",
-    )
-    .bind::<Text, _>(realm.as_str())
-    .bind::<Text, _>(match direction {
-        RealmLinkDirection::Outbound => "outbound",
-        RealmLinkDirection::Inbound => "inbound",
-        RealmLinkDirection::Both => "both",
-    })
-    .load::<RealmLinkCurrentRow>(&mut *conn)
-    .await
-    .map_err(PersistenceError::database)?;
+    if !link_projection_allowed(conn, realm, actor).await? {
+        return Ok(None);
+    }
+    let rows = if let Some(ids) = frozen {
+        // A later replacement of the current edge must not replace its frozen original.
+        let rows = diesel::sql_query(
+            "SELECT c.realm_id,e.envelope->'payload'->>'target_realm_id' AS target_realm_id,
+                    e.envelope->'payload'->>'link_kind' AS link_kind,
+                    e.envelope->'payload'->>'status' AS status,e.envelope->'payload' AS value,
+                    e.envelope,c.commit_json
+             FROM unnest($1::text[]) WITH ORDINALITY AS f(id,ordinal)
+             JOIN stream_commits c ON c.commit_id=f.id AND c.commit_json->>'commit_id'=f.id
+                AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',c.realm_id)
+             JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.realm.link'
+             ORDER BY f.ordinal")
+            .bind::<diesel::sql_types::Array<Text>,_>(ids.iter().map(ToString::to_string).collect::<Vec<_>>())
+            .load::<RealmLinkCurrentRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        if rows.len() != ids.len() {
+            return Err(PersistenceError::NotFound(
+                "frozen Realm link source unavailable".into(),
+            ));
+        }
+        rows
+    } else {
+        diesel::sql_query(
+            "SELECT l.realm_id,l.target_realm_id,l.link_kind,l.status,l.value,e.envelope,c.commit_json \
+             FROM realm_link_current_states l \
+             LEFT JOIN stream_commits c ON c.realm_id=l.realm_id AND c.commit_id=l.current_commit_id \
+               AND c.stream_position=l.current_stream_position \
+               AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',l.realm_id) \
+             LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
+             WHERE (($2 IN ('outbound','both') AND l.realm_id=$1) \
+                OR ($2 IN ('inbound','both') AND l.target_realm_id=$1)) \
+             ORDER BY l.target_realm_id COLLATE \"C\",l.link_kind COLLATE \"C\",l.realm_id COLLATE \"C\"",
+        )
+        .bind::<Text, _>(realm.as_str())
+        .bind::<Text, _>(match direction {
+            RealmLinkDirection::Outbound => "outbound",
+            RealmLinkDirection::Inbound => "inbound",
+            RealmLinkDirection::Both => "both",
+        })
+        .load::<RealmLinkCurrentRow>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?
+    };
     let mut result = Vec::new();
     let mut sources = Vec::new();
     for row in rows {
         if allow.is_some_and(|allow| !allow.contains(&row.link_kind)) {
             continue;
         }
+        let related = match direction {
+            RealmLinkDirection::Outbound => row.realm_id == realm.as_str(),
+            RealmLinkDirection::Inbound => row.target_realm_id == realm.as_str(),
+            RealmLinkDirection::Both => {
+                row.realm_id == realm.as_str() || row.target_realm_id == realm.as_str()
+            }
+        };
+        if !related {
+            return Err(PersistenceError::Internal(
+                "unrelated frozen Realm link".into(),
+            ));
+        }
         let source_realm =
             RealmId::new(row.realm_id.clone()).map_err(PersistenceError::database)?;
-        if !crate::authority_commit::accepted_realm_reader_in_connection(conn, &source_realm, actor)
+        if &source_realm != realm
+            && (!crate::authority_commit::accepted_realm_reader_in_connection(
+                conn,
+                &source_realm,
+                actor,
+            )
             .await?
+                || !link_projection_allowed(conn, &source_realm, actor).await?)
         {
             continue;
         }

@@ -6,7 +6,7 @@
 //!   events. Powered by the exact durable accepted current rows and their original Events/Commits.
 use arkret_identifiers::RealmId;
 use arkret_models_kernel::governance::realm_governance::{
-    RealmLinkList, RealmLinkListQuery, RealmLinkListQueryError, RealmLinkPage,
+    RealmLinkList, RealmLinkListQuery, RealmLinkListQueryError, RealmLinkPage, RealmLinkView,
 };
 use coland_http::error::AppError;
 use coland_http::result::{GuardedJsonResult, guarded_json_ok};
@@ -56,35 +56,87 @@ pub(crate) async fn list_realm_links(
     let realm = RealmId::new(realm_id.into_inner())
         .map_err(|error| AppError::param_invalid(format!("realm_id: {error}")))?;
     let allow = allowed_kinds(&query);
-    let page = super::navigation_page::NavigationPage::resolve(
+    let account = subject
+        .as_account_id()
+        .ok_or_else(|| AppError::not_found("not found"))?;
+    let holder = session.agent_session().map(|agent| {
+        (
+            &agent.metadata.holder_binding,
+            &agent.metadata.scope_details,
+        )
+    });
+    let read = |ids: Option<Vec<arkret_wire::StreamCommitId>>| {
+        let (realm, subject, direction, allow) =
+            (&realm, &subject, query.direction, allow.as_deref());
+        async move {
+            let frozen = ids.as_deref();
+            state
+                .content_authority()
+                .accepted_realm_link_snapshot(
+                    realm,
+                    subject,
+                    &state.service_core_id(),
+                    direction,
+                    allow,
+                    frozen,
+                )
+                .await
+                .map_err(|error| match error {
+                    coland_storage::PersistenceError::NotFound(_) if frozen.is_some() => {
+                        crate::app_error!(CursorExpired, "frozen link source unavailable")
+                    }
+                    other => AppError::internal(other.to_string()),
+                })?
+                .ok_or_else(|| AppError::not_found("not found"))
+        }
+    };
+    type Entry = (RealmLinkView, arkret_wire::StreamCommitId);
+    let (output, selected) = super::frozen_self_list::filtered_page(
         state,
+        req,
         &session,
-        &subject,
-        &serde_json::json!({"operation":"ak.self.realm_link.read.list.v1","realm_id":realm,
-            "direction":query.direction,"allowed_link_kinds":allow}),
-        query.cursor.as_ref().map(arkret_wire::Cursor::as_str),
-        query.limit,
+        account,
+        "ak.self.realm_link.read.list.v1",
+        &(&realm, &subject, holder, query.direction, &allow),
+        500,
+        500,
+        &["direction", "allowed_link_kinds"],
+        || async {
+            let (list, commits) = read(None).await?;
+            if list.links.len() != commits.len() {
+                return Err(AppError::internal("missing Realm link provenance"));
+            }
+            Ok(list.links.into_iter().zip(commits).collect::<Vec<Entry>>())
+        },
+        |batch: Vec<Entry>| async move {
+            let ids = batch.iter().map(|(_, id)| id.clone()).collect::<Vec<_>>();
+            let (fresh, commits) = read(Some(ids)).await?;
+            let disclosed = commits
+                .into_iter()
+                .zip(fresh.links)
+                .collect::<std::collections::BTreeMap<_, _>>();
+            Ok(batch
+                .into_iter()
+                .map(|(row, id)| (disclosed.get(&id) == Some(&row)).then_some((row, id)))
+                .collect())
+        },
+        |entries: Vec<Entry>, next, has_more| RealmLinkPage {
+            links: entries.into_iter().map(|(row, _)| row).collect(),
+            next_cursor: next.and_then(|value| arkret_wire::Cursor::new(value).ok()),
+            has_more,
+        },
     )
     .await?;
-    let full = read_links(state, &realm, &subject, query.direction, allow.as_deref()).await?;
-    let (links, next_cursor) = page
-        .select(state, &session, full.links.clone(), |row| {
-            vec![
-                row.target_realm_id.to_string(),
-                row.link_kind.as_str().to_owned(),
-                row.realm_id.to_string(),
-            ]
-        })
-        .await?;
-    let output = RealmLinkPage {
-        links,
-        has_more: next_cursor.is_some(),
-        next_cursor,
-    };
     output
-        .validate_for_request(&realm, full.direction, query.allowed_link_kinds.as_deref())
+        .validate_for_request(&realm, query.direction, query.allowed_link_kinds.as_deref())
         .map_err(|error| AppError::internal(error.to_string()))?;
-    let guard = link_guard(state, &session, full, allow).await?;
+    let (links, commits) = selected.into_iter().unzip();
+    let list = RealmLinkList {
+        realm_id: realm.clone(),
+        direction: query.direction,
+        links,
+    };
+    let guard = link_guard(state, &session, list, allow, Some(commits)).await?;
     guarded_json_ok(output, guard)
 }
 
@@ -115,7 +167,7 @@ pub(crate) async fn admin_list_realm_links(
         .map_err(|error| AppError::param_invalid(format!("realm_id: {error}")))?;
     let allow = allowed_kinds(&query);
     let result = read_links(state, &realm, &subject, query.direction, allow.as_deref()).await?;
-    let guard = link_guard(state, &session, result.clone(), allow).await?;
+    let guard = link_guard(state, &session, result.clone(), allow, None).await?;
     guarded_json_ok(result, guard)
 }
 }
@@ -164,12 +216,14 @@ async fn link_guard(
     session: &coland_services::identity::SessionIdentityState,
     list: RealmLinkList,
     allow: Option<Vec<String>>,
+    frozen_link_commits: Option<Vec<arkret_wire::StreamCommitId>>,
 ) -> Result<Option<Box<dyn coland_storage::AccountContentDeliveryGuard>>, AppError> {
     let input = coland_storage::AccountContentDeliveryInput {
         realms: std::iter::once(list.realm_id.clone())
             .chain(list.links.iter().map(|link| link.realm_id.clone()))
             .collect(),
         realm_link_reads: vec![(list, allow)],
+        frozen_link_commits,
         ..Default::default()
     };
     crate::routing::events::sync::content_delivery_guard(state, session, &input).await

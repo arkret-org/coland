@@ -76,6 +76,26 @@ impl ContentAuthority<'_> {
             .await
     }
 
+    pub async fn accepted_realm_link_snapshot(
+        &self,
+        realm: &arkret_wire::RealmId,
+        actor: &arkret_wire::ActorId,
+        station: &arkret_wire::DidCoreId,
+        direction: arkret_models_kernel::governance::realm_governance::RealmLinkDirection,
+        allow: Option<&[String]>,
+        frozen: Option<&[arkret_wire::StreamCommitId]>,
+    ) -> PersistenceResult<
+        Option<(
+            arkret_models_kernel::governance::realm_governance::RealmLinkList,
+            Vec<arkret_wire::StreamCommitId>,
+        )>,
+    > {
+        self.persistence
+            .authority_commits()
+            .accepted_realm_link_snapshot(realm, actor, station, direction, allow, frozen)
+            .await
+    }
+
     pub async fn accepted_realm_links(
         &self,
         realm: &arkret_wire::RealmId,

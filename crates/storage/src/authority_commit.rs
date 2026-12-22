@@ -1999,6 +1999,8 @@ pub struct AccountContentDeliveryInput {
         arkret_models_collaboration::objects::query_projection::StrandPage,
     )>,
     pub account_status_observations: Vec<AccountStatusCurrentObservation>,
+    /// Exact originals for a single frozen navigation page, including an empty terminal page.
+    pub frozen_link_commits: Option<Vec<StreamCommitId>>,
     pub realm_link_reads: Vec<(
         arkret_models_kernel::governance::realm_governance::RealmLinkList,
         Option<Vec<String>>,

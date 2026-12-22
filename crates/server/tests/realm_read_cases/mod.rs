@@ -237,6 +237,7 @@ async fn sdk_realm_links_enforce_visibility_and_durable_delivery_guards() {
             assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
         }
         assert!(client.realm_links_list(&realm, RealmLinkDirection::Inbound, None).await.unwrap().links.is_empty());
+        assert!(client.realm_organizations_list(&realm).await.unwrap().relationships.is_empty());
         let outbound = client.realm_links_list(&realm, RealmLinkDirection::Outbound, None).await.unwrap();
         assert_eq!(outbound.links.len(), 1); assert_eq!(outbound.links[0].target_realm_id, hidden);
         let unknown = arkret_wire::RealmId::new("ak:realm:AY6DJbBwavsGTQuBZZiqqw9MVcqPZ8QX8invQ3i2kpi7").unwrap();
@@ -299,7 +300,7 @@ async fn sdk_realm_links_enforce_visibility_and_durable_delivery_guards() {
             &session, &fixture, &changed.authority_commit, EventKind::RealmLink,
             json!({"target_realm_id":hidden,"link_kind":"mirror_of","status":"active"}),
         )).await;
-        let _split = Box::pin(next(
+        let split = Box::pin(next(
             &session, &fixture, &mirror.authority_commit, EventKind::RealmLink,
             json!({"target_realm_id":hidden,"link_kind":"split_from","status":"active"}),
         )).await;
@@ -318,6 +319,42 @@ async fn sdk_realm_links_enforce_visibility_and_durable_delivery_guards() {
         assert_ne!(first.links[0].link_kind, second.links[0].link_kind);
         let assembled = client.realm_links_list(&realm, RealmLinkDirection::Outbound, None).await.unwrap();
         assert_eq!(assembled.links, [first.links, second.links].concat());
+        query.limit = Some(2);
+        let mismatch = client.realm_links_page(&realm, &query).await.unwrap_err();
+        assert!(matches!(mismatch, arkret_http_client::Error::Api { error, .. } if error.code() == "cursor_integrity_invalid"));
+        query.limit = Some(1);
+        // Insert a new key between the two frozen keys. Only a new read can see it.
+        let middle = Box::pin(next(
+            &session, &fixture, &split.authority_commit, EventKind::RealmLink,
+            json!({"target_realm_id":hidden,"link_kind":"replaces","status":"active"}),
+        )).await;
+        let mut later = query.clone();
+        later.cursor = None;
+        let newest = client.realm_links_page(&realm, &later).await.unwrap();
+        later.cursor = Some(newest.next_cursor.unwrap());
+        let middle_page = client.realm_links_page(&realm, &later).await.unwrap();
+        assert_eq!(middle_page.links[0].link_kind.as_str(), "replaces");
+        assert!(middle_page.has_more);
+        let _replacement = Box::pin(next(
+            &session, &fixture, &middle.authority_commit, EventKind::RealmLink,
+            json!({"target_realm_id":hidden,"link_kind":"split_from","status":"rejected","label":"new revision"}),
+        )).await;
+        let replay = client.realm_links_page(&realm, &query).await.unwrap();
+        assert_eq!(replay.links, assembled.links[1..]);
+        assert!(!replay.has_more);
+        let withdraw = |source: &coland_storage::EventCommitRequest| coland_storage::RetentionTombstoneRecord {
+            event_id:source.authority_commit.event.event_id.to_string(), realm_id:realm.to_string(),
+            reason:"expired".into(),policy_ttl_seconds:1,
+            expired_at:source.authority_commit.event.created_at+jiff::SignedDuration::from_secs(1),
+            tombstoned_at:arkret_canonical::Timestamp::now(),sealed:true
+        };
+        store.retention_tombstones().put(&withdraw(&middle)).await.unwrap();
+        let skipped = client.realm_links_page(&realm, &later).await.unwrap();
+        assert_eq!(skipped.links, replay.links);
+        assert!(!skipped.has_more);
+        store.retention_tombstones().put(&withdraw(&split)).await.unwrap();
+        let end = client.realm_links_page(&realm, &query).await.unwrap();
+        assert!(end.links.is_empty() && !end.has_more && end.next_cursor.is_none());
         query.direction = RealmLinkDirection::Both;
         let mismatch = client.realm_links_page(&realm, &query).await.unwrap_err();
         assert!(matches!(mismatch, arkret_http_client::Error::Api { error, .. } if error.code() == "cursor_integrity_invalid"));

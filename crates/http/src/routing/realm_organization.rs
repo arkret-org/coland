@@ -66,11 +66,7 @@ pub(crate) async fn list_realm_organizations(
             "scope": agent.metadata.scope_details,
         })
     });
-    // Recheck visibility even on continuations. Only the initial read supplies row values.
-    let mut rows = read_organizations(state, &realm_id, &actor)
-        .await?
-        .relationships;
-    let output = super::frozen_self_list::page(
+    let (output, _) = super::frozen_self_list::filtered_page(
         state,
         req,
         &session,
@@ -80,9 +76,17 @@ pub(crate) async fn list_realm_organizations(
         500,
         500,
         &[],
-        || async move {
+        || async {
+            let mut rows = read_organizations(state, &realm_id, &actor)
+                .await?
+                .relationships;
             rows.sort_by(|a, b| a.ordering_key().cmp(&b.ordering_key()));
             Ok(rows)
+        },
+        |rows: Vec<RealmOrganizationRelationshipView>| async {
+            // Authorization is Realm-wide. Never substitute a new evaluation time.
+            read_organizations(state, &realm_id, &actor).await?;
+            Ok(rows.into_iter().map(Some).collect())
         },
         |relationships: Vec<RealmOrganizationRelationshipView>, next, has_more| {
             RealmOrganizationRelationshipPage {

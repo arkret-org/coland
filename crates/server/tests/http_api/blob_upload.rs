@@ -203,6 +203,7 @@ fn multipart(parts: &[Part<'_>]) -> (String, Vec<u8>) {
 async fn upload(state: &AppState, token: &str, parts: &[Part<'_>]) -> (u16, Value) {
     let (content_type, body) = multipart(parts);
     let mut response = TestClient::post("http://server/_arkret/self/blobs/upload")
+        .add_header("idempotency-key", uuid::Uuid::new_v4().to_string(), true)
         .add_header("authorization", format!("Bearer {token}"), true)
         .add_header("content-type", content_type, true)
         .body(body)
@@ -210,6 +211,41 @@ async fn upload(state: &AppState, token: &str, parts: &[Part<'_>]) -> (u16, Valu
         .await;
     let status = response.status_code.unwrap().as_u16();
     (status, response.take_json().await.unwrap_or(Value::Null))
+}
+
+#[test]
+fn multipart_upload_requires_idempotency_key() {
+    run_on_test_runtime("multipart_upload_requires_idempotency_key", || async {
+        let state = coland_test_support::app_state(test_config());
+        let token = dev_token(state.clone()).await;
+        let (content_type, body) = multipart(&[
+            Part::Content {
+                filename: None,
+                content_type: Some("application/octet-stream"),
+                bytes: b"x",
+            },
+            Part::Text("size_bytes", "1"),
+            Part::Text("encryption", "null"),
+        ]);
+        let mut response = TestClient::post("http://server/_arkret/self/blobs/upload")
+            .add_header("authorization", format!("Bearer {token}"), true)
+            .add_header("content-type", content_type, true)
+            .body(body)
+            .send(&app_from_state(state.clone()))
+            .await;
+        assert_eq!(response.status_code, Some(StatusCode::BAD_REQUEST));
+        let problem: Value = response.take_json().await.unwrap();
+        assert_eq!(problem_code(&problem), "param_invalid");
+        assert!(
+            state
+                .test_persistence()
+                .blobs()
+                .snapshot_all()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    });
 }
 
 #[test]
@@ -355,12 +391,24 @@ async fn canonical_upload_rejects_bodies_outside_the_closed_schema_body() {
             ],
         ),
         (
-            "a realm_id that is no Realm id",
+            "a malformed Realm scope",
             vec![
                 content(),
                 Part::Text("size_bytes", &size),
                 Part::Text("encryption", "null"),
-                Part::Text("realm_id", "realm-1"),
+                Part::Text("scope_ref", r#"{"kind":"realm","realm_id":"realm-1"}"#),
+            ],
+        ),
+        (
+            "a top-level realm_id outside the closed upload schema",
+            vec![
+                content(),
+                Part::Text("size_bytes", &size),
+                Part::Text("encryption", "null"),
+                Part::Text(
+                    "realm_id",
+                    "ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1",
+                ),
             ],
         ),
         (
@@ -381,6 +429,7 @@ async fn canonical_upload_rejects_bodies_outside_the_closed_schema_body() {
 
     // A body that is not multipart/form-data is no canonical upload at all.
     let mut response = TestClient::post("http://server/_arkret/self/blobs/upload")
+        .add_header("idempotency-key", uuid::Uuid::new_v4().to_string(), true)
         .add_header("authorization", format!("Bearer {token}"), true)
         .add_header("content-type", "application/json", true)
         .body(r#"{"size_bytes":10}"#)
@@ -466,8 +515,8 @@ async fn canonical_upload_checks_declared_size_digest_and_realm_body() {
             Part::Text("size_bytes", &size),
             Part::Text("encryption", "null"),
             Part::Text(
-                "realm_id",
-                "ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1",
+                "scope_ref",
+                r#"{"kind":"realm","realm_id":"ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1"}"#,
             ),
         ],
     )

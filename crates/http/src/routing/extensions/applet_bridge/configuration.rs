@@ -416,10 +416,10 @@ async fn govern(
         governance_generation: authority.generation,
         authoring_request,
     };
-    let mut builder = crate::security::pinned_sdk_builder(
+    let mut builder = crate::security::pinned_service_sdk_builder(
         &record.package.base_url,
         "Applet configuration",
-        state.config().development_mode,
+        state.config(),
         std::time::Duration::from_secs(15),
     )
     .await

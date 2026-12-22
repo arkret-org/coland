@@ -154,10 +154,10 @@ async fn deliver_one(
         &key,
     )
     .map_err(|error| error.to_string())?;
-    let mut builder = crate::security::pinned_sdk_builder(
+    let mut builder = crate::security::pinned_service_sdk_builder(
         &completion.endpoint,
         "Applet authoring completion",
-        state.config().development_mode,
+        state.config(),
         std::time::Duration::from_secs(15),
     )
     .await?

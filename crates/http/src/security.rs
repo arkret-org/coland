@@ -278,6 +278,66 @@ pub fn validate_http_url_for_egress(
     Ok(url)
 }
 
+/// Keep the deployment guard and the pinned addresses. For local development
+/// only, let the SDK recognize service names on the Station's HTTPS listener.
+/// The target alone cannot select a namespace or a new port.
+pub async fn pinned_service_sdk_builder(
+    raw_url: &str,
+    purpose: &str,
+    config: &AppConfig,
+    request_timeout: Duration,
+) -> Result<arkret_http_client::ClientBuilder, String> {
+    let builder =
+        pinned_sdk_builder(raw_url, purpose, config.development_mode, request_timeout).await?;
+    scope_service_builder(
+        builder,
+        config.development_mode,
+        &config.public_base_url,
+        raw_url,
+    )
+}
+
+fn scope_service_builder(
+    builder: arkret_http_client::ClientBuilder,
+    development: bool,
+    local: &str,
+    service: &str,
+) -> Result<arkret_http_client::ClientBuilder, String> {
+    match development_listener_scope(development, local, service) {
+        Some((namespace, port)) => builder
+            .loopback_service_discovery(namespace, port)
+            .map_err(|error| error.to_string()),
+        None => Ok(builder),
+    }
+}
+
+fn development_listener_scope(
+    development: bool,
+    local: &str,
+    peer: &str,
+) -> Option<(&'static str, u16)> {
+    if !development {
+        return None;
+    }
+    let local = url::Url::parse(local).ok()?;
+    let peer = url::Url::parse(peer).ok()?;
+    let port = local.port_or_known_default()?;
+    if local.scheme() != "https"
+        || peer.scheme() != "https"
+        || peer.port_or_known_default()? != port
+    {
+        return None;
+    }
+    let local = local.host_str()?;
+    let peer = peer.host_str()?;
+    ["localhost", "local.host"]
+        .into_iter()
+        .find_map(|namespace| {
+            let suffix = format!(".{namespace}");
+            (local.ends_with(&suffix) && peer.ends_with(&suffix)).then_some((namespace, port))
+        })
+}
+
 /// Apply the deployment host policy and pin its validated answer set to
 /// the SDK's guarded transport, without another DNS lookup for this origin.
 pub async fn pinned_sdk_builder(
@@ -781,6 +841,60 @@ mod tests {
     fn env_lock() -> &'static Mutex<()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    #[test]
+    fn discovery_scope_is_limited_to_the_configured_development_listener() {
+        let local = "https://station1.localhost:8080";
+        let peer = "https://station2.localhost:8080";
+        assert_eq!(
+            development_listener_scope(true, local, peer),
+            Some(("localhost", 8080))
+        );
+        assert_eq!(development_listener_scope(false, local, peer), None);
+        for other in [
+            "http://station2.localhost:8080",
+            "https://station2.localhost:8081",
+            "https://station2.local.host:8080",
+            "https://unrelatedlocalhost:8080",
+            "https://station2.localhost.example:8080",
+        ] {
+            assert_eq!(development_listener_scope(true, local, other), None);
+        }
+    }
+
+    #[test]
+    fn applet_clients_only_allow_loopback_answers_on_the_development_listener() {
+        let station = "https://station.localhost:8080";
+        let applet = "https://mock-applet-registry.localhost:8080";
+        let client = |development: bool, service: &str, ip: [u8; 4]| {
+            let url = Url::parse(service).unwrap();
+            let target = EgressGuard::local_development()
+                .lock_url_with(&url, "Applet", |_, port| {
+                    Ok(vec![SocketAddr::from((ip, port))])
+                })
+                .unwrap();
+            let builder = arkret_http_client::ClientBuilder::new(url).pinned_target(target);
+            let builder = scope_service_builder(builder, development, station, service).unwrap();
+            if development {
+                builder.allow_insecure_localhost().build()
+            } else {
+                builder.build()
+            }
+        };
+        let loopback = [127, 0, 0, 1];
+        assert!(client(true, applet, loopback).is_ok());
+        assert!(client(true, "https://localhost:8080", loopback).is_ok());
+        assert!(client(false, applet, loopback).is_err());
+        assert!(
+            client(
+                true,
+                "https://mock-applet-registry.localhost:8081",
+                loopback
+            )
+            .is_err()
+        );
+        assert!(client(true, applet, [8, 8, 8, 8]).is_err());
     }
 
     #[test]

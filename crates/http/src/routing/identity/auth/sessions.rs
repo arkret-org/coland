@@ -961,6 +961,7 @@ fn method_path_requires_fresh_introspection(method: &salvo::http::Method, path: 
         return true;
     }
     [
+        "/_arkret/self/invite-locators",
         // A private Blob can contain a service recording. Recheck the holder
         // before returning bytes or metadata, even after an authorized read.
         "/_arkret/self/blobs/",
@@ -1350,6 +1351,14 @@ mod tests {
                 .collect::<Vec<_>>();
             assert!(require_agent_operation_scope(method, path, Some(&scopes)).is_err());
         }
+    }
+
+    #[test]
+    fn locator_listing_rechecks_the_presenting_session() {
+        assert!(method_path_requires_fresh_introspection(
+            &Method::GET,
+            "/_arkret/self/invite-locators"
+        ));
     }
 
     #[test]

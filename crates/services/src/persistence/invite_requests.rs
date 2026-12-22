@@ -27,6 +27,20 @@ impl InviteRequests<'_> {
             .await
     }
 
+    pub async fn manageable_locators(
+        &self,
+        owner: &arkret_wire::AccountId,
+        after: Option<(arkret_canonical::Timestamp, &str)>,
+        limit: u16,
+    ) -> PersistenceResult<
+        Vec<arkret_models_kernel::governance::invite_addressing::InviteLocatorListEntry>,
+    > {
+        self.persistence
+            .invite_locators()
+            .manageable_page(owner, after, limit)
+            .await
+    }
+
     pub async fn locator_issue_or_replay(
         &self,
         issue: coland_storage::InviteLocatorIssue<'_>,

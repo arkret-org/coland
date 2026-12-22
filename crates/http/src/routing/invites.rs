@@ -5,6 +5,7 @@
 
 #[cfg(feature = "conformance-harness")]
 mod delivery_probe;
+mod locator_list;
 pub(super) mod private_retry;
 mod route;
 
@@ -72,7 +73,11 @@ pub(crate) fn open_router() -> Router {
 
 pub(crate) fn self_router() -> Router {
     Router::new()
-        .push(Router::with_path("invite-locators").post(issue_invite_locator))
+        .push(
+            Router::with_path("invite-locators")
+                .get(locator_list::list_invite_locators)
+                .post(issue_invite_locator),
+        )
         .push(Router::with_path("invite-locators/revoke").post(revoke_invite_locator))
         .push(Router::with_path("invites/dispatch").post(self_invites_dispatch))
 }
@@ -85,7 +90,7 @@ fn new_invite_locator(
     options
         .validate_minimal()
         .map_err(|error| AppError::param_invalid(error.to_string()))?;
-    let issued_at = now();
+    let issued_at = canonical::normalize_timestamp_canonical(now());
     let expires_at = issued_at
         + SignedDuration::from_millis(
             i64::try_from(options.effective_ttl_ms()).unwrap_or(i64::MAX),

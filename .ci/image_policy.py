@@ -62,6 +62,7 @@ def release_tags(current, releases, latest, short):
             tags.append("latest")
     return tags
 
+
 def api(path, *args, allow_missing=False, data=None):
     repo = os.environ["GITHUB_REPOSITORY"]
     endpoint = f"repos/{repo}/releases" + (path if path.startswith("?") else "/" + path)
@@ -121,10 +122,48 @@ def plan(tag, short):
         return release_tags(get_release(tag), releases, latest and latest["tag_name"], short)
     if latest is None:
         Path("no-latest").touch()
-    return snapshot(os.environ["GITHUB_REF_NAME"], short)
+    # A queued build or a manual rerun may no longer be the branch tip.
+    branch = os.environ["GITHUB_REF_NAME"]
+    if branch == "main":
+        head = subprocess.check_output(
+            ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/git/ref/heads/main", "--jq", ".object.sha"],
+            text=True,
+        ).strip()
+        if head != os.environ["SOURCE_SHA"]:
+            return [f"sha-{short}"]
+    return snapshot(branch, short)
+
+
+def gitea_tags(ref):
+    # Gitea publishes from Git tag pushes, independently of GitHub Releases.
+    sha = git("rev-parse", "HEAD")
+    short = sha[:12]
+    immutable = [f"sha-{short}"]
+    if ref.startswith("refs/heads/"):
+        branch = ref.removeprefix("refs/heads/")
+        if branch == "main":
+            tip = git("ls-remote", "--exit-code", "origin", ref).split()[0]
+            if tip != sha:
+                return immutable
+        return snapshot(branch, short)
+    if not ref.startswith("refs/tags/v"):
+        return immutable
+    lines = git("ls-remote", "--tags", "origin", "refs/tags/v*").splitlines()
+    refs = {name: oid for oid, name in (line.split() for line in lines)}
+    if refs.get(ref + "^{}", refs.get(ref)) != sha:
+        raise ValueError("Release tag moved or disappeared")
+
+    def release(name):
+        return dict(tag_name=name.removeprefix("refs/tags/"), draft=False, prerelease=False)
+
+    current = release(ref)
+    return release_tags(current, [release(name) for name in refs], current["tag_name"], short)
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "gitea":
+        print(*gitea_tags(os.environ["GITEA_REF"]), sep="\n")
+        sys.exit(0)
     tag = os.environ["RELEASE_TAG"]
     if sys.argv[1] == "prepare":
         prepare(tag)

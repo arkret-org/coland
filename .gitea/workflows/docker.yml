@@ -27,7 +27,6 @@ jobs:
       gitea_registry_user: ${{ steps.image.outputs.gitea_registry_user }}
       images: ${{ steps.image.outputs.images }}
       push_images: ${{ steps.image.outputs.push_images }}
-      suffixes: ${{ steps.tags.outputs.suffixes }}
       use_dockerhub: ${{ steps.image.outputs.use_dockerhub }}
       use_gitea_registry: ${{ steps.image.outputs.use_gitea_registry }}
 
@@ -87,43 +86,6 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Compute tag suffixes
-        id: tags
-        shell: bash
-        env:
-          GITEA_SHA: ${{ gitea.sha }}
-        run: |
-          set -euo pipefail
-
-          ref_name="${{ gitea.ref_name }}"
-          ref_type="${{ gitea.ref_type }}"
-          short_sha="${GITEA_SHA:0:12}"
-          safe_ref="${ref_name//\//-}"
-
-          suffixes=("sha-${short_sha}")
-
-          if [ "$ref_type" = "branch" ]; then
-            suffixes+=("$safe_ref")
-
-            if [ "$safe_ref" = "main" ]; then
-              suffixes+=("latest")
-            fi
-          fi
-
-          if [ "$ref_type" = "tag" ] && [[ "$ref_name" == v* ]]; then
-            version="${ref_name#v}"
-            suffixes+=("$version")
-
-            if [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-              suffixes+=("${BASH_REMATCH[1]}.${BASH_REMATCH[2]}" "${BASH_REMATCH[1]}" "latest")
-            fi
-          fi
-
-          {
-            echo "suffixes<<EOF"
-            printf "%s\n" "${suffixes[@]}" | awk '!seen[$0]++'
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
 
   build-arm64:
     name: Build ARM64 image
@@ -201,9 +163,10 @@ jobs:
         shell: bash
         env:
           IMAGES: ${{ needs.prepare.outputs.images }}
-          SUFFIXES: ${{ needs.prepare.outputs.suffixes }}
+          GITEA_REF: ${{ gitea.ref }}
         run: |
           set -euo pipefail
+          SUFFIXES=$(cd coland && python3 -B .ci/image_policy.py gitea)
 
           tags=()
           while IFS= read -r image; do

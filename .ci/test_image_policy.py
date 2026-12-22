@@ -2,7 +2,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from image_policy import plan, release_tags, snapshot, update_notes
+from image_policy import gitea_tags, plan, release_tags, snapshot, update_notes
 
 
 def release(tag, pre=False, draft=False):
@@ -44,6 +44,26 @@ class ImagePolicy(unittest.TestCase):
         item = release("v1.0.0")
         api.side_effect = [item, [[item], [release("v1.0.1")]], item]
         self.assertEqual(plan("v1.0.0", "abcdef0"), ["1.0.0", "sha-abcdef0"])
+
+    @patch.dict("os.environ", GITHUB_REF_NAME="main", GITHUB_REPOSITORY="org/app", SOURCE_SHA="a" * 40)
+    @patch("image_policy.api", return_value={"tag_name": "v1.0.0"})
+    @patch("image_policy.subprocess.check_output")
+    def test_main_tip_only(self, output, api):
+        output.return_value = "a" * 40 + "\n"
+        self.assertEqual(plan("", "aaaaaaa"), ["edge", "main", "sha-aaaaaaa"])
+        output.return_value = "b" * 40
+        self.assertEqual(plan("", "aaaaaaa"), ["sha-aaaaaaa"])
+
+    @patch("image_policy.git")
+    def test_gitea_refs(self, git):
+        sha = "a" * 40
+        git.side_effect = [sha, sha + " refs/heads/main", sha, "b" * 40 + " refs/heads/main"]
+        self.assertEqual(gitea_tags("refs/heads/main"), ["edge", "main", "sha-aaaaaaaaaaaa"])
+        self.assertEqual(gitea_tags("refs/heads/main"), ["sha-aaaaaaaaaaaa"])
+        refs = f"tag refs/tags/v1.2.3\n{sha} refs/tags/v1.2.3^{{}}"
+        git.side_effect = [sha, refs, sha, refs + "\nother refs/tags/v1.3.0"]
+        self.assertIn("latest", gitea_tags("refs/tags/v1.2.3"))
+        self.assertNotIn("latest", gitea_tags("refs/tags/v1.2.3"))
 
     def test_workflow_contract(self):
         workflows = Path(__file__).resolve().parents[1] / ".github/workflows"

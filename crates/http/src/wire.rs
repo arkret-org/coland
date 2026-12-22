@@ -666,7 +666,6 @@ pub fn describe(
                 tus_extensions: vec![
                     arkret_models_discovery::service_description::TusExtension::Creation,
                     arkret_models_discovery::service_description::TusExtension::CreationWithUpload,
-                    arkret_models_discovery::service_description::TusExtension::Checksum,
                     arkret_models_discovery::service_description::TusExtension::Expiration,
                     arkret_models_discovery::service_description::TusExtension::Termination,
                 ],

@@ -1042,7 +1042,19 @@ fn spawn_federation_peer_discovery(state: AppState) -> tokio::task::JoinHandle<(
                         continue;
                     }
                 };
-                let client = match builder.build() {
+                // Only configured peers on this development listener can use the
+                // SDK's loopback namespace. The host policy and pinned answers
+                // above, TLS validation and the SDK address guard still apply.
+                let scope = peer_discovery_scope(
+                    state.config().development_mode,
+                    &state.config().public_base_url,
+                    &endpoint,
+                );
+                let scoped = match scope {
+                    Some((namespace, port)) => builder.loopback_service_discovery(namespace, port),
+                    None => Ok(builder),
+                };
+                let client = match scoped.and_then(|builder| builder.build()) {
                     Ok(client) => client,
                     Err(error) => {
                         tracing::warn!(%endpoint, %error, "invalid federation peer endpoint");
@@ -1298,6 +1310,29 @@ fn spawn_federation_peer_discovery(state: AppState) -> tokio::task::JoinHandle<(
     })
 }
 
+fn peer_discovery_scope(development: bool, local: &str, peer: &str) -> Option<(&'static str, u16)> {
+    if !development {
+        return None;
+    }
+    let local = url::Url::parse(local).ok()?;
+    let peer = url::Url::parse(peer).ok()?;
+    let port = local.port_or_known_default()?;
+    if local.scheme() != "https"
+        || peer.scheme() != "https"
+        || peer.port_or_known_default()? != port
+    {
+        return None;
+    }
+    let local = local.host_str()?;
+    let peer = peer.host_str()?;
+    ["localhost", "local.host"]
+        .into_iter()
+        .find_map(|namespace| {
+            let suffix = format!(".{namespace}");
+            (local.ends_with(&suffix) && peer.ends_with(&suffix)).then_some((namespace, port))
+        })
+}
+
 fn federation_peer_endpoint(entry: &str) -> Option<String> {
     Some(
         coland_http::config::federation_peer_parts(entry)?
@@ -1325,6 +1360,26 @@ fn unresolved_federation_peer_endpoint(entry: &str) -> Option<String> {
 #[cfg(test)]
 mod federation_peer_discovery_tests {
     use super::{federation_peer_endpoint, unresolved_federation_peer_endpoint};
+
+    #[test]
+    fn discovery_scope_is_limited_to_the_configured_development_listener() {
+        let local = "https://station1.localhost:8080";
+        let peer = "https://station2.localhost:8080";
+        assert_eq!(
+            super::peer_discovery_scope(true, local, peer),
+            Some(("localhost", 8080))
+        );
+        assert_eq!(super::peer_discovery_scope(false, local, peer), None);
+        for other in [
+            "http://station2.localhost:8080",
+            "https://station2.localhost:8081",
+            "https://station2.local.host:8080",
+            "https://unrelatedlocalhost:8080",
+            "https://station2.localhost.example:8080",
+        ] {
+            assert_eq!(super::peer_discovery_scope(true, local, other), None);
+        }
+    }
 
     #[test]
     fn endpoint_only_peer_requires_runtime_discovery() {

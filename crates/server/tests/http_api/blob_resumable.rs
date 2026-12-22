@@ -46,6 +46,7 @@ async fn tus_requires_and_freezes_storage_encryption_until_finalize_body() {
     ] {
         let mut request = TestClient::post("http://server/_arkret/self/blob/resumable")
             .add_header("authorization", format!("Bearer {token}"), true)
+            .add_header("idempotency-key", "storage-classification-1", true)
             .add_header("tus-resumable", "1.0.0", true)
             .add_header("upload-length", "15", true);
         if let Some(metadata) = metadata {
@@ -57,6 +58,7 @@ async fn tus_requires_and_freezes_storage_encryption_until_finalize_body() {
     let scheme = r#"{"encryption_profile":"ak.blob.stream_aead.v1"}"#;
     let create = TestClient::post("http://server/_arkret/self/blob/resumable")
         .add_header("authorization", format!("Bearer {token}"), true)
+        .add_header("idempotency-key", "storage-classification-2", true)
         .add_header("tus-resumable", "1.0.0", true)
         .add_header("upload-length", "15", true)
         .add_header(
@@ -70,7 +72,7 @@ async fn tus_requires_and_freezes_storage_encryption_until_finalize_body() {
         .await;
     assert_eq!(create.status_code.unwrap().as_u16(), 201);
     let location = create.headers.get("location").unwrap().to_str().unwrap();
-    let url = format!("http://server{location}");
+    let url = location.to_owned();
     let override_attempt = TestClient::patch(&url)
         .add_header("authorization", format!("Bearer {token}"), true)
         .add_header("tus-resumable", "1.0.0", true)
@@ -98,6 +100,7 @@ async fn tus_requires_and_freezes_storage_encryption_until_finalize_body() {
     );
     let mut retry = TestClient::post("http://server/_arkret/self/blob/resumable")
         .add_header("authorization", format!("Bearer {token}"), true)
+        .add_header("idempotency-key", "storage-classification-3", true)
         .add_header("tus-resumable", "1.0.0", true)
         .add_header("upload-length", "15", true)
         .add_header(
@@ -187,6 +190,7 @@ async fn tus_create_requires_supported_version_and_auth_body() {
     // Wrong protocol version — 412 + Tus-Version per tus core.
     let wrong_version = TestClient::post("http://server/_arkret/self/blob/resumable")
         .add_header("authorization", format!("Bearer {token}"), true)
+        .add_header("idempotency-key", "storage-classification-4", true)
         .add_header("tus-resumable", "0.2.2", true)
         .add_header("upload-length", "4", true)
         .send(&app_from_state(state.clone()))
@@ -219,6 +223,7 @@ async fn resumable_chunked_upload_matches_canonical_blob_ref_body() {
     );
     let create = TestClient::post("http://server/_arkret/self/blob/resumable")
         .add_header("authorization", format!("Bearer {token}"), true)
+        .add_header("idempotency-key", "storage-classification-5", true)
         .add_header("tus-resumable", "1.0.0", true)
         .add_header("upload-length", payload.len().to_string(), true)
         .add_header("upload-metadata", metadata, true)
@@ -234,8 +239,8 @@ async fn resumable_chunked_upload_matches_canonical_blob_ref_body() {
         .to_str()
         .unwrap()
         .to_owned();
-    assert!(location.starts_with("/_arkret/self/blob/resumable/"));
-    let upload_url = format!("http://server{location}");
+    assert!(location.starts_with("https://server.test/_arkret/self/blob/resumable/"));
+    let upload_url = location;
 
     // First chunk at offset 0.
     let patch1 = TestClient::patch(&upload_url)
@@ -358,6 +363,7 @@ async fn resumable_chunked_upload_matches_canonical_blob_ref_body() {
         multipart_blob_upload_body(&payload, "application/octet-stream");
     let canonical: Value = TestClient::post("http://server/_arkret/self/blobs/upload")
         .add_header("authorization", format!("Bearer {token}"), true)
+        .add_header("idempotency-key", "storage-classification-6", true)
         .add_header("content-type", canonical_content_type, true)
         .body(canonical_body)
         .send(&app_from_state(state.clone()))
@@ -366,15 +372,16 @@ async fn resumable_chunked_upload_matches_canonical_blob_ref_body() {
         .await
         .unwrap();
     assert_eq!(outcome["blob_ref"], canonical["blob_ref"]);
-    assert_eq!(outcome["content_digest"], canonical["content_digest"]);
+    assert_eq!(outcome["size_bytes"], canonical["size_bytes"]);
 
-    // Staged part is consumed — the resource answers 404 afterwards.
+    // A separate multipart request does not invalidate the original tus receipt.
     let after = TestClient::head(&upload_url)
         .add_header("authorization", format!("Bearer {token}"), true)
         .add_header("tus-resumable", "1.0.0", true)
         .send(&app_from_state(state.clone()))
         .await;
-    assert_eq!(after.status_code.unwrap().as_u16(), 404);
+    assert_eq!(after.status_code.unwrap().as_u16(), 200);
+    assert_eq!(tus_result(&after), outcome);
 }
 
 #[test]
@@ -398,6 +405,7 @@ async fn resumable_upload_is_actor_scoped_and_terminable_body() {
 
     let create = TestClient::post("http://server/_arkret/self/blob/resumable")
         .add_header("authorization", format!("Bearer {alice}"), true)
+        .add_header("idempotency-key", "storage-classification-7", true)
         .add_header("tus-resumable", "1.0.0", true)
         .add_header("upload-length", "8", true)
         .add_header(
@@ -415,7 +423,7 @@ async fn resumable_upload_is_actor_scoped_and_terminable_body() {
         .to_str()
         .unwrap()
         .to_owned();
-    let upload_url = format!("http://server{location}");
+    let upload_url = location;
 
     // Foreign actor sees 404 — indistinguishable from a missing resource.
     let foreign = TestClient::head(&upload_url)
@@ -450,8 +458,9 @@ fn describe_advertises_tus_binding_and_limits() {
 
 async fn describe_advertises_tus_binding_and_limits_body() {
     let state = coland_test_support::app_state(test_config());
+    let app = app_from_state(state);
     let describe: Value = TestClient::get("http://server/_arkret/describe?service_kind=station")
-        .send(&app_from_state(state))
+        .send(&app)
         .await
         .take_json()
         .await
@@ -477,6 +486,30 @@ async fn describe_advertises_tus_binding_and_limits_body() {
     assert!(tus_binding.get("operations").is_none());
     assert!(tus_binding["extension_profile_required"].is_null());
     assert_eq!(tus_binding["tus_version"], serde_json::json!(["1.0.0"]));
+    let probe = TestClient::options("http://server/_arkret/self/blob/resumable")
+        .send(&app)
+        .await;
+    assert_eq!(probe.status_code.unwrap().as_u16(), 204);
+    for (field, header) in [
+        ("tus_version", "tus-version"),
+        ("tus_extensions", "tus-extension"),
+    ] {
+        let mut declared: Vec<&str> = tus_binding[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry.as_str().unwrap())
+            .collect();
+        let mut served: Vec<&str> = probe.headers[header]
+            .to_str()
+            .unwrap()
+            .split(',')
+            .map(str::trim)
+            .collect();
+        declared.sort_unstable();
+        served.sort_unstable();
+        assert_eq!(declared, served, "{field}");
+    }
     assert_eq!(
         describe["limits"]["resumable_upload_incomplete_ttl_ms"],
         86_400_000

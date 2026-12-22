@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
+
 const INVENTORY: &str = include_str!("../../../noncanonical-route-inventory.jsonl");
 
 #[derive(Debug, Deserialize)]
@@ -60,6 +61,7 @@ fn inventory_tracks_every_noncanonical_product_route_once() {
     assert_eq!(metadata.0, "coland.noncanonical_route_inventory.v1");
     assert_eq!(metadata.1, "coland-http live Salvo router/OpenAPI");
     let mut inventoried = BTreeMap::new();
+    let mut development_only = BTreeSet::new();
     for record in records {
         let InventoryRecord::Route {
             methods,
@@ -101,15 +103,22 @@ fn inventory_tracks_every_noncanonical_product_route_once() {
                 "{path} has an empty operation"
             );
         }
+        if classification == "development_only" {
+            development_only.insert(path.clone());
+        }
         assert!(
             inventoried.insert(path.clone(), methods).is_none(),
             "{path} is classified more than once"
         );
     }
 
+    assert_eq!(metadata.2, inventoried.len());
+    // The integration test links the HTTP library without cfg(test).
+    if !cfg!(feature = "conformance-harness") {
+        inventoried.retain(|path, _| !development_only.contains(path));
+    }
     assert_eq!(
         actual, inventoried,
         "the committed inventory must exactly match every current /_coland route and method"
     );
-    assert_eq!(metadata.2, actual.len());
 }

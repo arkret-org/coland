@@ -88,7 +88,9 @@ dependencies locally with a `[patch.crates-io]` entry in
 - `crates/http/tests/noncanonical_route_boundary.rs` is load-bearing — adding
   or removing a `/_coland/*` route needs a matching
   `noncanonical-route-inventory.jsonl` update, including the metadata
-  `current_private_path_count`.
+  `current_private_path_count`. Count the union of all profiles. The default
+  build excludes development-only routes. Also run the boundary test with
+  `--features conformance-harness` to check the full inventory.
 
 The sibling Cotest process harness launches a prebuilt Coland executable.
 Before running cross-repository conformance scenarios, build the current

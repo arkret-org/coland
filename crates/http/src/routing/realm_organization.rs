@@ -1,6 +1,5 @@
 //! Read accepted Realm organization statements at a single authorized cut.
 //! Only verified_active relationships carry verified status.
-//! Display hints have no independent authoring source on this surface.
 
 use arkret_identifiers::RealmId;
 use arkret_models_kernel::governance::realm_governance::{
@@ -54,59 +53,46 @@ pub(crate) async fn list_realm_organizations(
     let realm_id = de_str::<RealmId>("realm_id", &realm_id.into_inner())?;
     let actor =
         crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
-    let limit = req
-        .query::<String>("limit")
-        .map(|raw| {
-            raw.parse::<u16>()
-                .ok()
-                .filter(|value| value.to_string() == raw)
-                .ok_or_else(|| {
-                    crate::app_error!(QueryInvalid, "limit must be a decimal integer in 1..=500")
-                })
-        })
-        .transpose()?;
-    let page = super::navigation_page::NavigationPage::resolve(
-        state, &session, &actor,
-        &serde_json::json!({"operation":"ak.self.realm_organization.read.list.v1","realm_id":realm_id}),
-        req.query::<String>("cursor").as_deref(), limit,
-    ).await?;
-    let outcome = read_organizations(state, &realm_id, &actor).await?;
-    enum Row {
-        Statement(RealmOrganizationRelationshipView),
-        Hint(arkret_wire::DidCoreId),
-    }
-    let rows = outcome
-        .relationships
-        .into_iter()
-        .map(Row::Statement)
-        .chain(
-            outcome
-                .declared_organization_hint_ids
-                .into_iter()
-                .map(Row::Hint),
-        )
-        .collect();
-    let (rows, next) = page
-        .select(state, &session, rows, |row| match row {
-            Row::Statement(statement) => vec![
-                statement.organization_id.to_string(),
-                statement.relationship.as_str().to_owned(),
-            ],
-            Row::Hint(id) => vec![id.to_string(), "hint".to_owned()],
-        })
-        .await?;
-    let mut output = RealmOrganizationRelationshipPage {
-        relationships: Vec::new(),
-        declared_organization_hint_ids: Vec::new(),
-        has_more: next.is_some(),
-        next_cursor: next,
+    let account = if let Some(agent) = session.agent_session() {
+        &agent.metadata.account_id
+    } else {
+        actor
+            .as_account_id()
+            .ok_or_else(|| AppError::not_found("realm not found"))?
     };
-    for row in rows {
-        match row {
-            Row::Statement(statement) => output.relationships.push(statement),
-            Row::Hint(id) => output.declared_organization_hint_ids.push(id),
-        }
-    }
+    let holder = session.agent_session().map(|agent| {
+        json!({
+            "key": agent.metadata.holder_binding,
+            "scope": agent.metadata.scope_details,
+        })
+    });
+    // Recheck visibility even on continuations. Only the initial read supplies row values.
+    let mut rows = read_organizations(state, &realm_id, &actor)
+        .await?
+        .relationships;
+    let output = super::frozen_self_list::page(
+        state,
+        req,
+        &session,
+        account,
+        "ak.self.realm_organization.read.list.v1",
+        &(&realm_id, &actor, holder),
+        500,
+        500,
+        &[],
+        || async move {
+            rows.sort_by(|a, b| a.ordering_key().cmp(&b.ordering_key()));
+            Ok(rows)
+        },
+        |relationships: Vec<RealmOrganizationRelationshipView>, next, has_more| {
+            RealmOrganizationRelationshipPage {
+                relationships,
+                next_cursor: next.and_then(|value| arkret_wire::Cursor::new(value).ok()),
+                has_more,
+            }
+        },
+    )
+    .await?;
     output
         .validate()
         .map_err(|error| AppError::internal(error.to_string()))?;

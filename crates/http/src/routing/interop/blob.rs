@@ -1528,7 +1528,17 @@ async fn blob_presign(
         .ok_or_else(|| AppError::not_found("blob not found"))?;
     if let Some(reason) = presign_authority_denial(state, &body.blob_ref, &blob, None).await {
         audit_presign_denial(state, Some(actor), &blob, blob_ref, reason).await;
-        return Err(AppError::not_found("blob not found"));
+        return Err(match reason {
+            arkret_wire::ReasonCode::ROUTING_UNLINKABILITY_PRESIGN_FORBIDDEN
+            | arkret_wire::ReasonCode::DIRECT_DOWNLOAD_DISALLOWED_PRESIGN_FORBIDDEN => {
+                AppError::capability_denied("Realm policy prohibits bearer downloads")
+                    .with_reason_code(reason)
+            }
+            "blob_presign_authority_unavailable" => {
+                crate::app_error!(ServiceUnavailable, "Blob authority unavailable")
+            }
+            _ => AppError::not_found("blob not found"),
+        });
     }
     let ttl_ms = body.max_age_ms.unwrap_or(300_000).clamp(1_000, 300_000);
     let issued_at = now();
@@ -2201,14 +2211,17 @@ pub(super) async fn presign_authority_denial(
     blob: &BlobRecord,
     nonce: Option<&str>,
 ) -> Option<&'static str> {
-    let denial = state
+    let denial = match state
         .authority_commits()
         .check_blob_presign(&state.service_core_id(), reference, blob, nonce)
         .await
-        .unwrap_or_else(|error| {
+    {
+        Ok(denial) => denial?,
+        Err(error) => {
             tracing::warn!(%error, "Blob presign authority unavailable");
-            Some(BlobPresignDenial::Unconfirmed)
-        })?;
+            return Some("blob_presign_authority_unavailable");
+        }
+    };
     Some(match denial {
         BlobPresignDenial::Unconfirmed => "blob_presign_state_unconfirmed",
         BlobPresignDenial::Redacted | BlobPresignDenial::Erased => {

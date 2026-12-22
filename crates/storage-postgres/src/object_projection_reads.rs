@@ -1550,7 +1550,6 @@ pub(crate) async fn realm_link_list_in_connection(
 }
 
 /// Organization visibility and its accepted statements use one read cut.
-/// Display-only declarations remain separate from verified relationships.
 pub(crate) async fn realm_organization_read(
     pool: &PgPool,
     realm: &RealmId,
@@ -1561,16 +1560,29 @@ pub(crate) async fn realm_organization_read(
 > {
     use arkret_models_kernel::governance::realm_governance::RealmOrganizationRelationshipList;
     let mut conn = pool.get().await.map_err(PersistenceError::database)?;
-    conn.transaction::<_,PgTransactionError,_>(async move |conn| {
-        diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *conn).await?;
-        crate::realm_authorization_cut::lock_realm_authorization_cut(conn,realm).await?;
-        if !crate::authority_commit::accepted_current_member_joined_in_connection(conn,realm,caller).await? { return Ok(None); }
-        let relationships=crate::organization_moderation_gate::accepted_relationships_in_connection(conn,realm,at).await?;
+    conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+        diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *conn)
+            .await?;
+        crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
+        if !crate::authority_commit::accepted_current_member_joined_in_connection(
+            conn, realm, caller,
+        )
+        .await?
+        {
+            return Ok(None);
+        }
+        let relationships =
+            crate::organization_moderation_gate::accepted_relationships_in_connection(
+                conn, realm, at,
+            )
+            .await?;
         // Only accepted relationships have an authoritative source in this read cut.
         Ok(Some(RealmOrganizationRelationshipList {
             realm_id: realm.clone(),
             relationships,
-            declared_organization_hint_ids: Vec::new(),
         }))
-    }).await.map_err(PgTransactionError::into_persistence)
+    })
+    .await
+    .map_err(PgTransactionError::into_persistence)
 }

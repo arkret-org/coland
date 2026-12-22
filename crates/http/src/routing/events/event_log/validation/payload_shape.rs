@@ -11,6 +11,15 @@ pub(super) fn validate_pre_schema_wire_shape(
     payload: &Value,
 ) -> Result<(), EventValidationError> {
     reject_carried_event_derived_object_id(kind, payload)?;
+    if let Some(reason) = arkret_wire::patch::strand_payload_rejection_reason(kind, payload) {
+        let mut error = event_validation_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            arkret_wire::ErrorCode::SCHEMA_VIOLATION,
+            "Strand payload violates its registered write contract",
+        );
+        error.reason_code = Some(reason);
+        return Err(error);
+    }
     if kind == arkret_wire::event_kind_str::MEMBER_IDENTITY_UPDATE {
         coland_http::wire_validators::member_identity::validate_member_identity_update_payload(
             payload,

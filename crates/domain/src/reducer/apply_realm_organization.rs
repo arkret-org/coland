@@ -207,8 +207,7 @@ impl ProjectionState {
 
     /// SOL-ORG-05 — the verified (active + in-window) organization
     /// relationships for `realm_id` at `now`. A revoked or expired statement
-    /// immediately drops out of this set; an `owning_organization_ids` declared
-    /// hint never enters it.
+    /// immediately drops out of this set.
     pub fn verified_organization_relationships(
         &self,
         realm_id: &str,
@@ -459,8 +458,7 @@ mod tests {
         // `ak.self.realm_organization.read.list.v1` handler reads must expose
         // BOTH the active and the revoked statement, with exactly the active,
         // in-window one classified `verified_active` (the others
-        // `revoked_or_expired`). An org with a currently-verified statement is
-        // never also surfaced as an unverified declared hint.
+        // `revoked_or_expired`).
         let mut state = ProjectionState::new();
         apply(&mut state, active_payload(ORG, "owner", &["realm_admin"]));
         let mut revoke = active_payload(ORG2, "governance", &["moderation_policy"]);

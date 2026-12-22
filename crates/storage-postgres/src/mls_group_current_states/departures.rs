@@ -161,7 +161,8 @@ pub(super) async fn require_current_claim_generation(
     scope: &str,
     transaction: &AuthorityCommitTransaction,
     welcome: &coland_storage::VerifiedMlsWelcome,
-) -> PersistenceResult<()> {
+    phase: FirstAddPhase,
+) -> PersistenceResult<Option<arkret_canonical::Timestamp>> {
     let actor = welcome.delivery.recipient_actor_id.to_string();
     let realm = &transaction
         .event
@@ -212,7 +213,7 @@ pub(super) async fn require_current_claim_generation(
         ));
     }
     if claimed_join.is_none() && !ordinary_device_add && generation.payload["departed"] != true {
-        return Ok(());
+        return Ok(None);
     }
     let join = claimed_join
         .ok_or_else(|| failed_precondition("recipient needs a claim for its current join"))?;
@@ -303,25 +304,55 @@ pub(super) async fn require_current_claim_generation(
             "commit_id": transaction.commit.commit_id,
             "binding": binding,
         });
-        let changed = sql_query(
+        require_first_add_winner(
+            conn,
+            phase,
+            realm.as_str(),
+            join.as_str(),
+            winner,
+            serde_json::json!(proof),
+            serde_json::to_value(&source.claim_issuer_resolution)
+                .map_err(PersistenceError::database)?,
+        )
+        .await?;
+        return Ok(Some(reservation.expires_at));
+    }
+    Ok(None)
+}
+
+async fn require_first_add_winner(
+    conn: &mut AsyncPgConnection,
+    phase: FirstAddPhase,
+    realm: &str,
+    join: &str,
+    winner: serde_json::Value,
+    proof: serde_json::Value,
+    issuer: serde_json::Value,
+) -> PersistenceResult<()> {
+    let statement = match phase {
+        FirstAddPhase::Bind => {
             "UPDATE mls_join_activations SET winning_add=$3,claim_attestation=$4,claim_issuer_resolution=$5
              WHERE realm_id=$1 AND join_commit_id=$2 AND winning_add IS NULL
-               AND delegation IS NULL AND terminal_receipt IS NULL",
-        )
-        .bind::<Text, _>(realm.as_str())
-        .bind::<Text, _>(join.as_str())
-        .bind::<Jsonb, _>(winner)
-        .bind::<Jsonb, _>(serde_json::json!(proof))
-        .bind::<Jsonb, _>(serde_json::to_value(&source.claim_issuer_resolution).map_err(PersistenceError::database)?)
-        .execute(&mut *conn)
-        .await
-        .map_err(PersistenceError::database)?;
-        if changed != 1 {
-            return Err(failed_precondition(
-                "Add conflicts with the reserved claim or terminal",
-            ));
+               AND delegation IS NULL AND terminal_receipt IS NULL RETURNING 1::bigint AS pk"
         }
-    }
+        FirstAddPhase::Verify => {
+            "SELECT 1::bigint AS pk FROM mls_join_activations
+             WHERE realm_id=$1 AND join_commit_id=$2 AND winning_add=$3
+               AND claim_attestation=$4 AND claim_issuer_resolution=$5
+               AND delegation IS NULL AND terminal_receipt IS NULL FOR UPDATE"
+        }
+    };
+    sql_query(statement)
+        .bind::<Text, _>(realm)
+        .bind::<Text, _>(join)
+        .bind::<Jsonb, _>(winner)
+        .bind::<Jsonb, _>(proof)
+        .bind::<Jsonb, _>(issuer)
+        .get_result::<EventPkRow>(&mut *conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?
+        .ok_or_else(|| failed_precondition("Add conflicts with the reserved claim or terminal"))?;
     Ok(())
 }
 
@@ -490,4 +521,74 @@ pub(super) async fn repair(
         return Err(refuse());
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod first_add_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn first_add_binds_once_and_verifies_only_the_same_nonterminal_winner() {
+        use FirstAddPhase::{Bind, Verify};
+
+        let database = crate::test_database::TestDatabase::lease().await;
+        let mut conn = database.pool().get().await.unwrap();
+        sql_query(
+            "INSERT INTO mls_join_winning_receipts VALUES ('realm','join','station','digest')",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sql_query(
+            "INSERT INTO mls_join_activations
+            (realm_id,join_commit_id,issuer_station_id,admission_id,submission_digest,receipt)
+            VALUES ('realm','join','station','admission','digest','{}')",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        for (phase, commit, claim, issuer, accepted) in [
+            (Verify, 1, 1, 1, false),
+            (Bind, 1, 1, 1, true),
+            (Verify, 1, 1, 1, true),
+            (Bind, 1, 1, 1, false),
+            (Bind, 2, 1, 1, false),
+            (Verify, 2, 1, 1, false),
+            (Verify, 1, 2, 1, false),
+            (Verify, 1, 1, 2, false),
+            (Verify, 1, 1, 1, true),
+        ] {
+            let result = require_first_add_winner(
+                &mut conn,
+                phase,
+                "realm",
+                "join",
+                serde_json::json!({"commit": commit}),
+                serde_json::json!({"claim": claim}),
+                serde_json::json!({"issuer": issuer}),
+            )
+            .await;
+            assert_eq!(result.is_ok(), accepted, "{result:?}");
+        }
+        sql_query(
+            "UPDATE mls_join_activations SET terminal_receipt='{}', terminal_generation=1
+            WHERE realm_id='realm' AND join_commit_id='join'",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        assert!(
+            require_first_add_winner(
+                &mut conn,
+                Verify,
+                "realm",
+                "join",
+                serde_json::json!({"commit": 1}),
+                serde_json::json!({"claim": 1}),
+                serde_json::json!({"issuer": 1}),
+            )
+            .await
+            .is_err()
+        );
+    }
 }

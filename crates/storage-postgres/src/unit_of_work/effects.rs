@@ -138,6 +138,7 @@ pub(super) async fn commit_prepared_event_effects(
                 crate::mls_group_current_states::fresh_claim_deadlines_in_connection(
                     conn,
                     &request.authority_commit,
+                    crate::mls_group_current_states::FirstAddPhase::Verify,
                 )
             })
             .await?,

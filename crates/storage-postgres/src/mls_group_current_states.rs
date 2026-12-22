@@ -774,8 +774,10 @@ async fn install_authorized_mls_group(
             }
         }
     }
-    let deadlines =
-        crate::boxed_future(|| fresh_claim_deadlines_in_connection(conn, transaction)).await?;
+    let deadlines = crate::boxed_future(|| {
+        fresh_claim_deadlines_in_connection(conn, transaction, FirstAddPhase::Bind)
+    })
+    .await?;
     require_live_claim_deadlines(conn, &deadlines).await?;
     crate::sidecar_membership_provenance::freeze_in_connection(conn, transaction, installation)
         .await?;
@@ -1789,12 +1791,21 @@ async fn physical_clock(
         .at)
 }
 
+/// The installation owns the sole write. The end-of-unit deadline check
+/// must verify that exact winner without making a second allocation.
+#[derive(Clone, Copy)]
+pub(crate) enum FirstAddPhase {
+    Bind,
+    Verify,
+}
+
 /// Fresh acceptance, never historical replica installation or exact accepted
 /// replay. Recheck after held-cut and writer waits: a candidate's signed Commit
 /// time cannot keep an unconsumed reservation alive (§2.6).
 pub(crate) async fn fresh_claim_deadlines_in_connection(
     conn: &mut AsyncPgConnection,
     transaction: &AuthorityCommitTransaction,
+    phase: FirstAddPhase,
 ) -> PersistenceResult<Vec<arkret_canonical::Timestamp>> {
     let mut deadlines = Vec::new();
     if transaction.event.kind != EventKind::MlsCommit {
@@ -1805,10 +1816,11 @@ pub(crate) async fn fresh_claim_deadlines_in_connection(
         if let Some(source) = &welcome.claim_source {
             deadlines.push(source.claim_attestation.expires_at);
         }
-        crate::boxed_future(|| {
-            departures::require_current_claim_generation(conn, &scope, transaction, welcome)
+        let reservation_deadline = crate::boxed_future(|| {
+            departures::require_current_claim_generation(conn, &scope, transaction, welcome, phase)
         })
         .await?;
+        deadlines.extend(reservation_deadline);
         if let Some(claim) = &welcome.claim {
             deadlines.push(require_live_claim(conn, claim, None, false).await?);
         } else if transaction.event.actor_id.as_realm_actor_id().is_some() {

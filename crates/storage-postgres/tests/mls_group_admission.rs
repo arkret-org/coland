@@ -1064,8 +1064,6 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
     use arkret_models_kernel::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody;
     use coland_storage::MlsMemberRosterSelectorRead as Selected;
     let member = MlsMemberRosterAuthorityReadRequestBody {
-        installation_nonce: None,
-        full_manifest_digest: None,
         effective_scope: realm_scope(&realm_id),
         target_commit_event_ref: target.authority_commit.event.event_id.clone(),
         target_epoch: 1,
@@ -2999,8 +2997,6 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
     let governance = PgAuthorityCommitStore { pool: pool.clone() };
     let roster_request =
         arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityReadRequestBody {
-            installation_nonce: None,
-            full_manifest_digest: None,
             effective_scope: realm_scope(&realm_id),
             genesis_event_ref: genesis_ref.clone(),
             target_commit_event_ref: commit.authority_commit.event.event_id.clone(),

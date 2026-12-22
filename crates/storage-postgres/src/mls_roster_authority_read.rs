@@ -447,9 +447,7 @@ pub(crate) async fn original_facts(
         || head_event.scope_ref != request.effective_scope
         || head_commit.stream_position < target_commit.stream_position
         || (request.target_epoch == 0
-            && head_event.event_id != request.genesis_event_ref
-            && request.full_manifest_digest.is_none()
-            && request.installation_nonce.is_none())
+            && head_event.event_id != request.genesis_event_ref)
     {
         return Ok(unavailable());
     }

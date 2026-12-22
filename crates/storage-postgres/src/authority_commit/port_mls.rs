@@ -37,32 +37,6 @@ impl MlsPort for PgAuthorityCommitStore {
         crate::mls_roster_authority_read::read(&self.pool, request, issuer, source_peer).await
     }
 
-    async fn mls_roster_projection(
-        &self,
-        request: &arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
-        records: &[arkret_models_kernel::mls_roster_authority::MlsRosterRecord],
-    ) -> PersistenceResult<Option<coland_storage::MlsRosterProjection>> {
-        crate::mls_roster_authority_read::installation::projection(&self.pool, request, records)
-            .await
-    }
-
-    async fn mls_roster_retained_allocation(
-        &self,
-        claim: &arkret_wire::KeyPackageClaimAttestation,
-    ) -> PersistenceResult<Option<coland_storage::MlsRosterAllocationOrigin>> {
-        crate::mls_roster_authority_read::installation::retained_allocation(&self.pool, claim).await
-    }
-
-    async fn mls_roster_frozen_manifest(
-        &self,
-        request: &arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
-        issue: Option<&arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityManifest>,
-    ) -> PersistenceResult<
-        Option<arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityManifest>,
-    > {
-        crate::mls_roster_authority_read::installation::frozen(&self.pool, request, issue).await
-    }
-
     async fn mls_member_group_state_material_read(
         &self,
         request: &arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody,

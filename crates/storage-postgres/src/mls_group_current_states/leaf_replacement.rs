@@ -123,8 +123,6 @@ pub(super) async fn check_grants(
         let [join, genesis]: [u64; 2] =
             serde_json::from_value(positions.payload).map_err(PersistenceError::database)?;
         let selector = MlsRosterAuthorityReadRequestBody {
-            installation_nonce: None,
-            full_manifest_digest: None,
             effective_scope: group.effective_scope.clone(),
             genesis_event_ref: group.genesis_event_ref.clone(),
             target_commit_event_ref: group.current_mls_commit_event_ref.clone(),

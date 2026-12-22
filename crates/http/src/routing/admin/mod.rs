@@ -7,7 +7,6 @@ mod handles;
 mod introspect;
 mod media;
 mod queries;
-mod retention;
 mod server_ops;
 mod service_routes;
 mod settings;
@@ -175,7 +174,7 @@ pub(super) fn require_admin_principal(
 }
 
 /// Deployment-local admin branch served at the bare `/admin/*`
-/// namespace (collection snapshot and retention), per arkret `service-http-binding.md`
+/// namespace (collection snapshot and settings), per arkret `service-http-binding.md`
 /// §2.1: `/admin/*` is deployment-local and MUST NOT carry the
 /// `/_arkret/...` protocol prefix. Gated by the shared `RequireAdmin` hoop.
 ///
@@ -188,7 +187,6 @@ pub fn router() -> Router {
         .hoop(RequireAdmin::scope(
             arkret_models_identity::admin_grant::admin_scopes::ADMIN_READ,
         ))
-        .push(retention::router())
         .push(settings::router())
         .push(Router::with_path("admin/{resource}").get(collection::admin_collection))
 }
@@ -237,10 +235,6 @@ pub fn admin_router() -> Router {
         .push(Router::with_path("devices").get(queries::admin_list_devices))
         .push(media::router())
         .push(service_routes::router())
-        // Operator audit queries (`/_coland/admin/audit/events`,
-        // `/_coland/admin/audit/erasure-receipts`) under the shared
-        // `RequireAdmin` gate (SOL-NAME-02 — client ingest lives at
-        // `/_coland/self/audit/*` instead of a second mount of this tree).
         .push(audit::ops_router())
 }
 

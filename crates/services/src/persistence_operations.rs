@@ -372,46 +372,6 @@ impl crate::governance::AuditLogPort for PersistenceAuditLog {
 
 #[async_trait::async_trait]
 impl crate::governance::GovernanceRecordsPort for PersistenceGovernanceRecords {
-    async fn organization(
-        &self,
-        organization_id: &str,
-    ) -> crate::ServiceResult<Option<crate::governance::OrganizationRecord>> {
-        Ok(self.0.organizations().get(organization_id).await?)
-    }
-
-    async fn store_organization(
-        &self,
-        record: &crate::governance::OrganizationRecord,
-    ) -> crate::ServiceResult<()> {
-        self.0.organizations().put(record).await?;
-        Ok(())
-    }
-
-    async fn organizations(
-        &self,
-    ) -> crate::ServiceResult<Vec<crate::governance::OrganizationRecord>> {
-        Ok(self.0.organizations().list().await?)
-    }
-
-    async fn link_realm_organization(
-        &self,
-        realm_id: &str,
-        organization_id: &arkret_wire::DidCoreId,
-    ) -> crate::ServiceResult<()> {
-        self.0
-            .realm_organizations()
-            .link(realm_id, organization_id)
-            .await?;
-        Ok(())
-    }
-
-    async fn realm_organization_links(
-        &self,
-    ) -> crate::ServiceResult<Vec<(String, std::collections::BTreeSet<arkret_wire::DidCoreId>)>>
-    {
-        Ok(self.0.realm_organizations().snapshot_all().await?)
-    }
-
     async fn policy_document(
         &self,
         policy_id: &str,
@@ -444,40 +404,10 @@ impl crate::governance::GovernanceRecordsPort for PersistenceGovernanceRecords {
         Ok(self.0.policy_documents().snapshot_all().await?)
     }
 
-    async fn retention_policy(
-        &self,
-        realm_id: &str,
-    ) -> crate::ServiceResult<Option<crate::governance::RetentionPolicyRecord>> {
-        Ok(self.0.retention_policies().get(realm_id).await?)
-    }
-
-    async fn store_retention_policy(
-        &self,
-        record: &crate::governance::RetentionPolicyRecord,
-    ) -> crate::ServiceResult<()> {
-        self.0.retention_policies().put(record).await?;
-        Ok(())
-    }
-
-    async fn retention_tombstone(
-        &self,
-        event_id: &str,
-    ) -> crate::ServiceResult<Option<crate::governance::RetentionTombstoneRecord>> {
-        Ok(self.0.retention_tombstones().get(event_id).await?)
-    }
-
     async fn retention_tombstones(
         &self,
     ) -> crate::ServiceResult<Vec<crate::governance::RetentionTombstoneRecord>> {
         Ok(self.0.retention_tombstones().snapshot_all().await?)
-    }
-
-    async fn store_retention_tombstone(
-        &self,
-        record: &crate::governance::RetentionTombstoneRecord,
-    ) -> crate::ServiceResult<()> {
-        self.0.retention_tombstones().put(record).await?;
-        Ok(())
     }
 }
 

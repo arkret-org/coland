@@ -763,7 +763,6 @@ fn strand_placement_before_realm_mls_activation() {
                 "metadata": {
                     "title": "Public task"
                 },
-                "stage": "draft",
                 "tracks": {
                     "discussion": {
                         "primary": true,
@@ -853,185 +852,29 @@ fn space_reparent_before_realm_mls_activation() {
 }
 
 #[test]
-fn create_time_placement_rejects_a_list_reference_that_is_not_a_space_id() {
-    let mut state = ProjectionState::new();
+fn strand_replay_rejects_position_metadata_without_writing_state() {
+    let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
-    let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
-    let board_id = "ak:space:AdF-OpLT-7la09L28Pgl41aEHXK3MEZNnwMNhc02Uz19";
-    let list_id = "ak:space:AYqEzQ3jW02EHkMjxFQTlyeowxPQXJE4fI6JGOnzi23t";
-    let strand_id = "ak:strand:AUAf2-oZl31wupPqnQLO-zloaqgMoX5xk2tpVSbi8zjD";
-    // The exact shape observed on the wire in the 20260903-121050 joint-e2e
-    // run: a client-local operation handle where the List Space id belongs.
-    let local_handle = "01a06598-b14a-7d51-ad57-27b1510e8c0b";
-
-    for (id, kind, title, parent) in [
-        (board_id, "board", "Sprint", None),
-        (list_id, "list", "Todo", Some(board_id)),
-    ] {
-        let mut object = serde_json::json!({
-            "id": id,
-            "realm_id": realm_id,
-            "kind": kind,
-            "title": title,
-            "created_by": "ak:did_core:web:alice.example"
-        });
-        if let Some(parent) = parent {
-            object["parent_space_id"] = serde_json::Value::String(parent.to_owned());
-            object["rank"] = serde_json::Value::String("r001".to_owned());
-        }
-        state.apply(
-            &make_operation(
-                arkret_wire::EventKind::SpaceCreate,
-                realm_id,
-                serde_json::json!({ "object": object }),
-            ),
-            &hlc,
-        );
-    }
-
-    let untyped_create = make_operation(
+    let mut create = make_operation(
         arkret_wire::EventKind::StrandCreate,
         realm_id,
-        serde_json::json!({
-            "object": {
-                "id": strand_id,
-                "realm_id": realm_id,
-                "metadata": {
-                    "title": "Card A",
-                    "fields": {
-                        "board_space_id": board_id,
-                        "list_space_id": local_handle,
-                        "rank": "U"
-                    }
-                },
-                "created_by": "ak:did_core:web:alice.example"
-            }
-        }),
-    );
-    assert_eq!(
-        state.check_strand_position_typing(&untyped_create),
-        Err("schema_violation"),
-        "a create-time placement must not pass admission"
-    );
-
-    assert!(matches!(
-        state.apply(&untyped_create, &hlc),
-        ProjectionEffect::Rejected { reason } if reason == "schema_violation"
-    ));
-    assert!(
-        !state.strands.contains_key(strand_id),
-        "a malformed create must not materialize the Strand"
-    );
-    assert!(
-        !state
-            .relations
-            .values()
-            .any(|relation| relation.to_object_ref() == Some(strand_id)),
-        "a rejected placement must not leave a position edge behind"
-    );
-
-    let typed_create = make_operation(
-        arkret_wire::EventKind::StrandCreate,
-        realm_id,
-        serde_json::json!({
-            "object": {
-                "id": strand_id,
-                "realm_id": realm_id,
-                "metadata": {
-                    "title": "Card A",
-                    "fields": {
-                        "board_space_id": board_id,
-                        "list_space_id": list_id,
-                        "rank": "U"
-                    }
-                },
-                "created_by": "ak:did_core:web:alice.example"
-            }
-        }),
-    );
-    assert_eq!(
-        state.check_strand_position_typing(&typed_create),
-        Err("schema_violation")
+        serde_json::json!({"object":{
+            "id":"ak:strand:AUAf2-oZl31wupPqnQLO-zloaqgMoX5xk2tpVSbi8zjD",
+            "realm_id":realm_id,
+            "metadata":{"title":"Card"},
+            "created_by":account_actor("ak:did_core:web:alice.example")
+        }}),
     );
     assert!(matches!(
-        state.apply(&typed_create, &hlc),
-        ProjectionEffect::Rejected { reason } if reason == "schema_violation"
+        ProjectionState::new().apply(&create, &hlc),
+        ProjectionEffect::StrandLifecycle { .. }
     ));
-    assert!(state.relations.is_empty());
-}
-
-#[test]
-fn create_time_placement_rejects_incomplete_or_invalid_position_shapes() {
-    let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
-    let board_id = "ak:space:AdF-OpLT-7la09L28Pgl41aEHXK3MEZNnwMNhc02Uz19";
-    let list_id = "ak:space:AYqEzQ3jW02EHkMjxFQTlyeowxPQXJE4fI6JGOnzi23t";
-    let cases = [
-        (
-            "missing list reference",
-            serde_json::json!({
-                "board_space_id": board_id,
-                "rank": "U"
-            }),
-        ),
-        (
-            "non-string list reference",
-            serde_json::json!({
-                "board_space_id": board_id,
-                "list_space_id": 7,
-                "rank": "U"
-            }),
-        ),
-        (
-            "missing rank",
-            serde_json::json!({
-                "board_space_id": board_id,
-                "list_space_id": list_id
-            }),
-        ),
-        (
-            "non-canonical rank",
-            serde_json::json!({
-                "board_space_id": board_id,
-                "list_space_id": list_id,
-                "rank": "not-valid"
-            }),
-        ),
-    ];
-
-    for (label, fields) in cases {
-        let operation = make_operation(
-            arkret_wire::EventKind::StrandCreate,
-            realm_id,
-            serde_json::json!({
-                "object": {
-                    "realm_id": realm_id,
-                    "metadata": {
-                        "title": label,
-                        "fields": fields
-                    },
-                    "created_by": "ak:did_core:web:alice.example"
-                }
-            }),
-        );
+    for field in ["board_space_id", "list_space_id", "rank"] {
         let mut state = ProjectionState::new();
+        create.payload["object"]["metadata"]["fields"] = serde_json::json!({(field):"U"});
         assert!(
-            state.check_strand_position_typing(&operation).is_err(),
-            "{label} must fail admission"
+            matches!(state.apply(&create,&hlc), ProjectionEffect::Rejected {reason} if reason=="schema_violation")
         );
-        assert!(
-            matches!(
-                state.apply(
-                    &operation,
-                    &ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32])
-                        .unwrap()
-                ),
-                ProjectionEffect::Rejected { .. }
-            ),
-            "{label} must also fail closed during direct reducer replay"
-        );
-        assert!(
-            state.strands.is_empty() && state.relations.is_empty(),
-            "{label} must not leave a partial projection"
-        );
+        assert!(state.strands.is_empty() && state.relations.is_empty());
     }
 }

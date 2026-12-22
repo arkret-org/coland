@@ -366,24 +366,6 @@ impl ProjectionState {
         }
     }
 
-    /// Create-time Strand placement is forbidden. Placement starts with a
-    /// separate `ak.strand.move` after the event-derived Strand id is known.
-    pub fn check_strand_position_typing(&self, operation: &Operation) -> Result<(), &'static str> {
-        if crate::kinds::canonical_kind_for_operation(operation)
-            != Some(arkret_wire::EventKind::StrandCreate)
-        {
-            return Ok(());
-        }
-        // Read the raw create object, the same view `apply_strand_create`
-        // materializes from. Going through the typed payload here would let a
-        // create that fails typed parsing skip this check while still reaching
-        // the reducer, which is exactly the untyped placement this guards.
-        let Some(object) = operation.payload.get("object").and_then(Value::as_object) else {
-            return Ok(());
-        };
-        strand_position_from_create_payload(object).map(|_| ())
-    }
-
     pub(crate) fn validate_placement_target(
         &self,
         parent_space_id: &str,

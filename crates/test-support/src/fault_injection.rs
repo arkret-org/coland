@@ -549,20 +549,11 @@ impl coland_storage::FederationGovernanceStoreRegistry for FaultInjectingStore {
     fn handle_releases(&self) -> &dyn coland_storage::HandleReleaseStore {
         self.inner.handle_releases()
     }
-    fn retention_policies(&self) -> &dyn coland_storage::RetentionPolicyStore {
-        self.inner.retention_policies()
-    }
     fn retention_tombstones(&self) -> &dyn coland_storage::RetentionTombstoneStore {
         self.inner.retention_tombstones()
     }
-    fn organizations(&self) -> &dyn coland_storage::OrganizationStore {
-        self.inner.organizations()
-    }
     fn organization_registrations(&self) -> &dyn coland_storage::OrganizationRegistrationStore {
         self.inner.organization_registrations()
-    }
-    fn realm_organizations(&self) -> &dyn coland_storage::RealmOrganizationStore {
-        self.inner.realm_organizations()
     }
     fn realm_organization_statements(
         &self,

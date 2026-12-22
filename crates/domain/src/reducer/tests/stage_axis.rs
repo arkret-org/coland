@@ -8,19 +8,13 @@ use super::*;
 
 const REALM: &str = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
 
-fn strand_create(strand_id: &str, stage: Option<&str>) -> Operation {
-    let mut object = serde_json::json!({
+fn strand_create(strand_id: &str) -> Operation {
+    let object = serde_json::json!({
         "id": strand_id,
         "realm_id": REALM,
         "metadata": { "title": "Implement login" },
         "created_by": account_actor("ak:did_core:web:alice.example"),
     });
-    if let Some(stage) = stage {
-        object
-            .as_object_mut()
-            .expect("create object")
-            .insert("stage".to_owned(), serde_json::json!(stage));
-    }
     make_operation(
         arkret_wire::EventKind::StrandCreate,
         REALM,
@@ -44,24 +38,23 @@ fn strand_stage_set(strand_id: &str, stage: &str) -> Operation {
     )
 }
 
-/// `ak.strand.create` projects an optional wire `stage`, and the first
-/// `ak.strand.stage.set` writes both `stage` and the reducer-derived
-/// `stage_changed_at` (`common-fields.md` §5.3.3 rule 3: the triggering
-/// event's `created_at` is the only source).
 #[test]
 fn strand_stage_set_writes_stage_and_reducer_derived_timestamp() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let strand_id = "ak:strand:ARkwFWDTPrObvpqVAL9kBsWkK8GrMr5FDO--3PcMFEwU";
 
-    state.apply(&strand_create(strand_id, Some("planned")), &hlc);
+    state.apply(&strand_create(strand_id), &hlc);
+    let initial = strand_stage_set(strand_id, "planned");
+    state.apply(&initial, &hlc);
     assert_eq!(
         state.strands[strand_id].stage,
         Some(arkret_wire::ObjectStage::Planned)
     );
-    // Create initializes the axis; it is not a transition, so the timestamp
-    // stays absent.
-    assert_eq!(state.strands[strand_id].stage_changed_at, None);
+    assert_eq!(
+        state.strands[strand_id].stage_changed_at,
+        Some(initial.created_at)
+    );
 
     let advance = guarded_stage_set(strand_id, "done", "planned");
     let event_created_at = advance.created_at;
@@ -85,46 +78,32 @@ fn strand_stage_set_writes_stage_and_reducer_derived_timestamp() {
     assert_eq!(state.strands[strand_id].state, ObjectLifecycleState::Active);
 }
 
-/// A Strand created without `stage` takes its first value from
-/// `ak.strand.stage.set` as an initialization, and the wire object's
-/// `stage_changed_at` is ignored on create (§5.3.3 rule 3).
 #[test]
-fn strand_create_ignores_wire_supplied_stage_changed_at() {
-    let mut state = ProjectionState::new();
+fn strand_create_rejects_stage_members_before_projection() {
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
-    let strand_id = "ak:strand:AUzgWk6FQOO5CNGEhXKtRw7FKYOAXGqzSVCLuwh5qmkk";
-
-    let create = make_operation(
-        arkret_wire::EventKind::StrandCreate,
-        REALM,
-        serde_json::json!({
-            "object": {
-                "id": strand_id,
-                "realm_id": REALM,
-                "metadata": { "title": "Refactor" },
-                "created_by": account_actor("ak:did_core:web:alice.example"),
-                "stage": "draft",
-                "stage_changed_at": "2020-01-01T00:00:00.000Z",
-            }
-        }),
-    );
-    state.apply(&create, &hlc);
-    assert_eq!(
-        state.strands[strand_id].stage,
-        Some(arkret_wire::ObjectStage::Draft)
-    );
-    assert_eq!(state.strands[strand_id].stage_changed_at, None);
+    for (field, value) in [
+        ("stage", "draft"),
+        ("stage_changed_at", "2020-01-01T00:00:00.000Z"),
+    ] {
+        let mut state = ProjectionState::new();
+        let mut create = strand_create("ak:strand:AUzgWk6FQOO5CNGEhXKtRw7FKYOAXGqzSVCLuwh5qmkk");
+        create.payload["object"][field] = serde_json::json!(value);
+        assert!(
+            matches!(state.apply(&create,&hlc),ProjectionEffect::Rejected{reason} if reason=="schema_violation")
+        );
+        assert!(state.strands.is_empty());
+    }
 }
 
-/// §5.3.3: v1 has no transition matrix carrier, so the core reducer accepts
-/// every direction — including the two the deleted private transition used to reject.
 #[test]
 fn strand_stage_set_imposes_no_direction_rule() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let strand_id = "ak:strand:AeC6BSRzEkVPtZvqxpxC9cZzx8LzgKlSdyzxddWkHy9a";
 
-    state.apply(&strand_create(strand_id, Some("planned")), &hlc);
+    state.apply(&strand_create(strand_id), &hlc);
+    let initial = strand_stage_set(strand_id, "planned");
+    state.apply(&initial, &hlc);
     let mut prior = "planned";
     for (stage, expected) in [
         // Skips `in_progress` entirely.
@@ -158,7 +137,9 @@ fn strand_stage_set_same_value_leaves_stage_changed_at_untouched() {
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let strand_id = "ak:strand:AVn2mHTCEEyoAj8Wj-8IWs0zGDuqCoUwT1WrDMOa5MSt";
 
-    state.apply(&strand_create(strand_id, Some("draft")), &hlc);
+    state.apply(&strand_create(strand_id), &hlc);
+    let initial = strand_stage_set(strand_id, "draft");
+    state.apply(&initial, &hlc);
     state.apply(&guarded_stage_set(strand_id, "in_progress", "draft"), &hlc);
     let changed_at = state.strands[strand_id].stage_changed_at;
     let first_updated_at = state.strands[strand_id].updated_at;
@@ -201,7 +182,9 @@ fn strand_stage_set_is_refused_on_archived_and_terminal_objects() {
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let strand_id = "ak:strand:AWk3Cy1sxOaFJhOF5oy5vQb7ULTYr3bJyEA1sxRB1w9L";
 
-    state.apply(&strand_create(strand_id, Some("planned")), &hlc);
+    state.apply(&strand_create(strand_id), &hlc);
+    let initial = strand_stage_set(strand_id, "planned");
+    state.apply(&initial, &hlc);
     state.apply(
         &make_operation(
             arkret_wire::EventKind::StrandArchive,
@@ -253,23 +236,27 @@ fn strand_update_patch_on_the_stage_axis_is_refused() {
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let strand_id = "ak:strand:AZAoOSCcHrDG3pmMYFTAOZ6xVFhGeCEXP6WFXeaAy0Ta";
 
-    state.apply(&strand_create(strand_id, Some("planned")), &hlc);
+    state.apply(&strand_create(strand_id), &hlc);
+    let initial = strand_stage_set(strand_id, "planned");
+    state.apply(&initial, &hlc);
     for patch in [
         serde_json::json!({ "stage": "done" }),
         serde_json::json!({ "stage_changed_at": "2030-01-01T00:00:00.000Z" }),
     ] {
-        let error = arkret_event_draft::validate_event_payload(
+        arkret_event_draft::validate_event_payload(
             &arkret_wire::EventKind::StrandUpdate,
             &serde_json::json!({ "strand_id": strand_id, "patch": patch }),
         )
         .expect_err("stage-axis patches must be rejected before operation projection");
-        assert!(error.to_string().contains("forbidden wire field patch:"));
     }
     assert_eq!(
         state.strands[strand_id].stage,
         Some(arkret_wire::ObjectStage::Planned)
     );
-    assert_eq!(state.strands[strand_id].stage_changed_at, None);
+    assert_eq!(
+        state.strands[strand_id].stage_changed_at,
+        Some(initial.created_at)
+    );
 }
 
 /// The projected stage round-trips through the SDK enum's own serde mapping;

@@ -544,37 +544,6 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
             serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
         )
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    payload
-        .patch
-        .validate()
-        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    for (path, _) in payload.patch.iter() {
-        // The narrative paths are distinct from track configuration.
-        let root = path.split('.').next().unwrap_or(path);
-        if !matches!(
-            root,
-            "schema_refs"
-                | "agent_participation"
-                | "metadata"
-                | "encrypted_metadata"
-                | "topic"
-                | "chat_rank"
-                | "content"
-                | "encrypted_content"
-        ) && !matches!(
-            path.as_str(),
-            "tracks.synthesis.content" | "tracks.synthesis.encrypted_content"
-        ) || arkret_wire::patch::reducer_managed_patch_reason("strand", path).is_some()
-            || arkret_wire::forbidden_wire::forbidden_wire_path_hard_reject(
-                "strand_patch_payload",
-                path,
-            )
-        {
-            return Err(PersistenceError::SchemaViolation(format!(
-                "Strand update patch path is forbidden: {path}"
-            )));
-        }
-    }
     let (row, current, position) = lock_active_patch_target(conn, event, commit, &payload).await?;
     payload
         .validate_chat_rank_update(&row.value)
@@ -682,17 +651,6 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
             event.created_at.max(commit.committed_at),
         )),
     );
-    if arkret_wire::forbidden_wire::forbidden_wire_violation(
-        "materialized_object",
-        "strand.schema.json",
-        &post,
-    )
-    .is_some()
-    {
-        return Err(PersistenceError::SchemaViolation(
-            "Strand post-patch value contains a forbidden field".to_owned(),
-        ));
-    }
     let next: arkret_models_collaboration::objects::strand::Strand =
         serde_json::from_value(post.clone()).map_err(|error| {
             PersistenceError::SchemaViolation(format!(
@@ -1020,23 +978,6 @@ pub(crate) async fn commit_strand_tracks_update_current_state_in_connection(
             serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
         )
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    payload
-        .patch
-        .validate()
-        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    for (path, _) in payload.patch.iter() {
-        if path.split('.').next() != Some("tracks")
-            || arkret_wire::patch::reducer_managed_patch_reason("strand", path).is_some()
-            || arkret_wire::forbidden_wire::forbidden_wire_path_hard_reject(
-                "strand_patch_payload",
-                path,
-            )
-        {
-            return Err(PersistenceError::SchemaViolation(format!(
-                "Strand tracks update patch path is forbidden: {path}"
-            )));
-        }
-    }
     let (row, current, position) = lock_active_patch_target(conn, event, commit, &payload).await?;
     let mut post = payload
         .patch
@@ -1055,17 +996,6 @@ pub(crate) async fn commit_strand_tracks_update_current_state_in_connection(
             event.created_at.max(commit.committed_at),
         )),
     );
-    if arkret_wire::forbidden_wire::forbidden_wire_violation(
-        "materialized_object",
-        "strand.schema.json",
-        &post,
-    )
-    .is_some()
-    {
-        return Err(PersistenceError::SchemaViolation(
-            "Strand post-patch value contains a forbidden field".to_owned(),
-        ));
-    }
     let retained = |value: &Value| {
         let mut members = value.as_object().cloned().unwrap_or_default();
         for derived in ["tracks", "updated_by", "updated_at"] {

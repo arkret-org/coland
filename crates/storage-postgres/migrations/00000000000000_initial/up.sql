@@ -3043,22 +3043,6 @@ CREATE TABLE public.keypackage_claim_welcome_bindings (
 );
 
 
-CREATE TABLE public.organizations (
-    organization_id text PRIMARY KEY CHECK (organization_id LIKE 'ak:did_core:%'),
-    handle text,
-    display_name text NOT NULL,
-    source_refs jsonb DEFAULT '[]'::jsonb NOT NULL,
-    policy_revision text DEFAULT 'local'::text NOT NULL,
-    verified boolean DEFAULT true NOT NULL,
-    members jsonb DEFAULT '[]'::jsonb NOT NULL,
-    member_count bigint DEFAULT 0 NOT NULL,
-    created_by jsonb NOT NULL,
-    created_at timestamp with time zone NOT NULL,
-    updated_at timestamp with time zone NOT NULL
-);
-
-CREATE INDEX organizations_handle_idx ON public.organizations USING btree (handle) WHERE (handle IS NOT NULL);
-
 CREATE TABLE public.organization_registration_challenges (
     challenge_id text PRIMARY KEY,
     organization_id text NOT NULL,
@@ -3158,27 +3142,6 @@ CREATE TABLE public.realm_organizations (
 CREATE INDEX realm_organizations_organization_idx ON public.realm_organizations USING btree (organization_id);
 
 CREATE INDEX realm_organizations_relationship_idx ON public.realm_organizations USING btree (realm_id, relationship, status);
-
--- SOL-ORG-05 â€” `owning_organization_ids` declared hints. These NO LONGER drive
--- governance / durability / delivery / directory policy inheritance (only a
--- verified `ak.realm.organization` statement does); the table is retained as a
--- discovery / display hint surface.
-CREATE TABLE public.realm_owning_organizations (
-    realm_id text NOT NULL,
-    organization_id text NOT NULL,
-    linked_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT realm_owning_organizations_pkey PRIMARY KEY (realm_id, organization_id)
-);
-
-CREATE INDEX realm_owning_organizations_organization_idx ON public.realm_owning_organizations USING btree (organization_id);
-
-CREATE TABLE public.retention_policies (
-    realm_id text PRIMARY KEY,
-    ttl_seconds bigint NOT NULL,
-    updated_by jsonb NOT NULL,
-    updated_at timestamp with time zone NOT NULL,
-    CONSTRAINT retention_policies_ttl_seconds_check CHECK ((ttl_seconds >= 0))
-);
 
 -- Records that retention expired an Event. Deliberately NOT an `event_pk`
 -- foreign key: this table exists to survive the erasure of the very row such a

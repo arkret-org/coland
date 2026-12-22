@@ -2133,48 +2133,6 @@ async fn postgres_account_data_cas_treats_an_absent_key_as_revision_zero() {
 }
 
 #[tokio::test]
-async fn postgres_retention_policy_preserves_full_actor_after_reopen() {
-    use arkret_wire::{AccountId, ActorId, DidCoreId};
-    use coland_storage::{RetentionPolicyRecord, RetentionPolicyStore};
-    use coland_storage_postgres::PgRetentionPolicyStore;
-    let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
-    let pool = database.pool();
-    let _guard = DB_GUARD.lock().await;
-    let store = PgRetentionPolicyStore { pool: pool.clone() };
-    let principal = DidCoreId::new("ak:did_core:web:retention-author.example").unwrap();
-    let realm = format!("retention-roundtrip-{}", uuid::Uuid::now_v7());
-    for station in [
-        "ak:did_core:web:station-a.example",
-        "ak:did_core:web:station-b.example",
-    ] {
-        let author = ActorId::account(AccountId::new(
-            principal.clone(),
-            DidCoreId::new(station).unwrap(),
-        ));
-        let record = RetentionPolicyRecord {
-            realm_id: realm.clone(),
-            ttl_seconds: 86_400,
-            updated_by: author.clone(),
-            updated_at: arkret_canonical::Timestamp::now(),
-        };
-        store.put(&record).await.unwrap();
-        let reopened = PgRetentionPolicyStore { pool: pool.clone() };
-        let loaded = reopened.get(&realm).await.unwrap().unwrap();
-        assert_eq!(loaded.updated_by, author);
-        assert_eq!(loaded.ttl_seconds, 86_400);
-        let snapshot = reopened.snapshot_all().await.unwrap();
-        assert_eq!(
-            snapshot
-                .iter()
-                .find(|r| r.realm_id == realm)
-                .unwrap()
-                .updated_by,
-            author
-        );
-    }
-}
-
-#[tokio::test]
 async fn postgres_adapter_satisfies_invite_new_source_ledger_contract() {
     use coland_storage::AccountStore;
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;

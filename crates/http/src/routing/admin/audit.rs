@@ -1,18 +1,10 @@
 //! Audit-log surface.
 //!
-//! Two disjoint mounts (no double-mounting; SOL-NAME-02):
-//!
-//! - Operator queries ([`ops_router`], mounted inside the `RequireAdmin` gated `/_coland/admin/*`
-//!   branch): `GET audit/events`, `GET audit/erasure-receipts`.
-//!
 //! `append_audit_log` — internal helper used everywhere a side-effect needs
 //! to be recorded (auth, Realm lifecycle, message send, federation, etc.).
 //!
 //! All persistence access is mediated by `GovernanceService`.
 
-use arkret_models_kernel::governance::erasure::{
-    ErasureAttemptOutcome, ErasureReceipt, ErasureStorageBoundary, ErasureSubjectKind,
-};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_http::util::query_param;
@@ -24,26 +16,6 @@ use serde_json::{Value, json};
 use super::{AdminAuth, now, realm_has_member};
 use crate::ids;
 use crate::state::AppState;
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
-struct AuditErasureReceiptsOutcome {
-    receipts: Vec<AuditErasureReceiptItem>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
-struct AuditErasureReceiptItem {
-    receipt_id: Option<String>,
-    issuer_id: Option<arkret_wire::DidCoreId>,
-    subject_kind: Option<ErasureSubjectKind>,
-    subject_ref: Option<String>,
-    outcome: ErasureAttemptOutcome,
-    storage_boundary: Option<ErasureStorageBoundary>,
-    scope_realm_id: Option<String>,
-    recorded_at: String,
-    payload: Value,
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
@@ -59,66 +31,6 @@ pub(super) fn ops_router() -> Router {
         // D14 — production typed audit query at the collection root.
         .push(Router::with_path("audit").get(super::queries::admin_query_audit))
         .push(Router::with_path("audit/events").get(audit_events))
-        .push(Router::with_path("audit/erasure-receipts").get(audit_erasure_receipts))
-}
-
-crate::extension_operations::extension_endpoint! { ["org.arkret.coland.audit.erasure_receipts.list", tags("coland_admin")];
-/// Operator view over durable `ak.audit.erasure_receipt` Events, including
-/// the canonical `fanout_status`. Receipts deliberately have no current-state
-/// projection, so this endpoint derives its list from the immutable Event log.
-///
-/// The endpoint is authentication-gated; reading the receipt list does
-/// not leak any post-erasure payload (the durable Events hold canonical
-/// receipt envelopes — issuer / subject / outcome / scope — which are
-/// the auditable surface by design).
-#[tracing::instrument(skip_all, fields(op = "org.arkret.coland.audit.erasure_receipts.list"))]
-async fn audit_erasure_receipts(
-    admin: AdminAuth,
-    depot: &mut Depot,
-) -> JsonResult<AuditErasureReceiptsOutcome> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    // Authenticate the session so the endpoint isn't usable
-    // unauthenticated; we don't restrict cross-actor reads because the
-    // receipt list is the auditable surface (see method doc above).
-    let _session = admin.session()?;
-    let receipts = state
-        .event_queries()
-        .canonical_events()
-        .await
-        .map_err(|error| AppError::internal(format!("erasure receipt query failed: {error}")))?
-        .into_iter()
-        .filter(|record| record.kind == arkret_wire::EventKind::AuditErasureReceipt.as_str())
-        .map(|record| audit_erasure_receipt_item(&record))
-        .collect::<Result<Vec<_>, _>>()?;
-    json_ok(AuditErasureReceiptsOutcome { receipts })
-}
-}
-
-fn audit_erasure_receipt_item(
-    record: &coland_services::events::AcceptedEvent,
-) -> Result<AuditErasureReceiptItem, AppError> {
-    let payload = record
-        .envelope
-        .get("payload")
-        .cloned()
-        .ok_or_else(|| AppError::internal("erasure receipt Event has no payload"))?;
-    let receipt: ErasureReceipt = serde_json::from_value(payload.clone()).map_err(|error| {
-        AppError::internal(format!("accepted erasure receipt is not typed: {error}"))
-    })?;
-    receipt.validate_minimal().map_err(|error| {
-        AppError::internal(format!("accepted erasure receipt is invalid: {error}"))
-    })?;
-    Ok(AuditErasureReceiptItem {
-        receipt_id: Some(receipt.receipt_id),
-        issuer_id: Some(receipt.issuer_id),
-        subject_kind: Some(receipt.subject.kind),
-        subject_ref: Some(receipt.subject.subject_ref),
-        outcome: receipt.outcome,
-        storage_boundary: Some(receipt.scope.storage_boundary),
-        scope_realm_id: receipt.scope.realm_id.map(|realm_id| realm_id.to_string()),
-        recorded_at: arkret_canonical::format_timestamp_canonical(record.received_at),
-        payload,
-    })
 }
 
 crate::extension_operations::extension_endpoint! { ["org.arkret.coland.audit.events", tags("coland_admin")];
@@ -275,92 +187,5 @@ pub async fn append_audit_log(
         // tailing the trace stream.
         tracing::error!(%error, action, outcome, "failed to append audit log entry");
         crate::metrics::record_audit_append_failure();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-
-    use arkret_models_kernel::events_payloads::event_wire::ErasureTrigger;
-    use arkret_models_kernel::governance::erasure::{
-        ErasedClass, ErasureReceiptProof, ErasureScope, ErasureSubject,
-    };
-
-    use super::*;
-
-    #[test]
-    fn erasure_receipt_audit_item_is_derived_from_the_durable_event_payload() {
-        let recorded_at = "2026-09-19T12:00:00.000Z"
-            .parse::<arkret_canonical::Timestamp>()
-            .unwrap();
-        let receipt = ErasureReceipt {
-            receipt_id: "ak:receipt:019b5c20-0000-7000-8000-000000000030".to_owned(),
-            trigger: ErasureTrigger::AccountStatusRecord {
-                account_status_record_id: arkret_wire::AccountStatusRecordId::new(
-                    "ak:account_status_record:AUPhm9XGSn2ah7YYExswNu0yaccqupAufE2bFvqEoD5N",
-                )
-                .unwrap(),
-            },
-            schema: ErasureReceipt::SCHEMA.to_owned(),
-            issuer_id: arkret_identifiers::DidCoreId::new(
-                "ak:did_core:webvh:z6mkfixtureissuerstation".to_owned(),
-            )
-            .unwrap(),
-            subject: ErasureSubject {
-                kind: ErasureSubjectKind::Space,
-                subject_ref: "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb".to_owned(),
-            },
-            scope: ErasureScope {
-                storage_boundary: ErasureStorageBoundary::ProjectionStore,
-                realm_id: Some(
-                    arkret_identifiers::RealmId::new(
-                        "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb".to_owned(),
-                    )
-                    .unwrap(),
-                ),
-                target_refs: None,
-                retention_policy_id: None,
-                service_scope: None,
-            },
-            outcome: ErasureAttemptOutcome::Completed,
-            erased_classes: vec![ErasedClass::ProjectionRows],
-            verification_linkage: None,
-            legal_hold_ref: None,
-            completed_at: recorded_at,
-            issued_at: Some(recorded_at),
-            proofs: vec![ErasureReceiptProof {
-                verification_method: arkret_wire::DidUrl::new(
-                    "did:webvh:z6mkfixtureissuerstation:issuer.example#key-1".to_owned(),
-                )
-                .unwrap(),
-                signature: arkret_canonical::base64url_encode([0u8; 64]),
-            }],
-        };
-        let payload = serde_json::to_value(receipt).unwrap();
-        let record = coland_services::events::AcceptedEvent {
-            event_id: "ak:event:Adpb76fsaup_4Y_cV39of-L1_k6Nv1kSoCzXa9TM4szu".to_owned(),
-            actor_id: "service".to_owned(),
-            realm_id: None,
-            kind: arkret_wire::EventKind::AuditErasureReceipt
-                .as_str()
-                .to_owned(),
-            schema_id: "schemas/event-payload.schema.json#/$defs/erasure_receipt_payload"
-                .to_owned(),
-            digest_suite: arkret_canonical::DigestSuite::Sha256,
-            canonical_digest:
-                "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc".to_owned(),
-            canonical_bytes: Vec::new(),
-            envelope: json!({"payload": payload}),
-            received_at: recorded_at,
-        };
-
-        let item = audit_erasure_receipt_item(&record).unwrap();
-        assert_eq!(item.outcome, ErasureAttemptOutcome::Completed);
-        assert_eq!(item.subject_kind, Some(ErasureSubjectKind::Space));
-        assert_eq!(
-            item.storage_boundary,
-            Some(ErasureStorageBoundary::ProjectionStore)
-        );
-        assert_eq!(item.payload, record.envelope["payload"]);
     }
 }

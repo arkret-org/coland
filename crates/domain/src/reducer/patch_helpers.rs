@@ -11,61 +11,6 @@ pub(crate) fn utc_timestamp_z(now: arkret_canonical::Timestamp) -> String {
     arkret_canonical::format_timestamp_canonical(now)
 }
 
-/// Strand placement is owned exclusively by `ak.strand.move` / reorder and the
-/// `ak.component.strand.position.v1` cell. A create payload carrying any of the
-/// old metadata aliases is rejected, even on reducer replay paths that bypass
-/// schema validation.
-pub(crate) fn strand_position_from_create_payload(
-    object: &serde_json::Map<String, Value>,
-) -> Result<Option<(String, String, String)>, &'static str> {
-    let Some(fields) = object
-        .get("metadata")
-        .and_then(Value::as_object)
-        .and_then(|metadata| metadata.get("fields"))
-        .and_then(Value::as_object)
-    else {
-        return Ok(None);
-    };
-    if ["board_space_id", "list_space_id", "rank"]
-        .iter()
-        .any(|field| fields.contains_key(*field))
-    {
-        return Err("schema_violation");
-    }
-    Ok(None)
-}
-
-/// Forbidden-wire fields (`registry/forbidden-wire-fields.json`, context
-/// `strand_payload`) are rejected at create, even on reducer replay paths
-/// that bypass schema validation: no registered object-root key (for example
-/// `discussion_space_ref`) and no registered `metadata.fields` key may
-/// appear. The reason is the registered `unknown_field`, whose description
-/// names the forbidden-wire registry.
-pub(crate) fn strand_forbidden_wire_field_in_create_payload(
-    object: &serde_json::Map<String, Value>,
-) -> Result<(), &'static str> {
-    for key in object.keys() {
-        if arkret_wire::forbidden_wire::forbidden_wire_path_hard_reject("strand_payload", key) {
-            return Err(arkret_wire::ReasonCode::UNKNOWN_FIELD);
-        }
-    }
-    let Some(fields) = object
-        .get("metadata")
-        .and_then(Value::as_object)
-        .and_then(|metadata| metadata.get("fields"))
-        .and_then(Value::as_object)
-    else {
-        return Ok(());
-    };
-    for key in fields.keys() {
-        let path = format!("metadata.fields.{key}");
-        if arkret_wire::forbidden_wire::forbidden_wire_path_hard_reject("strand_payload", &path) {
-            return Err(arkret_wire::ReasonCode::UNKNOWN_FIELD);
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn strand_position_from_lifecycle_payload(
     payload: &Value,
 ) -> Option<(String, String, Option<String>)> {
@@ -137,7 +82,7 @@ pub fn validate_patch_semantic_safety(
             return Err(arkret_wire::ReasonCode::PATCH_UNSET_REDACTABLE_FIELD);
         }
         if patch_entry_targets_forbidden_wire(path, value, object_kind) {
-            return Err(arkret_wire::ReasonCode::PATCH_PATH_REDUCER_MANAGED);
+            return Err(arkret_wire::ErrorCode::SCHEMA_VIOLATION);
         }
     }
     Ok(())
@@ -184,70 +129,21 @@ fn normalized_patch_subject(path: &str) -> Option<String> {
     Some(segments.join("."))
 }
 
-/// The forbidden-wire contexts the generic object-patch surface enforces per
-/// object kind: the payload context (dotted ids naming create-time forbidden
-/// fields) plus the patch payload context (`patch:`-prefixed ids naming
-/// forbidden patch paths). The sets are read from the SDK projection of
-/// `registry/forbidden-wire-fields.json`; this module never spells its own
-/// list.
-fn forbidden_wire_contexts(object_kind: Option<&str>) -> &'static [&'static str] {
-    match object_kind {
-        Some("strand") => &["strand_payload", "strand_patch_payload"],
-        _ => &[],
-    }
-}
-
-/// Whether one patch entry hits a `hard_reject` forbidden-wire entry, in any
-/// representation: the dotted path itself, or a key inside a whole-object set
-/// value (which the dotted path grammar cannot name).
 fn patch_entry_targets_forbidden_wire(
     path: &str,
     value: &Value,
     object_kind: Option<&str>,
 ) -> bool {
-    let contexts = forbidden_wire_contexts(object_kind);
-    if contexts.is_empty() {
-        return false;
-    }
-    let Some(subject) = normalized_patch_subject(path) else {
-        return false;
+    use arkret_wire::EventKind;
+    let kind = match object_kind {
+        Some("strand") => EventKind::StrandUpdate,
+        Some("relation") => EventKind::RelationUpdate,
+        Some("space") => EventKind::SpaceUpdate,
+        _ => return false,
     };
-    if forbidden_wire_path_hit(contexts, &subject) {
-        return true;
-    }
-    if let PatchAction::Set(Value::Object(object)) = patch_action(value) {
-        return object
-            .iter()
-            .any(|(key, nested)| forbidden_wire_set_value_hit(contexts, &subject, key, nested));
-    }
-    false
-}
-
-/// Descend a whole-object set value: `{"metadata": {"fields": {"status": _}}}`
-/// is judged by the same registry entries as the dotted
-/// `metadata.fields.status` form.
-fn forbidden_wire_set_value_hit(
-    contexts: &[&'static str],
-    prefix: &str,
-    key: &str,
-    value: &Value,
-) -> bool {
-    let path = format!("{prefix}.{key}");
-    if forbidden_wire_path_hit(contexts, &path) {
-        return true;
-    }
-    match value {
-        Value::Object(object) => object
-            .iter()
-            .any(|(key, nested)| forbidden_wire_set_value_hit(contexts, &path, key, nested)),
-        _ => false,
-    }
-}
-
-fn forbidden_wire_path_hit(contexts: &[&'static str], path: &str) -> bool {
-    contexts
-        .iter()
-        .any(|context| arkret_wire::forbidden_wire::forbidden_wire_path_hard_reject(context, path))
+    normalized_patch_subject(path).is_some_and(|subject| {
+        arkret_wire::forbidden_wire::forbidden_patch_entry(&kind, &subject, value)
+    })
 }
 
 /// Whether a patch path addresses a registered redactable content-carrier slot.
@@ -442,7 +338,7 @@ mod tests {
         let patch = patch(json!({"metadata.fields.status": "done"}));
         assert_eq!(
             validate_patch_semantic_safety(&patch, Some("strand")),
-            Err(arkret_wire::ReasonCode::PATCH_PATH_REDUCER_MANAGED)
+            Err(arkret_wire::ErrorCode::SCHEMA_VIOLATION)
         );
     }
 
@@ -453,7 +349,7 @@ mod tests {
         }));
         assert_eq!(
             validate_patch_semantic_safety(&patch, Some("strand")),
-            Err(arkret_wire::ReasonCode::PATCH_PATH_REDUCER_MANAGED)
+            Err(arkret_wire::ErrorCode::SCHEMA_VIOLATION)
         );
     }
 
@@ -464,20 +360,23 @@ mod tests {
         }));
         assert_eq!(
             validate_patch_semantic_safety(&patch, Some("strand")),
-            Err(arkret_wire::ReasonCode::PATCH_PATH_REDUCER_MANAGED)
+            Err(arkret_wire::ErrorCode::SCHEMA_VIOLATION)
         );
     }
 
     #[test]
-    fn forbidden_wire_patch_only_paths_are_rejected_for_strand() {
-        for value in [
-            json!({"fields.assignee": "ak:actor:someone"}),
-            json!({"fields": {"assignees": ["ak:actor:someone"]}}),
+    fn placement_and_ordering_use_their_own_authority() {
+        for (kind, value) in [
+            ("relation", json!({"fields.rank": "a"})),
+            (
+                "space",
+                json!({"fields": {"$op":"set", "value":{"rank":"a"}}}),
+            ),
+            ("strand", json!({"metadata.fields": {"list_space_id":"a"}})),
         ] {
-            let patch = patch(value);
             assert_eq!(
-                validate_patch_semantic_safety(&patch, Some("strand")),
-                Err(arkret_wire::ReasonCode::PATCH_PATH_REDUCER_MANAGED)
+                validate_patch_semantic_safety(&patch(value), Some(kind)),
+                Err(arkret_wire::ErrorCode::SCHEMA_VIOLATION)
             );
         }
     }
@@ -504,26 +403,5 @@ mod tests {
         // but the forbidden-wire contexts do not.
         let patch = patch(json!({"metadata.fields.status": "done"}));
         assert_eq!(validate_patch_semantic_safety(&patch, None), Ok(()));
-    }
-
-    #[test]
-    fn strand_create_payload_rejects_registered_forbidden_fields() {
-        for object in [
-            json!({"metadata": {"fields": {"status": "done"}}}),
-            json!({"metadata": {"fields": {"assigned_to": "ak:actor:someone"}}}),
-            json!({"discussion_space_ref": "ak:space:some"}),
-        ] {
-            let object = object.as_object().expect("create object");
-            assert_eq!(
-                strand_forbidden_wire_field_in_create_payload(object),
-                Err(arkret_wire::ReasonCode::UNKNOWN_FIELD)
-            );
-        }
-        let object = json!({"metadata": {"title": "t", "fields": {"jira_status": "open"}}});
-        let object = object.as_object().expect("create object");
-        assert_eq!(
-            strand_forbidden_wire_field_in_create_payload(object),
-            Ok(())
-        );
     }
 }

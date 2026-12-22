@@ -1,18 +1,6 @@
-//! SOL-ORG-06 — Realm organization-relationship read surface.
-//!
-//! `GET /_arkret/self/realms/{realm_id}/organizations`
-//! (`ak.self.realm_organization.read.list.v1`) projects the accepted
-//! `ak.realm.organization` relationship statements (active / revoked / expired,
-//! latest-per-`(organization_id, relationship)`) plus the declared
-//! `owning_organization_ids` hints (SOL-ORG-05) that carry no verified statement.
-//!
-//! A relationship is only verified when `lifecycle_phase=verified_active`;
-//! `declared_organization_hint_ids` are unverified claims. This is the protocol
-//! read path referenced by `realm-and-space.md` §2.3.0 — coland never invents a
-//! private endpoint for it.
-//!
-//! Spec: `arkret/spec/v1/zh/models/realm-and-space.md` §2.3.0; response
-//! schema `realm-organization-operations.schema.json`.
+//! Read accepted Realm organization statements at a single authorized cut.
+//! Only verified_active relationships carry verified status.
+//! Display hints have no independent authoring source on this surface.
 
 use arkret_identifiers::RealmId;
 use arkret_models_kernel::governance::realm_governance::{

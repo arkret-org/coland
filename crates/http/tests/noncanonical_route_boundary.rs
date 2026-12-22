@@ -89,9 +89,11 @@ fn inventory_tracks_every_noncanonical_product_route_once() {
         );
         assert!(!owner.trim().is_empty(), "{path} lacks owner");
         assert!(
-            caller_refs
-                .iter()
-                .all(|reference| !reference.trim().is_empty())
+            !caller_refs.is_empty()
+                && caller_refs
+                    .iter()
+                    .all(|reference| !reference.trim().is_empty()),
+            "{path} lacks a caller reference"
         );
         if let Some(operation) = canonical_operation {
             assert!(

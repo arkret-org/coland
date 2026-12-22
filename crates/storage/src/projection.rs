@@ -6,8 +6,7 @@ pub use coland_domain::reducer::{
 };
 
 use super::{
-    PersistenceError, PersistenceResult, ProjectedEventOperation, ProjectionEventRecord,
-    RealmMetaRecord, Value, async_trait,
+    PersistenceError, PersistenceResult, ProjectionEventRecord, RealmMetaRecord, async_trait,
 };
 /// Trait for Realm metadata storage operations.
 #[async_trait]
@@ -1718,36 +1717,4 @@ pub trait ProjectionEventStore: Send + Sync {
     -> PersistenceResult<Vec<ProjectionEventRecord>>;
     async fn snapshot_actor(&self, actor_id: &str)
     -> PersistenceResult<Vec<ProjectionEventRecord>>;
-}
-#[doc(hidden)]
-pub fn first_string_field<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter()
-        .find_map(|key| value.get(*key).and_then(Value::as_str))
-}
-#[doc(hidden)]
-pub fn object_string_field<'a>(
-    operation: &'a ProjectedEventOperation,
-    keys: &[&str],
-) -> Option<&'a str> {
-    operation
-        .payload
-        .get("object")
-        .and_then(|object| first_string_field(object, keys))
-}
-#[doc(hidden)]
-pub fn patch_string_field<'a>(
-    operation: &'a ProjectedEventOperation,
-    field: &str,
-) -> Option<&'a str> {
-    let patch_value = operation
-        .payload
-        .get("patch")
-        .and_then(|patch| patch.get(field))?;
-    match patch_value {
-        Value::String(value) => Some(value.as_str()),
-        Value::Object(op) if op.get("$op").and_then(Value::as_str) == Some("set") => {
-            op.get("value").and_then(Value::as_str)
-        }
-        _ => None,
-    }
 }

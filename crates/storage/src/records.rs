@@ -1131,21 +1131,6 @@ pub struct PolicyDocumentRecord {
     pub updated_at: arkret_canonical::Timestamp,
 }
 
-#[derive(Clone, Debug)]
-pub struct OrganizationRecord {
-    pub organization_id: String,
-    pub handle: Option<String>,
-    pub display_name: String,
-    pub source_refs: Vec<String>,
-    pub policy_revision: String,
-    pub verified: bool,
-    pub members: BTreeSet<String>,
-    pub member_count: usize,
-    pub created_by: arkret_wire::DidCoreId,
-    pub created_at: arkret_canonical::Timestamp,
-    pub updated_at: arkret_canonical::Timestamp,
-}
-
 /// SOL-ORG-04 — durable row for one verified `ak.realm.organization`
 /// relationship statement. Primary key `(realm_id, organization_id,
 /// relationship)`. Field order mirrors the spec `realm_organization_payload`.
@@ -1171,14 +1156,6 @@ pub struct RealmOrganizationStatementRecord {
     pub proof_digest: Option<String>,
     pub delegation_ref: Option<String>,
     pub issuer_role: String,
-    pub updated_at: arkret_canonical::Timestamp,
-}
-
-#[derive(Clone, Debug)]
-pub struct RetentionPolicyRecord {
-    pub realm_id: String,
-    pub ttl_seconds: i64,
-    pub updated_by: arkret_wire::ActorId,
     pub updated_at: arkret_canonical::Timestamp,
 }
 

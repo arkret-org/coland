@@ -7,9 +7,6 @@
 //! Backend-specific code belongs in an adapter crate such as
 //! `coland-storage-postgres`.
 
-// Crate-private imports shared by the explicitly imported storage modules.
-pub(crate) use std::collections::BTreeSet;
-
 pub use arkret_deployment_contracts::agent_session_authority::{
     AgentSessionAuthorityRequest, AgentSessionAuthorityView,
 };
@@ -802,11 +799,8 @@ pub trait IdentityStoreRegistry: Send + Sync {
 pub trait FederationGovernanceStoreRegistry: Send + Sync {
     fn federation_outbox(&self) -> &dyn FederationOutboxStore;
     fn handle_releases(&self) -> &dyn HandleReleaseStore;
-    fn retention_policies(&self) -> &dyn RetentionPolicyStore;
     fn retention_tombstones(&self) -> &dyn RetentionTombstoneStore;
-    fn organizations(&self) -> &dyn OrganizationStore;
     fn organization_registrations(&self) -> &dyn OrganizationRegistrationStore;
-    fn realm_organizations(&self) -> &dyn RealmOrganizationStore;
     fn realm_organization_statements(&self) -> &dyn RealmOrganizationStatementStore;
     fn audit(&self) -> &dyn AuditStore;
 }

@@ -1,11 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use arkret_identifiers::DidCoreId;
 use async_trait::async_trait;
-pub use coland_storage::{
-    OrganizationRecord, PolicyDocumentRecord, RetentionPolicyRecord, RetentionTombstoneRecord,
-};
+pub use coland_storage::{PolicyDocumentRecord, RetentionTombstoneRecord};
 use parking_lot::Mutex;
 use serde_json::Value;
 
@@ -32,18 +29,6 @@ pub trait AuditLogPort: Send + Sync {
 
 #[async_trait]
 pub trait GovernanceRecordsPort: Send + Sync {
-    async fn organization(
-        &self,
-        organization_id: &str,
-    ) -> ServiceResult<Option<OrganizationRecord>>;
-    async fn store_organization(&self, record: &OrganizationRecord) -> ServiceResult<()>;
-    async fn organizations(&self) -> ServiceResult<Vec<OrganizationRecord>>;
-    async fn link_realm_organization(
-        &self,
-        realm_id: &str,
-        organization_id: &DidCoreId,
-    ) -> ServiceResult<()>;
-    async fn realm_organization_links(&self) -> ServiceResult<Vec<(String, BTreeSet<DidCoreId>)>>;
     async fn policy_document(&self, policy_id: &str)
     -> ServiceResult<Option<PolicyDocumentRecord>>;
     async fn store_policy_document(&self, record: PolicyDocumentRecord) -> ServiceResult<()>;
@@ -53,29 +38,13 @@ pub trait GovernanceRecordsPort: Send + Sync {
         owner: &str,
     ) -> ServiceResult<Vec<PolicyDocumentRecord>>;
     async fn policy_documents(&self) -> ServiceResult<Vec<PolicyDocumentRecord>>;
-    async fn retention_policy(
-        &self,
-        realm_id: &str,
-    ) -> ServiceResult<Option<RetentionPolicyRecord>>;
-    async fn store_retention_policy(&self, record: &RetentionPolicyRecord) -> ServiceResult<()>;
-    async fn retention_tombstone(
-        &self,
-        event_id: &str,
-    ) -> ServiceResult<Option<RetentionTombstoneRecord>>;
     async fn retention_tombstones(&self) -> ServiceResult<Vec<RetentionTombstoneRecord>>;
-    async fn store_retention_tombstone(
-        &self,
-        record: &RetentionTombstoneRecord,
-    ) -> ServiceResult<()>;
 }
 
 #[derive(Clone)]
 pub struct GovernanceService {
     audit_log: Arc<dyn AuditLogPort>,
     records: Arc<dyn GovernanceRecordsPort>,
-    organizations: Arc<Mutex<BTreeMap<String, OrganizationRecord>>>,
-    realm_organizations: Arc<Mutex<BTreeMap<String, BTreeSet<DidCoreId>>>>,
-    organization_realms: Arc<Mutex<BTreeMap<DidCoreId, BTreeSet<String>>>>,
     retention_tombstones: Arc<Mutex<BTreeMap<String, RetentionTombstoneRecord>>>,
     runtime_settings: Arc<dyn RuntimeSettingsPort>,
 }
@@ -83,58 +52,9 @@ pub struct GovernanceService {
 impl GovernanceService {
     pub async fn hydrate_projections(&self) -> ServiceResult<()> {
         let retention_tombstones = self.records.retention_tombstones().await?;
-        let organizations = self.records.organizations().await?;
-        let realm_organizations = self.records.realm_organization_links().await?;
 
         self.replace_retention_tombstones(retention_tombstones);
-        self.replace_organization_projection(organizations, realm_organizations);
         Ok(())
-    }
-
-    pub async fn organization(
-        &self,
-        organization_id: &str,
-    ) -> ServiceResult<Option<OrganizationRecord>> {
-        self.records.organization(organization_id).await
-    }
-
-    pub async fn store_organization(&self, record: &OrganizationRecord) -> ServiceResult<()> {
-        self.records.store_organization(record).await?;
-        self.organizations
-            .lock()
-            .insert(record.organization_id.clone(), record.clone());
-        Ok(())
-    }
-
-    pub async fn organizations(&self) -> ServiceResult<Vec<OrganizationRecord>> {
-        self.records.organizations().await
-    }
-
-    pub async fn link_realm_organization(
-        &self,
-        realm_id: &str,
-        organization_id: &DidCoreId,
-    ) -> ServiceResult<()> {
-        self.records
-            .link_realm_organization(realm_id, organization_id)
-            .await?;
-        self.realm_organizations
-            .lock()
-            .entry(realm_id.to_owned())
-            .or_default()
-            .insert(organization_id.clone());
-        self.organization_realms
-            .lock()
-            .entry(organization_id.clone())
-            .or_default()
-            .insert(realm_id.to_owned());
-        Ok(())
-    }
-
-    pub async fn realm_organization_links(
-        &self,
-    ) -> ServiceResult<Vec<(String, BTreeSet<DidCoreId>)>> {
-        self.records.realm_organization_links().await
     }
 
     pub fn new(
@@ -145,9 +65,6 @@ impl GovernanceService {
         Self {
             audit_log,
             records,
-            organizations: Arc::new(Mutex::new(BTreeMap::new())),
-            realm_organizations: Arc::new(Mutex::new(BTreeMap::new())),
-            organization_realms: Arc::new(Mutex::new(BTreeMap::new())),
             retention_tombstones: Arc::new(Mutex::new(BTreeMap::new())),
             runtime_settings,
         }
@@ -166,41 +83,6 @@ impl GovernanceService {
         self.runtime_settings
             .store_override(key, value, updated_by)
             .await
-    }
-
-    pub fn replace_organization_projection(
-        &self,
-        organizations: impl IntoIterator<Item = OrganizationRecord>,
-        links: impl IntoIterator<Item = (String, BTreeSet<DidCoreId>)>,
-    ) {
-        *self.organizations.lock() = organizations
-            .into_iter()
-            .map(|record| (record.organization_id.clone(), record))
-            .collect();
-        let realm_organizations: BTreeMap<_, _> = links.into_iter().collect();
-        let mut organization_realms = BTreeMap::<DidCoreId, BTreeSet<String>>::new();
-        for (realm_id, organization_ids) in &realm_organizations {
-            for organization_id in organization_ids {
-                organization_realms
-                    .entry(organization_id.clone())
-                    .or_default()
-                    .insert(realm_id.clone());
-            }
-        }
-        *self.realm_organizations.lock() = realm_organizations;
-        *self.organization_realms.lock() = organization_realms;
-    }
-
-    pub fn cached_organizations(&self) -> Vec<OrganizationRecord> {
-        self.organizations.lock().values().cloned().collect()
-    }
-
-    pub fn cached_organization_realms(&self, organization_id: &DidCoreId) -> Vec<String> {
-        self.organization_realms
-            .lock()
-            .get(organization_id)
-            .map(|realms| realms.iter().cloned().collect())
-            .unwrap_or_default()
     }
 
     pub fn replace_retention_tombstones(
@@ -229,13 +111,6 @@ impl GovernanceService {
         self.audit_log.entries().await
     }
 
-    pub async fn retention_policy(
-        &self,
-        realm_id: &str,
-    ) -> ServiceResult<Option<RetentionPolicyRecord>> {
-        self.records.retention_policy(realm_id).await
-    }
-
     pub async fn policy_document(
         &self,
         policy_id: &str,
@@ -260,31 +135,6 @@ impl GovernanceService {
 
     pub async fn policy_documents(&self) -> ServiceResult<Vec<PolicyDocumentRecord>> {
         self.records.policy_documents().await
-    }
-
-    pub async fn store_retention_policy(
-        &self,
-        record: &RetentionPolicyRecord,
-    ) -> ServiceResult<()> {
-        self.records.store_retention_policy(record).await
-    }
-
-    pub async fn retention_tombstone(
-        &self,
-        event_id: &str,
-    ) -> ServiceResult<Option<RetentionTombstoneRecord>> {
-        self.records.retention_tombstone(event_id).await
-    }
-
-    pub async fn store_retention_tombstone(
-        &self,
-        record: &RetentionTombstoneRecord,
-    ) -> ServiceResult<()> {
-        self.records.store_retention_tombstone(record).await?;
-        self.retention_tombstones
-            .lock()
-            .insert(record.event_id.clone(), record.clone());
-        Ok(())
     }
 }
 
@@ -318,30 +168,6 @@ mod tests {
 
     #[async_trait]
     impl GovernanceRecordsPort for NoGovernanceRecords {
-        async fn organization(
-            &self,
-            _organization_id: &str,
-        ) -> ServiceResult<Option<OrganizationRecord>> {
-            Ok(None)
-        }
-        async fn store_organization(&self, _record: &OrganizationRecord) -> ServiceResult<()> {
-            Ok(())
-        }
-        async fn organizations(&self) -> ServiceResult<Vec<OrganizationRecord>> {
-            Ok(Vec::new())
-        }
-        async fn link_realm_organization(
-            &self,
-            _realm_id: &str,
-            _organization_id: &DidCoreId,
-        ) -> ServiceResult<()> {
-            Ok(())
-        }
-        async fn realm_organization_links(
-            &self,
-        ) -> ServiceResult<Vec<(String, BTreeSet<DidCoreId>)>> {
-            Ok(Vec::new())
-        }
         async fn policy_document(
             &self,
             _policy_id: &str,
@@ -363,32 +189,8 @@ mod tests {
         async fn policy_documents(&self) -> ServiceResult<Vec<PolicyDocumentRecord>> {
             Ok(Vec::new())
         }
-        async fn retention_policy(
-            &self,
-            _realm_id: &str,
-        ) -> ServiceResult<Option<RetentionPolicyRecord>> {
-            Ok(None)
-        }
-        async fn store_retention_policy(
-            &self,
-            _record: &RetentionPolicyRecord,
-        ) -> ServiceResult<()> {
-            Ok(())
-        }
-        async fn retention_tombstone(
-            &self,
-            _event_id: &str,
-        ) -> ServiceResult<Option<RetentionTombstoneRecord>> {
-            Ok(None)
-        }
         async fn retention_tombstones(&self) -> ServiceResult<Vec<RetentionTombstoneRecord>> {
             Ok(Vec::new())
-        }
-        async fn store_retention_tombstone(
-            &self,
-            _record: &RetentionTombstoneRecord,
-        ) -> ServiceResult<()> {
-            Ok(())
         }
     }
 

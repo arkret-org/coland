@@ -68,31 +68,21 @@ impl ProjectionState {
                 reason: reason.to_owned(),
             };
         }
-        if let Err(reason) = strand_position_from_create_payload(object) {
+        if arkret_wire::forbidden_wire::validate_event_payload_forbidden_fields(
+            &arkret_wire::EventKind::StrandCreate,
+            &operation.payload,
+        )
+        .is_err()
+        {
             return ProjectionEffect::Rejected {
-                reason: reason.to_owned(),
+                reason: "schema_violation".to_owned(),
             };
         }
-        if let Err(reason) = strand_forbidden_wire_field_in_create_payload(object) {
+        if object.contains_key("stage") || object.contains_key("stage_changed_at") {
             return ProjectionEffect::Rejected {
-                reason: reason.to_owned(),
+                reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
             };
         }
-        // `common-fields.md` §5.3.1: `stage` is optional on create and, when
-        // present, MUST be one of the eight registered values. `stage_changed_at`
-        // is reducer-derived (§5.3.3 rule 3) — create is an initialization, not a
-        // transition, so it stays absent no matter what the wire object carries.
-        let stage = match object.get("stage") {
-            None | Some(Value::Null) => None,
-            Some(value) => {
-                let Some(stage) = value.as_str().and_then(object_stage_from_wire_value) else {
-                    return ProjectionEffect::Rejected {
-                        reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
-                    };
-                };
-                Some(stage)
-            }
-        };
         let Some(realm_id) = projection_object_realm_id(object, operation) else {
             return ProjectionEffect::Rejected {
                 reason: "realm_scope_required".into(),
@@ -116,7 +106,7 @@ impl ProjectionState {
             fields,
             state: ObjectLifecycleState::Active,
             state_changed_at: None,
-            stage,
+            stage: None,
             stage_changed_at: None,
             created_by,
             created_at: now,

@@ -38,11 +38,8 @@ pub struct PgPersistenceStore {
     device_revocations: PgDeviceRevocationStore,
     federation_outbox: PgFederationOutboxStore,
     handle_releases: PgHandleReleaseStore,
-    retention_policies: PgRetentionPolicyStore,
     retention_tombstones: PgRetentionTombstoneStore,
-    organizations: PgOrganizationStore,
     organization_registrations: PgOrganizationRegistrationStore,
-    realm_organizations: PgRealmOrganizationStore,
     realm_organization_statements: PgRealmOrganizationStatementStore,
     audit: PgAuditStore,
     push_devices: PgPushDeviceStore,
@@ -118,11 +115,8 @@ impl PgPersistenceStore {
             device_revocations: PgDeviceRevocationStore { pool: pool.clone() },
             federation_outbox: PgFederationOutboxStore { pool: pool.clone() },
             handle_releases: PgHandleReleaseStore { pool: pool.clone() },
-            retention_policies: PgRetentionPolicyStore { pool: pool.clone() },
             retention_tombstones: PgRetentionTombstoneStore { pool: pool.clone() },
-            organizations: PgOrganizationStore { pool: pool.clone() },
             organization_registrations: PgOrganizationRegistrationStore::new(pool.clone()),
-            realm_organizations: PgRealmOrganizationStore { pool: pool.clone() },
             realm_organization_statements: PgRealmOrganizationStatementStore { pool: pool.clone() },
             audit: PgAuditStore { pool: pool.clone() },
             push_devices: PgPushDeviceStore { pool: pool.clone() },
@@ -298,24 +292,12 @@ impl FederationGovernanceStoreRegistry for PgPersistenceStore {
         &self.handle_releases
     }
 
-    fn retention_policies(&self) -> &dyn RetentionPolicyStore {
-        &self.retention_policies
-    }
-
     fn retention_tombstones(&self) -> &dyn RetentionTombstoneStore {
         &self.retention_tombstones
     }
 
-    fn organizations(&self) -> &dyn OrganizationStore {
-        &self.organizations
-    }
-
     fn organization_registrations(&self) -> &dyn OrganizationRegistrationStore {
         &self.organization_registrations
-    }
-
-    fn realm_organizations(&self) -> &dyn RealmOrganizationStore {
-        &self.realm_organizations
     }
 
     fn realm_organization_statements(&self) -> &dyn RealmOrganizationStatementStore {

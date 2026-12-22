@@ -1559,24 +1559,18 @@ pub(crate) async fn realm_organization_read(
 ) -> PersistenceResult<
     Option<arkret_models_kernel::governance::realm_governance::RealmOrganizationRelationshipList>,
 > {
-    use arkret_models_kernel::governance::realm_governance::{
-        RealmOrganizationLifecyclePhase, RealmOrganizationRelationshipList,
-    };
-    #[derive(diesel::QueryableByName)]
-    struct DeclaredRow {
-        #[diesel(sql_type=Text)]
-        organization_id: arkret_wire::DidCoreId,
-    }
+    use arkret_models_kernel::governance::realm_governance::RealmOrganizationRelationshipList;
     let mut conn = pool.get().await.map_err(PersistenceError::database)?;
     conn.transaction::<_,PgTransactionError,_>(async move |conn| {
         diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *conn).await?;
         crate::realm_authorization_cut::lock_realm_authorization_cut(conn,realm).await?;
         if !crate::authority_commit::accepted_current_member_joined_in_connection(conn,realm,caller).await? { return Ok(None); }
         let relationships=crate::organization_moderation_gate::accepted_relationships_in_connection(conn,realm,at).await?;
-        let verified:BTreeSet<_>=relationships.iter().filter(|row|row.lifecycle_phase==RealmOrganizationLifecyclePhase::VerifiedActive).map(|row|row.organization_id.clone()).collect();
-        let declared=diesel::sql_query("SELECT organization_id FROM realm_owning_organizations WHERE realm_id=$1 ORDER BY organization_id")
-            .bind::<Text,_>(realm.as_str()).load::<DeclaredRow>(&mut *conn).await?;
-        Ok(Some(RealmOrganizationRelationshipList { realm_id:realm.clone(), relationships,
-            declared_organization_hint_ids:declared.into_iter().map(|row|row.organization_id).filter(|id|!verified.contains(id)).collect() }))
+        // Only accepted relationships have an authoritative source in this read cut.
+        Ok(Some(RealmOrganizationRelationshipList {
+            realm_id: realm.clone(),
+            relationships,
+            declared_organization_hint_ids: Vec::new(),
+        }))
     }).await.map_err(PgTransactionError::into_persistence)
 }

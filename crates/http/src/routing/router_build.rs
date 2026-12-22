@@ -270,8 +270,6 @@ fn mount_application_routes(
         //   1. `server_ops_router` — coland-local admin endpoints (server/status, accounts,
         //      devices).
         //   2. `admin_router`  — operator surface (Realm and account administration).
-        //   3. `router`        — collection (`/_coland/admin/{resource}`), cells, control-frames,
-        //      retention.
         .push(
             Router::with_path("_coland")
                 .push(admin::server_ops_router())
@@ -458,17 +456,8 @@ fn coland_local_router() -> Router {
                 // (`/_coland/self/policies*`). This is deployment-local
                 // management state and stays off the `/_arkret/...` protocol
                 // root.
-                .push(access::product_router())
-                // Organization governance CRUD is deployment-local product
-                // state; it must not occupy the `ak.self.*` protocol surface.
-                .push(organizations::router()),
+                .push(access::product_router()),
         )
-        // `/_coland/find/directory/*` mirror retired — directory
-        // discovery is served only from the canonical `/_arkret/find/...`
-        // protocol tree (see `arkret_protocol_router`).
-        //
-        // `/_coland/peer/federation/*` read diagnostics retired — peer reads
-        // are served only from the registered protocol federation track.
         .push(interop::local_router())
         // Catch-all for the `/_coland/...` tree, mirroring the `/_arkret/`
         // one: unmatched paths/methods get the canonical Arkret JSON error

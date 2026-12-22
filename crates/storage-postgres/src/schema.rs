@@ -821,21 +821,6 @@ diesel::table! {
     }
 }
 
-diesel::table! {
-    organizations (organization_id) {
-        organization_id -> Text,
-        handle -> Nullable<Text>,
-        display_name -> Text,
-        source_refs -> Jsonb,
-        policy_revision -> Text,
-        verified -> Bool,
-        members -> Jsonb,
-        member_count -> Int8,
-        created_by -> Text,
-        created_at -> Timestamptz,
-        updated_at -> Timestamptz,
-    }
-}
 
 diesel::table! {
     keypackage_claim_attempts (source_id, claim_request_token) {
@@ -1064,13 +1049,6 @@ diesel::table! {
     }
 }
 
-diesel::table! {
-    realm_owning_organizations (realm_id, organization_id) {
-        realm_id -> Text,
-        organization_id -> Text,
-        linked_at -> Timestamptz,
-    }
-}
 
 diesel::table! {
     recovery_policies (id) {
@@ -1180,14 +1158,6 @@ diesel::table! {
     }
 }
 
-diesel::table! {
-    retention_policies (realm_id) {
-        realm_id -> Text,
-        ttl_seconds -> Int8,
-        updated_by -> Text,
-        updated_at -> Timestamptz,
-    }
-}
 
 diesel::table! {
     retention_tombstones (event_id) {
@@ -1420,7 +1390,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     messages,
     mls_key_packages,
     notifications,
-    organizations,
     keypackage_claim_attempts,
     peer_keypackage_claims,
     policy_documents,
@@ -1440,14 +1409,12 @@ diesel::allow_tables_to_appear_in_same_query!(
     push_superseded_installations,
     realm_meta,
     realm_organizations,
-    realm_owning_organizations,
     recovery_policies,
     recovery_sessions,
     security_transaction_backup_erase_progress,
     security_transaction_step_attempts,
     security_transaction_step_outcomes,
     security_transactions,
-    retention_policies,
     retention_tombstones,
     server_settings,
     service_identity,

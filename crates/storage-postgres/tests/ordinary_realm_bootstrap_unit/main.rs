@@ -537,26 +537,15 @@ async fn founder_disclosure_covers_every_accepted_cut_of_disclosed_kinds() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(material.current_state_entries.len(), 14);
+    assert_eq!(material.current_state_entries.len(), 12);
+    assert_no_message_revisions(&material.current_state_entries);
     assert_eq!(material.visible_stream_heads[0].stream_position, 11);
     assert_eq!(
         material.retention_and_history_floor.stream_floors[0].oldest_position,
         0
     );
     for request in [&first, &second] {
-        let message_id =
-            arkret_wire::MessageId::from_event_id(&request.authority_commit.event.event_id);
-        let commit = &request.authority_commit.commit;
-        assert!(material.current_state_entries.iter().any(|entry| matches!(
-            entry,
-            arkret_wire::CurrentState::Value {
-                selector: arkret_wire::CurrentSelector::MessageRevision { message_id: found },
-                revision,
-                ..
-            } if found == &message_id
-                && revision.commit_id == commit.commit_id
-                && revision.stream_position == commit.stream_position
-        )));
+        assert_exact_message(&store, &creator, request, Some(request)).await;
     }
     // The founder stays the only one who may receive the cut.
     assert!(
@@ -763,7 +752,8 @@ async fn account_snapshot_issuance_is_same_cut_and_by_ref_rechecks_disclosure() 
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(second.current_state_entries.len(), 13);
+    assert_eq!(second.current_state_entries.len(), 12);
+    assert_no_message_revisions(&second.current_state_entries);
     let (source_revision, source_value) = second
         .current_state_entries
         .iter()
@@ -792,7 +782,7 @@ async fn account_snapshot_issuance_is_same_cut_and_by_ref_rechecks_disclosure() 
     assert_eq!(second.visible_stream_heads[0].stream_position, 10);
     assert_ne!(second.snapshot_id, first.snapshot_id);
     assert_eq!(issuance_count(&pool, &realm_id).await, 2);
-    // A cut carrying a message row is re-provable by reference.
+    // A cut advanced by a Message is re-provable by reference.
     assert_eq!(
         by_ref(
             creator.clone(),
@@ -1366,7 +1356,6 @@ fn set_default_strand_request(
         &actor.principal_id,
         &actor.station_id,
         serde_json::json!({
-            "realm_id": realm_id,
             "strand_id": strand_id,
             "expected_default_strand_id": expected,
         }),
@@ -1391,6 +1380,66 @@ fn set_default_strand_request(
     request.projections[0].event_kind = event.kind.as_str().to_owned();
     request.projections[0].payload = serde_json::to_value(&event.payload).unwrap();
     seal_request_fact(request)
+}
+
+fn assert_no_message_revisions(entries: &[arkret_wire::CurrentState]) {
+    assert!(!entries.iter().any(|row| matches!(
+        row,
+        arkret_wire::CurrentState::Value {
+            selector: arkret_wire::CurrentSelector::MessageRevision { .. },
+            ..
+        }
+    )));
+}
+
+async fn assert_exact_message(
+    store: &PgAuthorityCommitStore,
+    creator: &arkret_wire::AccountId,
+    created: &EventCommitRequest,
+    expected: Option<&EventCommitRequest>,
+) {
+    use arkret_models_applet::exact_current_state::{
+        ExactCurrentState, ExactCurrentStateReadRequestBody, ExactCurrentStateReadResponseBody,
+        ExactCurrentStateSelector, MessageRevisionSelector,
+    };
+    use coland_storage::SelfExactCurrentRead;
+    let request = ExactCurrentStateReadRequestBody {
+        stream_ref: created.authority_commit.commit.stream_ref.clone(),
+        selector: ExactCurrentStateSelector::MessageRevision(
+            MessageRevisionSelector::MessageRevision {
+                message_id: arkret_wire::MessageId::from_event_id(
+                    &created.authority_commit.event.event_id,
+                ),
+            },
+        ),
+    };
+    let actual = store
+        .exact_current_state_for_account(&request, creator, &creator.station_id)
+        .await
+        .unwrap();
+    let Some(expected) = expected else {
+        assert!(matches!(actual, SelfExactCurrentRead::NotFound));
+        return;
+    };
+    let SelfExactCurrentRead::Answer(ExactCurrentStateReadResponseBody::Present {
+        current_state: ExactCurrentState::MessageRevision(row),
+        carrier_event_ref: Some(carrier),
+        ..
+    }) = actual
+    else {
+        panic!("expected a readable Message revision and its original carrier");
+    };
+    let commit = &expected.authority_commit.commit;
+    assert_eq!(carrier.event_id, expected.authority_commit.event.event_id);
+    assert_eq!(carrier.stream_ref, commit.stream_ref);
+    assert_eq!(carrier.commit_id, commit.commit_id);
+    assert_eq!(carrier.stream_position, commit.stream_position);
+    assert_eq!(row.revision.commit_id, commit.commit_id);
+    assert_eq!(row.revision.stream_position, commit.stream_position);
+    assert_eq!(
+        serde_json::to_value(row.value).unwrap(),
+        serde_json::to_value(&expected.authority_commit.event.payload).unwrap()
+    );
 }
 
 fn message_create_request(
@@ -2370,15 +2419,9 @@ async fn local_markdown_text_message_writes_exact_revision_and_rejects_missing_s
         .await
         .unwrap()
         .unwrap();
-    assert!(snapshot.current_state_entries.iter().any(|entry| {
-        matches!(entry, arkret_wire::CurrentState::Value {
-            selector: arkret_wire::CurrentSelector::MessageRevision { message_id: found },
-            revision,
-            value,
-        } if found == &message_id
-            && revision.commit_id == request.authority_commit.commit.commit_id
-            && value == &serde_json::to_value(&request.authority_commit.event.payload).unwrap())
-    }));
+    assert_no_message_revisions(&snapshot.current_state_entries);
+    let creator = creator_account(&unit);
+    assert_exact_message(&store, &creator, &request, Some(&request)).await;
     let restarted = ProjectionService::new(
         &"ak:did_core:web:message-current-restart-test.example"
             .parse()
@@ -2440,24 +2483,11 @@ async fn local_markdown_text_message_writes_exact_revision_and_rejects_missing_s
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        snapshot_after
-            .current_state_entries
-            .iter()
-            .filter(|entry| matches!(
-                entry,
-                arkret_wire::CurrentState::Value {
-                    selector: arkret_wire::CurrentSelector::MessageRevision { .. },
-                    ..
-                }
-            ))
-            .count(),
-        2
-    );
+    assert_no_message_revisions(&snapshot_after.current_state_entries);
+    assert_eq!(message_families(&pool, realm_id).await.revisions.len(), 2);
     assert_eq!(source_outbox_count(&pool, realm_id).await, 0);
 
-    // A current row whose covering Commit vanished cannot silently disappear
-    // from a snapshot (an INNER JOIN previously caused that data loss).
+    // Exact reads must never serve a revision without its covering Commit.
     let nonexistent = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         b"missing-message-covering-commit",
     ));
@@ -2471,7 +2501,7 @@ async fn local_markdown_text_message_writes_exact_revision_and_rejects_missing_s
     .await
     .unwrap();
     drop(conn);
-    assert!(store.realm_state_snapshot_material(realm_id).await.is_err());
+    assert_exact_message(&store, &creator, &request, None).await;
 }
 
 /// Real PostgreSQL: a handoff that rewrites the governing row while `/head`
@@ -2844,6 +2874,22 @@ async fn account_window_basis_reserves_exact_issued_snapshot_or_is_preview_only(
     .execute(&mut conn)
     .await
     .unwrap();
+    for (index, entries) in handoff_anchor
+        .compact_pages()
+        .unwrap()
+        .into_iter()
+        .enumerate()
+    {
+        diesel::sql_query(
+            "INSERT INTO realm_state_snapshot_pages (snapshot_id, page_index, entries) VALUES ($1,$2,$3)",
+        )
+        .bind::<Text, _>(handoff_anchor.snapshot_id.as_str())
+        .bind::<diesel::sql_types::Integer, _>(i32::try_from(index).unwrap())
+        .bind::<diesel::sql_types::Jsonb, _>(serde_json::to_value(entries).unwrap())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
 
     let reserved_history = store
         .issued_realm_state_snapshot(&realm_id, &creator, &basis.snapshot_ref, &issuer)
@@ -3326,9 +3372,9 @@ async fn account_window_carries_same_cut_current_and_reservation_deadline() {
 /// Real PostgreSQL: a founder Realm (with the plaintext-services facet that
 /// plain-text messages require) grows past the product's 20-row window with a
 /// message tail. The window over the last 21 Commits names the snapshot
-/// issued at the default-Strand head as its basis; its
-/// same-cut current and a fresh head both carry one `message_revision` row
-/// per message, and that head is re-provable by reference. A window whose
+/// issued at the default-Strand head as its basis. Messages advance the
+/// stream without adding content rows to the current cut or fresh snapshot.
+/// The fresh head is re-provable by reference. A window whose
 /// anchor was never issued is preview only.
 #[tokio::test]
 async fn message_tail_window_beyond_twenty_commits_names_the_issued_anchor() {
@@ -3397,7 +3443,7 @@ async fn message_tail_window_beyond_twenty_commits_names_the_issued_anchor() {
         .unwrap()
         .unwrap();
     assert_eq!(head_material.visible_stream_heads[0].stream_position, 30);
-    assert_eq!(head_material.current_state_entries.len(), 33);
+    assert_eq!(head_material.current_state_entries.len(), 12);
     let source = head_material
         .current_state_entries
         .iter()
@@ -3420,20 +3466,8 @@ async fn message_tail_window_beyond_twenty_commits_names_the_issued_anchor() {
     );
     assert!(value.source.is_none());
     assert!(value.metadata_context.is_none());
-    assert_eq!(
-        head_material
-            .current_state_entries
-            .iter()
-            .filter(|entry| matches!(
-                entry,
-                arkret_wire::CurrentState::Value {
-                    selector: arkret_wire::CurrentSelector::MessageRevision { .. },
-                    ..
-                }
-            ))
-            .count(),
-        21
-    );
+    assert_no_message_revisions(&head_material.current_state_entries);
+    assert_eq!(message_families(&pool, &realm_id).await.revisions.len(), 21);
 
     let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     let request = AccountRealmWindowRequest {
@@ -3824,8 +3858,8 @@ async fn issued_snapshots_and_window_reservations_stay_within_their_caps() {
 /// disclosure decision. A retention-expired Message and a redacted Message
 /// keep their Commit slot as the withheld branch, so the page is still one
 /// contiguous verifiable chain, while the redaction itself is disclosed in
-/// full. A signed cut omits only withdrawn content, preserving state and
-/// stream coordinates; old objects containing withdrawn content are unavailable.
+/// full. Signed snapshots preserve state and stream coordinates without
+/// carrying Message revisions, even when their content is readable.
 #[tokio::test]
 async fn account_scan_withholds_expired_and_redacted_messages_on_their_commits() {
     use arkret_wire::StreamScanDirection::After;
@@ -3976,23 +4010,10 @@ async fn account_scan_withholds_expired_and_redacted_messages_on_their_commits()
         before.retention_and_history_floor
     );
     assert_eq!(after.visible_stream_heads[0].stream_position, last);
-    let messages = after
-        .current_state_entries
-        .iter()
-        .filter_map(|row| match row {
-            arkret_wire::CurrentState::Value {
-                selector: arkret_wire::CurrentSelector::MessageRevision { message_id },
-                ..
-            } => Some(message_id.clone()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        messages,
-        vec![arkret_wire::MessageId::from_event_id(
-            &kept.authority_commit.event.event_id
-        )]
-    );
+    assert_no_message_revisions(&after.current_state_entries);
+    assert_exact_message(&store, &creator, &kept, Some(&kept)).await;
+    assert_exact_message(&store, &creator, &expired, None).await;
+    assert_exact_message(&store, &creator, &redacted, None).await;
     assert!(after.current_state_entries.iter().any(|row| matches!(row,
         arkret_wire::CurrentState::Value { selector: arkret_wire::CurrentSelector::Strand { strand_id: id }, .. } if id == &strand_id)));
     assert!(after.current_state_entries.iter().any(|row| matches!(row,
@@ -4053,12 +4074,13 @@ async fn account_scan_withholds_expired_and_redacted_messages_on_their_commits()
         assert_eq!(actual.commit().commit_id, expected.commit().commit_id);
         assert_eq!(actual.reducer_input(), expected.reducer_input());
     }
-    assert!(matches!(
+    assert_eq!(
         store
             .issued_realm_state_snapshot(&realm_id, &creator, &before.snapshot_id, &issuer)
-            .await,
-        Err(coland_storage::PersistenceError::SchemaViolation(_))
-    ));
+            .await
+            .unwrap(),
+        Some(before)
+    );
 }
 
 #[tokio::test]
@@ -4311,7 +4333,7 @@ async fn self_current_reads_answer_only_the_provable_cut() {
     });
     let relation_request = |realm: &arkret_wire::RealmId| {
         serde_json::from_value::<ExactCurrentStateReadRequestBody>(serde_json::json!({
-            "realm_id": realm,
+            "stream_ref": arkret_wire::StreamRef::Realm { realm_id: realm.clone() },
             "selector": {"kind":"relation","primary_conflict_domain": domain},
         }))
         .unwrap()
@@ -4419,7 +4441,7 @@ async fn self_current_reads_answer_only_the_provable_cut() {
     ));
     let moderation =
         serde_json::from_value::<ExactCurrentStateReadRequestBody>(serde_json::json!({
-            "realm_id": realm_id,
+            "stream_ref": arkret_wire::StreamRef::Realm { realm_id: realm_id.clone() },
             "selector": {"kind":"moderation_state","target_ref": relation_id},
         }))
         .unwrap();
@@ -6071,8 +6093,8 @@ async fn message_revise_replaces_exact_revision_and_rejects_foreign_editor() {
     assert_message_revision_window_and_redaction(&pool, &fixture, &moderated).await;
 }
 
-/// Historical originals survive legitimate state/content updates, but current
-/// redaction must withdraw the entire signed object without substituting a head.
+/// Historical state remains readable after a Message revision or withdrawal.
+/// Exact content reads independently recheck the current disclosure gate.
 #[tokio::test]
 async fn historical_snapshot_rechecks_original_rows_after_updates_and_withdrawal() {
     let database = TestDatabase::lease().await;
@@ -6131,19 +6153,25 @@ async fn historical_snapshot_rechecks_original_rows_after_updates_and_withdrawal
         .await
         .unwrap()
         .unwrap();
-    for selector in [
-        arkret_wire::CurrentSelector::RealmProfile,
-        arkret_wire::CurrentSelector::MessageRevision {
-            message_id: message_id.clone(),
-        },
-    ] {
-        let row = |snapshot: &arkret_wire::RealmStateSnapshot| {
-            snapshot.current_state_entries.iter()
-            .find(|row| matches!(row, arkret_wire::CurrentState::Value { selector: actual, .. } if actual == &selector))
-            .cloned().unwrap()
-        };
-        assert_ne!(row(&before), row(&current));
-    }
+    let profile_row = |snapshot: &arkret_wire::RealmStateSnapshot| {
+        assert_no_message_revisions(&snapshot.current_state_entries);
+        snapshot
+            .current_state_entries
+            .iter()
+            .find(|row| {
+                matches!(
+                    row,
+                    arkret_wire::CurrentState::Value {
+                        selector: arkret_wire::CurrentSelector::RealmProfile,
+                        ..
+                    }
+                )
+            })
+            .cloned()
+            .unwrap()
+    };
+    assert_ne!(profile_row(&before), profile_row(&current));
+    assert_exact_message(&store, &creator, &fixture.created, Some(&revised)).await;
     let exact = store
         .issued_realm_state_snapshot(realm, &creator, &before.snapshot_id, &issuer)
         .await
@@ -6155,8 +6183,7 @@ async fn historical_snapshot_rechecks_original_rows_after_updates_and_withdrawal
     );
     assert_ne!(exact.visible_stream_heads, current.visible_stream_heads);
 
-    // Expiring the superseded create withdraws only the snapshot containing
-    // that carrier. The current revision remains readable at the same cut.
+    // Neither signed snapshot includes the superseded create carrier.
     use coland_storage::RetentionTombstoneStore as _;
     coland_storage_postgres::PgRetentionTombstoneStore { pool: pool.clone() }
         .put(&coland_storage::RetentionTombstoneRecord {
@@ -6170,11 +6197,12 @@ async fn historical_snapshot_rechecks_original_rows_after_updates_and_withdrawal
         })
         .await
         .unwrap();
-    assert!(
+    assert_eq!(
         store
             .issued_realm_state_snapshot(realm, &creator, &before.snapshot_id, &issuer)
             .await
-            .is_err()
+            .unwrap(),
+        Some(before.clone())
     );
     assert_eq!(
         store
@@ -6192,13 +6220,14 @@ async fn historical_snapshot_rechecks_original_rows_after_updates_and_withdrawal
     );
     let redaction = source_if_human(&pool, redaction).await;
     uow.commit_event(redaction).await.unwrap();
+    assert_exact_message(&store, &creator, &fixture.created, None).await;
     for snapshot in [&before, &current] {
-        assert!(
+        assert_eq!(
             store
                 .issued_realm_state_snapshot(realm, &creator, &snapshot.snapshot_id, &issuer)
                 .await
-                .is_err(),
-            "redaction must withdraw every old content carrier"
+                .unwrap(),
+            Some(snapshot.clone())
         );
     }
     let after = store
@@ -6206,10 +6235,7 @@ async fn historical_snapshot_rechecks_original_rows_after_updates_and_withdrawal
         .await
         .unwrap()
         .unwrap();
-    assert!(!after.current_state_entries.iter().any(|row| matches!(row,
-        arkret_wire::CurrentState::Value {
-            selector: arkret_wire::CurrentSelector::MessageRevision { message_id: id }, ..
-        } if id == &message_id)));
+    assert_no_message_revisions(&after.current_state_entries);
     assert!(after.current_state_entries.iter().any(|row| matches!(row,
         arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::ObjectRedaction { target_ref }, ..
@@ -6414,17 +6440,8 @@ fn assert_message_revision_carriers<'a>(
             .await
             .unwrap()
             .unwrap();
-        assert!(snapshot.current_state_entries.iter().any(|entry| matches!(
-            entry,
-            arkret_wire::CurrentState::Value {
-                selector: arkret_wire::CurrentSelector::MessageRevision { message_id: found },
-                revision,
-                value,
-                ..
-            } if found == &message_id
-                && revision.commit_id == revised.authority_commit.commit.commit_id
-                && value == &plain_revision(created, &message_id, "hello, edited")
-        )));
+        assert_no_message_revisions(&snapshot.current_state_entries);
+        assert_exact_message(&store, &creator, created, Some(&revised)).await;
 
         // A revise built on the create's head cannot commit on it once the
         // author's revise took that position.
@@ -6638,7 +6655,7 @@ fn assert_message_revision_window_and_redaction<'a>(
             "constraint_subkind": "edit_window",
             "applies_to_actions": ["ak.message.revise.own"],
             "effect": "allow",
-            "message_edit_window": "PT15M"
+            "message_edit_window_ms": 900_000
         }]);
         windowed = realm_event_request_as(
             &author_join_head,
@@ -6720,9 +6737,9 @@ fn assert_message_revision_window_and_redaction<'a>(
 /// evaluator and adds one `<event_id>:0` assertion to the Message's
 /// `object_redaction` row in its Commit's transaction. Every read path then
 /// derives the withheld Message from that row: the Account scan withholds the
-/// create and revise Events, a fresh snapshot discloses the redaction row but
-/// no longer the redacted content, and an object issued before the redaction
-/// is withdrawn. A second redact, an unknown Message and a member without a
+/// create and revise Events, a fresh snapshot discloses the redaction row,
+/// and exact reads hide the withdrawn Message. Earlier state-only snapshots
+/// remain readable. A second redact, an unknown Message and a member without a
 /// redact action are refused with zero writes.
 #[tokio::test]
 async fn message_redact_writes_object_redaction_and_withholds_on_scan() {
@@ -6850,24 +6867,15 @@ async fn message_redact_writes_object_redaction_and_withholds_on_scan() {
         );
     }
 
-    // The fresh cut carries the redaction and the kept Message only.
+    // Only exact reads can return a current Message carrier.
     let after = store
         .issue_realm_state_snapshot_for_account(&realm_id, &creator, &issuer, &sign)
         .await
         .unwrap()
         .unwrap();
-    let messages = after
-        .current_state_entries
-        .iter()
-        .filter_map(|entry| match entry {
-            arkret_wire::CurrentState::Value {
-                selector: arkret_wire::CurrentSelector::MessageRevision { message_id },
-                ..
-            } => Some(message_id.clone()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(messages, vec![kept_id.clone()]);
+    assert_no_message_revisions(&after.current_state_entries);
+    assert_exact_message(&store, &creator, &kept, Some(&kept)).await;
+    assert_exact_message(&store, &creator, &retracted, None).await;
     assert!(after.current_state_entries.iter().any(|entry| matches!(
         entry,
         arkret_wire::CurrentState::Value {
@@ -6877,12 +6885,13 @@ async fn message_redact_writes_object_redaction_and_withholds_on_scan() {
         } if target_ref == retracted_id.as_str()
             && revision.commit_id == redaction.authority_commit.commit.commit_id
     )));
-    assert!(matches!(
+    assert_eq!(
         store
             .issued_realm_state_snapshot(&realm_id, &creator, &before.snapshot_id, &issuer)
-            .await,
-        Err(coland_storage::PersistenceError::SchemaViolation(_))
-    ));
+            .await
+            .unwrap(),
+        Some(before)
+    );
     assert_eq!(
         store
             .issued_realm_state_snapshot(&realm_id, &creator, &after.snapshot_id, &issuer)
@@ -7346,7 +7355,7 @@ fn identity_payload(unit: &OrdinaryRealmBootstrapCommitUnit, name: &str) -> serd
         .require_realm_id()
         .expect("Realm fixture");
     serde_json::json!({
-        "realm_id": realm, "member_actor_id":actor,"segment":"member_identity","replaces":[],
+        "member_actor_id":actor,"segment":"member_identity","replaces":[],
         "identity_payload":{"member_identity":{
             "schema":"ak.schema.member_identity.v1","realm_id":realm,"actor_id":actor,
             "subject_actor_id":actor,"display_profile":{"display_name":name},

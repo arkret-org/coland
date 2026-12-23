@@ -281,9 +281,8 @@ async fn terminal_child_consumer_case() {
         .await
         .unwrap_err();
     assert!(
-        error
-            .to_string()
-            .contains("placement List is absent or incomplete"),
+        matches!(&error, coland_storage::PersistenceError::SchemaViolation(reason)
+            if reason == "snapshot current has no covering Commit or exact verified replica row"),
         "{error}"
     );
     assert_eq!(terminal_persistent_rows(&pool).await, corrupted);

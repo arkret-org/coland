@@ -377,15 +377,21 @@ async fn operation_approval_binds_the_entire_bootstrap_and_replays_after_restart
         .clone();
     resign_approval(&mut unit, 2, |vote| *vote = repeated);
     let at = unit.transactions[0].commit.committed_at;
-    let mut wrong_identity = unit.clone();
-    wrong_identity.submission.idempotency_key =
-        arkret_wire::UuidV7::new(uuid::Uuid::now_v7()).unwrap();
-    wrong_identity.exact_request_body = serde_json::to_vec(
-        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(wrong_identity.submission.clone())
-            .http_body(),
-    )
-    .unwrap();
-    wrong_identity.validate().unwrap();
+    // The header is outside the approved typed body. Sign both copies of
+    // the vote for a body with an extra, non-voting plaintext-service slot.
+    let mut wrong_body = unit.clone();
+    wrong_body.submission.idempotency_key = arkret_wire::UuidV7::new(uuid::Uuid::now_v7()).unwrap();
+    assert_eq!(
+        original_bootstrap_digest(&wrong_body),
+        original_bootstrap_digest(&unit)
+    );
+    let other_digest = original_bootstrap_digest(&legacy_unit_with_plaintext_service());
+    assert_ne!(other_digest, original_bootstrap_digest(&unit));
+    for slot in [1, 2] {
+        resign_approval(&mut wrong_body, slot, |vote| {
+            vote.input.request_canonical_digest = other_digest.clone();
+        });
+    }
     let before = sql_fault_matrix::snapshot(&pool).await;
     let mut different_evidence = unit.clone();
     resign_approval(&mut different_evidence, 2, |vote| {
@@ -402,7 +408,7 @@ async fn operation_approval_binds_the_entire_bootstrap_and_replays_after_restart
     assert_eq!(sql_fault_matrix::snapshot(&pool).await, before);
     assert!(
         store
-            .admit_ordinary_realm_bootstrap_unit(&wrong_identity, at)
+            .admit_ordinary_realm_bootstrap_unit(&wrong_body, at)
             .await
             .unwrap_err()
             .to_string()

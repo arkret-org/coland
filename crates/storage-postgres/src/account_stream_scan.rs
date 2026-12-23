@@ -637,15 +637,21 @@ pub(crate) async fn snapshot_realm_floor_in_connection(
     let stream = StreamRef::Realm {
         realm_id: realm_id.clone(),
     };
-    let genesis = sql_query(
-        "SELECT EXISTS (SELECT 1 FROM stream_commits \
-         WHERE stream_key=$1 AND stream_position=0) AS present",
+    // The member retains position zero as authority evidence. Its presence
+    // does not turn a hosted suffix into a governing Station's full chain.
+    // Use the very same anchor and reader proof as stream discovery and scan.
+    let replica = sql_query(
+        "SELECT EXISTS (SELECT 1 FROM replica_stream_anchors a
+         JOIN realm_authorities g ON g.realm_id=a.realm_id
+         WHERE a.stream_key=$1 AND a.realm_id=$2
+         AND g.service_id IS DISTINCT FROM current_device_inventory_station()) AS present",
     )
     .bind::<Text, _>(crate::authority_commit::stream_key(&stream)?)
+    .bind::<Text, _>(realm_id.as_str())
     .get_result::<PresentRow>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
-    if genesis.present {
+    if !replica.present {
         return caller_realm_floor_in_connection(conn, realm_id, caller).await;
     }
     match replica_realm_floor_in_connection(conn, realm_id, caller).await? {

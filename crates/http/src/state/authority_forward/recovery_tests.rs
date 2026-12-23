@@ -2133,6 +2133,57 @@ async fn opening_join_recovery(all_history: bool) {
                 .any(|stream| stream.head_commit_ref == commit.commit_id
                     && stream.readable_floor.as_ref() == Some(&floor))
         );
+        // A retained authority genesis is not a readable continuous prefix.
+        // Exercise the member-side head/resolve material and reissuance path
+        // against a fresh signed bootstrap from the governing Station.
+        let minimum = store
+            .realm_state_snapshot_material_for_account(realm, account)
+            .await
+            .unwrap()
+            .unwrap();
+        let material = source
+            .member_station_bootstrap_material(realm, account, &commit.commit_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            minimum.retention_and_history_floor,
+            material.retention_and_history_floor
+        );
+        assert!(
+            minimum
+                .retention_and_history_floor
+                .stream_floors
+                .iter()
+                .any(|bound| bound.stream_ref == commit.stream_ref
+                    && bound.oldest_position == floor.oldest_position)
+        );
+        let snapshot = coland_services::authority_commit::build_signed_realm_state_snapshot(
+            &material,
+            governor_state
+                .service_verification_method("station-signing")
+                .unwrap(),
+            &ed25519_dalek::SigningKey::from_bytes(&historical_human::station_authority_seed()),
+            arkret_canonical::Timestamp::now(),
+        )
+        .unwrap();
+        let genesis = coland_test_support::member_bootstrap::genesis_original(&source, realm).await;
+        let refreshed = store
+            .install_verified_account_bootstrap_snapshot(
+                account, &service, &snapshot, &minimum, &genesis,
+            )
+            .await
+            .unwrap();
+        let retained = store
+            .issued_realm_state_snapshot(realm, account, &refreshed.snapshot_id, &service)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(retained, refreshed);
+        assert_eq!(
+            retained.retention_and_history_floor,
+            minimum.retention_and_history_floor
+        );
         request.direction = StreamScanDirection::Before(Some(commit.stream_position));
         let coland_storage::AccountStreamScan::Page(page) = store
             .scan_stream_for_account(&request, account, &service)

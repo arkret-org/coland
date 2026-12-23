@@ -3561,19 +3561,20 @@ mod tests {
                 json!({"tracks.discussion.enabled": {"$op":"set","value":false}}),
                 Some("track_disabled"),
             ),
-            // Every track key must be a registered track name.
+            // The closed wire path rejects both an unknown track and
+            // a non-track field before the state reducer can apply them.
             (
                 9,
                 &active_id,
                 json!({"tracks.review.enabled": {"$op":"set","value":true}}),
-                Some("unregistered Strand track name"),
+                Some("invalid track configuration path"),
             ),
             // The tracks writer owns only the tracks map.
             (
                 9,
                 &active_id,
                 json!({"metadata.title": {"$op":"set","value":"Other"}}),
-                Some("patch path is forbidden"),
+                Some("invalid track configuration path"),
             ),
             // A track mutation is an update of a non-active Strand.
             (
@@ -3644,7 +3645,15 @@ mod tests {
                 None => assert!(result.is_ok(), "{result:?}"),
                 Some(expected) => {
                     let error = result.expect_err("invalid tracks update must be refused");
-                    assert!(error.to_string().contains(expected), "{error}");
+                    if expected == "invalid track configuration path" {
+                        assert!(
+                            matches!(&error, coland_storage::PersistenceError::SchemaViolation(reason)
+                            if reason.contains("ak.strand.tracks.update") && reason.ends_with(expected)),
+                            "{error}"
+                        );
+                    } else {
+                        assert!(error.to_string().contains(expected), "{error}");
+                    }
                 }
             }
             diesel::sql_query(if refusal.is_none() {

@@ -372,11 +372,7 @@ pub(crate) async fn verify_human_backup_signature(
     }
     let accepted_at = arkret_canonical::Timestamp::now();
     if [backup.created_at, accepted_at].into_iter().any(|at| {
-        at < authorization.payload.not_before
-            || authorization
-                .payload
-                .expires_at
-                .is_some_and(|expires| at >= expires)
+        !coland_storage::confirmed_device_authorization_effective_at(&authorization.payload, at)
     }) {
         return Err(rejected(
             ConflictCode::DeviceUnauthorized,

@@ -27,6 +27,23 @@ mod tests {
     use super::*;
     use crate::device_authorization_history::DeviceHistoryFixture;
 
+    #[test]
+    fn first_disclosure_and_updates_distinguish_immediate_issue_from_scheduling() {
+        let cut = Timestamp::UNIX_EPOCH;
+        let window = jiff::SignedDuration::from_secs(60);
+        let tick = jiff::SignedDuration::from_millis(1);
+        for update in [false, true] {
+            let start = cut + window;
+            assert!(policy_start_allowed(start, start, cut, update));
+            assert!(!policy_start_allowed(start, start, cut - tick, update));
+            assert!(!policy_start_allowed(start, start - tick, cut, update));
+            assert!(policy_start_allowed(start, start - tick, start, update));
+        }
+        let old = cut - window - tick;
+        assert!(policy_start_allowed(old, old, cut, false));
+        assert!(!policy_start_allowed(old, old, cut, true));
+    }
+
     #[tokio::test]
     async fn delegated_device_requires_both_fresh_signatures_and_cannot_replay_after_renewal() {
         use arkret_models_kernel::events_payloads::device_identity::DeviceOrPrincipalRef;
@@ -516,6 +533,10 @@ impl Grant {
 struct Ledger {
     root: EndpointAuthBundle,
     grants: Vec<Grant>,
+    // Never publish the private originals or include them in the ledger digest.
+    // This cut can use only accepted PCR originals and its own validated write.
+    #[serde(skip)]
+    verified_policies: Vec<arkret_models_crypto::RecoveryPolicy>,
 }
 #[derive(diesel::QueryableByName)]
 struct Snapshot {
@@ -570,11 +591,35 @@ async fn snapshot(
     {
         return Err(invalid("ledger digest or time fence mismatch"));
     }
-    let ledger: Ledger = serde_json::from_value(row.state).map_err(invalid)?;
+    let mut ledger: Ledger = serde_json::from_value(row.state).map_err(invalid)?;
     if &ledger.root.account_id != account || !ledger.root.capability_certificates.is_empty() {
         return Err(invalid("account mismatch"));
     }
     ledger.root.validate_shape().map_err(invalid)?;
+    if ledger.root.generation_entries.iter().any(|generation| {
+        generation
+            .policy_updates
+            .iter()
+            .any(|update| update.policy.not_before > at)
+    }) {
+        // A read or another write during the skew window reuses the accepted
+        // original. A missing or mismatched row cannot establish early effect.
+        let originals = sql_query(
+            "SELECT raw_payload AS original FROM recovery_policies
+             WHERE principal_id=$1 AND station_id=$2 AND accepted_at <= $3 AND issued_at > $3",
+        )
+        .bind::<Text, _>(account.principal_id.as_str())
+        .bind::<Text, _>(account.station_id.as_str())
+        .bind::<Timestamptz, _>(at)
+        .load::<Original>(conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        for row in originals {
+            ledger
+                .verified_policies
+                .push(serde_json::from_value(row.original).map_err(invalid)?);
+        }
+    }
     Ok(Some((row.revision, ledger)))
 }
 
@@ -662,8 +707,9 @@ impl Ledger {
             arkret_identity::WebvhEndpointVerifier::new(&entry, &self.root.account_id, at, &pins)
                 .map_err(invalid)?;
         let verifier = AcceptedVerifier {
-            shared,
+            shared: shared.with_verified_recovery_policies(&self.verified_policies),
             ledger: self,
+            cut: at,
         };
         verify_endpoint_auth_bundle(&entry, &self.root.account_id, &grant.subject, at, &verifier)
             .map_err(invalid)?;
@@ -736,6 +782,7 @@ fn subject_device(s: &EndpointSubject) -> Option<&DeviceId> {
 struct AcceptedVerifier<'a> {
     shared: arkret_identity::WebvhEndpointVerifier<'a>,
     ledger: &'a Ledger,
+    cut: Timestamp,
 }
 impl EndpointAuthorityVerifier for AcceptedVerifier<'_> {
     fn approval_issued_at(&self, cert: &EndpointCapabilityCert) -> Option<Timestamp> {
@@ -772,7 +819,10 @@ impl EndpointAuthorityVerifier for AcceptedVerifier<'_> {
         self.shared
             .verify_device_at(account, generation, device, at)?;
         if !self.ledger.grants.iter().any(|g| {
-            g.generation == generation && subject_device(&g.subject) == Some(device) && g.active(at)
+            g.generation == generation
+                && subject_device(&g.subject) == Some(device)
+                && g.active(at)
+                && (at <= self.cut || g.active(self.cut))
         }) {
             return Err(reject("device authority inactive"));
         }
@@ -886,6 +936,7 @@ pub(crate) async fn authorize_device(
                         capability_certificates: Vec::new(),
                     },
                     grants: Vec::new(),
+                    verified_policies: Vec::new(),
                 },
             )
         }
@@ -1068,6 +1119,22 @@ impl Ledger {
     }
 }
 
+fn policy_start_allowed(
+    start: Timestamp,
+    issued_at: Timestamp,
+    cut: Timestamp,
+    update: bool,
+) -> bool {
+    use arkret_wire::ProtocolTimeToleranceScenario as Clock;
+    // Initial disclosure may follow the already signed founding generation.
+    // A signed update, including revocation, must fit both sides of the window.
+    if start == issued_at && (update || start > cut) {
+        Clock::PolicyRepublication.accepts_at(start, cut)
+    } else {
+        Clock::ScheduledAuthorization.accepts_at(start, cut)
+    }
+}
+
 pub(crate) async fn policy(
     conn: &mut AsyncPgConnection,
     event: &Event,
@@ -1119,12 +1186,12 @@ pub(crate) async fn policy(
         || core.cooldown_ms != value.cooldown_ms.unwrap_or(0)
         || core.not_before != value.not_before.unwrap_or(value.issued_at)
         || core.expires_at != value.expires_at
-        || (if value.not_before.is_none() {
-            !arkret_wire::ProtocolTimeToleranceScenario::RecoveryKey.accepts_at(core.not_before, at)
-        } else {
-            !arkret_wire::ProtocolTimeToleranceScenario::ScheduledAuthorization
-                .accepts_at(core.not_before, at)
-        })
+        || !policy_start_allowed(
+            core.not_before,
+            value.issued_at,
+            at,
+            p.recovery_policy_certificate.is_some(),
+        )
     {
         return Err(invalid("policy projection differs"));
     }
@@ -1140,13 +1207,6 @@ pub(crate) async fn policy(
                 .republication_device_approval
                 .as_ref()
                 .ok_or_else(|| invalid("missing independent republication approval"))?;
-            if !arkret_wire::ProtocolTimeToleranceScenario::PolicyRepublication
-                .accepts_at(cert.policy.not_before, at)
-            {
-                return Err(invalid(
-                    "republication approval outside the acceptance clock window",
-                ));
-            }
             let path = &approval.capability_path;
             let accepted = (0..=path.len()).all(|depth| {
                 let device = if depth == 0 {
@@ -1190,6 +1250,9 @@ pub(crate) async fn policy(
             .policy_updates
             .push(cert.clone());
     }
+    // Both verified_entry and persist revalidate the whole chain before the
+    // enclosing transaction inserts the immutable recovery_policies row.
+    ledger.verified_policies.push(value.clone());
     let current = ledger.generation()?;
     let anchor = ledger
         .grants

@@ -765,11 +765,7 @@ pub(crate) async fn native_current_human_device_source_in_connection(
             "Account Device historical PCR revision does not cover authorization",
         ));
     }
-    if admitted_at < payload.not_before
-        || payload
-            .expires_at
-            .is_some_and(|expiry| admitted_at >= expiry)
-    {
+    if !coland_storage::confirmed_device_authorization_effective_at(&payload, admitted_at) {
         return Err(reject(
             "Account Device native source is outside its authorization window",
         ));
@@ -844,8 +840,7 @@ pub(crate) async fn prepare_account_device_source_in_connection(
     if [event.created_at, proof.created_at]
         .into_iter()
         .any(|instant| {
-            instant < payload.not_before
-                || payload.expires_at.is_some_and(|expiry| instant >= expiry)
+            !coland_storage::confirmed_device_authorization_effective_at(&payload, instant)
         })
     {
         return Err(reject(

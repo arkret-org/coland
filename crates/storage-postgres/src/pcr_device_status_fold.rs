@@ -46,7 +46,7 @@ pub(crate) fn fold_confirmed_device_status(
     {
         return PcrDeviceLifecycle::Expired;
     }
-    if now < authorization.not_before {
+    if !coland_storage::confirmed_device_authorization_effective_at(authorization, now) {
         return PcrDeviceLifecycle::NotYetEffective;
     }
     PcrDeviceLifecycle::Active
@@ -86,6 +86,23 @@ mod tests {
             },
         );
         serde_json::from_value(serde_json::to_value(payload).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn confirmed_anchor_skew_preserves_expiry_and_scheduled_start() {
+        let mut payload = authorization();
+        let start = payload.not_before;
+        let cut = start - jiff::SignedDuration::from_secs(4);
+        let status = |p: &DeviceAuthorizePayload| fold_confirmed_device_status(p, 1, &[], cut);
+        assert_eq!(status(&payload), PcrDeviceLifecycle::Active);
+        payload.not_before = start + jiff::SignedDuration::from_millis(1);
+        assert_eq!(status(&payload), PcrDeviceLifecycle::NotYetEffective);
+        payload.not_before = start;
+        payload.expires_at = Some(start + jiff::SignedDuration::from_secs(1));
+        assert_eq!(
+            fold_confirmed_device_status(&payload, 1, &[], payload.expires_at.unwrap()),
+            PcrDeviceLifecycle::Expired
+        );
     }
 
     #[test]

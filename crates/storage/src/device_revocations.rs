@@ -4,6 +4,37 @@ use serde::{Deserialize, Serialize};
 
 use crate::{PersistenceError, PersistenceResult};
 
+/// Check a confirmed PCR authorization against its original window. Only the
+/// signed generation certificate proves immediate issue in the payload alone.
+/// A delegated approval requires its separate Event to prove an early start.
+pub fn confirmed_device_authorization_effective_at(
+    authorization: &arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload,
+    cut: Timestamp,
+) -> bool {
+    use arkret_models_kernel::events_payloads::DeviceAuthorizationBindingKind as Binding;
+    use arkret_wire::ProtocolTimeToleranceScenario as Clock;
+
+    if authorization.expires_at.is_some_and(|end| cut >= end) {
+        return false;
+    }
+    if authorization.not_before <= cut {
+        return true;
+    }
+    matches!(
+        authorization.authorization_binding_kind,
+        Binding::RegistrationAnchor | Binding::PcrRecovery
+    ) && authorization
+        .account_generation_certificate
+        .as_ref()
+        .is_some_and(|cert| {
+            cert.anchor_device_id == authorization.device_id
+                && cert.device_generation == authorization.authorized_device_generation
+                && cert.issued_at == authorization.not_before
+                && Clock::GenerationCert.accepts_at(cert.issued_at, cut)
+                && Clock::DeviceWindow.accepts_at(authorization.not_before, cut)
+        })
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct DeviceRevocationGateSelector {
     pub principal_id: arkret_wire::DidCoreId,

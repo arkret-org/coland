@@ -863,7 +863,13 @@ async fn require_dispatchable_invite_event(
                 .authority()
                 .submit_self_event(session, submission)
                 .await
-                .map_err(|_| invite_event_precondition("Invite acceptance unconfirmed"))?;
+                .map_err(|error| {
+                    super::authority_commit::occupied_invite_problem(&error)
+                        .map(AppError::from_frozen_problem)
+                        .unwrap_or_else(|| {
+                            invite_event_precondition("Invite acceptance unconfirmed")
+                        })
+                })?;
             outcome
                 .validate_for_request(&request)
                 .map_err(|_| invite_event_precondition("Invite acceptance has invalid binding"))?;

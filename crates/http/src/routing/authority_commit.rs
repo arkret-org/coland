@@ -263,6 +263,23 @@ fn render_result<T: Serialize + Send>(res: &mut Response, result: ServiceResult<
     }
 }
 
+/// Both direct Event admission and signed Invite dispatch must identify the
+/// same occupant. Never expose arbitrary storage detail through this branch.
+pub(super) fn occupied_invite_problem(error: &ServiceError) -> Option<arkret_wire::Problem> {
+    let ServiceError::Conflict(detail) = error else {
+        return None;
+    };
+    let (code, id) = detail.split_once(": ")?;
+    if code != coland_storage::ConflictCode::InviteLiveTargetOccupied.as_str() {
+        return None;
+    }
+    let create_event_id = arkret_wire::EventId::new(id.to_owned()).ok()?;
+    Some(arkret_wire::Problem::invite_live_target_occupied(
+        "the invitee already has a live directed Invite in this Realm",
+        arkret_wire::InviteLiveTargetOccupiedProblemExtensions::new(create_event_id),
+    ))
+}
+
 pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
     if let ServiceError::MlsApprovalShortfall(problem) = error {
         return crate::error::render_problem_envelope(
@@ -482,18 +499,11 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                 );
             }
             Some(coland_storage::ConflictCode::InviteLiveTargetOccupied) => {
-                // The detail is the occupant's exact create Event id; the
-                // closed details are derived from it alone.
-                if let Ok(create_event_id) = arkret_wire::EventId::new(detail.to_owned()) {
+                if let Some(problem) = occupied_invite_problem(&error) {
                     return crate::error::render_problem_envelope(
                         res,
                         crate::error::error_http_status(ErrorCode::FailedPrecondition),
-                        arkret_wire::problem_details::Problem::invite_live_target_occupied(
-                            "the invitee already has a live directed Invite in this Realm",
-                            arkret_wire::InviteLiveTargetOccupiedProblemExtensions::new(
-                                create_event_id,
-                            ),
-                        ),
+                        problem,
                     );
                 }
             }
@@ -2258,6 +2268,31 @@ mod tests {
     use salvo::test::{ResponseExt as _, TestClient};
 
     use super::*;
+
+    #[test]
+    fn occupied_invite_problem_binds_only_the_exact_occupant() {
+        let id = arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [7; 32]);
+        let problem = occupied_invite_problem(&ServiceError::Conflict(format!(
+            "invite_live_target_occupied: {id}"
+        )))
+        .unwrap();
+        assert_eq!(problem.status, 409);
+        let details = problem
+            .invite_live_target_occupied_details()
+            .unwrap()
+            .unwrap();
+        assert_eq!(details.create_event_id(), &id);
+        assert_eq!(
+            details.invite_id(),
+            &arkret_wire::InviteId::from_event_id(&id)
+        );
+        for other in [
+            format!("failed_precondition: {id}"),
+            "invite_live_target_occupied: unconfirmed".into(),
+        ] {
+            assert!(occupied_invite_problem(&ServiceError::Conflict(other)).is_none());
+        }
+    }
 
     #[tokio::test]
     async fn poll_close_by_non_creator_renders_canonical_forbidden_problem() {

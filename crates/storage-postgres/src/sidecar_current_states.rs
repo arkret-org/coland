@@ -652,6 +652,18 @@ pub(crate) async fn control(
     }
     c.validate_content_address()
         .map_err(PersistenceError::wire_validation)?;
+    // Owner audience reads qualify the controller PCR before taking a shared
+    // lock on the private row. Take the same order here, including on replay:
+    // signer verification below reacquires the PCR lock in this transaction.
+    // This immutable locator selects a lock only; keep every live check below.
+    if let Some(device) = position.guard.human_device_selector() {
+        let account =
+            arkret_wire::AccountId::new(device.principal_id.clone(), device.station_id.clone());
+        let home = crate::producer_signer_keys::immutable_human_pcr_in_connection(conn, &account)
+            .await?
+            .ok_or_else(|| denied("controller PCR is unavailable"))?;
+        crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &home).await?;
+    }
     let row=sql_query("SELECT controller_account_id,value,audience_protection_upgraded FROM sidecar_current_states WHERE sidecar_id=$1 AND value->>'state'='active' FOR UPDATE")
         .bind::<Text,_>(sidecar_id.as_str()).get_result::<SidecarOwner>(&mut *conn).await.optional()?.ok_or_else(||denied("private stream unavailable"))?;
     let mut sidecar: arkret_models_collaboration::sidecar::Sidecar =

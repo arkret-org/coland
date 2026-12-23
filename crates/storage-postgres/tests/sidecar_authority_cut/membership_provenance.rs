@@ -751,3 +751,83 @@ async fn source_for_event(
         FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE e.envelope->>'event_id'=$1 AND e.state='committed'")
         .bind::<Text,_>(event.as_str()).get_result::<StoredSource>(&mut *conn).await.unwrap().value
 }
+
+#[tokio::test]
+async fn controller_write_locks_pcr_before_private_row_like_audience_reader() {
+    fixture_step(fixture_future(controller_lock_order_case)).await;
+}
+
+async fn controller_lock_order_case() {
+    use diesel::sql_types::BigInt;
+
+    #[derive(diesel::QueryableByName)]
+    struct Observation {
+        #[diesel(sql_type = BigInt)]
+        number: i64,
+    }
+
+    let fixture = fixture_step(fixture_future(controller_group)).await;
+    let pool = &fixture.owner.pool;
+    let owner = &fixture.owner.controller.history.account;
+    let mut reader = pool.get().await.unwrap();
+    diesel::sql_query("BEGIN")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    // Model the authenticated reader between its PCR qualification and
+    // locked_audience. Observe an actual blocked writer before reading S.
+    let pid = diesel::sql_query(
+        "SELECT pg_backend_pid()::bigint AS number FROM realm_authorities a
+         JOIN pcr_genesis_units g ON g.realm_id=a.realm_id
+         WHERE g.principal_id=$1 AND g.station_id=$2 FOR UPDATE OF a",
+    )
+    .bind::<Text, _>(owner.principal_id.as_str())
+    .bind::<Text, _>(owner.station_id.as_str())
+    .get_result::<Observation>(&mut *reader)
+    .await
+    .unwrap()
+    .number;
+    let mut probe = pool.get().await.unwrap();
+    let mut writer = Box::pin(ordinary_realm::submit_private(pool, &fixture.genesis));
+    let blocked = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let count = diesel::sql_query(
+                "SELECT count(*) AS number FROM pg_stat_activity WHERE datname=current_database()
+                 AND $1::bigint::integer=ANY(pg_blocking_pids(pid)) AND wait_event_type='Lock'",
+            )
+            .bind::<BigInt, _>(pid)
+            .get_result::<Observation>(&mut *probe)
+            .await
+            .unwrap();
+            if count.number > 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    });
+    tokio::select! {
+        _ = &mut writer => panic!("controller replay must wait for the PCR lock"),
+        result = blocked => result.expect("controller did not request the locked PCR"),
+    }
+    let private = diesel::sql_query(
+        "SELECT sidecar_id FROM sidecar_current_states WHERE sidecar_id=$1 FOR SHARE NOWAIT",
+    )
+    .bind::<Text, _>(fixture.sidecar.as_str())
+    .execute(&mut *reader)
+    .await;
+    diesel::sql_query("ROLLBACK")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    assert_eq!(
+        private.expect("waiting producer must not block the audience reader"),
+        1
+    );
+    assert!(matches!(
+        writer.await.unwrap(),
+        arkret_wire::AuthoritySubmitResponseBody::Accepted {
+            status: arkret_wire::AuthorityCommitStatus::Duplicate,
+            ..
+        }
+    ));
+}

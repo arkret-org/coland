@@ -296,7 +296,8 @@ fn controller_binding_rejects_non_controller() {
 
 #[test]
 fn agent_key_state_projects_control_commit_id() {
-    let record = agent_record(AGENT_CORE, CONTROLLER_CORE);
+    let mut record = agent_record(AGENT_CORE, CONTROLLER_CORE);
+    record.requested_scope = Some(requested_agent_scope());
     let control_commit_id = arkret_wire::StreamCommitId::from_digest([42; 32]);
 
     let key_state = agent_key_state_from_record(
@@ -312,6 +313,10 @@ fn agent_key_state_projects_control_commit_id() {
     .expect("key state projection");
 
     assert_eq!(key_state.control_commit_id, control_commit_id);
+    assert_eq!(
+        serde_json::to_value(key_state.requested_scope).unwrap(),
+        requested_agent_scope()
+    );
 }
 
 #[test]

@@ -103,10 +103,15 @@ async fn prepare_scope(
         authorization_ref,
         verification_method: method,
     };
-    let evidence = state
-        .qualified_agent_scope_evidence(&guard)
-        .await
-        .map_err(|_| invalid())?;
+    // The writer already fixed the Commit timestamp. Verify at that exact
+    // cut, or the durable ceiling check must reject this as future evidence.
+    let evidence = crate::routing::identity::agents::qualified_agent_scope_evidence(
+        state,
+        &guard,
+        accepted_at,
+    )
+    .await
+    .map_err(|_| invalid())?;
     let key =
         arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(
             evidence.authorization_event(),

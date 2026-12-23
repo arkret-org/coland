@@ -1071,7 +1071,12 @@ impl AppState {
         &self,
         guard: &coland_storage::AgentEndpointGuard,
     ) -> Result<coland_storage::VerifiedAgentScopeEvidence, crate::error::AppError> {
-        crate::routing::identity::agents::qualified_agent_scope_evidence(self, guard).await
+        crate::routing::identity::agents::qualified_agent_scope_evidence(
+            self,
+            guard,
+            crate::wire::now(),
+        )
+        .await
     }
 
     pub fn from_runtime(

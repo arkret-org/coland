@@ -178,6 +178,7 @@ pub(super) fn agent_failed_precondition(reason: impl Into<String>) -> AppError {
 pub(crate) async fn qualified_agent_scope_evidence(
     state: &AppState,
     guard: &coland_storage::AgentEndpointGuard,
+    accepted_at: arkret_canonical::Timestamp,
 ) -> Result<coland_storage::VerifiedAgentScopeEvidence, AppError> {
     let record = state
         .agent_principals()
@@ -185,12 +186,11 @@ pub(crate) async fn qualified_agent_scope_evidence(
         .await
         .map_err(|_| AppError::internal("Agent custody lookup failed"))?
         .ok_or_else(|| AppError::capability_denied("Agent custody is unavailable"))?;
-    let now = crate::wire::now();
     let binding = crate::routing::identity::agent_pcr::qualified_agent_scope_binding_at(
         state,
         &record,
         &crate::routing::identity::agent_pcr::requested_scope_digest_for_record(&record)?,
-        now,
+        accepted_at,
     )
     .await?;
     let actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(

@@ -776,9 +776,13 @@ fn anchor_bootstrap_join(
             if revision.stream_position < floor_position
         )
     });
-    pins::restrict(material, |_, _, note| {
-        &note.stream_ref != stream || note.stream_position >= floor_position
-    })
+    // This bootstrap narrows the reader's floor again. A prior carrier
+    // verdict cannot prove disclosure at the new floor.
+    pins::restrict(
+        material,
+        |_| false,
+        |_, _, note| &note.stream_ref != stream || note.stream_position >= floor_position,
+    )
 }
 
 /// The Account's disclosed material on the caller's cut.
@@ -1254,6 +1258,15 @@ async fn disclosure_facts_in_connection(
             message_creation_stream(conn, realm_id, message_id).await?,
         );
     }
+    // models/pins.md §§3,5: visibility of a position follows the target,
+    // independently of the history available for the Pin add or its note.
+    for target in pins::message_targets(&material.current_state_entries)? {
+        if let std::collections::btree_map::Entry::Vacant(entry) = message_streams.entry(target)
+            && let Some(stream) = find_message_creation_stream(conn, realm_id, entry.key()).await?
+        {
+            entry.insert(stream);
+        }
+    }
     // A reaction set shares its target Message's exact scope
     // (`models/strand-and-message.md` section 9.8.2), so its disclosure
     // follows that Message's accepted creation stream.
@@ -1447,6 +1460,18 @@ pub(crate) async fn message_creation_stream(
     realm_id: &RealmId,
     message_id: &arkret_wire::MessageId,
 ) -> PersistenceResult<StreamRef> {
+    find_message_creation_stream(conn, realm_id, message_id)
+        .await?
+        .ok_or_else(|| rejected("Message current has no accepted creation"))
+}
+
+// An expired pinned target can outlive its retained original. Its missing
+// evidence suppresses the position without blocking unrelated current rows.
+async fn find_message_creation_stream(
+    conn: &mut AsyncPgConnection,
+    realm_id: &RealmId,
+    message_id: &arkret_wire::MessageId,
+) -> PersistenceResult<Option<StreamRef>> {
     let event_id = message_id.event_id();
     let token = crate::ids::parse_event_id(event_id.as_str())
         .ok_or_else(|| rejected("Message creation identity is invalid"))?;
@@ -1460,8 +1485,8 @@ pub(crate) async fn message_creation_stream(
     .get_result::<MessageCreationScopeRow>(&mut *conn)
     .await
     .optional()
-    .map_err(PersistenceError::database)?
-    .ok_or_else(|| rejected("Message current has no accepted creation"))?;
+    .map_err(PersistenceError::database)?;
+    let Some(row) = row else { return Ok(None) };
     let event: arkret_wire::Event =
         serde_json::from_value(row.envelope).map_err(PersistenceError::database)?;
     let stream: StreamRef =
@@ -1476,7 +1501,7 @@ pub(crate) async fn message_creation_stream(
     {
         return Err(rejected("Message creation is bound to a different stream"));
     }
-    Ok(stream)
+    Ok(Some(stream))
 }
 
 fn rejected(reason: impl std::fmt::Display) -> PersistenceError {
@@ -2047,6 +2072,17 @@ fn disclose_proved_rows(
         .collect::<std::collections::BTreeMap<_, _>>();
     let mut private_applet_policies = std::collections::BTreeSet::new();
     let mut mimi_binding_scopes = std::collections::BTreeMap::new();
+    let inline_messages = material
+        .current_state_entries
+        .iter()
+        .filter_map(|row| match row {
+            CurrentState::Value {
+                selector: CurrentSelector::MessageRevision { message_id },
+                ..
+            } => Some(message_id.clone()),
+            _ => None,
+        })
+        .collect::<std::collections::BTreeSet<_>>();
     let row_stream = |selector: &CurrentSelector| -> StreamRef {
         match selector {
             CurrentSelector::Sidecar { realm_id }
@@ -2961,19 +2997,34 @@ fn disclose_proved_rows(
         )
     });
     let stream_floors = vec![StreamHistoryFloor {
-        stream_ref: realm_stream,
+        stream_ref: realm_stream.clone(),
         oldest_position: realm_floor.oldest_position,
     }];
     material.retention_and_history_floor = arkret_wire::RetentionAndHistoryFloor {
         history_access,
         stream_floors,
     };
-    pins::restrict(&mut material, |home, target, source| {
-        facts
-            .readable_pin_notes
-            .get(&source.commit_id)
-            .is_some_and(|(scope, id, allowed)| scope == home && id == target && allowed == source)
-    })?;
+    // Only use the separately verified carrier for omitted rows. Never
+    // revive an inline row removed by the membership or retention gates.
+    pins::restrict(
+        &mut material,
+        |target| {
+            facts.readable_targets.contains(target)
+                && !redacted.contains(target)
+                && arkret_wire::MessageId::new(target).is_ok_and(|id| {
+                    !inline_messages.contains(&id)
+                        && facts.message_streams.get(&id) == Some(&realm_stream)
+                })
+        },
+        |home, target, source| {
+            facts
+                .readable_pin_notes
+                .get(&source.commit_id)
+                .is_some_and(|(scope, id, allowed)| {
+                    scope == home && id == target && allowed == source
+                })
+        },
+    )?;
     Ok(material)
 }
 
@@ -3495,6 +3546,40 @@ mod tests {
         let CurrentState::Value { revision, .. } = &pin;
         assert_eq!(get(&disclosed), (revision.clone(), visible_only.clone()));
 
+        // A compact snapshot may omit the revision family. Only its
+        // independently proved, same-stream carrier can restore a position.
+        let mut compact = material.clone();
+        compact.current_state_entries.retain(|entry| {
+            !matches!(
+                entry,
+                CurrentState::Value {
+                    selector: CurrentSelector::MessageRevision { .. },
+                    ..
+                }
+            )
+        });
+        let targets = pins::message_targets(&compact.current_state_entries).unwrap();
+        assert_eq!(targets, [hidden.clone(), visible.clone()].into());
+        let denied = disclose_to_account(compact.clone(), &bob, &facts).unwrap();
+        assert_eq!(get(&denied).1, json!({"entries":[]}));
+        facts.readable_targets.insert(visible.to_string());
+        let authorized = disclose_to_account(compact.clone(), &bob, &facts).unwrap();
+        assert_eq!(get(&authorized).1, visible_only);
+        let original = facts
+            .message_streams
+            .insert(
+                visible.clone(),
+                StreamRef::Realm {
+                    realm_id: RealmId::from_event_id(&event_id(0x78)),
+                },
+            )
+            .unwrap();
+        let foreign = disclose_to_account(compact.clone(), &bob, &facts).unwrap();
+        assert_eq!(get(&foreign).1, json!({"entries":[]}));
+        facts.message_streams.remove(&visible);
+        let unbound = disclose_to_account(compact, &bob, &facts).unwrap();
+        assert_eq!(get(&unbound).1, json!({"entries":[]}));
+        facts.message_streams.insert(visible.clone(), original);
         facts.readable_pin_notes.insert(
             note.commit_id.clone(),
             (home, visible.to_string(), note.clone()),

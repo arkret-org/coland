@@ -266,7 +266,17 @@ pub async fn run_pin_admission_fixture() -> Vec<(&'static str, usize)> {
             .unwrap()
     );
     let other = Box::pin(open_discussion(&pool, "foreign-pin-target")).await;
-    let foreign = other.message_after(&other.head.authority_commit, "private foreign message", at);
+    let foreign = crate::boxed_future(|| {
+        ordinary_realm::source_request(
+            &pool,
+            other.message_after(
+                &other.head.authority_commit,
+                "private foreign message",
+                other.committed_at(),
+            ),
+        )
+    })
+    .await;
     crate::boxed_future(|| uow.commit_event(foreign.clone()))
         .await
         .unwrap();

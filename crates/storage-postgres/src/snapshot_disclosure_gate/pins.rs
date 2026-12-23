@@ -116,8 +116,34 @@ pub(super) async fn readable_notes(
     Ok(notes)
 }
 
+/// Most snapshots omit MessageRevision, even though Pin positions still
+/// need the original Message stream and its current carrier's disclosure.
+pub(super) fn message_targets(
+    rows: &[CurrentState],
+) -> PersistenceResult<BTreeSet<arkret_wire::MessageId>> {
+    let mut messages = BTreeSet::new();
+    for row in rows {
+        if let CurrentState::Value {
+            selector: CurrentSelector::Pin { .. },
+            value,
+            ..
+        } = row
+        {
+            let roster: PinCurrentValue =
+                serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
+            messages.extend(
+                roster.entries().iter().filter_map(|entry| {
+                    arkret_wire::MessageId::new(entry.target_ref.as_str()).ok()
+                }),
+            );
+        }
+    }
+    Ok(messages)
+}
+
 pub(super) fn restrict(
     material: &mut coland_storage::RealmStateSnapshotMaterial,
+    can_disclose_unlisted_message: impl Fn(&str) -> bool,
     can_disclose_note: impl Fn(&PinScope, &str, &CommittedEventRef) -> bool,
 ) -> PersistenceResult<()> {
     if !material.current_state_entries.iter().any(|row| {
@@ -167,7 +193,10 @@ pub(super) fn restrict(
         let entries = roster
             .entries()
             .iter()
-            .filter(|entry| visible_targets.contains(&entry.target_ref))
+            .filter(|entry| {
+                visible_targets.contains(&entry.target_ref)
+                    || can_disclose_unlisted_message(&entry.target_ref)
+            })
             .cloned()
             .map(|mut entry| {
                 if entry

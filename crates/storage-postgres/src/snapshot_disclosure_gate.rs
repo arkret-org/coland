@@ -46,7 +46,6 @@ pub(crate) const DISCLOSED_EVENT_KINDS: &[EventKind] = &[
     EventKind::RealmPlaintextVisibleServices,
     EventKind::MemberState,
     EventKind::MemberIdentityUpdate,
-    EventKind::DirectConversationBound,
     EventKind::AppletRegistration,
     EventKind::InviteCreate,
     EventKind::InviteRevoke,
@@ -582,6 +581,23 @@ async fn issue_snapshot(
                 .await?
                 .ok_or_else(|| rejected("the governing handoff material is unavailable"))?;
                 prove_handoff_tenure_in_connection(conn, &full).await?;
+            }
+            if let Some(existing) =
+                crate::issued_realm_snapshots::matching_actor_head(conn, actor, &material, None)
+                    .await?
+            {
+                crate::issued_realm_snapshots::recheck_actor_disclosure_in_connection(
+                    conn, actor, issuer, &existing,
+                )
+                .await?;
+                if native_proofs.as_ref().is_some_and(|proofs| {
+                    proofs
+                        .iter()
+                        .any(|proof| !proof.permits_at(arkret_canonical::Timestamp::now()))
+                }) {
+                    return Err(rejected("native snapshot permission expired before reuse").into());
+                }
+                return Ok(Some(existing));
             }
             let snapshot = sign(&material)?;
             if !coland_storage::signed_snapshot_matches_material(&snapshot, &material) {
@@ -4138,13 +4154,13 @@ mod tests {
     #[test]
     fn direct_conversation_binding_requires_exact_participant_and_selector() {
         use arkret_models_collaboration::events_payloads::direct_conversation::{
-            DirectConversationBindingCurrentValue, DirectConversationBoundPayload,
+            DirectConversationBindingCurrentValue, DirectConversationBindingFacts,
         };
 
         let (alice, mut material, facts) = fixture();
         let pair_key = arkret_wire::Hash::new(format!("sha256:{}", "71".repeat(32))).unwrap();
         let bob = account("bob");
-        let payload = DirectConversationBoundPayload {
+        let payload = DirectConversationBindingFacts {
             pair_key: pair_key.clone(),
             unordered_participant_ids: vec![
                 ActorId::account(alice.clone()),
@@ -4158,7 +4174,7 @@ mod tests {
             initial_exact_pair_group_state_ref: event_id(0x76),
         };
         let value = serde_json::to_value(DirectConversationBindingCurrentValue {
-            binding_event_ref: event_id(0x77),
+            binding_event_ref: event_id(0x76),
             binding: payload,
         })
         .unwrap();

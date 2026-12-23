@@ -311,6 +311,7 @@ pub(super) async fn commit_leave(
         actor_id,
         endpoint,
         expected_commit_id,
+        end_if_empty: None,
     }) = &payload.roster_delta
     else {
         return Err(invalid("station departure requires leave"));

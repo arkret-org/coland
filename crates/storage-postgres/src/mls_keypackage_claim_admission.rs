@@ -23,7 +23,6 @@ async fn call_claim(
             .map_err(denied)?
             != request.mls_group_id
         || request.leaf_allocation.is_some()
-        || request.mls_join_admission_receipt.is_some()
         || request.last_resort_allowed == Some(true)
     {
         return Ok(false);
@@ -144,10 +143,29 @@ pub(crate) async fn personal_claim(
     Ok(Some({
         match (&request.target_account_id, &request.target_agent_id) {
             (Some(account), None) => account == owner,
-            (None, Some(agent)) => cut
-                .desired_agents
-                .iter()
-                .any(|a| &a.agent_account_id.principal_id == agent),
+            (None, Some(agent)) => {
+                if !cut.desired_agents.iter().any(|a| {
+                    &a.agent_account_id.principal_id == agent
+                        && a.agent_account_id.station_id == owner.station_id
+                }) {
+                    return Ok(Some(false));
+                }
+                let (Some(method), Some(authorization)) = (
+                    &request.target_agent_verification_method,
+                    &request.target_agent_key_authorize_event_id,
+                ) else {
+                    return Ok(Some(false));
+                };
+                let endpoint = crate::mls_keypackage_claim_endpoints::agent(
+                    conn,
+                    agent,
+                    method,
+                    authorization,
+                )
+                .await?;
+                Box::pin(endpoint.require_current(conn)).await?;
+                true
+            }
             _ => false,
         }
     }))
@@ -578,7 +596,7 @@ async fn require_held_join(
         &actor,
         join,
         &request.service_binding.destination_id,
-        request.mls_join_admission_receipt.is_some() || request.leaf_allocation.is_some(),
+        request.target_membership_commit_id.is_some(),
     )
     .await
 }
@@ -666,18 +684,21 @@ pub(super) async fn require_current_generation(
 }
 
 /// Receipt recovery happens before this gate. Only a new allocation uses these deadlines.
-fn require_reservation_window(
+fn require_grant_window(
     admission: &coland_storage::MlsKeyPackageClaimAdmission,
 ) -> PersistenceResult<()> {
     let request = &admission.request;
     let at = arkret_canonical::Timestamp::now();
     match (
         admission.post_join.is_some(),
-        request.mls_join_admission_receipt.as_ref(),
+        admission
+            .post_join
+            .as_ref()
+            .and_then(|allocation| allocation.grant.as_ref()),
         request.leaf_allocation.as_ref(),
     ) {
         (false, None, None) => Ok(()),
-        (true, Some(receipt), None) if receipt.validate_live_at(at).is_ok() => Ok(()),
+        (true, Some(grant), None) if grant.validate_live_at(at).is_ok() => Ok(()),
         (true, None, Some(grant)) if grant.is_live_at(at) => Ok(()),
         _ => Err(denied(
             "allocation requires a current verified authorization",
@@ -812,7 +833,7 @@ async fn freeze_leaf_allocation(
             "the original allocation already occupies this leaf slot",
         ));
     }
-    require_reservation_window(
+    require_grant_window(
         attempt
             .admission
             .as_ref()
@@ -830,20 +851,19 @@ pub(crate) async fn freeze_post_join_allocation(
     if let Some(grant) = &admission.request.leaf_allocation {
         return freeze_leaf_allocation(conn, attempt, grant).await;
     }
-    let Some(receipt) = &admission.request.mls_join_admission_receipt else {
+    let Some(r) = admission.post_join.as_ref().and_then(|a| a.grant.as_ref()) else {
         return Ok(());
     };
-    let r = &receipt.reservation;
-    let digest = arkret_canonical::canonical_sha256(receipt).map_err(denied)?;
+    let digest = arkret_canonical::canonical_sha256(r).map_err(denied)?;
     let join = admission
         .request
         .target_membership_commit_id
         .as_ref()
         .ok_or_else(|| denied("missing accepted join"))?;
     let inserted = sql_query("INSERT INTO mls_post_join_allocations
-        (realm_id,join_commit_id,target_actor_id,endpoint,authorization_event_ref,source_id,claim_request_token,receipt_digest)
-        SELECT realm_id,join_commit_id,$4,$5,$6,$7,$8,receipt_digest FROM mls_join_winning_receipts
-        WHERE realm_id=$1 AND join_commit_id=$2 AND receipt_digest=$3 AND recipient_station_id=$9
+        (realm_id,join_commit_id,target_actor_id,endpoint,authorization_event_ref,source_id,claim_request_token,grant_digest,keypackage_id)
+        SELECT realm_id,join_commit_id,$4,$5,$6,$7,$8,grant_digest,$10 FROM mls_join_winning_grants
+        WHERE realm_id=$1 AND join_commit_id=$2 AND grant_digest=$3 AND recipient_station_id=$9
         ON CONFLICT DO NOTHING")
         .bind::<Text,_>(r.realm_id.as_str()).bind::<Text,_>(join.as_str()).bind::<Text,_>(digest.as_str())
         .bind::<Jsonb,_>(serde_json::to_value(&r.target.actor_id).map_err(denied)?)
@@ -851,13 +871,14 @@ pub(crate) async fn freeze_post_join_allocation(
         .bind::<Text,_>(r.target.authorization_event_ref.as_str()).bind::<Text,_>(&attempt.ledger.source_id)
         .bind::<Text,_>(&attempt.ledger.claim_request_token)
         .bind::<Text,_>(admission.request.service_binding.destination_id.as_str())
+        .bind::<Text,_>(attempt.keypackage_id)
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     if inserted != 1 {
         return Err(denied(
-            "post-join allocation requires the unique unused winning receipt",
+            "post-join allocation requires the unique unused winning grant",
         ));
     }
-    require_reservation_window(admission)
+    require_grant_window(admission)
 }
 
 pub(crate) async fn require_admission(
@@ -875,7 +896,16 @@ pub(crate) async fn require_admission(
         || request
             .leaf_allocation
             .as_ref()
-            .map_or(request.expires_at, |g| g.expires_at.min(request.expires_at))
+            .map_or_else(
+                || {
+                    admission
+                        .post_join
+                        .as_ref()
+                        .and_then(|a| a.grant.as_ref())
+                        .map_or(request.expires_at, |g| g.expires_at.min(request.expires_at))
+                },
+                |g| g.expires_at.min(request.expires_at),
+            )
             .as_millisecond()
             != attempt.claim_expires_at_unix_ms
         || arkret_canonical::canonical_sha256(request).map_err(denied)?
@@ -885,7 +915,7 @@ pub(crate) async fn require_admission(
             "claim admission differs from the exact signed command",
         ));
     }
-    require_reservation_window(admission)?;
+    require_grant_window(admission)?;
     require_held_join(conn, request).await?;
     if let Some(room) = &admission.mimi_room_uri {
         let outcome: arkret_models_crypto::KeyPackagesClaimResponseBody = serde_json::from_value(
@@ -1026,7 +1056,7 @@ pub(crate) async fn require_admission(
         member(conn, scope, &target).await?;
     }
     let final_at = arkret_canonical::Timestamp::now();
-    require_reservation_window(admission)?;
+    require_grant_window(admission)?;
     if final_at >= request.expires_at
         || admission
             .requester
@@ -1219,11 +1249,10 @@ pub(crate) fn finalize_claim_ledger(
         return Err(denied("claim expired before allocation"));
     }
     if let Some(allocation) = &admission.post_join {
-        let target = admission
-            .request
-            .mls_join_admission_receipt
+        let target = allocation
+            .grant
             .as_ref()
-            .map(|r| &r.reservation.target)
+            .map(|r| &r.target)
             .or_else(|| {
                 admission
                     .request
@@ -1244,20 +1273,12 @@ pub(crate) fn finalize_claim_ledger(
                 .leaf_signature_key_base64url
                 .as_str()
                 != arkret_canonical::base64url_encode(allocation.target_key)
-            || admission
-                .request
-                .mls_join_admission_receipt
-                .as_ref()
-                .is_some_and(|receipt| {
-                    arkret_mls::keypackage_ciphersuite_canonical_id(&row.key_package_bytes).ok()
-                        != Some(receipt.reservation.cipher_suite.as_str())
-                })
         {
             return Err(denied(
                 "selected package differs from the authorized first join endpoint",
             ));
         }
-        require_reservation_window(admission)?;
+        require_grant_window(admission)?;
     }
     let proof = &mut record.claim_attestation;
     if arkret_canonical::sha256_digest(&row.key_package_bytes) != proof.keypackage_ref.as_str() {

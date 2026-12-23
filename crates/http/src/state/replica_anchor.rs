@@ -2472,7 +2472,7 @@ async fn open_forwarded_join(
         require_forward_source(state, session, event, located).await?;
         let installed = commits
             .install_committed_replica(&CommittedReplica {
-                join_admission_receipt_digest: None,
+                join_grant: None,
                 local_service_id: state.service_core_id(),
                 authority: located.current_authority(),
                 historical_commit: (full.commit.governance_generation
@@ -2832,7 +2832,7 @@ async fn store_scanned(
 
             let outcome = commits
                 .install_committed_replica(&CommittedReplica {
-                    join_admission_receipt_digest: None,
+                    join_grant: None,
                     local_service_id: state.service_core_id(),
                     authority: located.current_authority(),
                     historical_commit: (commit.governance_generation

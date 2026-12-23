@@ -1460,6 +1460,7 @@ async fn commit_state(
                 actor_id,
                 endpoint,
                 expected_commit_id,
+                ..
             } => {
                 let matches_endpoint = match endpoint {
                     arkret_wire::EndpointId::Device { device_id } => event
@@ -1508,6 +1509,35 @@ async fn commit_state(
                 .any(|r| &r.actor_id == actor_id && r.action == CallParticipantRemovalAction::Ban))
     {
         return Err(conflict("active ban or moderation revision changed"));
+    }
+    if let Some(CallRosterDelta::Leave {
+        end_if_empty: Some(flag),
+        ..
+    }) = &payload.roster_delta
+    {
+        if !*flag
+            || payload.state_transition.is_some()
+            || payload.focus.is_some()
+            || payload.recording_transition.is_some()
+            || payload.transcript_transition.is_some()
+            || payload.moderation_delta.is_some()
+        {
+            return Err(conflict("conditional leave must be the sole Call delta"));
+        }
+        if current.participants.len() == 1 {
+            write_lifecycle(
+                conn,
+                commit,
+                &payload.call_id,
+                &CallStateTransition {
+                    from: current.lifecycle,
+                    to: CallLifecycleState::Ended,
+                    timeout_basis: None,
+                    failure_reason_code: None,
+                },
+            )
+            .await?;
+        }
     }
     crate::boxed_future(|| capture::transitions(conn, event, commit, &payload, &current)).await?;
     if let Some(t) = &payload.state_transition {

@@ -85,44 +85,124 @@ pub(super) async fn ensure_sidecar(
         .into_inner()
         .into_submission(key)
         .map_err(|e| AppError::param_invalid(e.to_string()))?;
-    let create = &body.create_event;
-    let main = &body.main_strand_event;
-    if create.actor_id.as_account_id() != Some(&owner)
-        || main.actor_id != create.actor_id
-        || owner.station_id != state.service_core_id()
-    {
+    if owner.station_id != state.service_core_id() {
         return Err(sidecar_create_denied());
     }
-    body.validate_shape()
-        .map_err(|error| AppError::schema_violation(error.to_string()))?;
-    for event in [create, main] {
+    for claim in body.body.confirmed_agent_claim_requests.iter().flatten() {
+        if claim.requester_account_id.as_ref() != Some(&owner)
+            || claim.service_binding.source_id != owner.station_id
+            || claim.service_binding.destination_id != owner.station_id
+            || !matches!(&claim.requester_authorization,arkret_models_crypto::PeerKeyPackageRequesterAuthorization::Device{requester_device_id,..} if requester_device_id==&device)
+        {
+            return Err(sidecar_create_denied());
+        }
+    }
+    let events = body.events();
+    for event in &events {
+        if event.actor_id.as_account_id() != Some(&owner) {
+            return Err(sidecar_create_denied());
+        }
         arkret_event_draft::validate_event_for_submit(event)
-            .map_err(|error| AppError::schema_violation(error.to_string()))?;
+            .map_err(|e| AppError::schema_violation(e.to_string()))?;
     }
-    let source = create
-        .as_realm_create()
-        .map_err(|error| AppError::schema_violation(error.to_string()))?
-        .object
-        .source_realm_id
-        .ok_or_else(|| AppError::schema_violation("missing source Realm"))?;
-    if let Some(receipt) = crate::state::commit_sidecar_ensure_unit(state, &session, &body)
+    let source = if let Some(create) = &body.body.create_event {
+        Some(
+            create
+                .as_realm_create()
+                .map_err(|e| AppError::schema_violation(e.to_string()))?
+                .object
+                .source_realm_id
+                .ok_or_else(|| AppError::schema_violation("missing source Realm"))?,
+        )
+    } else {
+        None
+    };
+    let target = body
+        .target()
+        .map_err(|e| AppError::schema_violation(e.to_string()))?;
+    let receipt = if events.is_empty() {
+        None
+    } else {
+        Box::pin(crate::state::commit_sidecar_ensure_unit(
+            state, &session, &body,
+        ))
         .await
         .map_err(ensure_error)?
-    {
-        return json_ok(receipt);
+    };
+    let sidecar_view = Box::new(
+        state
+            .authority_commits()
+            .sidecar_views_for_controller(&owner, source.as_ref(), &device, &sign_audience(state))
+            .await
+            .map_err(ensure_error)?
+            .into_iter()
+            .find(|view| {
+                source.as_ref().map_or(view.sidecar.id == target, |id| {
+                    view.sidecar.source_realm_id == *id
+                })
+            })
+            .ok_or_else(|| AppError::not_found("Sidecar not found"))?,
+    );
+    let mut claimed_agent_keypackages = Vec::new();
+    for claim in body.body.confirmed_agent_claim_requests.iter().flatten() {
+        if sidecar_view.sidecar.id != target
+            || sidecar_view.audience_state.confirmation_pending
+            || sidecar_view
+                .mls_context
+                .as_ref()
+                .is_none_or(|ctx| ctx.mls_group_id != claim.mls_group_id)
+            || claim.service_binding.destination_id.as_str() != state.service_id()
+            || !sidecar_view
+                .participant_authority
+                .agents()
+                .iter()
+                .any(|agent| {
+                    agent.agent_account_id.station_id == owner.station_id
+                        && Some(&agent.agent_account_id.principal_id)
+                            == claim.target_agent_id.as_ref()
+                })
+        {
+            return Err(sidecar_create_denied());
+        }
+        // Even an exact claim-ledger replay must still name a currently
+        // confirmed reader and its live Agent key on this private stream.
+        if state
+            .authority_commits()
+            .personal_keypackage_claim_allowed(claim)
+            .await
+            .map_err(ensure_error)?
+            != Some(true)
+        {
+            return Err(sidecar_create_denied());
+        }
+        let outcome = Box::pin(crate::routing::mls::claim_keypackage_session(
+            state,
+            session.clone(),
+            claim.clone(),
+        ))
+        .await?;
+        claimed_agent_keypackages.push(outcome.0);
     }
-    let existing = state
-        .authority_commits()
-        .sidecar_views_for_controller(&owner, Some(&source), &device, &sign_audience(state))
-        .await
-        .map_err(ensure_error)?
-        .into_iter()
-        .find(|view| view.sidecar.source_realm_id == source)
-        .ok_or_else(|| {
-            crate::app_error!(TemporarilyUnavailable, "Sidecar current is unavailable")
-        })?;
-    json_ok(SidecarEnsureResponseBody::Existing {
-        existing: Box::new(existing),
+    use coland_storage::SidecarEnsureReceipt;
+    json_ok(match receipt {
+        Some(SidecarEnsureReceipt::Committed {
+            committed_event_refs,
+        }) => SidecarEnsureResponseBody::Committed {
+            committed_event_refs,
+            sidecar_view,
+            claimed_agent_keypackages,
+        },
+        Some(SidecarEnsureReceipt::Duplicate {
+            committed_event_refs,
+        }) => SidecarEnsureResponseBody::Duplicate {
+            committed_event_refs,
+            sidecar_view,
+            claimed_agent_keypackages,
+        },
+        None => SidecarEnsureResponseBody::Existing {
+            sidecar_view,
+            claimed_agent_keypackages,
+        },
     })
 }
 

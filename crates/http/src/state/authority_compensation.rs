@@ -1,4 +1,4 @@
-//! First admission of the designated executor's one-use membership reduction.
+//! First admission of the governor's one-use membership reduction.
 use arkret_models_kernel::authority_commit::{
     MembershipCompensationAcceptanceOutcome, MembershipCompensationUnitSubmission,
 };
@@ -13,35 +13,6 @@ fn invalid(error: impl std::fmt::Display) -> ServiceError {
 }
 fn bad_signature(error: impl std::fmt::Display) -> ServiceError {
     ServiceError::protocol(ErrorCode::SignatureInvalid, error.to_string())
-}
-
-async fn station_history(
-    state: &AppState,
-    service: &arkret_wire::DidCoreId,
-) -> ServiceResult<arkret_models_identity::AuthenticatedServiceResolution> {
-    crate::routing::identity::agents::evidence::fetch_service_resolution(state, service, None)
-        .await
-        .map_err(|_| {
-            ServiceError::protocol(
-                ErrorCode::RevisionUnavailable,
-                "original Station history unavailable",
-            )
-        })
-}
-
-impl AppState {
-    /// Resolve the current governor independently of an operator-supplied receipt.
-    pub async fn join_claim_governor_history(
-        &self,
-        terminal: &arkret_wire::MlsJoinClaimTerminalReceipt,
-    ) -> ServiceResult<arkret_models_identity::AuthenticatedServiceResolution> {
-        let governor =
-            super::authority_locator::verified_governor(self, &terminal.realm_id).await?;
-        if governor.service_id != terminal.governor_service_id {
-            return Err(invalid("terminal signer is not the current governor"));
-        }
-        station_history(self, &governor.service_id).await
-    }
 }
 
 async fn require_private_originals(
@@ -66,12 +37,12 @@ async fn require_private_originals(
         .executed_by
         .as_ref()
         .ok_or_else(|| invalid("compensation requires an explicit executor"))?;
-    let r = &original.receipt.reservation;
+    let r = &original.grant;
     let allowed_executor =
         matches!(executor,ActorId::Service {service_id} if service_id == &state.service_core_id());
     if !allowed_executor {
         return Err(invalid(
-            "compensation executor is not authorized by the join reservation",
+            "compensation executor is not authorized by the join grant",
         ));
     }
     let source = &original.join;
@@ -96,13 +67,13 @@ async fn require_private_originals(
     )
     .map_err(bad_signature)?;
     r.verify_member_event(&source.event).map_err(invalid)?;
-    if r.timeout_authorization.is_none() || comp.checked_at < r.expires_at {
-        return Err(invalid("missing or premature reservation authority"));
+    if comp.checked_at < r.expires_at {
+        return Err(invalid("missing or premature grant authority"));
     }
-    // Admission verified the issuer signature before committing J. The
+    // Admission verified the device signature before committing J. The
     // activation reader checks the exact winning digest, including after
     // handoff. Timeout must not depend on a live connection to the issuer.
-    original.receipt.validate_linkage().map_err(invalid)
+    Ok(())
 }
 
 async fn accept(

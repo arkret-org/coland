@@ -2471,7 +2471,11 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
         WHEN NOT (p ?| ARRAY['domain_separation','ciphertext_digest'])
          AND p ?& ARRAY['backup_id','actor_id','contents','signature_proof','encryption']
          AND p->>'ciphertext' ~ '^[A-Za-z0-9_-]+$' THEN
-          p || jsonb_build_object('backup_kind','secret_storage','ciphertext_digest',
+          p || jsonb_build_object('backup_kind',
+             CASE WHEN p#>>'{actor_id,kind}'='account'
+                       AND p#>>'{signature_proof,device_id}' IS NOT NULL
+                       AND p#>>'{contents,0,item_kind}'='content_epoch_root'
+                  THEN 'content_epoch_root_deposit' ELSE 'secret_storage' END,'ciphertext_digest',
              'sha256:' || encode(sha256(decode(translate(p->>'ciphertext','-_','+/') ||
              repeat('=', (4-length(p->>'ciphertext')%4)%4), 'base64')), 'hex'))
         ELSE p END
@@ -2544,13 +2548,17 @@ CREATE TABLE public.key_backups (
     account_pk bigint,
     -- The generated actor key enforces series uniqueness against the signed payload.
     series_actor_id text GENERATED ALWAYS AS ((payload ->> 'actor_id')) STORED,
-    -- v1 registers exactly one backup class (key-management Â§7.5.0 / Â§7.6.1).
-    -- `mls_history`, private classes and envelopes without a class never
-    -- reach the metadata page that `KeysBackupsPage` serves.
+    -- Storage series and independent root deposits share the authenticated metadata page.
     CONSTRAINT key_backups_backup_kind_check CHECK (
-        backup_kind IS NOT NULL AND backup_kind = 'secret_storage'
+        backup_kind IS NOT NULL AND backup_kind IN ('secret_storage','content_epoch_root_deposit')
     )
 );
+
+CREATE UNIQUE INDEX key_backups_epoch_root_recipient ON public.key_backups
+    (actor_id, (payload#>'{contents,0,root_context,effective_scope}'),
+     (payload->'recovery_policy_ref'), (payload#>>'{contents,0,root_ref}'),
+     (payload#>>'{encryption,recipient_key_ref}'))
+    WHERE backup_kind='content_epoch_root_deposit';
 
 ALTER TABLE ONLY public.key_backups ADD CONSTRAINT key_backups_identity_fkey
     FOREIGN KEY (id) REFERENCES public.key_backup_identities(id) ON DELETE CASCADE;
@@ -2848,6 +2856,7 @@ CREATE TABLE public.realm_keypackage_claim_sources (
 CREATE INDEX realm_keypackage_claim_sources_realm_idx ON public.realm_keypackage_claim_sources (governing_realm_id);
 
 CREATE TABLE public.peer_keypackage_claims (
+    reused_join_id text,
     source_id text NOT NULL,
     claim_request_token text NOT NULL,
     request_digest text NOT NULL,
@@ -2873,87 +2882,22 @@ CREATE TABLE public.peer_keypackage_claims (
     PRIMARY KEY (source_id, claim_request_token)
 );
 
-CREATE UNIQUE INDEX peer_keypackage_claims_single_use_keypackage_id_key ON public.peer_keypackage_claims USING btree (keypackage_id) WHERE key_package_use = 'single_use' AND keypackage_id IS NOT NULL;
+CREATE UNIQUE INDEX peer_keypackage_claims_single_use_keypackage_id_key ON public.peer_keypackage_claims USING btree (keypackage_id) WHERE key_package_use = 'single_use' AND keypackage_id IS NOT NULL AND reused_join_id IS NULL;
 
-CREATE TABLE public.mls_join_winning_receipts (
+CREATE TABLE public.mls_join_winning_grants (
     realm_id text NOT NULL,
     join_commit_id text NOT NULL,
     recipient_station_id text NOT NULL,
-    receipt_digest text NOT NULL,
+    grant_digest text NOT NULL,
+    join_grant jsonb NOT NULL,
     PRIMARY KEY (realm_id, join_commit_id)
 );
-
-CREATE TABLE public.mls_join_receipt_journals (
-    issuer_station_id text NOT NULL,
-    admission_id text NOT NULL,
-    reservation_request jsonb NOT NULL,
-    reservation_evidence jsonb NOT NULL,
-    issue_request jsonb,
-    issue_evidence jsonb,
-    receipt jsonb,
-    claim_terminal_receipt jsonb CHECK (claim_terminal_receipt IS NULL OR receipt IS NOT NULL),
-    PRIMARY KEY (issuer_station_id, admission_id),
-    CHECK ((issue_request IS NULL) = (receipt IS NULL) AND (issue_evidence IS NULL) = (receipt IS NULL))
-);
-
-CREATE TABLE public.mls_join_receipt_attempts (
-    issuer_station_id text NOT NULL,
-    admission_id text NOT NULL,
-    claim_request_token text NOT NULL,
-    checked_evidence jsonb NOT NULL,
-    claim_attestation jsonb,
-    registered_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY (issuer_station_id, claim_request_token),
-    FOREIGN KEY (issuer_station_id, admission_id) REFERENCES public.mls_join_receipt_journals
-);
-
--- Closing a claim can discard its package bytes. Preserve only the unique
--- signed attestation needed by the issuing Station to check G's terminal.
-CREATE FUNCTION public.preserve_join_claim_attestation() RETURNS trigger
-LANGUAGE plpgsql AS $$
-DECLARE
-    original jsonb;
-    proof jsonb;
-BEGIN
-    SELECT j.receipt INTO original
-      FROM mls_join_receipt_attempts a
-      JOIN mls_join_receipt_journals j USING (issuer_station_id,admission_id)
-      JOIN ordinary_keypackage_claim_sources s
-        ON s.source_id=j.issuer_station_id AND s.claim_request_token=a.claim_request_token
-        AND s.request_body->'mls_join_admission_receipt'=j.receipt
-      WHERE a.issuer_station_id=NEW.source_id AND a.claim_request_token=NEW.claim_request_token
-        AND s.request_digest=NEW.request_digest;
-    IF original IS NULL THEN
-        RETURN NEW;
-    END IF;
-    proof := NEW.outcome #> '{claims,0,claim_attestation}';
-    IF proof IS NULL OR jsonb_array_length(NEW.outcome->'claims') <> 1
-        OR proof->>'claim_request_token' IS DISTINCT FROM NEW.claim_request_token
-        OR proof->>'request_digest' IS DISTINCT FROM NEW.request_digest
-        OR proof->>'target_membership_commit_id' IS NULL THEN
-        RAISE EXCEPTION 'one-use join claim lacks its bound attestation';
-    END IF;
-    UPDATE mls_join_receipt_attempts SET claim_attestation=proof
-        WHERE issuer_station_id=NEW.source_id AND claim_request_token=NEW.claim_request_token
-          AND (claim_attestation IS NULL OR claim_attestation=proof);
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'one-use join claim conflicts with its frozen attestation';
-    END IF;
-    RETURN NEW;
-END;
-$$;
-CREATE TRIGGER preserve_join_claim_attestation
-    AFTER INSERT OR UPDATE OF outcome ON public.peer_keypackage_claims
-    FOR EACH ROW WHEN (NEW.key_package_use='single_use' AND NEW.outcome IS NOT NULL)
-    EXECUTE FUNCTION public.preserve_join_claim_attestation();
 
 CREATE TABLE public.mls_join_activations (
     realm_id text NOT NULL,
     join_commit_id text NOT NULL,
-    issuer_station_id text NOT NULL,
+    target_station_id text NOT NULL,
     admission_id text NOT NULL,
-    submission_digest text NOT NULL,
-    receipt jsonb NOT NULL,
     delegation_id text UNIQUE,
     delegation jsonb,
     claim_attestation jsonb,
@@ -2966,12 +2910,23 @@ CREATE TABLE public.mls_join_activations (
     terminal_generation bigint,
     CHECK ((terminal_receipt IS NULL) = (terminal_generation IS NULL)),
     CHECK ((delegation IS NULL) = (delegation_id IS NULL)),
-    PRIMARY KEY (issuer_station_id, admission_id),
+    PRIMARY KEY (target_station_id, admission_id),
     UNIQUE (realm_id, join_commit_id),
-    FOREIGN KEY (realm_id, join_commit_id) REFERENCES public.mls_join_winning_receipts
+    FOREIGN KEY (realm_id, join_commit_id) REFERENCES public.mls_join_winning_grants
 );
 
 -- One outstanding or winning allocation for this endpoint generation and predecessor.
+CREATE TABLE public.mls_first_leaf_consents (
+    realm_id text NOT NULL,
+    join_commit_id text NOT NULL,
+    target_member_id text NOT NULL,
+    endpoint jsonb NOT NULL,
+    authorization_event_ref text NOT NULL,
+    allocation jsonb NOT NULL,
+    expires_at timestamptz NOT NULL,
+    PRIMARY KEY (realm_id,join_commit_id,endpoint,authorization_event_ref)
+);
+
 CREATE TABLE public.mls_leaf_allocations (
     realm_id text NOT NULL,
     join_commit_id text NOT NULL,
@@ -2989,6 +2944,8 @@ CREATE TABLE public.mls_leaf_allocations (
 );
 
 CREATE TABLE public.mls_post_join_allocations (
+    keypackage_id text NOT NULL UNIQUE,
+    UNIQUE (join_commit_id, keypackage_id),
     realm_id text NOT NULL,
     join_commit_id text NOT NULL,
     target_actor_id jsonb NOT NULL,
@@ -2996,11 +2953,14 @@ CREATE TABLE public.mls_post_join_allocations (
     authorization_event_ref text NOT NULL,
     source_id text NOT NULL,
     claim_request_token text NOT NULL,
-    receipt_digest text NOT NULL,
+    grant_digest text NOT NULL,
     PRIMARY KEY (realm_id, join_commit_id, target_actor_id, endpoint, authorization_event_ref),
     UNIQUE (source_id, claim_request_token),
-    FOREIGN KEY (realm_id, join_commit_id) REFERENCES public.mls_join_winning_receipts
+    FOREIGN KEY (realm_id, join_commit_id) REFERENCES public.mls_join_winning_grants
 );
+ALTER TABLE public.peer_keypackage_claims ADD CONSTRAINT peer_claim_reuses_exact_join_package
+    FOREIGN KEY (reused_join_id, keypackage_id) REFERENCES public.mls_post_join_allocations(join_commit_id, keypackage_id);
+
 
 -- device-lifecycle.md Â§9.2.3 (decision 0121): the one Welcome binding of one
 -- claim of a ledger row, written by the claim destination in the transaction
@@ -5041,7 +5001,9 @@ CREATE INDEX sidecar_current_states_controller
 CREATE TABLE sidecar_ensure_receipts (
  controller_account_id JSONB NOT NULL,
  idempotency_key TEXT NOT NULL,
- sidecar_id TEXT NOT NULL UNIQUE REFERENCES sidecar_current_states(sidecar_id),
+ sidecar_id TEXT NOT NULL REFERENCES sidecar_current_states(sidecar_id),
+ request_hash TEXT NOT NULL,
+ committed_refs JSONB NOT NULL CHECK (jsonb_typeof(committed_refs)='array'),
  PRIMARY KEY(controller_account_id,idempotency_key)
 );
 

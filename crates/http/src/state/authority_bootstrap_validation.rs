@@ -43,25 +43,26 @@ pub(super) async fn verify_ordinary_realm_bootstrap(
             "ordinary Realm bootstrap must create a collaboration Realm".to_owned(),
         ));
     }
-    let last = &submission
+    let join = &submission
         .events
-        .last()
-        .expect("validated non-empty unit")
+        .iter()
+        .find(|slot| slot.event.kind == EventKind::MemberState)
+        .expect("validated creator join")
         .event;
-    if last.kind != EventKind::MemberState
-        || last
+    if join.kind != EventKind::MemberState
+        || join
             .payload
             .get("membership")
             .and_then(serde_json::Value::as_str)
             != Some("join")
-        || last.payload.get("member_actor_id")
+        || join.payload.get("member_actor_id")
             != Some(
                 &serde_json::to_value(&first.actor_id)
                     .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?,
             )
     {
         return Err(ServiceError::SchemaViolation(
-            "ordinary Realm bootstrap must end with the creator's explicit join".to_owned(),
+            "ordinary Realm bootstrap requires the creator's explicit join".to_owned(),
         ));
     }
     let policy_event = submission

@@ -3,7 +3,7 @@
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::sidecar::{Sidecar, SidecarParticipantAuthorityCut};
 use arkret_models_collaboration::sidecar_operations::{
-    SidecarContextRef, SidecarEnsureJournalEntry, SidecarEnsureResponseBody,
+    SidecarContextRef, SidecarEnsureJournalEntry,
 };
 use arkret_models_kernel::sidecar_types::SidecarEncryptionMode;
 use arkret_wire::{Event, EventKind, RealmId, ScopeRef, StreamCommit, StreamRef};
@@ -448,169 +448,210 @@ async fn append(
 pub(crate) async fn ensure(
     conn: &mut AsyncPgConnection,
     request: &SidecarEnsureJournalEntry,
-    positions: &[PrivatePosition; 2],
-) -> Result<Option<SidecarEnsureResponseBody>, PgTransactionError> {
+    positions: &[PrivatePosition],
+) -> Result<Option<coland_storage::SidecarEnsureReceipt>, PgTransactionError> {
     use arkret_event_draft::EventPayloadExt as _;
-    let create = &request.create_event;
-    let main = &request.main_strand_event;
-    let owner = create
-        .actor_id
-        .as_account_id()
-        .ok_or_else(|| denied("Sidecar controller account required"))?;
-    let sidecar_id = RealmId::from_event_id(&create.event_id);
+    use coland_storage::SidecarEnsureReceipt;
     request
         .validate_shape()
         .map_err(PersistenceError::wire_validation)?;
-    let stream = create
-        .stream_ref()
+    let sidecar_id = request
+        .target()
         .map_err(PersistenceError::wire_validation)?;
-    if !create.is_sidecar_genesis()
-        || create.scope_ref != ScopeRef::RealmGenesis
-        || main.kind != EventKind::StrandCreate
-        || main.scope_ref != stream.scope_ref()
-        || main.actor_id != create.actor_id
-        || positions[0].commit.stream_position != 0
-    {
-        return Err(
-            invalid("Sidecar ensure originals differ from the private genesis stream").into(),
-        );
+    let originals = request.events();
+    let owner = originals
+        .first()
+        .and_then(|event| event.actor_id.as_account_id())
+        .ok_or_else(|| denied("Sidecar controller required"))?;
+    if originals.len() != positions.len() {
+        return Err(invalid("Sidecar commit count differs").into());
     }
-    positions[1]
-        .commit
-        .validate_successor_of(&positions[0].commit)
-        .map_err(PersistenceError::wire_validation)?;
-    // One Human source lock serializes competing devices and same-key retries
-    // across Station workers, without attaching any business Event to the PCR.
+    let stream = StreamRef::Realm {
+        realm_id: sidecar_id.clone(),
+    };
     let home = crate::human_account_identity::human_realm_in_connection(conn, owner).await?;
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &home).await?;
     crate::pcr_private_authority::require_active_human_account(conn, owner).await?;
-    let originals = [create, main];
-    for (event, candidate) in originals.into_iter().zip(positions) {
-        let c = &candidate.commit;
-        c.validate_content_address()
-            .map_err(PersistenceError::wire_validation)?;
-        if c.event_ref != event.event_id
-            || c.stream_ref != stream
-            || c.governance_generation != 0
-            || c.authority_ref
-                != arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
-                    create.event_id.clone(),
-                )
-            || event.executed_by.is_some()
-            || event.applet_id.is_some()
-        {
-            return Err(invalid(
-                "Sidecar ensure requires direct controller originals at the home Station",
+    let request_hash = arkret_canonical::canonical_sha256(request.http_body())
+        .map_err(PersistenceError::database)?;
+    #[derive(diesel::QueryableByName)]
+    struct Receipt {
+        #[diesel(sql_type=Text)]
+        request_hash: String,
+        #[diesel(sql_type=Jsonb)]
+        committed_refs: Value,
+    }
+    let receipt=sql_query("SELECT request_hash,committed_refs FROM sidecar_ensure_receipts WHERE controller_account_id=$1 AND idempotency_key=$2")
+        .bind::<Jsonb,_>(json!(owner)).bind::<Text,_>(request.idempotency_key.as_str()).get_result::<Receipt>(&mut *conn).await.optional()?;
+    if let Some(row) = receipt {
+        if row.request_hash != request_hash {
+            return Err(conflict(
+                ConflictCode::DuplicateConflict,
+                "Sidecar idempotency key already used",
             )
             .into());
         }
-        crate::authority_commit::check_self_producer_guard_in_connection(
-            conn,
-            event,
-            &candidate.guard,
-            c.committed_at,
-        )
-        .await?;
-        let fact = crate::producer_signer_keys::prepare_local_account_device_source_in_connection(
-            conn,
-            event,
-            c.committed_at,
-        )
-        .await?;
-        if fact.is_none() || fact != candidate.fact {
-            return Err(denied("Sidecar signer authority changed before admission").into());
+        for (event, position) in originals.iter().zip(positions) {
+            crate::authority_commit::check_self_producer_guard_in_connection(
+                conn,
+                event,
+                &position.guard,
+                position.commit.committed_at,
+            )
+            .await?;
         }
-    }
-    let rows=sql_query("SELECT e.envelope,c.commit_json FROM sidecar_ensure_receipts r
-        JOIN sidecar_current_states s ON s.sidecar_id=r.sidecar_id JOIN stream_commits c ON c.stream_ref=s.source_stream_ref AND c.stream_position IN (0,1)
-        JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
-        WHERE r.controller_account_id=$1 AND r.idempotency_key=$2 ORDER BY c.stream_position")
-        .bind::<Jsonb,_>(json!(owner)).bind::<Text,_>(request.idempotency_key.as_str()).load::<Original>(&mut *conn).await?;
-    if !rows.is_empty() {
-        let [first, second] = rows.as_slice() else {
-            return Err(invalid("incomplete Sidecar ensure receipt").into());
-        };
-        let original = |row: &Original, event: &Event| -> PersistenceResult<_> {
-            if row.envelope != json!(event) {
-                return Err(conflict(
-                    ConflictCode::DuplicateConflict,
-                    "Sidecar idempotency key already used",
-                ));
-            }
-            let c: StreamCommit = serde_json::from_value(row.commit_json.clone())
-                .map_err(PersistenceError::database)?;
-            Ok(committed_ref(&c))
-        };
-        return Ok(Some(SidecarEnsureResponseBody::Duplicate {
-            committed_event_refs: [original(first, create)?, original(second, main)?],
+        return Ok(Some(SidecarEnsureReceipt::Duplicate {
+            committed_event_refs: serde_json::from_value(row.committed_refs)
+                .map_err(PersistenceError::database)?,
         }));
     }
-    let source = create
-        .as_realm_create()
-        .map_err(PersistenceError::database)?
-        .object
-        .source_realm_id
-        .ok_or_else(|| invalid("missing source Realm"))?;
-    if sql_query("SELECT EXISTS(SELECT 1 FROM sidecar_current_states WHERE controller_account_id=$1 AND source_realm_id=$2) AS present")
+    for pair in positions.windows(2) {
+        pair[1]
+            .commit
+            .validate_successor_of(&pair[0].commit)
+            .map_err(PersistenceError::wire_validation)?;
+    }
+    if let (Some(create), Some(main)) =
+        (&request.body.create_event, &request.body.main_strand_event)
+    {
+        if !create.is_sidecar_genesis()
+            || create.scope_ref != ScopeRef::RealmGenesis
+            || main.kind != EventKind::StrandCreate
+            || main.scope_ref != stream.scope_ref()
+            || main.actor_id != create.actor_id
+            || positions[0].commit.stream_position != 0
+        {
+            return Err(
+                invalid("Sidecar ensure originals differ from the private genesis stream").into(),
+            );
+        }
+        let founding = [create, main];
+        for (event, candidate) in founding.into_iter().zip(positions) {
+            let c = &candidate.commit;
+            c.validate_content_address()
+                .map_err(PersistenceError::wire_validation)?;
+            if c.event_ref != event.event_id
+                || c.stream_ref != stream
+                || c.governance_generation != 0
+                || c.authority_ref
+                    != arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
+                        create.event_id.clone(),
+                    )
+                || event.executed_by.is_some()
+                || event.applet_id.is_some()
+            {
+                return Err(invalid(
+                    "Sidecar ensure requires direct controller originals at the home Station",
+                )
+                .into());
+            }
+            crate::authority_commit::check_self_producer_guard_in_connection(
+                conn,
+                event,
+                &candidate.guard,
+                c.committed_at,
+            )
+            .await?;
+            let fact =
+                crate::producer_signer_keys::prepare_local_account_device_source_in_connection(
+                    conn,
+                    event,
+                    c.committed_at,
+                )
+                .await?;
+            if fact.is_none() || fact != candidate.fact {
+                return Err(denied("Sidecar signer authority changed before admission").into());
+            }
+        }
+        let source = create
+            .as_realm_create()
+            .map_err(PersistenceError::database)?
+            .object
+            .source_realm_id
+            .ok_or_else(|| invalid("missing source Realm"))?;
+        if sql_query("SELECT EXISTS(SELECT 1 FROM sidecar_current_states WHERE controller_account_id=$1 AND source_realm_id=$2) AS present")
         .bind::<Jsonb,_>(json!(owner)).bind::<Text,_>(source.as_str())
         .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await?.present {
         return Ok(None);
     }
-    // The controller PCR lock above also serializes creates on unrelated
-    // projects. Count live rows under the full local AccountId. A tombstone
-    // stays unique and is no longer counted, including on terminal replay.
-    let full=sql_query("SELECT COALESCE(COUNT(*) >= NULLIF(current_setting('coland.max_sidecars_per_account',true),'')::bigint,false) AS present
+        // The controller PCR lock above also serializes creates on unrelated
+        // projects. Count live rows under the full local AccountId. A tombstone
+        // stays unique and is no longer counted, including on terminal replay.
+        let full=sql_query("SELECT COALESCE(COUNT(*) >= NULLIF(current_setting('coland.max_sidecars_per_account',true),'')::bigint,false) AS present
         FROM sidecar_current_states WHERE controller_account_id=$1 AND value->>'state' IS DISTINCT FROM 'tombstoned'")
         .bind::<Jsonb,_>(json!(owner))
         .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await?.present;
-    if full {
-        return Err(conflict(
-            ConflictCode::FailedPrecondition,
-            "private Sidecar account capacity reached",
+        if full {
+            return Err(conflict(
+                ConflictCode::FailedPrecondition,
+                "private Sidecar account capacity reached",
+            )
+            .into());
+        }
+        if source == home {
+            return Err(denied("Sidecar source must be a project").into());
+        }
+        crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &source).await?;
+        let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
+            conn,
+            &source,
+            &create.actor_id,
         )
-        .into());
+        .await?;
+        cut.require_open_business_mutation()?;
+        if !cut.actor_is_joined() || cut.is_direct_conversation() {
+            return Err(denied("Sidecar controller must be a current project member").into());
+        }
+        crate::project_head::require_current(conn, &source, &owner.station_id).await?;
+        let choice = create
+            .as_realm_create()
+            .map_err(PersistenceError::wire_validation)?;
+        choice
+            .object
+            .validate()
+            .map_err(PersistenceError::wire_validation)?;
+        if choice.object.encryption_mode == Some(SidecarEncryptionMode::PlaintextAllowed) {
+            require_unencrypted_source(conn, &source).await?;
+        }
+        append(conn, create, &positions[0]).await?;
+        append(conn, main, &positions[1]).await?;
+        crate::strand_current_states::commit_sidecar_main_strand_in_connection(
+            conn,
+            request,
+            &positions[0].commit,
+            &positions[1].commit,
+        )
+        .await?;
     }
-    if source == home {
-        return Err(denied("Sidecar source must be a project").into());
+    let skip = if request.body.create_event.is_some() {
+        2
+    } else {
+        0
+    };
+    for (event, position) in originals.iter().zip(positions).skip(skip) {
+        let outcome = Box::pin(control(conn, event, position)).await?;
+        if !matches!(
+            outcome,
+            arkret_wire::AuthoritySubmitResponseBody::Accepted {
+                status: arkret_wire::AuthorityCommitStatus::Committed,
+                ..
+            }
+        ) {
+            return Err(conflict(
+                ConflictCode::DuplicateConflict,
+                "Sidecar slot is already committed",
+            )
+            .into());
+        }
     }
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &source).await?;
-    let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
-        conn,
-        &source,
-        &create.actor_id,
-    )
-    .await?;
-    cut.require_open_business_mutation()?;
-    if !cut.actor_is_joined() || cut.is_direct_conversation() {
-        return Err(denied("Sidecar controller must be a current project member").into());
-    }
-    crate::project_head::require_current(conn, &source, &owner.station_id).await?;
-    let choice = create
-        .as_realm_create()
-        .map_err(PersistenceError::wire_validation)?;
-    choice
-        .object
-        .validate()
-        .map_err(PersistenceError::wire_validation)?;
-    if choice.object.encryption_mode == Some(SidecarEncryptionMode::PlaintextAllowed) {
-        require_unencrypted_source(conn, &source).await?;
-    }
-    append(conn, create, &positions[0]).await?;
-    append(conn, main, &positions[1]).await?;
-    crate::strand_current_states::commit_sidecar_main_strand_in_connection(
-        conn,
-        request,
-        &positions[0].commit,
-        &positions[1].commit,
-    )
-    .await?;
-    sql_query("INSERT INTO sidecar_ensure_receipts(controller_account_id,idempotency_key,sidecar_id) VALUES($1,$2,$3)")
-        .bind::<Jsonb,_>(json!(owner)).bind::<Text,_>(request.idempotency_key.as_str()).bind::<Text,_>(sidecar_id.as_str()).execute(conn).await?;
-    Ok(Some(SidecarEnsureResponseBody::Committed {
-        committed_event_refs: [
-            committed_ref(&positions[0].commit),
-            committed_ref(&positions[1].commit),
-        ],
+    let committed_event_refs = positions
+        .iter()
+        .map(|p| committed_ref(&p.commit))
+        .collect::<Vec<_>>();
+    sql_query("INSERT INTO sidecar_ensure_receipts(controller_account_id,idempotency_key,sidecar_id,request_hash,committed_refs) VALUES($1,$2,$3,$4,$5)")
+        .bind::<Jsonb,_>(json!(owner)).bind::<Text,_>(request.idempotency_key.as_str()).bind::<Text,_>(sidecar_id.as_str()).bind::<Text,_>(request_hash).bind::<Jsonb,_>(json!(committed_event_refs)).execute(conn).await?;
+    Ok(Some(SidecarEnsureReceipt::Committed {
+        committed_event_refs,
     }))
 }
 
@@ -1087,6 +1128,21 @@ pub(crate) async fn control(
                     return Err(denied("private MLS epoch must be reconciled").into());
                 }
                 if let Some(fact) = position.fact.as_ref() {
+                    let sendable = Box::pin(
+                        crate::sidecar_effective_access::controller_send_endpoints(conn, &cut),
+                    )
+                    .await?;
+                    if cut.desired_agents.iter().any(|target| {
+                        !sendable.iter().any(|endpoint| {
+                            endpoint.agent_account_id == target.agent_account_id
+                                && endpoint.admission_generation == target.admission_generation
+                        })
+                    }) {
+                        return Err(denied(
+                            "private audience is missing an authorized Add or durable Welcome",
+                        )
+                        .into());
+                    }
                     if !crate::sidecar_mls_readiness::controller_device_ready_in_connection(
                         conn,
                         &cut,

@@ -13,7 +13,7 @@ use arkret_signatures::webvh::{
 };
 use arkret_wire::{
     AccountId, CommittedEventRef, DeviceId, Did, DidCoreId, DidUrl, Hash, IdempotencyKey,
-    PcrGenesisUnit, ServiceKind, StreamCommitAuthorityRef, TrustDomainId, WebOrigin,
+    PcrGenesisUnit, ServiceKind, StreamCommitAuthorityRef, WebOrigin,
 };
 use coland_storage::authority_ports::*;
 use coland_storage::{AuthorityCommitTransaction, CurrentRealmAuthority, PcrGenesisCommitUnit};
@@ -79,7 +79,7 @@ fn genesis_unit(station: DidCoreId, fixture: &DeviceHistoryFixture) -> PcrGenesi
                 .unwrap(),
             audience_id: station.clone(),
             origin: WebOrigin::new("https://principal.example").unwrap(),
-            trust_domain: TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
+            trust_domain: fixture.initial_policy.trust_domain.clone(),
             verification_key_multibase: arkret_canonical::ed25519_pubkey_to_did_key_multibase(
                 &SigningKey::from_bytes(&[70; 32]).verifying_key().to_bytes(),
             ),
@@ -108,7 +108,7 @@ fn genesis_unit(station: DidCoreId, fixture: &DeviceHistoryFixture) -> PcrGenesi
         identity_creation_control_proof: Some(proof),
         account_registration_control_proof: None,
         genesis_unit: PcrGenesisUnit {
-            events: [create.clone(), authorize.clone()],
+            events: [create.clone(), authorize.clone(), fixture.events[2].clone()],
         },
     };
     let authority = CurrentRealmAuthority {
@@ -121,6 +121,7 @@ fn genesis_unit(station: DidCoreId, fixture: &DeviceHistoryFixture) -> PcrGenesi
     let transactions = [
         (create, fixture.commits[0].clone()),
         (authorize, fixture.commits[1].clone()),
+        (fixture.events[2].clone(), fixture.commits[2].clone()),
     ]
     .map(|(event, commit)| AuthorityCommitTransaction {
         expected_authority: authority.clone(),

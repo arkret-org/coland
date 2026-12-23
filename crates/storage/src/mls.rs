@@ -329,19 +329,6 @@ pub struct MlsWelcomeClaimBinding {
     pub consume_issuer_resolution: Option<arkret_models_identity::AuthenticatedServiceResolution>,
 }
 
-/// Verified only through the member-authorized read of the serving governor.
-pub struct JoinReservationRoster {
-    pub cut: arkret_wire::MlsGroupValue,
-    pub manifest: arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityManifest,
-    pub signing_key: arkret_models_kernel::mls_roster_authority::MlsRosterSigningKey,
-}
-
-pub struct VerifiedJoinReceiptStage<'a> {
-    pub device_evidence: &'a serde_json::Value,
-    pub roster: Option<&'a JoinReservationRoster>,
-    pub result: &'a arkret_wire::MlsJoinReceiptIssueResponseBody,
-}
-
 pub type ClaimClosureSigner<'a> = dyn Fn(
         arkret_models_crypto::KeyPackageClaimTerminalState,
         arkret_canonical::Timestamp,
@@ -367,6 +354,7 @@ pub struct KeyPackageDisposalRead<'a> {
 /// bundle were verified together by the caller before entering storage.
 #[derive(Clone)]
 pub struct PostJoinAllocation {
+    pub grant: Option<arkret_wire::MlsJoinKeypackageGrant>,
     pub target_key: [u8; 32],
     pub leaf_history: Option<VerifiedLeafCreationHistory>,
 }
@@ -977,20 +965,16 @@ pub trait MlsKeyPackageStore: Send + Sync {
         issuer: &arkret_wire::DidCoreId,
         sign: &ClaimClosureSigner<'_>,
     ) -> PersistenceResult<()>;
-    async fn join_receipt_stage(
+    async fn join_grant(
         &self,
-        _command: &arkret_wire::MlsJoinReceiptIssueRequestBody,
-        _verified: Option<VerifiedJoinReceiptStage<'_>>,
-    ) -> PersistenceResult<Option<arkret_wire::MlsJoinReceiptIssueResponseBody>>;
-    async fn check_join_device(
-        &self,
-        _signer: &arkret_wire::MlsJoinSigner,
-        _issued_at: arkret_canonical::Timestamp,
-        _expiry: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<arkret_canonical::Timestamp>;
+        join: &arkret_wire::StreamCommitId,
+    ) -> PersistenceResult<Option<arkret_wire::MlsJoinKeypackageGrant>>;
+
     async fn claim_source_for_add(
         &self,
         claim: &arkret_wire::KeypackageClaimId,
+        requester: &arkret_wire::ActorId,
+        request_digest: Option<&arkret_wire::Hash>,
     ) -> PersistenceResult<Option<arkret_models_kernel::authority_commit::MlsAddClaimSource>>;
     async fn retain_outbound_claim_history(
         &self,

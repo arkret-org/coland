@@ -1205,8 +1205,6 @@ pub struct DirectConversationDurableState {
     pub group_state_ref: Option<arkret_wire::EventId>,
     pub group_current_exact_pair: Option<bool>,
     pub initial_exact_pair_group_state_ref: Option<arkret_wire::EventId>,
-    /// Founding supply is only read until the immutable binding is accepted.
-    pub provisional_peer_mls_admission: Option<arkret_models_collaboration::direct_conversation::DirectConversationPeerMlsAdmission>,
     pub members: Vec<DirectConversationMemberCurrent>,
 }
 

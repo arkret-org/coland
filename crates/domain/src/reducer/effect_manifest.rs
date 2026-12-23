@@ -298,14 +298,6 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         slot: CacheSlot::FailClosed,
     },
     EffectRegistration {
-        kind: arkret_wire::event_kind_str::DIRECT_CONVERSATION_BOUND,
-        admission: AdmissionPath::OperationPolicy,
-        owner: EventEffectOwnership::TypedStateWriter,
-        scope: EventWireScope::DurableEvent,
-        reducer_input: true,
-        slot: CacheSlot::FailClosed,
-    },
-    EffectRegistration {
         kind: arkret_wire::event_kind_str::IDENTITY_ACCOUNTABILITY_GRANT,
         admission: AdmissionPath::OperationPolicy,
         owner: EventEffectOwnership::TypedStateWriter,

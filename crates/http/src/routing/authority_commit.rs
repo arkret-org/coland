@@ -821,6 +821,7 @@ pub(crate) async fn submit_self(req: &mut Request, depot: &Depot, res: &mut Resp
                 submission_kind_class(&value.event.kind)
             }
             SelfAuthoritySubmitRequestBody::MlsCommit(_) => "mls",
+            SelfAuthoritySubmitRequestBody::CallFounder(_) => "call_founder",
             SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(_) => "realm_bootstrap",
             SelfAuthoritySubmitRequestBody::DirectConversationFounding(_) => "direct_founding",
         };

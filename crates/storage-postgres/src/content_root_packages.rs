@@ -19,8 +19,10 @@ pub(crate) struct RootPacket {
 }
 
 impl RootPacket {
-    /// Human rewraps are discoverable only in the confirmed secret-storage
-    /// series. Realm actors have their own native recipient and series checks.
+    pub(crate) fn recipient_key(&self) -> Option<&str> {
+        self.backup.encryption.recipient_key_ref.as_deref()
+    }
+
     pub(crate) async fn replacement_series_is_current(
         &self,
         conn: &mut AsyncPgConnection,
@@ -28,6 +30,9 @@ impl RootPacket {
         let Some(account) = self.actor.as_account_id() else {
             return Ok(self.actor.as_realm_actor_id().is_some());
         };
+        if self.backup.backup_kind != arkret_models_crypto::BackupKind::SecretStorage {
+            return Ok(true);
+        }
         let active = crate::key_backup_current_states::confirmed_key_backup_pointer_in_connection(
             conn, account,
         )
@@ -36,6 +41,7 @@ impl RootPacket {
             .is_some_and(|state| state.secret_storage.series_id() == Some(&self.backup.series_id)))
     }
 
+    #[cfg(test)]
     pub(crate) async fn require_current_recipient(
         &self,
         conn: &mut AsyncPgConnection,
@@ -200,7 +206,14 @@ pub(crate) async fn current_root_in_connection(
     actor: &ActorId,
     root: &Hash,
     context: &ContentRootContext,
-) -> Result<(RootPacket, arkret_canonical::Timestamp), PgTransactionError> {
+) -> Result<
+    (
+        RootPacket,
+        arkret_canonical::Timestamp,
+        std::collections::BTreeSet<String>,
+    ),
+    PgTransactionError,
+> {
     #[derive(QueryableByName)]
     struct Candidate {
         #[diesel(sql_type=diesel::sql_types::Uuid)]
@@ -208,6 +221,9 @@ pub(crate) async fn current_root_in_connection(
     }
     let selector = serde_json::json!([{"item_kind":"content_epoch_root","root_ref":root,"root_context":context}]);
     let mut after = uuid::Uuid::nil();
+    let mut replacements = std::collections::BTreeSet::new();
+    let mut first = None;
+    let mut earliest = arkret_canonical::Timestamp::MAX;
     loop {
         let page = sql_query("SELECT b.id FROM key_backups b JOIN key_backup_identities i USING(id) WHERE b.actor_id=$1 AND i.actor_id=b.actor_id AND i.deleted_at IS NULL AND b.id>$2 AND i.content_index @> $3 ORDER BY b.id LIMIT 64 FOR SHARE OF b,i")
             .bind::<Text,_>(actor.to_string()).bind::<diesel::sql_types::Uuid,_>(after)
@@ -236,7 +252,23 @@ pub(crate) async fn current_root_in_connection(
                 continue;
             }
             match packet.current_recipient_valid_until(conn).await {
-                Ok(until) => return Ok((packet, until)),
+                Ok(until) => {
+                    // A live signed reference counts only for its actual key.
+                    // Follow an indexed replacement only when this original is no longer usable.
+                    if &id == original_id {
+                        let keys = packet
+                            .recipient_key()
+                            .map(str::to_owned)
+                            .into_iter()
+                            .collect();
+                        return Ok((packet, until, keys));
+                    }
+                    if let Some(key) = packet.recipient_key() {
+                        replacements.insert(key.to_owned());
+                    }
+                    earliest = earliest.min(until);
+                    first.get_or_insert(packet);
+                }
                 Err(PersistenceError::Conflict(_)) => {}
                 Err(error) => return Err(error.into()),
             }
@@ -244,6 +276,9 @@ pub(crate) async fn current_root_in_connection(
         if last {
             break;
         }
+    }
+    if let Some(packet) = first {
+        return Ok((packet, earliest, replacements));
     }
     Err(PersistenceError::Conflict("failed_precondition: original references a missing durable root package or sufficient current-recipient substitute".into()).into())
 }
@@ -312,4 +347,80 @@ pub(crate) async fn require_original_binding(
     Err(PersistenceError::Conflict(
         "failed_precondition: root replacement has no original signed native binding".into(),
     ))
+}
+
+/// Choose one live, authenticated package for each required recovery key.
+/// The caller holds the policy and account locks. Deletion excludes its target;
+/// rekey publication only names durable packages without an expiry.
+pub(crate) async fn covering_deposits(
+    conn: &mut AsyncPgConnection,
+    actor: &ActorId,
+    root: &Hash,
+    context: &ContentRootContext,
+    exclude: Option<&BackupId>,
+) -> crate::PersistenceResult<Option<Vec<BackupId>>> {
+    let mut required = crate::key_backup_history::required_recipients(conn, actor).await?;
+    if required.is_empty() {
+        return Ok(None);
+    }
+    let selector = serde_json::json!([{"item_kind":"content_epoch_root","root_ref":root,"root_context":context}]);
+    let mut after = uuid::Uuid::nil();
+    let mut result = Vec::new();
+    loop {
+        #[derive(QueryableByName)]
+        struct Candidate {
+            #[diesel(sql_type=diesel::sql_types::Uuid)]
+            id: uuid::Uuid,
+        }
+        let page = sql_query(
+            "SELECT b.id FROM key_backups b JOIN key_backup_identities i USING(id)
+            WHERE b.actor_id=$1 AND i.actor_id=b.actor_id AND i.deleted_at IS NULL AND b.id>$2
+            AND i.content_index @> $3 ORDER BY b.id LIMIT 64 FOR SHARE OF b,i",
+        )
+        .bind::<Text, _>(actor.to_string())
+        .bind::<diesel::sql_types::Uuid, _>(after)
+        .bind::<Jsonb, _>(&selector)
+        .get_results::<Candidate>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        let last = page.len() < 64;
+        for candidate in page {
+            after = candidate.id;
+            let id = BackupId::new(format!("ak:backup:{}", candidate.id))
+                .map_err(PersistenceError::database)?;
+            if Some(&id) == exclude {
+                continue;
+            }
+            let packet = read_in_connection(conn, &id, &[root.to_string()])
+                .await
+                .map_err(PgTransactionError::into_persistence)?;
+            let Some(key) = packet.recipient_key() else {
+                continue;
+            };
+            if !required.contains(key)
+                || packet.actor != *actor
+                || !packet.roots.iter().any(|(r, c)| r == root && c == context)
+                || packet.expires_at.is_some_and(|expiry| {
+                    exclude.is_none() || expiry <= arkret_canonical::Timestamp::now()
+                })
+                || !packet.replacement_series_is_current(conn).await?
+            {
+                continue;
+            }
+            match packet.current_recipient_valid_until(conn).await {
+                Ok(_) => {
+                    required.remove(key);
+                    result.push(id);
+                    if required.is_empty() {
+                        return Ok(Some(result));
+                    }
+                }
+                Err(PersistenceError::Conflict(_)) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        if last {
+            return Ok(None);
+        }
+    }
 }

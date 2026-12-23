@@ -977,9 +977,16 @@ impl crate::identity::KeyBackupPort for PersistenceKeyBackups {
         &self,
         backup_id: String,
         payload: serde_json::Value,
-    ) -> crate::ServiceResult<()> {
-        self.0.key_backups().put(backup_id, payload).await?;
-        Ok(())
+        initial: Option<(
+            coland_storage::KeyBackupActiveSeriesCommitWrite,
+            coland_storage::IdempotencyRecord,
+        )>,
+    ) -> crate::ServiceResult<arkret_models_crypto::KeyBackup> {
+        Ok(self
+            .0
+            .key_backups()
+            .put_unit(backup_id, payload, initial)
+            .await?)
     }
 
     async fn delete_backup(&self, backup_id: &str) -> crate::ServiceResult<bool> {

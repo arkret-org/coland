@@ -22,61 +22,6 @@ use coland_storage::SelfProducerCommitGuard;
 
 use super::AppState;
 
-/// Refresh the already registered remote claim's durable consume receipt
-/// before evaluating a Direct Conversation completion cut. The peer read and
-/// signature checks happen before the accepting database transaction.
-pub(crate) async fn refresh_direct_conversation_peer_claim(
-    state: &AppState,
-    realm_id: &arkret_wire::RealmId,
-) -> ServiceResult<()> {
-    let Some(pending) = state
-        .authority_commits()
-        .direct_conversation_pending_peer_claim_query(realm_id)
-        .await?
-    else {
-        return Ok(());
-    };
-    let query = serde_json::json!({
-        "claim_request_token": pending.claim_request_token,
-        "request_digest": pending.request_digest,
-    });
-    let body = arkret_canonical::canonical_json_bytes(&query)
-        .map_err(|error| ServiceError::internal(error.to_string()))?;
-    let response = crate::routing::federation::outbox::signed_peer_request(
-        state,
-        &pending.peer_id,
-        "/_arkret/peer/keys/keypackage-claims/resolve",
-        &body,
-        64 * 1024,
-    )
-    .await
-    .map_err(|_| {
-        ServiceError::Conflict("temporarily_unavailable: peer claim read unavailable".into())
-    })?;
-    if response.status != 200 {
-        return Err(ServiceError::Conflict(
-            "temporarily_unavailable: peer claim read was refused".into(),
-        ));
-    }
-    let outcome: arkret_models_crypto::PeerKeyPackagesClaimQueryResponseBody =
-        serde_json::from_slice(&response.body)
-            .map_err(|_| ServiceError::internal("peer claim query response is invalid"))?;
-    outcome
-        .validate_shape()
-        .map_err(|_| ServiceError::internal("peer claim query shape is invalid"))?;
-    crate::routing::mls::capture_relayed_keypackage_claim_query(
-        state,
-        &pending.peer_id,
-        &pending.original_request_body,
-        &outcome,
-    )
-    .await
-    .map_err(|_| {
-        ServiceError::Conflict("temporarily_unavailable: peer claim receipt unavailable".into())
-    })?;
-    Ok(())
-}
-
 /// How the Event's real Account Device, Service or Agent producer was resolved
 /// (device-lifecycle §8.2.2): locally at this Station's PCR, or from the
 /// evidence an `authority_forward` carried from the producer's Station.
@@ -337,7 +282,7 @@ fn commit_event_unit_with_idempotency_impl<'a>(
 ) -> impl std::future::Future<Output = ServiceResult<AuthoritySubmitResponseBody>> + Send + 'a {
     Box::pin(async move {
         match crate::boxed_future(|| {
-            prepare_self_event_unit(state, submission, producer, effects, idempotency)
+            prepare_self_event_unit(state, submission, producer, effects, idempotency, None)
         })
         .await?
         {
@@ -354,27 +299,12 @@ async fn verify_join_admission(
     submission: &EventAdmissionSubmission,
     producer: &AdmittedProducer,
 ) -> ServiceResult<()> {
-    let Some(receipt) = &submission.mls_join_admission_receipt else {
+    let Some(receipt) = &submission.mls_join_keypackage_grant else {
         return Ok(());
     };
-    let reservation = &receipt.reservation;
     submission
         .validate()
         .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
-    let history = crate::routing::identity::agents::evidence::fetch_service_resolution(
-        state,
-        &reservation.issuer_station_id,
-        None,
-    )
-    .await
-    .map_err(|e| ServiceError::Conflict(format!("revision_unavailable: {e:?}")))?;
-    arkret_identity::keypackage_claim_receipt::verify_mls_join_receipt_signature(receipt, &history)
-        .map_err(|e| {
-            ServiceError::protocol(arkret_wire::ErrorCode::SignatureInvalid, e.to_string())
-        })?;
-    if reservation.post_join_claim_max_count != Some(1) {
-        return Ok(());
-    }
     let now = arkret_canonical::Timestamp::now();
     if receipt.validate_live_at(now).is_err() {
         return Err(ServiceError::protocol(
@@ -387,7 +317,7 @@ async fn verify_join_admission(
         .producer_proof
         .as_ref()
         .ok_or_else(|| {
-            ServiceError::SchemaViolation("reserved membership requires its device proof".into())
+            ServiceError::SchemaViolation("membership grant requires its device proof".into())
         })?
         .verification_method;
     let key = match producer {
@@ -404,7 +334,7 @@ async fn verify_join_admission(
         AdmittedProducer::Local(_) => {
             let account = submission.event.actor_id.as_account_id().ok_or_else(|| {
                 ServiceError::SchemaViolation(
-                    "reserved membership needs its original Account author".into(),
+                    "membership grant needs its original Account author".into(),
                 )
             })?;
             super::authority_producer_validation::account_device_producer_key(
@@ -415,17 +345,149 @@ async fn verify_join_admission(
         }
         _ => {
             return Err(ServiceError::SchemaViolation(
-                "reserved membership requires the original Human Device".into(),
+                "membership grant requires the original Human Device".into(),
             ));
         }
     };
     let raw_key = key
         .ed25519_bytes()
         .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
-    arkret_identity::mls_join_delegation::verify_reserved_membership_author(
-        submission, &raw_key, now,
+    arkret_identity::mls_join_delegation::verify_membership_grant_author(submission, &raw_key, now)
+        .map_err(|e| {
+            ServiceError::protocol(arkret_wire::ErrorCode::SignatureInvalid, e.to_string())
+        })
+}
+
+pub(super) async fn commit_call_founder(
+    state: &AppState,
+    session: &coland_services::identity::SessionIdentityState,
+    unit: arkret_models_kernel::authority_commit::CallFounderSubmission,
+) -> ServiceResult<arkret_models_kernel::authority_commit::CallFounderOutcome> {
+    use arkret_models_kernel::authority_commit::{AggregateAcceptanceStatus, CallFounderOutcome};
+    let [join, genesis] = &unit.events;
+    let (join_guard, _) =
+        super::authority_producer_validation::verify_self_event_submission_producer_key(
+            state,
+            session,
+            &join.event,
+        )
+        .await?;
+    let (group_guard, _) =
+        super::authority_producer_validation::verify_self_event_submission_producer_key(
+            state,
+            session,
+            &genesis.event,
+        )
+        .await?;
+    let conflict =
+        || ServiceError::Conflict("Call founder must commit both original slots together".into());
+    let actor = join.event.actual_signer().clone();
+    let operation = arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1;
+    let key = join.event.event_id.to_string();
+    let bytes = arkret_canonical::canonical_json_bytes(&unit)
+        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+    let hash = arkret_canonical::sha256_digest(&bytes);
+    if let Some(record) = state
+        .jobs()
+        .scoped_idempotency_record(&actor, operation, &key)
+        .await?
+    {
+        if record.request_hash != hash {
+            return Err(conflict());
+        }
+        let mut prior: CallFounderOutcome =
+            serde_json::from_value(record.response_body).map_err(|_| conflict())?;
+        prior.validate().map_err(|_| conflict())?;
+        prior.status = AggregateAcceptanceStatus::Duplicate;
+        return Ok(prior);
+    }
+    let installation = super::authority_mls_unit::verify_genesis(
+        state,
+        &genesis.event,
+        genesis.mls_group_state_material.as_ref(),
     )
-    .map_err(|e| ServiceError::protocol(arkret_wire::ErrorCode::SignatureInvalid, e.to_string()))
+    .await?;
+    super::authority_mls_unit::require_own_sidecar_authoring(
+        state,
+        &genesis.event,
+        &installation.member_principals,
+        &[],
+    )
+    .await?;
+    let SelfEventPreparation::Prepared(mut first) = crate::boxed_future(|| {
+        prepare_self_event_unit(
+            state,
+            join,
+            AdmittedProducer::Local(Box::new(join_guard)),
+            Default::default(),
+            None,
+            None,
+        )
+    })
+    .await?
+    else {
+        return Err(conflict());
+    };
+    let SelfEventPreparation::Prepared(second) = crate::boxed_future(|| {
+        prepare_self_event_unit(
+            state,
+            genesis,
+            AdmittedProducer::Local(Box::new(group_guard)),
+            SelfEventUnitEffects {
+                mls: Some(super::authority_mls_unit::MlsUnitInstallation {
+                    state: installation,
+                    welcomes: Vec::new(),
+                    native_request: None,
+                }),
+                ..Default::default()
+            },
+            None,
+            Some(&first.command.authority_commit.commit),
+        )
+    })
+    .await?
+    else {
+        return Err(conflict());
+    };
+    if second.event_approvals.is_some() || second.realm_organization_proof.is_some() {
+        return Err(conflict());
+    }
+    let outcome = CallFounderOutcome {
+        unit_kind: unit.unit_kind,
+        status: AggregateAcceptanceStatus::Committed,
+        commits: [
+            first.command.authority_commit.commit.clone(),
+            second.command.authority_commit.commit.clone(),
+        ],
+    };
+    outcome
+        .validate()
+        .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+    let now = arkret_canonical::Timestamp::now();
+    first.command.idempotency = Some(coland_services::events::IdempotentResponse {
+        authenticated_actor: actor,
+        operation_id: operation.to_owned(),
+        key,
+        request_hash: hash,
+        status: 200,
+        body: serde_json::to_value(&outcome).map_err(|_| conflict())?,
+        created_at: now,
+        expires_at: now + jiff::SignedDuration::from_hours(30 * 24),
+    });
+    state
+        .events()
+        .commit_accepted_event_batch(coland_services::events::CommitAcceptedEventBatchCommand {
+            events: vec![*first.command, *second.command],
+            realm_organization_proof: first.realm_organization_proof,
+            event_approvals: first.event_approvals,
+            mimi_mapping: None,
+            applet_authoring_preview: None,
+            agent_membership_cascade: None,
+        })
+        .await?;
+    finish_self_event_unit(state, join, first.projection).await?;
+    finish_self_event_unit(state, genesis, second.projection).await?;
+    Ok(outcome)
 }
 
 async fn prepare_self_event_unit(
@@ -434,6 +496,7 @@ async fn prepare_self_event_unit(
     producer: AdmittedProducer,
     effects: SelfEventUnitEffects,
     idempotency: Option<coland_services::events::IdempotentResponse>,
+    staged_join: Option<&arkret_wire::StreamCommit>,
 ) -> ServiceResult<SelfEventPreparation> {
     if submission.event.kind == arkret_wire::EventKind::MlsHistoryRecovery
         && (!matches!(&producer, AdmittedProducer::Local(_)) || producer.is_managed_device())
@@ -494,15 +557,6 @@ async fn prepare_self_event_unit(
     let native_call_deadline = event.kind == arkret_wire::EventKind::CallState
         && matches!(&producer, AdmittedProducer::Local(guard)
             if guard.call_station_signer().is_some());
-    // An immutable-Genesis decision and a native Call deadline do not consume
-    // MLS claims. In particular, neither depends on an answering device or
-    // the peer's Contact or MLS state.
-    if event.kind != arkret_wire::EventKind::RealmGovernanceStationChange && !native_call_deadline {
-        let event_realm = event
-            .require_realm_id()
-            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?;
-        crate::boxed_future(|| refresh_direct_conversation_peer_claim(state, &event_realm)).await?;
-    }
     // contact-and-direct-conversation.md section 8.4: a Direct Conversation
     // Realm's profile table precedes every other authority, so its Events
     // skip the reducer preflight; the accepting transaction evaluates the
@@ -700,6 +754,7 @@ async fn prepare_self_event_unit(
                     state.station_signing_key().as_ref(),
                     committed_at,
                     candidate.as_ref(),
+                    staged_join,
                 )
                 .await?
         }
@@ -1118,7 +1173,7 @@ pub(crate) async fn submit_applet_event(
         request_attestation: None,
         recovery_policy_approval: None,
         mls_group_state_material: None,
-        mls_join_admission_receipt: None,
+        mls_join_keypackage_grant: None,
         event,
         approval_signatures: None,
         agent_runtime_key_claim: None,

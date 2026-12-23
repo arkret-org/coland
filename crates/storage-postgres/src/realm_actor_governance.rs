@@ -169,7 +169,7 @@ async fn commit_inner(
             request_attestation: None,
             recovery_policy_approval: None,
             mls_group_state_material: None,
-            mls_join_admission_receipt: None,
+            mls_join_keypackage_grant: None,
             event: event.clone(),
             approval_signatures: prepared
                 .map(|p| p.methods.iter().map(|m| m.signature.clone()).collect()),

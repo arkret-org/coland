@@ -92,21 +92,55 @@ impl AuthorityCommitApplication {
     pub async fn commit_sidecar_ensure(
         &self,
         request: &arkret_models_collaboration::sidecar_operations::SidecarEnsureJournalEntry,
-        guards: [coland_storage::SelfProducerCommitGuard; 2],
+        guards: Vec<coland_storage::SelfProducerCommitGuard>,
+        mut genesis: Option<coland_storage::MlsStateInstallation>,
         verification_method: DidUrl,
         signing_key: &SigningKey,
         committed_at: Timestamp,
-    ) -> ServiceResult<
-        Option<arkret_models_collaboration::sidecar_operations::SidecarEnsureResponseBody>,
-    > {
-        let [create_guard, main_guard] = guards;
-        let authority = arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
-            request.create_event.event_id.clone(),
-        );
-        let prepare = async |event: &Event, guard, previous: Option<&CommitStreamHead>| {
+    ) -> ServiceResult<Option<coland_storage::SidecarEnsureReceipt>> {
+        let events = request.events();
+        if events.len() != guards.len() {
+            return Err(ServiceError::SchemaViolation(
+                "Sidecar guards differ".into(),
+            ));
+        }
+        let (authority, mut head, at) = if let Some(create) = &request.body.create_event {
+            (
+                arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
+                    create.event_id.clone(),
+                ),
+                None,
+                committed_at,
+            )
+        } else {
+            let stream = arkret_wire::StreamRef::Realm {
+                realm_id: request
+                    .target()
+                    .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?,
+            };
+            let prior = self
+                .store()
+                .held_stream_head_commit(&stream)
+                .await?
+                .ok_or_else(|| ServiceError::Conflict("private stream unavailable".into()))?;
+            (
+                prior.authority_ref,
+                Some(CommitStreamHead {
+                    stream_ref: stream,
+                    stream_position: prior.stream_position,
+                    commit_id: prior.commit_id,
+                }),
+                coland_storage::clamp_monotonic_committed_at(
+                    committed_at,
+                    Some(prior.committed_at),
+                )?,
+            )
+        };
+        let mut positions = Vec::with_capacity(events.len());
+        for (event, guard) in events.into_iter().zip(guards) {
             let fact = self
                 .store()
-                .prepare_account_device_signer_fact(event, committed_at)
+                .prepare_account_device_signer_fact(event, at)
                 .await?
                 .ok_or_else(|| {
                     ServiceError::Conflict("Sidecar owner device authorization unavailable".into())
@@ -115,33 +149,35 @@ impl AuthorityCommitApplication {
                 event,
                 0,
                 &authority,
-                previous,
+                head.as_ref(),
                 verification_method.clone(),
                 signing_key,
-                committed_at,
+                at,
                 Some(&fact.clone().into()),
             )?;
-            Ok::<_, ServiceError>(coland_storage::PrivatePosition {
+            head = Some(CommitStreamHead {
+                stream_ref: commit.stream_ref.clone(),
+                stream_position: commit.stream_position,
+                commit_id: commit.commit_id.clone(),
+            });
+            positions.push(coland_storage::PrivatePosition {
                 invitation: None,
                 original: None,
-                mls_state: None,
+                mls_state: if event.kind == arkret_wire::EventKind::MlsGenesis {
+                    genesis.take()
+                } else {
+                    None
+                },
                 welcomes: Vec::new(),
                 recipient_queue_capacity: self.recipient_queue_capacity,
                 commit,
                 guard,
                 fact: Some(fact),
-            })
-        };
-        let create = prepare(&request.create_event, create_guard, None).await?;
-        let head = CommitStreamHead {
-            stream_ref: create.commit.stream_ref.clone(),
-            stream_position: create.commit.stream_position,
-            commit_id: create.commit.commit_id.clone(),
-        };
-        let main = prepare(&request.main_strand_event, main_guard, Some(&head)).await?;
+            });
+        }
         Ok(self
             .store()
-            .commit_sidecar_ensure(request, &[create, main])
+            .commit_sidecar_ensure(request, &positions)
             .await?)
     }
 

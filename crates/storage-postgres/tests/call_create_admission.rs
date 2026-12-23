@@ -1581,8 +1581,6 @@ async fn exercise_actor_roster(plaintext: bool) {
             .await
             .unwrap()
     );
-    // A new accepted leg is usable after leave, until the accepted lifecycle
-    // becomes terminal. This isolates the terminal gate from the missing leg.
     let joined_again = join(&left.authority_commit, 39, 39).await;
     uow.commit_event(joined_again.clone()).await.unwrap();
     let active = store
@@ -1599,14 +1597,27 @@ async fn exercise_actor_roster(plaintext: bool) {
             .await
             .unwrap()
     );
-    let cancelled = ordinary_realm::next_request_for_actor(
+    let hangup = ordinary_realm::next_request_for_actor(
         &joined_again.authority_commit,
         EventKind::CallState,
         founder.clone(),
-        json!({"call_id":call_id,"state_transition":{"from":"ringing","to":"cancelled"}}),
+        json!({"call_id":call_id,"roster_delta":{"operation":"leave","actor_id":founder,
+            "endpoint":{"kind":"device","device_id":device},"end_if_empty":true,
+            "expected_commit_id":active.roster_revision.unwrap().commit_id}}),
         at + jiff::SignedDuration::from_secs(40),
     );
-    uow.commit_event(cancelled).await.unwrap();
+    uow.commit_event(hangup.clone()).await.unwrap();
+    let ended = store
+        .call_current_cut(&realm_id, &call_id, &founder)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(json!(ended.lifecycle), json!("ended"));
+    assert!(ended.participants.is_empty());
+    assert_eq!(
+        ended.roster_revision.unwrap().commit_id,
+        hangup.authority_commit.commit.commit_id
+    );
     assert!(
         !store
             .check_call_media_release(&refresh, &issuer)

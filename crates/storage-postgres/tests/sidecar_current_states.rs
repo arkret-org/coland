@@ -329,10 +329,13 @@ async fn sidecar_create_and_context_attach_case() {
     let invalid_attach =
         heap_future(|| ordinary_realm::source_pcr_request(&other_pool, invalid_attach)).await;
     let rejected = arkret_models_collaboration::sidecar_operations::SidecarEnsureJournalEntry {
-        create_event: other_create.authority_commit.event.clone(),
-        main_strand_event: invalid_attach.authority_commit.event.clone(),
         idempotency_key: arkret_wire::IdempotencyKey::new(uuid::Uuid::now_v7().to_string())
             .unwrap(),
+        body: arkret_models_collaboration::sidecar_operations::SidecarEnsureHttpBody {
+            create_event: Some(other_create.authority_commit.event.clone()),
+            main_strand_event: Some(invalid_attach.authority_commit.event.clone()),
+            ..Default::default()
+        },
     };
     assert!(rejected.validate_shape().is_err());
     let store = PgAuthorityCommitStore {

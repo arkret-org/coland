@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::ServiceError;
 
-/// The coordinates the sole accepted `ak.direct_conversation.bound` settles.
+/// The coordinates the first exact-pair MLS Commit settles.
 ///
 /// `contact-and-direct-conversation.md` §8.3: the binding is written once and
 /// never retired, so this carries no lifecycle state, no `supersedes` ref and
@@ -30,7 +30,7 @@ pub struct DirectConversationBindingRecord {
     pub realm_id: String,
     pub main_strand_id: String,
     pub created_at: Timestamp,
-    /// The immutable original bound Event, retained across all later changes.
+    /// Event ID of the first accepted exact-pair MLS Commit.
     pub binding_event_ref: String,
 }
 
@@ -1403,7 +1403,15 @@ pub trait KeyBackupPort: Send + Sync {
     async fn backup(&self, backup_id: &str) -> ServiceResult<Option<Value>>;
     async fn backups_for_actor(&self, actor_id: &str) -> ServiceResult<Vec<Value>>;
     async fn list_page(&self, query: &KeyBackupListQuery) -> ServiceResult<KeyBackupListPage>;
-    async fn store_backup(&self, backup_id: String, payload: Value) -> ServiceResult<()>;
+    async fn store_backup(
+        &self,
+        backup_id: String,
+        payload: Value,
+        initial: Option<(
+            coland_storage::KeyBackupActiveSeriesCommitWrite,
+            coland_storage::IdempotencyRecord,
+        )>,
+    ) -> ServiceResult<arkret_models_crypto::KeyBackup>;
     async fn delete_backup(&self, backup_id: &str) -> ServiceResult<bool>;
     async fn issue_delete_challenge(
         &self,
@@ -1641,8 +1649,16 @@ impl KeyBackupService {
         self.backups.backups_for_actor(actor_id).await
     }
 
-    pub async fn store_backup(&self, backup_id: String, payload: Value) -> ServiceResult<()> {
-        self.backups.store_backup(backup_id, payload).await
+    pub async fn store_backup(
+        &self,
+        backup_id: String,
+        payload: Value,
+        initial: Option<(
+            coland_storage::KeyBackupActiveSeriesCommitWrite,
+            coland_storage::IdempotencyRecord,
+        )>,
+    ) -> ServiceResult<arkret_models_crypto::KeyBackup> {
+        self.backups.store_backup(backup_id, payload, initial).await
     }
 
     /// Issue, or re-issue verbatim, the delete challenge for one

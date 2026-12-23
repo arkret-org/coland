@@ -126,7 +126,7 @@ pub fn build_signed_realm_state_snapshot(
     Ok(snapshot)
 }
 
-/// Verify both genesis Event signatures against keys pinned by the exact
+/// Verify all three genesis Event signatures against keys pinned by the exact
 /// registration anchor and founding device descriptor, never current DID
 /// resolution. The Account Authority freezes the lease before the handoff.
 fn validate_pcr_genesis_producer_proofs(
@@ -200,6 +200,11 @@ fn validate_pcr_genesis_producer_proofs(
     for (event, expected_method, key) in [
         (create, root_method.as_str(), &root_key),
         (authorize, device_method.as_str(), &device_key),
+        (
+            submission.genesis_unit.initial_policy(),
+            device_method.as_str(),
+            &device_key,
+        ),
     ] {
         let proof = event
             .producer_proof
@@ -628,6 +633,7 @@ impl AuthorityCommitApplication {
         let events = [
             submission.genesis_unit.create(),
             submission.genesis_unit.founding_authorize(),
+            submission.genesis_unit.initial_policy(),
         ];
         let first = build_signed_event_commit(
             events[0],
@@ -647,23 +653,38 @@ impl AuthorityCommitApplication {
             events[1],
             authority,
             Some(&first_head),
+            verification_method.clone(),
+            signing_key,
+            committed_at,
+            None,
+        )?;
+        let second_head = CommitStreamHead {
+            stream_ref: second.stream_ref.clone(),
+            stream_position: second.stream_position,
+            commit_id: second.commit_id.clone(),
+        };
+        let third = build_signed_event_commit(
+            events[2],
+            authority,
+            Some(&second_head),
             verification_method,
             signing_key,
             committed_at,
             None,
         )?;
-        let transactions = [(events[0], first), (events[1], second)].map(|(event, commit)| {
-            AuthorityCommitTransaction {
-                expected_authority: authority.clone(),
-                event: event.clone(),
-                commit,
-                producer_signer_fact: None,
-                content_backup_source: None,
-                mls_state: None,
-                welcomes: Vec::new(),
-                recipient_queue_capacity: self.recipient_queue_capacity,
-            }
-        });
+        let transactions =
+            [(events[0], first), (events[1], second), (events[2], third)].map(|(event, commit)| {
+                AuthorityCommitTransaction {
+                    expected_authority: authority.clone(),
+                    event: event.clone(),
+                    commit,
+                    producer_signer_fact: None,
+                    content_backup_source: None,
+                    mls_state: None,
+                    welcomes: Vec::new(),
+                    recipient_queue_capacity: self.recipient_queue_capacity,
+                }
+            });
         let unit = PcrGenesisCommitUnit {
             submission,
             exact_request_body,
@@ -681,6 +702,7 @@ impl AuthorityCommitApplication {
     pub async fn prepare_ordinary_realm_bootstrap_unit(
         &self,
         submission: OrdinaryRealmBootstrapUnitSubmission,
+        mut genesis_state: Option<coland_storage::MlsStateInstallation>,
         exact_request_body: Vec<u8>,
         authority: &CurrentRealmAuthority,
         verification_method: DidUrl,
@@ -744,7 +766,11 @@ impl AuthorityCommitApplication {
                 commit,
                 producer_signer_fact,
                 content_backup_source: None,
-                mls_state: None,
+                mls_state: if event.kind == arkret_wire::EventKind::MlsGenesis {
+                    genesis_state.take()
+                } else {
+                    None
+                },
                 welcomes: Vec::new(),
                 recipient_queue_capacity: self.recipient_queue_capacity,
             });
@@ -810,7 +836,7 @@ impl AuthorityCommitApplication {
             &events[1].event,
             authority,
             Some(&first_head),
-            verification_method,
+            verification_method.clone(),
             signing_key,
             committed_at,
             None,
@@ -1130,6 +1156,7 @@ impl AuthorityCommitApplication {
         signing_key: &SigningKey,
         committed_at: Timestamp,
         candidate: Option<&HistoricalProducerSignerFact>,
+        staged_join: Option<&arkret_wire::StreamCommit>,
     ) -> ServiceResult<AuthorityCommitTransaction> {
         event.validate_for_submit_structural().map_err(|error| {
             ServiceError::SchemaViolation(format!("invalid producer Event: {error}"))
@@ -1151,10 +1178,28 @@ impl AuthorityCommitApplication {
         let stream_ref = event
             .stream_ref()
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-        let head_with_time = self
-            .store()
-            .stream_head_with_committed_at(&stream_ref)
-            .await?;
+        let head_with_time = if let Some(join) = staged_join {
+            if event.kind != arkret_wire::EventKind::MlsGenesis
+                || !matches!(event.scope_ref, arkret_wire::ScopeRef::Call { .. })
+                || join.stream_ref != stream_ref
+            {
+                return Err(ServiceError::SchemaViolation(
+                    "invalid staged Call predecessor".into(),
+                ));
+            }
+            Some((
+                CommitStreamHead {
+                    stream_ref: stream_ref.clone(),
+                    stream_position: join.stream_position,
+                    commit_id: join.commit_id.clone(),
+                },
+                join.committed_at,
+            ))
+        } else {
+            self.store()
+                .stream_head_with_committed_at(&stream_ref)
+                .await?
+        };
         // The minimal runtime fact and its covering Commit use exactly the same wire timestamp.
         let committed_at = coland_storage::clamp_monotonic_committed_at(
             committed_at,
@@ -1613,6 +1658,12 @@ pub trait AuthorityProtocolPort: Send + Sync {
         ))
     }
 
+    async fn submit_call_founder(
+        &self,
+        session: &crate::identity::SessionIdentityState,
+        unit: arkret_models_kernel::authority_commit::CallFounderSubmission,
+    ) -> ServiceResult<arkret_models_kernel::authority_commit::CallFounderOutcome>;
+
     async fn submit_self_ordinary_realm_bootstrap(
         &self,
         _session: &crate::identity::SessionIdentityState,
@@ -1639,6 +1690,11 @@ pub trait AuthorityProtocolPort: Send + Sync {
             ))
         })?;
         let outcome = match request.clone() {
+            SelfAuthoritySubmitRequestBody::CallFounder(unit) => {
+                SelfAuthoritySubmitResponseBody::CallFounder(
+                    self.submit_call_founder(session, unit).await?,
+                )
+            }
             SelfAuthoritySubmitRequestBody::Event(value) => {
                 SelfAuthoritySubmitResponseBody::Ordinary(
                     self.submit_self_event(session, value).await?,

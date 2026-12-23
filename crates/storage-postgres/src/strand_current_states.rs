@@ -227,14 +227,26 @@ pub(crate) async fn commit_sidecar_main_strand_in_connection(
     request
         .validate_shape()
         .map_err(PersistenceError::wire_validation)?;
-    if create.stream_position != 0 || create.event_ref != request.create_event.event_id {
+    if create.stream_position != 0
+        || create.event_ref
+            != request
+                .body
+                .create_event
+                .as_ref()
+                .ok_or_else(|| reject("Sidecar creation absent"))?
+                .event_id
+    {
         return Err(reject("Sidecar main discussion lacks its exact creation"));
     }
     main.validate_successor_of(create)
         .map_err(PersistenceError::wire_validation)?;
     commit_strand_create_current_state_with_authority_in_connection(
         conn,
-        &request.main_strand_event,
+        request
+            .body
+            .main_strand_event
+            .as_ref()
+            .ok_or_else(|| reject("Sidecar main strand absent"))?,
         main,
         false,
         None,

@@ -40,7 +40,6 @@ fn request(
     };
     let mut body = KeyPackagesClaimRequestBody {
         leaf_allocation: None,
-        mls_join_admission_receipt: None,
         target_membership_commit_id: None,
         claim_request_token: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
             [

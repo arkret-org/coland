@@ -119,7 +119,7 @@ async fn consent_current_rejects_duplicate_unknown_and_any_scopes_without_writes
     let all = ["invite", "voice_call", "video_call", "presence"];
     let accepted = write(
         &f,
-        &f.unit.transactions[1].commit,
+        &f.unit.transactions[2].commit,
         EventKind::ConsentReplace,
         replacement(&peer, None, &all),
     );
@@ -166,7 +166,7 @@ async fn consent_current_full_replacement_empty_and_exact_replay_preserve_origin
     let peer = ActorId::account(f.history.account.clone());
     let original = write(
         &f,
-        &f.unit.transactions[1].commit,
+        &f.unit.transactions[2].commit,
         EventKind::ConsentReplace,
         replacement(&peer, None, &["invite", "voice_call"]),
     );
@@ -279,13 +279,13 @@ async fn consent_current_rejects_wrong_root_and_concurrent_head_loser_without_wr
     let peer = ActorId::account(f.history.account.clone());
     let a = write(
         &f,
-        &f.unit.transactions[1].commit,
+        &f.unit.transactions[2].commit,
         EventKind::ConsentReplace,
         replacement(&peer, None, &["presence"]),
     );
     let b = write(
         &f,
-        &f.unit.transactions[1].commit,
+        &f.unit.transactions[2].commit,
         EventKind::ConsentReplace,
         replacement(&peer, None, &["invite"]),
     );
@@ -341,13 +341,13 @@ async fn consent_current_rejects_wrong_root_and_concurrent_head_loser_without_wr
     assert_eq!(after.footprint[4], before.footprint[4]);
     assert_eq!(store.list(&f.history.account).await.unwrap().len(), 1);
     let head = PgAuthorityCommitStore { pool: pool.clone() }
-        .held_stream_head_commit(&f.unit.transactions[1].commit.stream_ref)
+        .held_stream_head_commit(&f.unit.transactions[2].commit.stream_ref)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(
         head.stream_position,
-        f.unit.transactions[1].commit.stream_position + 1
+        f.unit.transactions[2].commit.stream_position + 1
     );
 }
 
@@ -357,7 +357,7 @@ async fn consent_current_serializes_distinct_peers_against_the_locked_head() {
     let pool = db.pool();
     let f = fixture(&pool).await;
     let store = PgConsentCurrentStore { pool };
-    let initial = &f.unit.transactions[1].commit;
+    let initial = &f.unit.transactions[2].commit;
     let mut other = f.history.account.clone();
     other.principal_id = "ak:did_core:web:other.example".parse().unwrap();
     let first = write(
@@ -419,7 +419,7 @@ async fn consent_replacement_preserves_quarantine_until_invite_closes_for_exact_
     let peer = ActorId::account(peer_account.clone());
     let initial = write(
         &f,
-        &f.unit.transactions[1].commit,
+        &f.unit.transactions[2].commit,
         EventKind::ConsentReplace,
         replacement(&peer, None, &["voice_call"]),
     );
@@ -546,7 +546,7 @@ async fn consent_current_guards_invite_delivery_cas_and_rejects_a_pre_revoke_pro
     let peer = ActorId::account(f.history.account.clone());
     let grant = write(
         &f,
-        &f.unit.transactions[1].commit,
+        &f.unit.transactions[2].commit,
         EventKind::ConsentReplace,
         replacement(&peer, None, &["invite", "voice_call"]),
     );
@@ -1107,7 +1107,7 @@ async fn incomplete_holder_projection_cannot_issue_or_accept_never_written_for_a
     let store = PgConsentCurrentStore { pool: pool.clone() };
     let original = write(
         &f,
-        &f.unit.transactions[1].commit,
+        &f.unit.transactions[2].commit,
         EventKind::ConsentReplace,
         replacement(&peer, None, &[]),
     );

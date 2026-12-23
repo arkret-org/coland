@@ -606,7 +606,7 @@ async fn contact_list_rows(
                 })?
             && let Some(current) = facts.binding.as_ref()
         {
-            let binding = super::durable_binding_record(state, current).await?;
+            let binding = super::durable_binding_record(&facts.founding_slot, current)?;
             let summary_state = if direct_binding_matches_projection(state, &binding) {
                 contact_summary_diagnostic("found");
                 DirectConversationSummaryState::Found

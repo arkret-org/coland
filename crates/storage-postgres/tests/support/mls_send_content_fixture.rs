@@ -236,7 +236,7 @@ fn policy_principal(
         },
     );
     assert_eq!(&principal.history.account, expected_account);
-    for index in 0..2 {
+    for index in 0..principal.unit.transactions.len() {
         assert_eq!(principal.history.events[index], events[index]);
         assert_eq!(principal.history.commits[index], commits[index]);
     }
@@ -372,31 +372,6 @@ pub async fn prepare(
         &founder_local.history.did,
         founder_local.history.founding_device_signing_seed,
     );
-    let resolution = historical_claim_issuer_resolution();
-    let station_key = ed25519_dalek::SigningKey::from_bytes(&[19; 32]);
-    let station_method = resolution
-        .normalized_did_document
-        .verification_methods
-        .keys()
-        .map(|id| arkret_wire::DidUrl::new(id).unwrap())
-        .find(|method| {
-            arkret_identity::validate_verification_method_relationship(
-                &resolution.normalized_did_document,
-                method,
-                &resolution.normalized_did_document.id,
-                arkret_identity::DidVerificationRelationship::AssertionMethod,
-            )
-            .is_ok()
-                && arkret_identity::public_key_material_from_document(
-                    &resolution.normalized_did_document,
-                    method,
-                )
-                .unwrap()
-                .ed25519_bytes()
-                .unwrap()
-                    == station_key.verifying_key().to_bytes()
-        })
-        .unwrap();
     let mut packages = BTreeMap::new();
     let mut originals = BTreeMap::new();
     let mut published_at = last_add.authority_commit.commit.committed_at;
@@ -420,7 +395,7 @@ pub async fn prepare(
     for principal in [&source_principal, &founder_principal] {
         // Native acceptance is established by immutable original bytes,
         // before creating the ordinary minimal local private projection.
-        for index in 0..2 {
+        for index in 0..principal.unit.transactions.len() {
             let accepted = commits
                 .committed_event(&principal.history.events[index].event_id)
                 .await
@@ -444,12 +419,7 @@ pub async fn prepare(
             .await
             .unwrap();
         let (head, recipient) = Box::pin(
-            coland_test_support::agent_origin::admit_controller_recovery_policy(
-                pool,
-                principal,
-                &station_method,
-                &station_key,
-            ),
+            coland_test_support::sidecar_agent::controller_recovery_recipient(pool, principal),
         )
         .await;
         let original = commits

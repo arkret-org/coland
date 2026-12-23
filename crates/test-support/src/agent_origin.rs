@@ -8,7 +8,7 @@ use arkret_wire::{
 use coland_storage::authority_ports::*;
 use coland_storage::{
     ActorProfileStore, AgentControlAdmissionWrite, AgentPcrGenesisAdmissionWrite,
-    AgentProvisionAdmissionWrite, AuthorityCommitTransaction, RecoveryPolicyStore,
+    AgentProvisionAdmissionWrite, AuthorityCommitTransaction,
 };
 use coland_storage_postgres::{
     PgActorProfileStore, PgAuthorityCommitStore, PgPersistenceStore, PgPool,
@@ -83,68 +83,6 @@ pub fn agent_provision_event(
         controller.device_verification_method.clone(),
         controller.founding_device_signing_seed,
     )
-}
-
-/// Publish a real controller recovery recipient before Agent provisioning.
-pub async fn admit_controller_recovery_policy(
-    pool: &PgPool,
-    principal: &pcr_genesis_fixture::PcrGenesisFixture,
-    station_method: &DidUrl,
-    station_key: &SigningKey,
-) -> (arkret_wire::StreamCommit, ControllerRecoveryRecipient) {
-    let account = &principal.history.account;
-    let realm = &principal.unit.transactions[0]
-        .event
-        .require_realm_id()
-        .expect("Realm fixture");
-    let store = PgAuthorityCommitStore { pool: pool.clone() };
-    let policies = coland_storage_postgres::PgRecoveryPolicyStore { pool: pool.clone() };
-    let mut head = store
-        .held_stream_head_commit(&arkret_wire::StreamRef::Realm {
-            realm_id: realm.clone(),
-        })
-        .await
-        .unwrap()
-        .unwrap();
-    let policy = if let Some(accepted) = policies.get_active_for_account(account).await.unwrap() {
-        serde_json::from_value::<arkret_models_crypto::RecoveryPolicy>(accepted.raw_payload)
-            .unwrap()
-    } else {
-        let at = arkret_canonical::normalize_timestamp_canonical(
-            head.committed_at + SignedDuration::from_secs(1),
-        );
-        // Disclose the exact initial policy signed into the founding certificate.
-        let policy = principal.history.initial_policy.clone();
-        let method = &principal.history.device_verification_method;
-        let event = device_history_fixture::sign_event(
-            arkret_wire::test_support::raw_event_for_actor_at(
-                EventKind::PolicySet.as_str(),
-                arkret_wire::ScopeRef::Realm {
-                    realm_id: realm.clone(),
-                },
-                arkret_wire::ActorId::account(account.clone()),
-                serde_json::json!({"policy_id":policy.policy_id,"value":policy}),
-                at,
-            )
-            .unwrap(),
-            method.clone(),
-            principal.history.founding_device_signing_seed,
-        );
-        let mut commit = station_successor(&head, &event, &principal.history.station_did, 1);
-        origin_seal(&mut commit, station_method, station_key);
-        policies
-            .commit_publication(coland_storage::RecoveryPolicyPublicationWrite {
-                approval: None,
-                commit: origin_tx(event, commit.clone(), &account.station_id),
-                queued_at: commit.committed_at,
-            })
-            .await
-            .unwrap();
-        head = commit;
-        policy
-    };
-    let binding = ControllerRecoveryRecipient::from_policy(&policy, head.committed_at);
-    (head, binding)
 }
 
 impl ControllerRecoveryRecipient {
@@ -501,7 +439,7 @@ impl OriginFixture {
             .await
             .unwrap();
         let (head, recovery_recipient) =
-            admit_controller_recovery_policy(&pool, &controller, &method, &issuer).await;
+            crate::sidecar_agent::controller_recovery_recipient(&pool, &controller).await;
         let at = head.committed_at;
         let history = arkret_identity::build_authenticated_webvh_service_resolution(
             station.clone(),

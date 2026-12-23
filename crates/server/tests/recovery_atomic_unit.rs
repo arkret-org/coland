@@ -734,7 +734,7 @@ async fn fixture_with_damage(
     conn.batch_execute("DROP FUNCTION IF EXISTS fail_policy_boundary() CASCADE; DROP FUNCTION IF EXISTS fail_recovery_boundary() CASCADE;").await.unwrap();
     drop(conn);
     let store = state.test_persistence();
-    let mut pcr = PcrGenesisFixture::new(state.service_did());
+    let pcr = PcrGenesisFixture::new(state.service_did());
     pcr.register_private_owner(store.as_ref()).await.unwrap();
     pcr.admit_founding_device(store.as_ref()).await.unwrap();
     let account = pcr.history.account.clone();
@@ -747,30 +747,7 @@ async fn fixture_with_damage(
     let expires = now + jiff::SignedDuration::from_mins(15);
     let policy = pcr.history.initial_policy.clone();
     let policy_id = policy.policy_id.clone();
-    let policy_event = pcr.history.event(
-        EventKind::PolicySet,
-        json!({"policy_id": policy_id, "value": policy}),
-    );
-    pcr.history.append(vec![policy_event.clone()]);
-    let policy_commit = pcr.history.commits.last().unwrap().clone();
-    store
-        .recovery_policies()
-        .commit_publication(RecoveryPolicyPublicationWrite {
-            approval: None,
-            commit: coland_storage::AuthorityCommitTransaction {
-                expected_authority: pcr.unit.transactions[1].expected_authority.clone(),
-                event: policy_event,
-                commit: policy_commit.clone(),
-                producer_signer_fact: None,
-                content_backup_source: None,
-                mls_state: None,
-                welcomes: Vec::new(),
-                recipient_queue_capacity: 0,
-            },
-            queued_at: now,
-        })
-        .await
-        .unwrap();
+    let policy_commit = pcr.unit.transactions[2].commit.clone();
     let predecessor = store
         .authority_commits()
         .stream_head(&policy_commit.stream_ref)
@@ -1754,21 +1731,18 @@ async fn completed_recovery_device_is_admitted_without_inventory_projection() {
         payload.authorized_device_generation,
     );
     assert!(row.is_usable_in_generation(keys.generation_for(account)));
-    let retained = store
-        .account_device_signer_evidence()
-        .get(account, &payload.device_id, &row.signer_evidence_ref)
-        .await
-        .unwrap()
-        .expect("the complete signed authoring root is retained");
     let bundle_entry = keys
         .endpoint_auth_bundles
         .iter()
         .find(|entry| entry.endpoint_bundle_id == row.endpoint_bundle_id)
         .expect("keys query response carries the EndpointAuthBundleEntry for the device row");
-    let recovered = retained
-        .endpoint_liveness_attestation
-        .recover_device_projection(bundle_entry)
-        .unwrap();
+    let recovered = arkret_models_crypto::project_verified_local_endpoint(
+        bundle_entry,
+        committed.event.event_id.clone(),
+        row.device_projection.attested_at,
+        row.device_projection.expires_at,
+    )
+    .unwrap();
     assert_eq!(
         recovered.projection.device_signing_key_did.as_str(),
         payload.device_public_key_did.as_str(),

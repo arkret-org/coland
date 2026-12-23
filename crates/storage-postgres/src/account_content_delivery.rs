@@ -2053,6 +2053,11 @@ async fn revalidate_projection_inputs_in_connection(
             ));
         };
         let (stream, revision) = match entry {
+            Entry::MlsGroup(_) => {
+                return Err(unavailable(
+                    "MLS group current requires the member endpoint",
+                ));
+            }
             Entry::MessageRevision(row) => (&request.stream_ref, &row.revision),
             Entry::Relation(row) => (&request.stream_ref, &row.revision),
             Entry::ActorProfileRealmOverride(row) => (&request.stream_ref, &row.revision),

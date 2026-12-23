@@ -420,6 +420,8 @@ async fn install(
                 || binding.effective_scope() != scope
                 || !welcomes.is_empty()
                 || roster.creator != event.actor_id
+                || roster.legs.len() != 1
+                || roster.joined(&event.actor_id, &endpoint) != commit.previous_commit_ref.as_ref()
                 || installation.member_principals.len() != 1
                 || payload.creator_leaf_authority.endpoint != endpoint
                 || payload.creator_leaf_authority.authorization_event_ref != authorization

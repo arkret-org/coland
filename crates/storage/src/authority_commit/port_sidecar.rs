@@ -8,15 +8,13 @@ pub trait SidecarPort: Send + Sync {
         position: &PrivatePosition,
     ) -> PersistenceResult<arkret_wire::AuthoritySubmitResponseBody>;
 
-    /// Persist both original private Events and the retry receipt together.
+    /// Persist the ordered original private Events and the retry receipt together.
     /// None means another create already owns the same controller/project pair.
     async fn commit_sidecar_ensure(
         &self,
         request: &arkret_models_collaboration::sidecar_operations::SidecarEnsureJournalEntry,
-        positions: &[PrivatePosition; 2],
-    ) -> PersistenceResult<
-        Option<arkret_models_collaboration::sidecar_operations::SidecarEnsureResponseBody>,
-    >;
+        positions: &[PrivatePosition],
+    ) -> PersistenceResult<Option<crate::SidecarEnsureReceipt>>;
 
     /// A Human PCR permits MLS claims only for its owner's exact personal group.
     /// None denotes an ordinary Realm whose own membership policy applies.

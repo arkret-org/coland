@@ -1,10 +1,5 @@
-//! `KeysBackupsPage` has exactly one backup class on real PostgreSQL.
-//!
-//! key-management §7.5.0 / §7.6.1: the list producer returns
-//! the confirmed `secret_storage` pointer and nothing else, and the metadata
-//! page it serves can only hold `secret_storage` envelopes. `mls_history`,
-//! private classes and unclassifiable rows are rejected by the initial schema,
-//! not filtered out at read time.
+//! The confirmed pointer tracks secret storage. Independent root deposits
+//! have their own metadata rows and do not advance that pointer.
 
 #[path = "support/native_backup_series.rs"]
 mod native_backup_series;
@@ -225,7 +220,7 @@ fn page_query(actor: &ActorId, backup_kind: Option<&str>) -> KeyBackupListQuery 
 }
 
 #[tokio::test]
-async fn confirmed_list_pointer_is_the_single_secret_storage_class() {
+async fn confirmed_list_pointer_tracks_secret_storage() {
     use coland_storage::authority_ports::*;
     let fixture = Box::pin(native_backup_series::active_holder_fixture()).await;
     let pool = fixture.pool.clone();
@@ -304,7 +299,7 @@ async fn initial_schema_rejects_every_other_backup_class() {
         );
     }
 
-    // A raw row cannot bypass it: the envelope table admits only secret_storage.
+    // The table validates the envelope class even for direct writes.
     let mut conn = pool.get().await.unwrap();
     let mut raw_payloads = Vec::new();
     for class in ["mls_history", "org.example.private", ""] {

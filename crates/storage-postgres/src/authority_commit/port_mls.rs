@@ -2,6 +2,12 @@ use super::*;
 
 #[async_trait]
 impl MlsPort for PgAuthorityCommitStore {
+    async fn reconcile_first_leaf(
+        &self,
+        request: &arkret_wire::MlsFirstLeafRequestBody,
+        issuer: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<Option<arkret_wire::MlsLeafAllocation>> { crate::mls_first_leaf::reconcile(&self.pool,request,issuer).await }
+
     async fn mls_member_roster_selector(
         &self,
         request: &arkret_models_kernel::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody,

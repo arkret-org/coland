@@ -5,7 +5,6 @@
 //! signing and control secrets remain in a durable SDK `KeyStore`. Configuration
 //! never supplies or pins the resulting DID.
 
-pub mod join_delegation;
 mod operator;
 
 /// Load the accepted local identity for a one-shot command without starting
@@ -3947,7 +3946,11 @@ mod tests {
             .unwrap()
             .unwrap();
         let mut forged_bundle = valid_bundle.clone();
-        let signature = forged_bundle.receipt_chains[0].proof.signature.as_mut().unwrap();
+        let signature = forged_bundle.receipt_chains[0]
+            .proof
+            .signature
+            .as_mut()
+            .unwrap();
         let replacement = if signature.ends_with('1') { '2' } else { '1' };
         signature.pop();
         signature.push(replacement);

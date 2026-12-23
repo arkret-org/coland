@@ -463,6 +463,9 @@ pub(crate) async fn active_owner_replacement(
     {
         return Ok(false);
     }
+    if backup.backup_kind == arkret_models_crypto::BackupKind::ContentEpochRootDeposit {
+        return Ok(true);
+    }
     let active =
         crate::key_backup_current_states::confirmed_key_backup_pointer_in_connection(conn, owner)
             .await?;
@@ -502,7 +505,6 @@ async fn covered_root(
         };
         if backup.actor_id != cut.custodian
             || item.root_context.as_ref() != Some(context)
-            || backup.recovery_policy_ref.as_ref() != Some(&cut.policy_ref)
             || backup
                 .expires_at
                 .is_some_and(|t| t <= arkret_canonical::Timestamp::now())
@@ -523,13 +525,11 @@ async fn covered_root(
         {
             continue;
         }
-        crate::key_backup_authority::verify_current_backup_recipient(
-            conn,
-            &backup,
-            arkret_canonical::Timestamp::now(),
-        )
-        .await
-        .map_err(PgTransactionError::into_persistence)?;
+        match crate::key_backup_history::recipient(conn, &backup).await {
+            Ok(_) => {}
+            Err(PersistenceError::Conflict(_)) => continue,
+            Err(error) => return Err(error),
+        }
         return Ok(Some(
             arkret_models_crypto::SidecarCurrentEpochCoveredBackup {
                 backup_id: backup.backup_id,

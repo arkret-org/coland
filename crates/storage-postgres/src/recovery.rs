@@ -151,8 +151,10 @@ impl RecoveryPolicyStore for PgRecoveryPolicyStore {
             .await
             .map_err(PersistenceError::database)?;
         conn.transaction::<_, crate::PgTransactionError, _>(async move |conn| {
-            crate::pcr_recovery_policy_unit::commit_recovery_policy_unit_in_connection(conn, &write)
-                .await
+            crate::pcr_recovery_policy_unit::commit_recovery_policy_unit_in_connection(
+                conn, &write, false,
+            )
+            .await
         })
         .await
         .map_err(crate::PgTransactionError::into_persistence)

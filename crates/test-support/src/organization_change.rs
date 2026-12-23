@@ -102,7 +102,7 @@ pub fn approve_event(
         request_attestation: None,
         recovery_policy_approval: None,
         mls_group_state_material: None,
-        mls_join_admission_receipt: None,
+        mls_join_keypackage_grant: None,
         event,
         approval_signatures: (!votes.is_empty()).then_some(votes),
         agent_runtime_key_claim: None,

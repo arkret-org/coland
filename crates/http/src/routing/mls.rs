@@ -78,6 +78,7 @@ mod mls_keypackage_native;
 mod mls_keypackage_upload;
 
 mod mls_removal_targets_read;
+mod first_leaf;
 mod mls_roster_read;
 mod recovery_scope_cleanup;
 
@@ -237,7 +238,6 @@ pub fn protocol_router() -> Router {
         .push(
             Router::with_path("keys/keypackage-disposals/resolve").post(keypackage_disposal::read),
         )
-        .push(Router::with_path("mls/join-receipts/issue").post(post_join::issue_receipt))
         .push(
             Router::with_path("mls/group-state-material/resolve")
                 .post(resolve_self_mls_group_state_material),
@@ -250,6 +250,7 @@ pub fn protocol_router() -> Router {
             Router::with_path("mls/removal-targets/resolve")
                 .post(mls_removal_targets_read::resolve_self_mls_removal_targets),
         )
+        .push(Router::with_path("mls/first-leaves/reconcile").post(first_leaf::reconcile_self))
         .push(
             Router::with_path("mls/recovery-scopes/reconcile")
                 .post(recovery_scope_cleanup::reconcile),
@@ -368,6 +369,7 @@ pub(crate) fn peer_router() -> Router {
             Router::with_path("mls/removal-targets/resolve")
                 .post(mls_removal_targets_read::resolve_peer_mls_removal_targets),
         )
+        .push(Router::with_path("mls/first-leaves/reconcile").post(first_leaf::reconcile_peer))
 }
 
 #[cfg_attr(feature = "openapi", salvo::oapi::endpoint(operation_id = "ak.peer.mls.claim_finality.read.resolve", request_body=serde_json::Value, tags("mls.rs")))]
@@ -1264,24 +1266,36 @@ async fn claim_keypackage_at_destination_with_room(
     }
 
     let native_targets = mls_keypackage_native::targets(state, body).await?;
-    let post_join = if let Some(receipt) = body.mls_join_admission_receipt.as_deref() {
-        if native_requester.is_some() || !native_targets.is_empty() {
+    let post_join = if body.claim_purpose == PeerKeyPackageClaimPurpose::RealmMembership
+        && body.leaf_allocation.is_none()
+        && body.target_account_id.is_some()
+        && let Some(join) = &body.target_membership_commit_id
+        && let Some(grant) = state
+            .mls_admission()
+            .join_grant(join)
+            .await
+            .map_err(|_| peer_claim_failed())?
+    {
+        if !native_targets.is_empty()
+            || grant.effective_scope != body.intended_scope
+            || body.target_device_ids.len() != 1
+            || body.last_resort_allowed == Some(true)
+            || grant.target.actor_id.as_account_id() != body.target_account_id.as_ref()
+            || !matches!(&grant.target.endpoint, arkret_wire::EndpointId::Device {device_id} if device_id.as_str() == body.target_device_ids[0].as_str())
+        {
             return Err(peer_claim_failed());
         }
-        let reservation = &receipt.reservation;
-        Some(
-            post_join::authorize_allocation(
-                state,
-                &reservation.target,
-                reservation.issued_at,
-                reservation.expires_at,
-                &reservation
-                    .signing_bytes()
-                    .map_err(|_| peer_claim_failed())?,
-                &reservation.signature,
-            )
-            .await?,
+        let mut allocation = post_join::authorize_allocation(
+            state,
+            &grant.target,
+            grant.issued_at,
+            grant.expires_at,
+            &grant.signing_bytes().map_err(|_| peer_claim_failed())?,
+            &grant.signature,
         )
+        .await?;
+        allocation.grant = Some(grant);
+        Some(allocation)
     } else if let Some(grant) = &body.leaf_allocation {
         if !native_targets.is_empty() {
             return Err(peer_claim_failed());
@@ -1306,11 +1320,15 @@ async fn claim_keypackage_at_destination_with_room(
     } else {
         None
     };
+    let allocation_deadline = post_join
+        .as_ref()
+        .and_then(|a| a.grant.as_ref())
+        .map_or(body.expires_at, |g| body.expires_at.min(g.expires_at));
     let allocation_deadline = body
         .leaf_allocation
         .as_ref()
-        .map_or(body.expires_at, |grant| {
-            body.expires_at.min(grant.expires_at)
+        .map_or(allocation_deadline, |grant| {
+            allocation_deadline.min(grant.expires_at)
         });
     let policy_authorized =
         peer_claim_policy_authorized(state, body, &source_id, !native_targets.is_empty()).await?;
@@ -1378,7 +1396,13 @@ async fn claim_keypackage_at_destination_with_room(
         let mut candidates = keypackages
             .iter()
             .filter_map(|keypackage| {
-                if ordinary_keypackage_is_available(keypackage) {
+                if ordinary_keypackage_is_available(keypackage)
+                    || (post_join.as_ref().is_some_and(|a| a.grant.is_some())
+                        && !keypackage.last_resort
+                        && keypackage.consumed_at.is_none()
+                        && keypackage.claimed_by_mls_group_id.as_deref()
+                            == Some(body.mls_group_id.as_str()))
+                {
                     Some((0_u8, keypackage))
                 } else if body.last_resort_allowed == Some(true)
                     && ordinary_realm
@@ -1515,6 +1539,11 @@ async fn claim_keypackage_at_destination_with_room(
                 || ordinary_realm.is_none_or(|r| !last_resort_matches_realm(&predicted, r.as_str()))
         } else {
             !ordinary_keypackage_is_available(&predicted)
+                && !(post_join.as_ref().is_some_and(|a| a.grant.is_some())
+                    && !predicted.last_resort
+                    && predicted.consumed_at.is_none()
+                    && predicted.claimed_by_mls_group_id.as_deref()
+                        == Some(body.mls_group_id.as_str()))
         } {
             continue;
         }
@@ -1524,9 +1553,15 @@ async fn claim_keypackage_at_destination_with_room(
             predicted.claim_expires_at_unix_ms = Some(allocation_deadline.as_millisecond());
             predicted.consumed_at = None;
         }
-        let draft =
-            prepare_peer_claim_outcome(state, body, &source_id, &request_digest, &predicted)
-                .await?;
+        let draft = prepare_peer_claim_outcome(
+            state,
+            body,
+            &source_id,
+            &request_digest,
+            &predicted,
+            allocation_deadline,
+        )
+        .await?;
         let outcome_value = serde_json::to_value(&draft).map_err(|error| {
             AppError::internal(format!("peer claim outcome serialize: {error}"))
         })?;
@@ -2456,6 +2491,7 @@ async fn prepare_peer_claim_outcome(
     source_id: &str,
     request_digest: &str,
     claimed: &MlsKeyPackageRow,
+    allocation_deadline: arkret_canonical::Timestamp,
 ) -> Result<KeyPackagesClaimResponseBody, AppError> {
     let service_did = state.service_resolution_commitment().did.clone();
     let verification_method = format!("{service_did}#station-signing");
@@ -2490,12 +2526,7 @@ async fn prepare_peer_claim_outcome(
         claimed_at: unix_timestamp_datetime(
             claimed.claimed_at.unwrap_or_else(|| now().as_second()),
         )?,
-        expires_at: body
-            .leaf_allocation
-            .as_ref()
-            .map_or(body.expires_at, |grant| {
-                body.expires_at.min(grant.expires_at)
-            }),
+        expires_at: allocation_deadline,
         signature: KeyOperationSignature {
             kid: arkret_wire::NonEmptyString::new(verification_method.clone())
                 .map_err(|error| AppError::internal(format!("receipt kid invalid: {error}")))?,
@@ -2792,7 +2823,7 @@ async fn claim_keypackage(
     coland_http::result::guarded_json_ok(outcome, guard)
 }
 
-async fn claim_keypackage_session(
+pub(crate) async fn claim_keypackage_session(
     state: &AppState,
     session: SessionRecord,
     body: KeyPackagesClaimRequestBody,
@@ -2941,7 +2972,6 @@ async fn claim_keypackage_session(
             != destination
             // Signed post-join intents are checked against the exact J in the source transaction.
             || (body.claim_purpose == PeerKeyPackageClaimPurpose::RealmMembership
-                && body.mls_join_admission_receipt.is_none()
                 && !state
                     .authority_commits()
                     .accepted_current_member_joined(body.intended_scope.require_realm_id().map_err(|e|crate::error::AppError::schema_violation(e.to_string()))?, &target_actor)
@@ -2992,7 +3022,9 @@ async fn claim_keypackage_session(
         )
         .with_internal_reason("dependency_unavailable"));
     }
-    if body.mls_join_admission_receipt.is_some() || body.leaf_allocation.is_some() {
+    if body.target_membership_commit_id.is_some()
+        && body.claim_purpose == PeerKeyPackageClaimPurpose::RealmMembership
+    {
         state
             .mls_key_packages()
             .prepare_ordinary_claim_source(&body, session.expires_at)

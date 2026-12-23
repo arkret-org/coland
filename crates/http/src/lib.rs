@@ -147,6 +147,29 @@ pub async fn test_active_device_revocation_gate_selector(
     .await
 }
 
+/// Prepare real producer evidence for tests exercising the local write guard.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub async fn test_current_device_evidence(
+    state: &crate::state::AppState,
+    account: &arkret_wire::AccountId,
+    device: &arkret_wire::DeviceId,
+) -> coland_services::ServiceResult<Option<arkret_models_identity::AccountDeviceSignerEvidence>> {
+    let facet = crate::routing::identity::device_signing::resolve_device_signing_directory_facet(
+        state,
+        account.principal_id.as_str(),
+        device.as_str(),
+    )
+    .await;
+    Ok(
+        crate::routing::identity::keys::prepare_current_account_device_signer_evidence(
+            state, account, device, &facet,
+        )
+        .await?
+        .map(|(evidence, _)| evidence),
+    )
+}
+
 /// Sign and retain the fresh `producer_device_evidence` that one forwarding
 /// attempt of `event` carries (device-lifecycle §8.2.2).
 #[cfg(feature = "test-support")]

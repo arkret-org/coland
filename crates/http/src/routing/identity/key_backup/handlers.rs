@@ -237,8 +237,14 @@ pub(super) async fn put_key_backup(
             ))
         })?;
     // The signed envelope regains its sole backup_id from the protected path.
-    let backup = backup
-        .into_inner()
+    let mut upload = backup.into_inner();
+    let initial_event = upload.initial_active_series_event.take();
+    if initial_event.is_some() && session.agent_session().is_some() {
+        return Err(AppError::capability_denied(
+            "initial series requires the account device",
+        ));
+    }
+    let backup = upload
         .bind_path(typed_backup_id.clone())
         .map_err(|error| AppError::param_invalid(error.to_string()))?;
     let account_actor = local_backup_actor(state, &session.actor)?;
@@ -278,11 +284,12 @@ pub(super) async fn put_key_backup(
         .map_err(|error| AppError::capability_denied(error.to_string()))?;
     let backup_value = key_backup_to_value(&backup)?;
     anchor_key_backup_auth_data_trust_root(state, &session.actor, &backup_value).await?;
-    let request_hash = arkret_canonical::canonical_sha256(&backup).map_err(|error| {
-        AppError::param_invalid(format!(
-            "key backup body is not canonical-hashable: {error}"
-        ))
-    })?;
+    let request_hash =
+        arkret_canonical::canonical_sha256(&(&backup, &initial_event)).map_err(|error| {
+            AppError::param_invalid(format!(
+                "key backup body is not canonical-hashable: {error}"
+            ))
+        })?;
     let authenticated_actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
         idempotency_principal_id.clone(),
         state.service_core_id(),
@@ -329,6 +336,19 @@ pub(super) async fn put_key_backup(
         .map_err(|error| AppError::internal(format!("key backup lookup failed: {error}")))?;
     let duplicate = key_backup_idempotent_retry(existing.as_ref(), &account_actor, &backup_value)?;
     if duplicate {
+        if let Some(event) = &initial_event {
+            let accepted = state
+                .authority_commits()
+                .committed_event(&event.event_id)
+                .await
+                .map_err(|e| AppError::internal(e.to_string()))?;
+            if accepted.is_none_or(|entry| entry.event != *event) {
+                return Err(crate::app_error!(
+                    DuplicateConflict,
+                    "initial series event differs"
+                ));
+            }
+        }
         let outcome = KeysBackupsReplaceResponseBody {
             status: KeyBackupPutStatus::Duplicate,
             backup_id: typed_backup_id,
@@ -346,10 +366,39 @@ pub(super) async fn put_key_backup(
             arkret_models_crypto::KeysBackupsReplaceOperationResponseBody::Account(outcome),
         );
     }
-    enforce_key_backup_series_chain_typed(state, &backup).await?;
-    state
+    if backup.backup_kind == arkret_models_crypto::BackupKind::SecretStorage {
+        enforce_key_backup_series_chain_typed(state, &backup).await?;
+    }
+    let initial = if let Some(event) = initial_event {
+        arkret_event_draft::validate_event_for_submit(&event)
+            .map_err(|e| AppError::schema_violation(e.to_string()))?;
+        let write = crate::state::authority_key_backup_pointer::prepare_pointer(state, &event)
+            .await
+            .map_err(|e| AppError::param_invalid(e.to_string()))?;
+        let created_at = write.queued_at;
+        let record = coland_storage::IdempotencyRecord {
+            authenticated_actor,
+            operation_id: "ak.self.keys.backup.resource.replace".to_owned(),
+            idempotency_key: idempotency_key.clone(),
+            request_hash: request_hash.clone(),
+            response_status: StatusCode::OK.as_u16() as i32,
+            response_body: serde_json::to_value(KeysBackupsReplaceResponseBody {
+                status: KeyBackupPutStatus::Accepted,
+                backup_id: typed_backup_id.clone(),
+                ciphertext_digest,
+            })
+            .map_err(|e| AppError::internal(e.to_string()))?,
+            created_at,
+            expires_at: created_at + jiff::SignedDuration::from_hours(24),
+        };
+        Some((write, record))
+    } else {
+        None
+    };
+    let atomic_replay = initial.is_some();
+    let stored = state
         .key_backups()
-        .store_backup(backup_id.clone(), backup_value)
+        .store_backup(backup_id.clone(), backup_value, initial)
         .await
         .map_err(|error| {
             use coland_storage::ConflictCode;
@@ -446,18 +495,24 @@ pub(super) async fn put_key_backup(
             AppError::internal(error.to_string())
         })?;
     let outcome = KeysBackupsReplaceResponseBody {
-        status: KeyBackupPutStatus::Accepted,
-        backup_id: typed_backup_id,
-        ciphertext_digest,
+        status: if stored.backup_id == typed_backup_id {
+            KeyBackupPutStatus::Accepted
+        } else {
+            KeyBackupPutStatus::Duplicate
+        },
+        backup_id: stored.backup_id,
+        ciphertext_digest: stored.ciphertext_digest,
     };
-    persist_key_backup_idempotency(
-        state,
-        &idempotency_principal_id,
-        &idempotency_key,
-        &request_hash,
-        &outcome,
-    )
-    .await;
+    if !atomic_replay {
+        persist_key_backup_idempotency(
+            state,
+            &idempotency_principal_id,
+            &idempotency_key,
+            &request_hash,
+            &outcome,
+        )
+        .await;
+    }
     json_ok(arkret_models_crypto::KeysBackupsReplaceOperationResponseBody::Account(outcome))
 }
 
@@ -757,6 +812,9 @@ pub(super) async fn delete_key_backup(
         }
         return Err(AppError::not_found("key backup not found"));
     };
+    let backup_kind = serde_json::from_value::<arkret_models_crypto::KeyBackup>(backup.clone())
+        .map_err(|error| AppError::internal(format!("stored backup is invalid: {error}")))?
+        .backup_kind;
     let now = arkret_canonical::Timestamp::now();
     let replay = coland_storage::IdempotencyRecord {
         authenticated_actor: authenticated_actor.clone(),
@@ -819,7 +877,7 @@ pub(super) async fn delete_key_backup(
             "access_kind": "key_backup_delete",
             "backup_id": backup_id.clone(),
             "device_id": session_device_id,
-            "backup_kind": arkret_models_crypto::BackupKind::SecretStorage,
+            "backup_kind": backup_kind,
             "series_id": backup.get("series_id").cloned().unwrap_or(Value::Null),
             "series_sequence": backup.get("series_sequence").cloned().unwrap_or(Value::Null),
             // Which of the four §7.8 online authority branches carried this delete.

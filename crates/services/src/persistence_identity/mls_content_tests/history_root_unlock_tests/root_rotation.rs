@@ -10,11 +10,10 @@ use coland_storage::{
 use coland_storage_postgres::{PgPersistenceStore, PgPool};
 use ed25519_dalek::{Signer as _, SigningKey};
 use horme::RunQueryDsl as _;
-use serde_json::json;
 
 use super::{RootFixture, consume, proof, random, sign_with};
 use crate::persistence_identity::key_backup_tests::device_authorization_history::sign_event;
-use crate::persistence_identity::key_backup_tests::successor;
+use crate::persistence_identity::key_backup_tests::{fresh_deposit, policy_payload};
 
 async fn prepare_policy(
     pool: &PgPool,
@@ -37,7 +36,7 @@ async fn prepare_policy(
     let event = sign_event(
         fixture.pcr.history.raw_event(
             arkret_wire::EventKind::PolicySet,
-            json!({"policy_id":policy.policy_id,"value":policy}),
+            policy_payload(&fixture.pcr, &fixture.policy, &policy),
             &fixture.pcr.history.events[0]
                 .require_realm_id()
                 .expect("fixture Realm"),
@@ -202,7 +201,7 @@ pub(super) async fn exercise(
     };
     keys.push(new_key.clone());
     publish(pool, fixture, overlap, method, seed).await;
-    let mut replacement = successor(original);
+    let mut replacement = fresh_deposit(original);
     replacement.created_at =
         arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     replacement.recovery_policy_ref = Some(RecoveryPolicyRef {
@@ -235,6 +234,8 @@ pub(super) async fn exercise(
         Some(new_key.backup_hpke.key_agreement_ref.to_string());
     let mut rewrapped_bag = bag.clone();
     rewrapped_bag.backup_id = replacement.backup_id.clone();
+    rewrapped_bag.series_id = replacement.series_id.clone();
+    rewrapped_bag.backup_kind = replacement.backup_kind;
     rewrapped_bag.series_sequence = replacement.series_sequence;
     let replacement = arkret_crypto::content_history::seal_content_root_backup(
         replacement,
@@ -273,6 +274,16 @@ pub(super) async fn exercise(
         serde_json::to_value(&verified.items).unwrap(),
         serde_json::to_value(&bag.items).unwrap()
     );
+    for package in [original, &replacement] {
+        assert_eq!(
+            store
+                .delete(package.backup_id.as_str())
+                .await
+                .unwrap_err()
+                .conflict_code(),
+            Some(coland_storage::ConflictCode::FailedPrecondition)
+        );
+    }
     let mut final_policy = next_policy(fixture);
     final_policy.methods = vec![RecoveryMethod::RecoveryUnlock {
         keys: vec![new_key],
@@ -341,21 +352,6 @@ pub(super) async fn exercise(
         .unwrap();
     guard.finish().await.unwrap();
     assert_eq!(delivered, replacement);
-    // Disabling the recovery-signing factor does not revoke the independently
-    // scoped backup HPKE agreement or this already-current Device credential.
-    let mut disable_factor = next_policy(fixture);
-    let RecoveryMethod::RecoveryUnlock { keys } = &mut disable_factor.methods[0] else {
-        unreachable!()
-    };
-    keys[0].revoked_at = Some(arkret_canonical::normalize_timestamp_canonical(
-        arkret_canonical::Timestamp::now(),
-    ));
-    publish(pool, fixture, disable_factor, method, seed).await;
-    let (_, guard) = store
-        .human_pcr_history_unlock_delivery(reader, &signed, "authenticated-session:jkt")
-        .await
-        .unwrap();
-    guard.finish().await.unwrap();
     // A missing original index is not replaced by trusting an arbitrary new
     // packet that merely claims the same public root ref.
     let mut conn = pool.get().await.unwrap();
@@ -474,8 +470,50 @@ async fn first_put_root_requires_recipient_overlap_before_any_encrypted_original
     let RecoveryMethod::RecoveryUnlock { keys } = &mut overlap.methods[0] else {
         unreachable!()
     };
-    keys.push(replacement);
+    let original_key = keys[0].clone();
+    keys.push(replacement.clone());
     publish(&pool, &mut fixture, overlap, &method, &[81; 32]).await;
+    let deposit = |recipient: &RecoveryKeyEntry| {
+        let mut package = fresh_deposit(&fixture.package);
+        package.created_at = fixture.policy.issued_at;
+        package.recovery_policy_ref = Some(RecoveryPolicyRef {
+            policy_id: fixture.policy.policy_id.clone(),
+            policy_revision: fixture.policy.policy_revision,
+        });
+        package.encryption.recipient_key_ref =
+            Some(recipient.backup_hpke.key_agreement_ref.to_string());
+        crate::persistence_identity::key_backup_tests::sealed(package)
+    };
+    let first = deposit(&original_key);
+    let second = deposit(&replacement);
+    let retry = deposit(&replacement);
+    assert_ne!(second.encryption.aead.enc, retry.encryption.aead.enc);
+    let (one, two, repeated) = tokio::join!(
+        store.store_backup(first.backup_id.to_string(), serde_json::json!(first), None),
+        store.store_backup(
+            second.backup_id.to_string(),
+            serde_json::json!(second),
+            None
+        ),
+        store.store_backup(retry.backup_id.to_string(), serde_json::json!(retry), None)
+    );
+    assert_eq!(one.unwrap(), first);
+    let winner = two.unwrap();
+    assert_eq!(winner, repeated.unwrap());
+    assert!(winner == second || winner == retry);
+    assert_ne!(first.backup_id, winner.backup_id);
+    let mut rollback = next_policy(&fixture);
+    rollback.methods = vec![RecoveryMethod::RecoveryUnlock {
+        keys: vec![original_key],
+    }];
+    publish(&pool, &mut fixture, rollback, &method, &[81; 32]).await;
+    assert!(
+        persistence
+            .key_backups()
+            .delete(winner.backup_id.as_str())
+            .await
+            .unwrap()
+    );
     assert!(
         store
             .backup(fixture.package.backup_id.as_str())

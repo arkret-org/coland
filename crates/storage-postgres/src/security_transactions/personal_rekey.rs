@@ -6,7 +6,6 @@ use arkret_wire::{CommittedEventRef, Event, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::{Jsonb, Text};
-use diesel_async::AsyncConnection as _;
 use horme::{OptionalExtension as _, RunQueryDsl as _};
 use serde_json::json;
 
@@ -249,19 +248,18 @@ pub(crate) async fn finish_root(
             crate::content_dependencies::validate_original_root_basis(conn, ctx, &declaration)
                 .await?;
         }
-        crate::key_backup_history::recipient(conn, backup).await?;
-        let pointer = crate::key_backup_current_states::confirmed_key_backup_pointer_in_connection(
-            conn, account,
+        let Some(backup_refs) = crate::content_root_packages::covering_deposits(
+            conn,
+            &backup.actor_id,
+            &root.clone().into(),
+            ctx,
+            None,
         )
-        .await?;
-        if pointer
-            .as_ref()
-            .and_then(|state| state.secret_storage.series_id())
-            != Some(&backup.series_id)
-        {
-            // A staged package can be stored before the Device selects its series.
+        .await?
+        else {
+            // The episode stays open until the final required recipient is covered.
             continue;
-        }
+        };
         let result = ContentScopeCleanup::Rekeyed {
             state: arkret_models_crypto::content_history::RekeyedState::Rekeyed,
             effective_scope: ctx.effective_scope.clone(),
@@ -274,55 +272,13 @@ pub(crate) async fn finish_root(
             },
             remaining_old_leaf_count: 0,
             root_refs: vec![root.clone().into()],
-            backup_refs: vec![backup.backup_id.clone()],
+            backup_refs,
         };
         sql_query("INSERT INTO content_recovery_scope_results(authorization_event_ref,scope_key,winning_commit_id,scope_cleanup)
             VALUES($1,$2,$3,$4) ON CONFLICT(authorization_event_ref,scope_key) DO NOTHING")
             .bind::<Text,_>(auth.as_str()).bind::<Text,_>(&key).bind::<Text,_>(commit.commit_id.as_str())
             .bind::<Jsonb,_>(json!(result)).execute(&mut *conn).await.map_err(PersistenceError::database)?;
         super::recovery_cleanup::publish(conn, &inventory).await?;
-    }
-    Ok(())
-}
-
-/// A signed series selection can make an already staged replacement package readable.
-/// Only the native Device pointer unit calls this, after installing its accepted cut.
-pub(crate) async fn selected_series(
-    conn: &mut AsyncPgConnection,
-    actor: &arkret_wire::ActorId,
-    series: &arkret_wire::BackupSeriesId,
-) -> PersistenceResult<()> {
-    let ids = sql_query("SELECT to_jsonb(b.id) AS payload FROM key_backup_identities i
-        JOIN key_backups b ON b.id=i.id
-        JOIN content_recovery_episodes e ON e.authorization_event_ref=b.payload->'signature_proof'->>'device_authorize_event_id'
-        WHERE i.actor_id=$1 AND i.series_id=$2 AND e.actor_id=$3 AND e.state='prepared'
-        AND e.security_completed_at IS NULL AND EXISTS(SELECT 1 FROM jsonb_array_elements(i.content_index) item
-        JOIN canonical_events ev ON ev.envelope->>'event_id'=item->'root_context'->>'group_state_event_id'
-        WHERE ev.kind='ak.mls.commit' AND ev.envelope->'payload'->'recovery_binding'->>'authorization_event_id'=e.authorization_event_ref)
-        ORDER BY i.series_sequence")
-        .bind::<Text,_>(actor.to_string()).bind::<Text,_>(series.as_str()).bind::<Jsonb,_>(json!(actor))
-        .load::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    for id in ids {
-        let outcome = conn
-            .transaction::<_, crate::PgTransactionError, _>(async |conn| {
-                let row = sql_query("SELECT payload FROM key_backups WHERE id=($1 #>> '{}')::uuid")
-                    .bind::<Jsonb, _>(id.payload)
-                    .get_result::<JsonPayloadRow>(&mut *conn)
-                    .await?;
-                let backup: KeyBackup =
-                    serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
-                Ok(finish_root(conn, &backup).await?)
-            })
-            .await
-            .map_err(crate::PgTransactionError::into_persistence);
-        match outcome {
-            Err(
-                PersistenceError::Conflict(_)
-                | PersistenceError::NotFound(_)
-                | PersistenceError::SchemaViolation(_),
-            ) => continue,
-            result => result?,
-        }
     }
     Ok(())
 }

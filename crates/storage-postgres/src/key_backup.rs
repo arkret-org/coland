@@ -190,14 +190,34 @@ async fn require_personal_root_writer(
             return Err(denied());
         }
         crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm_id).await?;
-        // Replacement packets may preserve an already admitted historical root in the same native
-        // custody.
+        if subject != &owner {
+            return Err(denied());
+        }
+        // Rewraps retain the first admitted owner/context even if the original
+        // ciphertext or its first business use is unavailable.
         let root = item.root_ref.as_ref().ok_or_else(denied)?;
-        let known = diesel::sql_query("SELECT EXISTS(SELECT 1 FROM content_original_roots WHERE root_ref=$1 AND backup_actor_id=$2 AND root_context=$3) AS present")
-            .bind::<Text,_>(root.as_str()).bind::<Text,_>(backup.actor_id.to_string()).bind::<Jsonb,_>(serde_json::json!(context))
-            .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
-        if known {
-            continue;
+        if backup.backup_kind == arkret_models_crypto::BackupKind::ContentEpochRootDeposit {
+            let known = sql_query("SELECT to_jsonb(id) AS payload FROM key_backup_identities
+                WHERE actor_id=$1 AND content_index @> $2 ORDER BY id LIMIT 1 FOR SHARE")
+                .bind::<Text,_>(backup.actor_id.to_string())
+                .bind::<Jsonb,_>(serde_json::json!([{"item_kind":"content_epoch_root","root_ref":root,"root_context":context}]))
+                .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+            if let Some(known) = known {
+                let id = arkret_wire::BackupId::new(format!(
+                    "ak:backup:{}",
+                    known.payload.as_str().ok_or_else(denied)?
+                ))
+                .map_err(PersistenceError::database)?;
+                crate::content_root_packages::require_original_binding(
+                    conn,
+                    &[id],
+                    &backup.actor_id,
+                    &root.clone().into(),
+                    context,
+                )
+                .await?;
+                continue;
+            }
         }
         let group = crate::mls_group_current_states::held_current_value_in_connection(
             conn,
@@ -215,9 +235,6 @@ async fn require_personal_root_writer(
             return Err(denied());
         }
         if &crate::agent_root_backup::sidecar_context(conn, sidecar_id).await? != context {
-            return Err(denied());
-        }
-        if subject != &owner {
             return Err(denied());
         }
         if admission.deposit_agent().is_none() {
@@ -293,7 +310,10 @@ pub(crate) async fn put_key_backup_in_connection(
     if let Some(account) = typed.actor_id.as_account_id() {
         crate::pcr_private_authority::require_active_account_owner(conn, account).await?;
     }
-    lock_backup_series_in_connection(conn, &typed.actor_id).await?;
+    let deposit = typed.backup_kind == arkret_models_crypto::BackupKind::ContentEpochRootDeposit;
+    if !deposit {
+        lock_backup_series_in_connection(conn, &typed.actor_id).await?;
+    }
     let identity = sql_query(format!(
         "SELECT {IDENTITY_COLUMNS} FROM key_backup_identities WHERE id=$1 FOR SHARE"
     ))
@@ -332,47 +352,53 @@ pub(crate) async fn put_key_backup_in_connection(
             )),
         };
     }
-    core_keys::guard_put(conn, &typed).await?;
+    if !deposit {
+        core_keys::guard_put(conn, &typed).await?;
+    }
     require_personal_root_writer(conn, admission, &typed).await?;
-    let predecessor = sql_query(format!("SELECT {IDENTITY_COLUMNS} FROM key_backup_identities WHERE actor_id=$1 AND series_id=$2 ORDER BY series_sequence DESC LIMIT 1 FOR SHARE"))
+    if !deposit {
+        let predecessor = sql_query(format!("SELECT {IDENTITY_COLUMNS} FROM key_backup_identities WHERE actor_id=$1 AND series_id=$2 ORDER BY series_sequence DESC LIMIT 1 FOR SHARE"))
         .bind::<Text,_>(&actor).bind::<Text,_>(typed.series_id.as_str())
         .get_result::<BackupIdentityRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    match predecessor {
-        None if typed.series_sequence == 0 => {}
-        Some(previous) => {
-            let sequence =
-                u64::try_from(previous.series_sequence).map_err(PersistenceError::database)?;
-            if sequence.checked_add(1) != Some(typed.series_sequence) {
+        match predecessor {
+            None if typed.series_sequence == 0 => {}
+            Some(previous) => {
+                let sequence =
+                    u64::try_from(previous.series_sequence).map_err(PersistenceError::database)?;
+                if sequence.checked_add(1) != Some(typed.series_sequence) {
+                    return Err(PersistenceError::Conflict(
+                        "series_seq_not_monotonic: successor must follow the admitted series head"
+                            .into(),
+                    ));
+                }
+                if previous.deleted_at.is_some() {
+                    return Err(PersistenceError::Conflict(
+                        "series_predecessor_not_found: the admitted predecessor was deleted".into(),
+                    ));
+                }
+                if typed
+                    .supersedes_id
+                    .as_ref()
+                    .map(arkret_wire::BackupId::as_str)
+                    != Some(previous.backup_id.as_str())
+                    || typed
+                        .supersedes_digest
+                        .as_ref()
+                        .map(arkret_wire::Hash::as_str)
+                        != Some(previous.signing_payload_digest.as_str())
+                {
+                    return Err(PersistenceError::Conflict(
+                        "series_chain_broken: successor does not bind the admitted predecessor"
+                            .into(),
+                    ));
+                }
+            }
+            None => {
                 return Err(PersistenceError::Conflict(
-                    "series_seq_not_monotonic: successor must follow the admitted series head"
+                    "series_predecessor_not_found: backup successor has no durable predecessor"
                         .into(),
                 ));
             }
-            if previous.deleted_at.is_some() {
-                return Err(PersistenceError::Conflict(
-                    "series_predecessor_not_found: the admitted predecessor was deleted".into(),
-                ));
-            }
-            if typed
-                .supersedes_id
-                .as_ref()
-                .map(arkret_wire::BackupId::as_str)
-                != Some(previous.backup_id.as_str())
-                || typed
-                    .supersedes_digest
-                    .as_ref()
-                    .map(arkret_wire::Hash::as_str)
-                    != Some(previous.signing_payload_digest.as_str())
-            {
-                return Err(PersistenceError::Conflict(
-                    "series_chain_broken: successor does not bind the admitted predecessor".into(),
-                ));
-            }
-        }
-        None => {
-            return Err(PersistenceError::Conflict(
-                "series_predecessor_not_found: backup successor has no durable predecessor".into(),
-            ));
         }
     }
     let signing_digest = arkret_canonical::sha256_digest(
@@ -846,7 +872,15 @@ impl KeyBackupStore for PgKeyBackupStore {
     ) -> PersistenceResult<Value> {
         self.consume_unlock_entry(command).await
     }
-    async fn put(&self, backup_id: String, payload: Value) -> PersistenceResult<()> {
+    async fn put_unit(
+        &self,
+        backup_id: String,
+        payload: Value,
+        initial: Option<(
+            coland_storage::KeyBackupActiveSeriesCommitWrite,
+            coland_storage::IdempotencyRecord,
+        )>,
+    ) -> PersistenceResult<arkret_models_crypto::KeyBackup> {
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
@@ -855,9 +889,71 @@ impl KeyBackupStore for PgKeyBackupStore {
                 serde_json::from_value(payload.clone()).map_err(PersistenceError::database)?;
             let admission =
                 crate::key_backup_authority::verify_backup_writer(conn, &backup).await?;
-            put_key_backup_in_connection(conn, &backup_id, &payload, &admission)
-                .await
-                .map_err(crate::PgTransactionError::from)
+            if let Some((write,replay))=&initial {
+                let event=&write.commit.event;
+                let record:arkret_models_kernel::events_payloads::key_backup::KeyBackupActiveSeries =
+                    serde_json::from_value(serde_json::to_value(&event.payload).map_err(PersistenceError::database)?)
+                    .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+                if backup.backup_kind != arkret_models_crypto::BackupKind::SecretStorage
+                    || backup.series_sequence!=0 || backup.actor_id!=event.actor_id || backup.actor_id!=replay.authenticated_actor
+                    || backup.series_id!=record.active_series_id || record.series_pointer_revision!=1
+                    || !record.previous_series_ids.is_empty() || record.source_commit_ref!=backup.source_commit_ref
+                    || record.signature_proof.verification_method!=backup.signature_proof.verification_method
+                    || record.signature_proof.device_authorize_event_id!=backup.signature_proof.device_authorize_event_id {
+                    return Err(PersistenceError::SchemaViolation("initial series does not match backup writer and checkpoint".into()).into());
+                }
+                crate::security_transactions::refuse_rotation_reserved_pointer_in_connection(conn,&event.event_id).await?;
+            }
+            if backup.backup_kind == arkret_models_crypto::BackupKind::ContentEpochRootDeposit {
+                lock_backup_series_in_connection(conn, &backup.actor_id).await?;
+                let actor = backup.actor_id.to_string();
+                let root = &backup.contents[0];
+                let context = root.root_context.as_ref().ok_or_else(|| PersistenceError::SchemaViolation("deposit lacks root context".into()))?;
+                if let Some(identity) = sql_query(format!("SELECT {IDENTITY_COLUMNS} FROM key_backup_identities WHERE id=$1 FOR SHARE"))
+                    .bind::<sql_types::Uuid,_>(ids::typed_uuid_part_expect_internal(&backup_id))
+                    .get_result::<BackupIdentityRow>(&mut *conn).await.optional()? {
+                    if identity.deleted_at.is_some() || identity.actor_id != actor {
+                        return Err(PersistenceError::Conflict("duplicate_conflict: unavailable backup identity".into()).into());
+                    }
+                    let retained = crate::content_root_packages::read_retained_envelope(conn, &backup.backup_id).await?;
+                    if retained != backup || retained.expires_at.is_some_and(|until| until <= arkret_canonical::Timestamp::now()) {
+                        return Err(PersistenceError::Conflict("duplicate_conflict: immutable deposit differs or expired".into()).into());
+                    }
+                    return Ok(retained);
+                }
+                let key = arkret_canonical::canonical_sha256(&(&actor, &context.effective_scope, &backup.recovery_policy_ref, &root.root_ref))
+                    .map_err(PersistenceError::database)?;
+                sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                    .bind::<Text,_>(key).execute(&mut *conn).await?;
+                let existing = sql_query("SELECT payload FROM key_backups
+                    WHERE actor_id=$1 AND backup_kind='content_epoch_root_deposit'
+                    AND payload#>'{contents,0,root_context,effective_scope}'=$2::jsonb#>'{contents,0,root_context,effective_scope}'
+                    AND payload->'recovery_policy_ref'=$2::jsonb->'recovery_policy_ref'
+                    AND payload#>>'{contents,0,root_ref}'=$2::jsonb#>>'{contents,0,root_ref}'
+                    AND payload#>>'{encryption,recipient_key_ref}'=$2::jsonb#>>'{encryption,recipient_key_ref}'
+                    FOR SHARE")
+                    .bind::<Text,_>(&actor).bind::<Jsonb,_>(&payload)
+                    .get_result::<JsonPayloadRow>(&mut *conn).await.optional()?;
+                if let Some(existing) = existing {
+                    let winner: arkret_models_crypto::KeyBackup = serde_json::from_value(existing.payload)
+                        .map_err(PersistenceError::database)?;
+                    if winner.contents[0].root_context != root.root_context
+                        || winner.expires_at.is_some_and(|at| at <= arkret_canonical::Timestamp::now())
+                        || (winner.backup_id == backup.backup_id && serde_json::json!(&winner) != payload) {
+                        return Err(PersistenceError::Conflict("duplicate_conflict: root deposit differs".into()).into());
+                    }
+                    return Ok(winner);
+                }
+            }
+            put_key_backup_in_connection(conn, &backup_id, &payload, &admission).await?;
+            if let Some((write,replay))=initial {
+                if !matches!(crate::key_backup_current_states::commit_key_backup_pointer_unit_in_connection(conn,&write).await?,
+                    coland_storage::KeyBackupActiveSeriesCommitOutcome::Committed(_)) {
+                    return Err(PersistenceError::Conflict("duplicate_conflict: initial pointer already exists".into()).into());
+                }
+                crate::idempotency::record_exact_idempotency_in_connection(conn,&replay).await?;
+            }
+            Ok(backup)
         })
         .await
         .map_err(crate::PgTransactionError::into_persistence)

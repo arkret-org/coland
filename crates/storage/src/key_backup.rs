@@ -358,7 +358,19 @@ pub trait KeyBackupStore: Send + Sync {
     async fn unlock_challenge(&self, authority_id: &str) -> PersistenceResult<Option<Value>>;
     async fn consume_unlock(&self, command: KeyBackupUnlockCommand<'_>)
     -> PersistenceResult<Value>;
-    async fn put(&self, backup_id: String, payload: Value) -> PersistenceResult<()>;
+    async fn put(
+        &self,
+        backup_id: String,
+        payload: Value,
+    ) -> PersistenceResult<arkret_models_crypto::KeyBackup> {
+        self.put_unit(backup_id, payload, None).await
+    }
+    async fn put_unit(
+        &self,
+        backup_id: String,
+        payload: Value,
+        initial: Option<(KeyBackupActiveSeriesCommitWrite, crate::IdempotencyRecord)>,
+    ) -> PersistenceResult<arkret_models_crypto::KeyBackup>;
     async fn get(&self, backup_id: &str) -> PersistenceResult<Option<Value>>;
     async fn delete(&self, backup_id: &str) -> PersistenceResult<bool>;
     async fn snapshot_all(&self) -> PersistenceResult<Vec<Value>>;

@@ -895,7 +895,7 @@ async fn accepted_forward_witness_recovery_scenario() {
                 .unwrap()
                 .endpoint_auth_bundle
                 .clone(),
-            join_admission_receipt_digest: None,
+            join_grant: None,
             local_service_id: human.pcr.history.account.station_id.clone(),
             authority: join.authority_commit.expected_authority.clone(),
             historical_commit: None,
@@ -2692,7 +2692,7 @@ fn accepted_own_leave_scenario(
                 commit: commit.clone(),
                 producer_signer_fact: join.authority_commit.producer_signer_fact.clone(),
                 genesis_event_ref: None,
-                join_admission_receipt_digest: None,
+                join_grant: None,
                 role: CommittedReplicaRole::OpeningJoin {
                     member_account_id: human.pcr.history.account.clone(),
                 },

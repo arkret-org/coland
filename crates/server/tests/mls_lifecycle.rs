@@ -541,7 +541,11 @@ async fn native_claim_source(
     assert_eq!(proof.leaf_signature_key_base64url, leaf_key);
     let source = persistence
         .mls_key_packages()
-        .claim_source_for_add(&welcome.keypackage_claim_ref)
+        .claim_source_for_add(
+            &welcome.keypackage_claim_ref,
+            &proof.requester_actor_id,
+            Some(&proof.request_digest),
+        )
         .await
         .unwrap()
         .expect("durable source for the accepted claim");
@@ -551,7 +555,7 @@ async fn native_claim_source(
 
 fn first_leaf_allocation(
     target: &Member,
-    committer: &Member,
+    _committer: &Member,
     join: &EventCommitRequest,
     genesis: &EventCommitRequest,
 ) -> arkret_wire::MlsLeafAllocation {
@@ -572,7 +576,9 @@ fn first_leaf_allocation(
         target_membership_commit_id: join.authority_commit.commit.commit_id.clone(),
         effective_scope: scope.clone(),
         target: signer(target),
-        committer: signer(committer),
+        committer: arkret_wire::MlsLeafCommitter::Current(
+            arkret_wire::MlsScopeMember::AnyCurrentScopeMember,
+        ),
         issued_at: at,
         expires_at: at + jiff::SignedDuration::from_mins(5),
         replaced_leaf: None,

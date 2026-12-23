@@ -17,7 +17,7 @@ use arkret_models_kernel::events_payloads::device_identity::{
 use arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput;
 use arkret_wire::{
     CommittedEventRef, DeviceId, DidUrl, EventKind, Hash, IdempotencyKey, PcrGenesisUnit,
-    StreamCommit, StreamCommitAuthorityRef, TrustDomainId, WebOrigin,
+    StreamCommit, StreamCommitAuthorityRef, WebOrigin,
 };
 use coland_storage::{
     AcceptedDeviceAuthorizationOutcome, AuthorityCommitTransaction, CurrentRealmAuthority,
@@ -157,7 +157,7 @@ impl PcrGenesisFixture {
                     .unwrap(),
                 audience_id: station.clone(),
                 origin: WebOrigin::new("https://principal.example").unwrap(),
-                trust_domain: TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
+                trust_domain: history.initial_policy.trust_domain.clone(),
                 verification_key_multibase: arkret_canonical::ed25519_pubkey_to_did_key_multibase(
                     &ed25519_dalek::SigningKey::from_bytes(&root_seed)
                         .verifying_key()
@@ -189,8 +189,12 @@ impl PcrGenesisFixture {
             registration_did_evidence: evidence,
             identity_creation_control_proof: Some(proof),
             account_registration_control_proof: None,
-            genesis_unit: PcrGenesisUnit::new(create.clone(), authorize.clone())
-                .expect("closed PCR genesis unit"),
+            genesis_unit: PcrGenesisUnit::new(
+                create.clone(),
+                authorize.clone(),
+                history.events[2].clone(),
+            )
+            .expect("closed PCR genesis unit"),
         };
         let authority = CurrentRealmAuthority {
             realm_id: create.require_realm_id().expect("Realm fixture").clone(),
@@ -202,6 +206,7 @@ impl PcrGenesisFixture {
         let transactions = [
             (create, history.commits[0].clone()),
             (authorize, history.commits[1].clone()),
+            (history.events[2].clone(), history.commits[2].clone()),
         ]
         .map(|(event, commit)| AuthorityCommitTransaction {
             expected_authority: authority.clone(),
@@ -316,7 +321,7 @@ impl PcrGenesisFixture {
                 authorized_by: DeviceOrPrincipalRef::DeviceId(
                     self.history.founding_device_id.clone(),
                 ),
-                not_before: self.history.events[1].created_at,
+                not_before: self.history.commits.last().unwrap().committed_at,
                 expires_at: None,
                 binding: DeviceAuthorizationBindingKind::AcceptedDevice,
                 authorized_device_generation: 1,

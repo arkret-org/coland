@@ -106,7 +106,7 @@ async fn require_allocation_basis(
     let request = &admission.request;
     // The generic membership check does not authorize an ordinary Human
     // allocation. Only an independently established Realm profile can use
-    // its own contract instead of the winning join receipt or leaf grant.
+    // its own contract instead of the winning join grant or leaf grant.
     if request.claim_purpose == PeerKeyPackageClaimPurpose::RealmMembership
         && matches!(request.intended_scope, arkret_wire::ScopeRef::Realm { .. })
         && matches!(
@@ -133,7 +133,7 @@ async fn require_allocation_basis(
             }
             Some(RealmPurpose::Collaboration) => {
                 return Err(super::denied(
-                    "ordinary Human allocation requires the winning receipt or a leaf authorization",
+                    "ordinary Human allocation requires the winning grant or a leaf authorization",
                 ));
             }
             None => return Err(super::denied("no verified Realm profile for allocation")),

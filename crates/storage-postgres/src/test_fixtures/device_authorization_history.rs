@@ -451,7 +451,7 @@ impl DeviceHistoryFixture {
                 principal_did: did.clone(),
                 genesis_salt: GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
                     .unwrap(),
-                trust_domain: TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
+                trust_domain: initial_policy.trust_domain.clone(),
                 initial_resolution: ResolutionCommitment {
                     did: did.clone(),
                     method_history_head: verified_root.log_head_digest.to_string(),
@@ -511,6 +511,8 @@ impl DeviceHistoryFixture {
             fixture.founding_device_signing_seed,
         );
         fixture.append(vec![create, authorize]);
+        let policy=fixture.event(EventKind::PolicySet,serde_json::json!({"policy_id":fixture.initial_policy.policy_id,"value":fixture.initial_policy}));
+        fixture.append(vec![policy]);
         fixture
     }
 

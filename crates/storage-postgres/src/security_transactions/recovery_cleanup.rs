@@ -128,7 +128,10 @@ async fn roots(
     ids: &[BackupId],
     winner: Option<&EventId>,
 ) -> PersistenceResult<()> {
+    let required = crate::key_backup_history::required_recipients(conn, actor).await?;
+    crate::key_backup::lock_backup_series_in_connection(conn, actor).await?;
     let mut found = BTreeSet::new();
+    let mut coverage = std::collections::BTreeMap::new();
     let is_sidecar = crate::sidecar_authority_cut::private_id(conn, scope)
         .await?
         .is_some();
@@ -137,6 +140,7 @@ async fn roots(
         if !index.covers_personal_scope(actor, scope, is_sidecar) {
             return Err(invalid("backup belongs to another subject"));
         }
+        let mut used = false;
         for (root, context) in &index.roots {
             if !wanted.contains(root)
                 || &context.effective_scope != scope
@@ -144,7 +148,7 @@ async fn roots(
             {
                 continue;
             }
-            let (_, until) = crate::content_root_packages::current_root_in_connection(
+            let (_, until, keys) = crate::content_root_packages::current_root_in_connection(
                 conn,
                 id,
                 &index.actor,
@@ -156,8 +160,21 @@ async fn roots(
             if until <= arkret_canonical::Timestamp::now() {
                 return Err(invalid("last sufficient root expired"));
             }
+            used = true;
+            coverage
+                .entry(root.clone())
+                .or_insert_with(BTreeSet::new)
+                .extend(keys);
             found.insert(root.clone());
         }
+        if !used {
+            return Err(invalid("unrelated cleanup backup reference"));
+        }
+    }
+    if coverage.values().any(|keys| !required.is_subset(keys)) {
+        return Err(PersistenceError::Conflict(
+            "failed_precondition: cleanup lacks required recovery recipient".into(),
+        ));
     }
     if found.iter().collect::<BTreeSet<_>>() != wanted {
         return Err(invalid("missing sufficient root package"));

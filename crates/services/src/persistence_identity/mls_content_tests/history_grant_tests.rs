@@ -89,8 +89,8 @@ type PreparedHistory = (
 );
 
 async fn prepare_history(pool: &PgPool) -> PreparedHistory {
-    let fixture = fixture_future(|| RootFixture::new(pool.clone())).await;
-    let discussion = fixture_future(|| owner_discussion(pool, &fixture)).await;
+    let mut fixture = fixture_future(|| RootFixture::new(pool.clone())).await;
+    let discussion = fixture_future(|| owner_discussion(pool, &mut fixture)).await;
     let prepared = fixture_future(|| prepared_group_from_discussion(pool, discussion, false)).await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     fixture_future(|| uow.commit_event(prepared.request.clone()))

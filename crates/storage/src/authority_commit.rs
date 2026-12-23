@@ -41,16 +41,6 @@ pub fn clamp_monotonic_committed_at(
     Ok(requested_at)
 }
 
-/// A delivered cross-Station KeyPackage claim whose exact pair Welcome may
-/// have been consumed since the last source-side observation.
-#[derive(Clone, Debug)]
-pub struct DirectConversationPendingPeerClaimQuery {
-    pub peer_id: String,
-    pub original_request_body: String,
-    pub claim_request_token: String,
-    pub request_digest: String,
-}
-
 /// Result of a caller-scoped stream scan at one governing read cut. The
 /// caller is an authenticated Account (`self`) or peer Station (`peer`).
 #[derive(Clone, Debug, PartialEq)]
@@ -328,7 +318,7 @@ pub type MembershipCompensationSigner<'a> = &'a (
 #[derive(Clone, Debug)]
 pub struct MembershipCompensationActivation {
     pub join: CommittedEventRecord,
-    pub receipt: arkret_wire::MlsJoinAdmissionReceipt,
+    pub grant: arkret_wire::MlsJoinKeypackageGrant,
 }
 
 pub type RealmStateSnapshotSigner<'a> = &'a (
@@ -1077,7 +1067,7 @@ impl DirectConversationFoundingCommitUnit {
 pub struct PcrGenesisCommitUnit {
     pub submission: arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput,
     pub exact_request_body: Vec<u8>,
-    pub transactions: [AuthorityCommitTransaction; 2],
+    pub transactions: [AuthorityCommitTransaction; 3],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1103,6 +1093,7 @@ impl PcrGenesisCommitUnit {
         }
         let first = &self.transactions[0];
         let second = &self.transactions[1];
+        let third = &self.transactions[2];
         let authority = &first.expected_authority;
         let expected_stream = StreamRef::Realm {
             realm_id: self.submission.pcr_realm_id.clone(),
@@ -1118,6 +1109,11 @@ impl PcrGenesisCommitUnit {
             || second.expected_authority != *authority
             || first.event != *self.submission.genesis_unit.create()
             || second.event != *self.submission.genesis_unit.founding_authorize()
+            || third.event != *self.submission.genesis_unit.initial_policy()
+            || third.expected_authority != *authority
+            || third.commit.stream_ref != expected_stream
+            || third.commit.stream_position != 2
+            || third.commit.previous_commit_ref.as_ref() != Some(&second.commit.commit_id)
             || first.commit.stream_ref != expected_stream
             || second.commit.stream_ref != expected_stream
             || first.commit.stream_position != 0
@@ -1129,12 +1125,12 @@ impl PcrGenesisCommitUnit {
             })
         {
             return Err(arkret_wire::WireError::Protocol(
-                "PCR genesis transaction does not bind its ordered Event and Commit pair"
-                    .to_owned(),
+                "PCR genesis transaction does not bind its ordered Events and Commits".to_owned(),
             ));
         }
         first.validate()?;
         second.validate()?;
+        third.validate()?;
         Ok(())
     }
 }
@@ -1188,9 +1184,45 @@ impl OrdinaryRealmBootstrapCommitUnit {
                 }
             }
             transaction.validate()?;
+            let founder = first
+                .producer_signer_fact
+                .as_ref()
+                .and_then(|f| f.as_account_device());
+            let signer = transaction
+                .producer_signer_fact
+                .as_ref()
+                .and_then(|f| f.as_account_device());
+            match (founder, signer) {
+                (Some(a), Some(b)) if arkret_models_collaboration::authority_commit::same_founding_device_authority(a, b) => {}
+                (None, None) if transaction.mls_state.is_none() => {}
+                _ => return Err(founding_unit_invalid("mixed or missing founding Device authority")),
+            }
+            if transaction.event.kind == arkret_wire::EventKind::MlsGenesis {
+                let fact =
+                    signer.ok_or_else(|| founding_unit_invalid("missing creator authority"))?;
+                let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
+                    serde_json::from_value(serde_json::Value::Object(
+                        transaction.event.payload.clone().into_iter().collect(),
+                    ))
+                    .map_err(|_| founding_unit_invalid("invalid Genesis payload"))?;
+                payload.validate()?;
+                if payload.creator_leaf_authority.endpoint
+                    != (arkret_wire::EndpointId::Device {
+                        device_id: fact.device_id.clone(),
+                    })
+                    || payload.creator_leaf_authority.authorization_event_ref
+                        != fact.key.authorization_ref.event_id
+                    || payload.effective_scope() != &transaction.event.scope_ref
+                {
+                    return Err(founding_unit_invalid(
+                        "Genesis does not bind the founding Device",
+                    ));
+                }
+            }
             if submitted.event != transaction.event
                 || transaction.expected_authority != first.expected_authority
                 || transaction.mls_state.is_some()
+                    != (transaction.event.kind == arkret_wire::EventKind::MlsGenesis)
                 || !transaction.welcomes.is_empty()
             {
                 return Err(arkret_wire::WireError::Protocol(
@@ -1691,7 +1723,7 @@ pub enum CommittedReplicaRole {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommittedReplica {
     pub endpoint_auth_bundle: Option<arkret_wire::EndpointAuthBundleEntry>,
-    pub join_admission_receipt_digest: Option<arkret_wire::Hash>,
+    pub join_grant: Option<Box<arkret_wire::MlsJoinKeypackageGrant>>,
     /// This Station's own service id; a replica never names it as governance.
     pub local_service_id: arkret_wire::DidCoreId,
     /// The verified remote current authority the source Commit verified under.
@@ -2251,6 +2283,16 @@ pub use port_mls::MlsPort;
 pub use port_producer::ProducerPort;
 pub use port_replica::ReplicaPort;
 pub use port_sidecar::SidecarPort;
+
+#[derive(Debug, Clone)]
+pub enum SidecarEnsureReceipt {
+    Committed {
+        committed_event_refs: Vec<arkret_wire::CommittedEventRef>,
+    },
+    Duplicate {
+        committed_event_refs: Vec<arkret_wire::CommittedEventRef>,
+    },
+}
 pub use port_snapshot::SnapshotPort;
 pub use port_stream_commit::StreamCommitPort;
 

@@ -55,10 +55,8 @@ impl SidecarPort for PgAuthorityCommitStore {
     async fn commit_sidecar_ensure(
         &self,
         request: &arkret_models_collaboration::sidecar_operations::SidecarEnsureJournalEntry,
-        positions: &[coland_storage::PrivatePosition; 2],
-    ) -> PersistenceResult<
-        Option<arkret_models_collaboration::sidecar_operations::SidecarEnsureResponseBody>,
-    > {
+        positions: &[coland_storage::PrivatePosition],
+    ) -> PersistenceResult<Option<coland_storage::SidecarEnsureReceipt>> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
             crate::sidecar_current_states::ensure(conn, request, positions).await

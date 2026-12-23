@@ -543,6 +543,9 @@ fn agent_recipient_operation(method: &str, path: &str) -> Option<&'static str> {
         ("POST", "/_arkret/self/mls/roster-authority/resolve") => {
             Some(ServiceOperationId::SELF_MLS_ROSTER_AUTHORITY_READ_RESOLVE_V1)
         }
+        ("POST", "/_arkret/self/mls/first-leaves/reconcile") => {
+            Some(ServiceOperationId::SELF_MLS_FIRST_LEAF_COMMAND_RECONCILE_V1)
+        }
         ("POST", "/_arkret/self/mls/removal-targets/resolve") => {
             Some(ServiceOperationId::SELF_MLS_REMOVAL_TARGET_READ_RESOLVE_V1)
         }

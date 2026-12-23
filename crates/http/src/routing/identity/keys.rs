@@ -136,6 +136,57 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
     )>,
 > {
     use arkret_models_identity::AccountDeviceSignerEvidence;
+    use coland_services::ServiceError;
+    let Some((bundle, authorization_ref, attested_at, expires_at, min_chain_cert_expires_at)) =
+        current_local_device(state, account_id, device_id, facet).await?
+    else {
+        return Ok(None);
+    };
+    let service_resolution = Box::pin(
+        crate::routing::system::service_resolution::current_authenticated_service_resolution(state),
+    )
+    .await
+    .map_err(|error| {
+        ServiceError::Conflict(format!(
+            "{}: current Service resolution is unavailable: {}",
+            coland_storage::ConflictCode::TemporarilyUnavailable,
+            error.message
+        ))
+    })?;
+    let attestation = arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
+        bundle.endpoint_bundle_id,
+        authorization_ref.event_id.clone(),
+        attested_at,
+        expires_at,
+        min_chain_cert_expires_at,
+        None,
+        state
+            .service_verification_method("station-signing")
+            .map_err(|error| ServiceError::internal(error.to_string()))?,
+        state.station_signing_key().as_ref(),
+    )
+    .map_err(|error| ServiceError::internal(error.to_string()))?;
+    let evidence = AccountDeviceSignerEvidence {
+        endpoint_liveness_attestation: attestation,
+        service_resolution,
+    };
+    Ok(Some((evidence, authorization_ref)))
+}
+
+async fn current_local_device(
+    state: &AppState,
+    account_id: &arkret_wire::AccountId,
+    device_id: &arkret_wire::DeviceId,
+    facet: &crate::routing::identity::device_signing::DeviceSigningDirectoryFacet,
+) -> coland_services::ServiceResult<
+    Option<(
+        arkret_wire::EndpointAuthBundleEntry,
+        arkret_wire::CommittedEventRef,
+        arkret_canonical::Timestamp,
+        arkret_canonical::Timestamp,
+        Option<arkret_canonical::Timestamp>,
+    )>,
+> {
     use arkret_wire::ActorId;
     use coland_services::ServiceError;
 
@@ -172,17 +223,6 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
         arkret_canonical::Timestamp::from_millisecond(crate::wire::now().as_millisecond())
             .ok()
             .ok_or_else(|| ServiceError::internal("current attestation time is invalid"))?;
-    let service_resolution = Box::pin(
-        crate::routing::system::service_resolution::current_authenticated_service_resolution(state),
-    )
-    .await
-    .map_err(|error| {
-        ServiceError::Conflict(format!(
-            "{}: current Service resolution is unavailable: {}",
-            coland_storage::ConflictCode::TemporarilyUnavailable,
-            error.message
-        ))
-    })?;
     let bundle = state
         .endpoint_authority()
         .endpoint_auth_bundle(
@@ -234,24 +274,13 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
     ) {
         return Ok(None);
     }
-    let attestation = arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
-        bundle.endpoint_bundle_id,
-        selector.authorization_ref.event_id.clone(),
+    Ok(Some((
+        bundle,
+        selector.authorization_ref,
         attested_at,
         expires_at,
         min_chain_cert_expires_at,
-        None,
-        state
-            .service_verification_method("station-signing")
-            .map_err(|error| ServiceError::internal(error.to_string()))?,
-        state.station_signing_key().as_ref(),
-    )
-    .map_err(|error| ServiceError::internal(error.to_string()))?;
-    let evidence = AccountDeviceSignerEvidence {
-        endpoint_liveness_attestation: attestation,
-        service_resolution,
-    };
-    Ok(Some((evidence, selector.authorization_ref)))
+    )))
 }
 
 /// `device-lifecycle.md` §8.2 check 3 / check 4 applied to one attested row
@@ -512,38 +541,38 @@ async fn keys_query(
                     device_id.as_str(),
                 )
                 .await;
-            let Some(record) =
-                attested_device_record(state, &account_id, &device_id, facet).await?
-            else {
-                continue;
-            };
-            // Local accounts take the same "verified, then projected" path as
-            // remote ones, so the self surface has exactly one row type. Here
-            // this Station *is* the origin: the attested values were derived
-            // from its own durable device projection inside this request and
-            // signed above, so the verification step is the origin derivation
-            // itself plus the §8.2 generation / status rules — it deliberately
-            // does not re-resolve its own DID Document to check a signature it
-            // just produced. The projection itself is the same verbatim copy
-            // the remote path performs; the attestation and its proof stay on
-            // the origin side and never reach the client.
             let Some(generation) = generation_entry.as_ref() else {
                 continue;
             };
-            let Ok(bundle_entry) = state
-                .endpoint_authority()
-                .endpoint_auth_bundle_by_id(&record.endpoint_bundle_id)
-                .await
+            let Some((bundle, authorization, at, expires, _)) =
+                current_local_device(state, &account_id, &device_id, &facet)
+                    .await
+                    .map_err(directory_evidence_service_error)?
             else {
                 continue;
             };
-            if !attested_row_is_current(&record, &bundle_entry, generation) {
+            let Ok(recovered) = arkret_models_crypto::project_verified_local_endpoint(
+                &bundle,
+                authorization.event_id,
+                at,
+                expires,
+            ) else {
+                continue;
+            };
+            if recovered.device_id != device_id || recovered.account_id != account_id {
                 continue;
             }
-            let Ok(projected) = record.project_verified_row(&bundle_entry, &account_id, &device_id)
-            else {
-                continue;
+            let projected = DeviceKeyView {
+                signer_evidence_ref: None,
+                trust_algorithms: recovered.trust_algorithms,
+                device_projection: recovered.projection,
+                endpoint_bundle_id: bundle.endpoint_bundle_id,
             };
+            if !projected.is_usable_in_generation(Some(&generation.generation_state))
+                || projected.validate_projection().is_err()
+            {
+                continue;
+            }
             actor_keys.insert(device_id, projected);
         }
         result.push(arkret_models_crypto::QueryAccountDeviceEntry {
@@ -1009,21 +1038,6 @@ async fn peer_keys_query(
             ));
         }
     }
-    if let arkret_models_crypto::PeerKeysRelationshipBasis::MlsJoinReservation { reservation } =
-        &body.relationship_basis
-    {
-        let check = crate::routing::mls::post_join::device_check(state, &body, reservation).await?;
-        return json_ok(arkret_models_crypto::PeerKeysQueryResponseBody {
-            endpoint_auth_bundles: Vec::new(),
-            request_id: body.request_id,
-            requester_account_id: body.requester_account_id,
-            requester_actor_id: None,
-            device_keys: Vec::new(),
-            device_generations: Default::default(),
-            failures: Default::default(),
-            reservation_check: Some(check),
-        });
-    }
     let mut device_keys = Vec::new();
     let mut device_generations = Vec::new();
     for selector in &body.device_key_selectors {
@@ -1127,7 +1141,6 @@ async fn peer_keys_query(
                 .collect(),
         )
         .await?,
-        reservation_check: None,
         request_id: body.request_id.clone(),
         requester_account_id: body.requester_account_id.clone(),
         requester_actor_id: body.requester_actor_id.clone(),
@@ -1160,7 +1173,6 @@ async fn peer_keys_relationship_authorized(
                 .map_err(|error| AppError::internal(error.to_string()))?;
             Ok(requester_joined && target_joined)
         }
-        arkret_models_crypto::PeerKeysRelationshipBasis::MlsJoinReservation { .. } => Ok(false),
         arkret_models_crypto::PeerKeysRelationshipBasis::Contact {} => {
             let Some(contact) = state
                 .contacts()

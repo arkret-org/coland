@@ -131,7 +131,7 @@ async fn signed_resolution_cas_is_atomic_and_survives_cache_eviction_and_reopen(
             &SigningKey::from_bytes(&device_history_fixture::STATION_AUTHORITY_SEED),
         )
         .unwrap();
-        let mut transaction = unit.transactions[1].clone();
+        let mut transaction = unit.transactions[2].clone();
         transaction.event = event;
         transaction.commit = commit;
         coland_storage::PrincipalResolutionUpdateWrite {

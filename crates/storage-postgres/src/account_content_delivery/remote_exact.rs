@@ -48,7 +48,8 @@ fn operations(
         Selector::ActorProfileRealmOverride(selector) => {
             vec![object_target(realm, selector.actor_profile_id.as_str())]
         }
-        Selector::StrandWatch(_)
+        Selector::MlsGroup(_)
+        | Selector::StrandWatch(_)
         | Selector::MemberJoinOrigin(_)
         | Selector::MemberCleanupBasis(_) => {
             vec![WireResourceSelector::realm(realm.clone())]

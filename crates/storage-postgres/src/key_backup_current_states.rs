@@ -489,14 +489,6 @@ pub(crate) async fn commit_key_backup_pointer_unit_in_connection(
     crate::producer_signer_keys::retain_self_outcome_in_connection(conn, event, commit, historical)
         .await?;
     commit_key_backup_pointer_in_connection(conn, event, commit).await?;
-    crate::boxed_future(|| {
-        crate::security_transactions::personal_rekey::selected_series(
-            conn,
-            &record.actor_id,
-            &record.active_series_id,
-        )
-    })
-    .await?;
     Ok(Outcome::Committed(commit.clone()))
 }
 

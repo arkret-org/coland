@@ -412,37 +412,7 @@ pub(crate) async fn verify_current_backup_recipient(
     backup
         .validate()
         .map_err(|error| rejected(ConflictCode::RecoveryPolicyMismatch, &error.to_string()))?;
-    let subject = &backup.actor_id;
-    let reference = backup.recovery_policy_ref.as_ref().ok_or_else(|| {
-        rejected(
-            ConflictCode::RecoveryPolicyMismatch,
-            "backup has no recipient policy reference",
-        )
-    })?;
-    verify_current_recipient_view(
-        conn,
-        arkret_models_crypto::key_backup::BackupRecoveryRecipient {
-            subject,
-            policy_ref: reference,
-            key_agreement_ref: backup
-                .encryption
-                .recipient_key_ref
-                .as_deref()
-                .unwrap_or_default(),
-            hpke_suite: backup.encryption.hpke_suite.as_deref(),
-        },
-        at,
-    )
-    .await
-}
-
-pub(crate) async fn verify_current_recipient_view(
-    conn: &mut AsyncPgConnection,
-    recipient: arkret_models_crypto::key_backup::BackupRecoveryRecipient<'_>,
-    at: arkret_canonical::Timestamp,
-) -> Result<(), PgTransactionError> {
-    let at = at.max(arkret_canonical::Timestamp::now());
-    let account = recipient.subject.as_account_id().ok_or_else(|| {
+    let account = backup.actor_id.as_account_id().ok_or_else(|| {
         rejected(
             ConflictCode::RecoveryPolicyMismatch,
             "backup recipient has no Account policy",
@@ -459,14 +429,16 @@ pub(crate) async fn verify_current_recipient_view(
         })?;
     let policy: RecoveryPolicy =
         serde_json::from_value(accepted.raw_payload).map_err(PersistenceError::database)?;
-    recipient.validate(&policy, at).map_err(|error| {
-        let code = if error.error_code() == Some(arkret_wire::ErrorCode::UnsupportedHpkeSuite) {
-            ConflictCode::UnsupportedHpkeSuite
-        } else {
-            ConflictCode::RecoveryPolicyMismatch
-        };
-        rejected(code, &error.to_string())
-    })
+    backup
+        .validate_recovery_recipient(&policy, at)
+        .map_err(|error| {
+            let code = if error.error_code() == Some(arkret_wire::ErrorCode::UnsupportedHpkeSuite) {
+                ConflictCode::UnsupportedHpkeSuite
+            } else {
+                ConflictCode::RecoveryPolicyMismatch
+            };
+            rejected(code, &error.to_string())
+        })
 }
 
 pub(crate) async fn verify_backup_writer(

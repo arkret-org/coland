@@ -82,6 +82,7 @@ async fn submit_departure(
         call_id: basis.call_id.clone(),
         roster_delta: Some(
             arkret_models_collaboration::events_payloads::call::CallRosterDelta::Leave {
+                end_if_empty: None,
                 actor_id: leg.actor,
                 endpoint: leg.endpoint,
                 expected_commit_id: basis

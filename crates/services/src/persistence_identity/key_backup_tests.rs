@@ -3,7 +3,6 @@
 //! root-package transactions; they do not claim content decryption or E2E.
 
 mod retention;
-
 use arkret_models_crypto::{KeyBackup, RecoveryPolicy, recovery_policy_signature_transcript_bytes};
 use arkret_wire::{BackupId, BackupSeriesId, Hash};
 use coland_storage::{
@@ -13,6 +12,7 @@ pub(super) use coland_storage_postgres::test_fixtures::device_authorization_hist
 use coland_storage_postgres::test_fixtures::pcr_genesis;
 use coland_storage_postgres::{PgPersistenceStore, PgPool, TestDatabase};
 use ed25519_dalek::{Signer as _, SigningKey};
+pub(super) use retention::sealed;
 use serde_json::json;
 
 fn sign(package: &mut KeyBackup) {
@@ -133,11 +133,11 @@ impl RootFixture {
                         "hpke_suites":["ak.hpke_x25519_aead_chacha20poly1305.v1"],
                         "use":"backup_hpke","not_before":now,"expires_at":expiry
                     }
-                }]}]))
+                }]},{"kind":"did_root"}]))
                 .unwrap();
             },
         );
-        let mut pcr = pcr_genesis::PcrGenesisFixture::from_history(history);
+        let pcr = pcr_genesis::PcrGenesisFixture::from_history(history);
         pcr.register_private_owner(&persistence).await.unwrap();
         pcr.admit_into(&persistence).await.unwrap();
         package.actor_id = arkret_wire::ActorId::account(pcr.history.account.clone());
@@ -151,7 +151,7 @@ impl RootFixture {
         package.created_at = pcr.history.events[1].created_at;
         let policy = pcr.history.initial_policy.clone();
         package.recovery_policy_ref.as_mut().unwrap().policy_id = policy.policy_id.clone();
-        let policy = Self::publish(&persistence, &mut pcr, policy).await;
+        package.created_at = policy.issued_at.max(package.created_at);
         sign(&mut package);
         Self {
             package,
@@ -164,22 +164,19 @@ impl RootFixture {
     pub(super) async fn publish(
         persistence: &PgPersistenceStore,
         pcr: &mut pcr_genesis::PcrGenesisFixture,
+        previous: &RecoveryPolicy,
         mut policy: RecoveryPolicy,
     ) -> RecoveryPolicy {
-        if policy.policy_revision == 1 {
-            assert_eq!(policy, pcr.history.initial_policy);
-        } else {
-            policy.signature_proof.signature =
-                arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
-                    SigningKey::from_bytes(&pcr.history.founding_device_signing_seed)
-                        .sign(&recovery_policy_signature_transcript_bytes(&policy).unwrap())
-                        .to_bytes(),
-                ))
-                .unwrap();
-        }
+        policy.signature_proof.signature =
+            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+                SigningKey::from_bytes(&pcr.history.founding_device_signing_seed)
+                    .sign(&recovery_policy_signature_transcript_bytes(&policy).unwrap())
+                    .to_bytes(),
+            ))
+            .unwrap();
         let event = pcr.history.event(
             arkret_wire::EventKind::PolicySet,
-            json!({"policy_id":policy.policy_id,"value":policy}),
+            policy_payload(pcr, previous, &policy),
         );
         pcr.history.append(vec![event.clone()]);
         persistence
@@ -203,6 +200,28 @@ impl RootFixture {
         policy
     }
 
+    pub(super) async fn rewrap(&mut self, pool: PgPool, original: &KeyBackup) -> KeyBackup {
+        let mut policy = self.policy.clone();
+        policy.policy_id =
+            arkret_wire::PolicyId::new(format!("ak:policy:{}", uuid::Uuid::now_v7())).unwrap();
+        policy.policy_revision += 1;
+        policy.supersedes_id = Some(self.policy.policy_id.clone());
+        self.policy = Self::publish(
+            &PgPersistenceStore::new(pool),
+            &mut self.pcr,
+            &self.policy,
+            policy,
+        )
+        .await;
+        let mut copy = fresh_deposit(original);
+        copy.recovery_policy_ref = Some(arkret_models_crypto::RecoveryPolicyRef {
+            policy_id: self.policy.policy_id.clone(),
+            policy_revision: self.policy.policy_revision,
+        });
+        sign(&mut copy);
+        copy
+    }
+
     async fn revoke_recipient(&mut self, pool: PgPool) {
         let mut successor = self.policy.clone();
         successor.policy_id =
@@ -210,7 +229,13 @@ impl RootFixture {
         successor.supersedes_id = Some(self.policy.policy_id.clone());
         successor.policy_revision += 1;
         successor.methods.clear();
-        self.policy = Self::publish(&PgPersistenceStore::new(pool), &mut self.pcr, successor).await;
+        self.policy = Self::publish(
+            &PgPersistenceStore::new(pool),
+            &mut self.pcr,
+            &self.policy,
+            successor,
+        )
+        .await;
     }
 }
 
@@ -222,6 +247,53 @@ pub(super) fn service(pool: PgPool) -> KeyBackupService {
     ))))
 }
 
+pub(super) fn policy_payload(
+    pcr: &pcr_genesis::PcrGenesisFixture,
+    previous: &RecoveryPolicy,
+    policy: &RecoveryPolicy,
+) -> Value {
+    use arkret_wire::{EndpointAuthorityMethod, EndpointAuthorityProof, RecoveryPolicyCert};
+    let founding: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
+        serde_json::from_value(serde_json::to_value(&pcr.history.events[1].payload).unwrap())
+            .unwrap();
+    let initial = founding.account_generation_certificate.unwrap();
+    let mut cert = RecoveryPolicyCert {
+        account_id: policy.account_id.clone(),
+        // This fixture signs either with the founding device or its single
+        // post-recovery successor.
+        device_generation: initial.device_generation
+            + u64::from(
+                policy.signature_proof.verification_method
+                    != pcr.history.device_verification_method,
+            ),
+        previous_policy_digest: Hash::new(
+            arkret_canonical::canonical_sha256(&previous.endpoint_projection().unwrap()).unwrap(),
+        )
+        .unwrap(),
+        policy: policy.endpoint_projection().unwrap(),
+        authority_proof: EndpointAuthorityProof {
+            method: EndpointAuthorityMethod::DidRoot,
+            signer_kids: initial.authority_proof.signer_kids,
+            device_witnesses: vec![],
+            recovery_service_audience: None,
+            signatures: vec![],
+        },
+        republication_device_approval: None,
+    };
+    let input = arkret_signatures::endpoint_auth::recovery_policy_certificate_input(&cert).unwrap();
+    cert.authority_proof.signatures.push(
+        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+            SigningKey::from_bytes(
+                &device_authorization_history::DeviceHistoryFixtureOptions::default().root_seed,
+            )
+            .sign(&input)
+            .to_bytes(),
+        ))
+        .unwrap(),
+    );
+    json!({"policy_id":policy.policy_id, "value":policy,"recovery_policy_certificate":cert})
+}
+
 fn root_package() -> KeyBackup {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../../arkret/spec/v1/artifacts/fixtures/content-history-fixture.json"
@@ -230,8 +302,12 @@ fn root_package() -> KeyBackup {
     let mut package: KeyBackup =
         serde_json::from_value(fixture["root_backup"]["envelope"].clone()).unwrap();
     package.backup_id = fresh_id();
-    package.series_id =
-        BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap();
+    package.series_id = BackupSeriesId::new(package.backup_id.as_str().replacen(
+        "ak:backup:",
+        "ak:backup_series:",
+        1,
+    ))
+    .unwrap();
     package.validate().unwrap();
     package
 }
@@ -240,18 +316,15 @@ fn fresh_id() -> BackupId {
     BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7())).unwrap()
 }
 
-pub(super) fn successor(previous: &KeyBackup) -> KeyBackup {
+pub(super) fn fresh_deposit(previous: &KeyBackup) -> KeyBackup {
     let mut next = previous.clone();
     next.backup_id = fresh_id();
-    next.series_sequence = previous.series_sequence + 1;
-    next.supersedes_id = Some(previous.backup_id.clone());
-    next.supersedes_digest = Some(
-        Hash::new(arkret_canonical::sha256_digest(
-            previous.signing_payload_bytes().unwrap(),
-        ))
-        .unwrap(),
-    );
-    next.validate().unwrap();
+    next.series_id = BackupSeriesId::new(next.backup_id.as_str().replacen(
+        "ak:backup:",
+        "ak:backup_series:",
+        1,
+    ))
+    .unwrap();
     sign(&mut next);
     next
 }
@@ -264,8 +337,10 @@ pub(super) async fn put(
         .store_backup(
             package.backup_id.to_string(),
             serde_json::to_value(package).unwrap(),
+            None,
         )
         .await
+        .map(|_| ())
 }
 
 #[tokio::test]
@@ -294,76 +369,26 @@ async fn root_package_identity_is_immutable_and_exact_retry_survives_reopen() {
 }
 
 #[tokio::test]
-async fn concurrent_successors_have_one_winner_and_cannot_overwrite_its_root_package() {
+async fn concurrent_deposits_return_the_same_recipient_winner() {
     let database = database().await;
     let store = service(database.pool());
     let fixture = RootFixture::new(database.pool()).await;
-    let original = fixture.package;
-    put(&store, &original).await.unwrap();
-    let left = successor(&original);
-    let right = successor(&original);
-    let (a, b) = tokio::join!(put(&store, &left), put(&store, &right));
-    assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
-    let (winner, loser, error) = match (a, b) {
-        (Ok(()), Err(error)) => (&left, &right, error),
-        (Err(error), Ok(())) => (&right, &left, error),
-        other => panic!("one immutable successor must win: {other:?}"),
-    };
-    assert_eq!(
-        error.conflict_code(),
-        Some(coland_storage::ConflictCode::SeriesSeqNotMonotonic)
+    let left = fixture.package;
+    let right = fresh_deposit(&left);
+    let (a, b) = tokio::join!(
+        store.store_backup(left.backup_id.to_string(), json!(left), None),
+        store.store_backup(right.backup_id.to_string(), json!(right), None)
     );
-    assert_eq!(
-        store.backup(winner.backup_id.as_str()).await.unwrap(),
-        Some(serde_json::to_value(winner).unwrap())
-    );
+    let winner = a.unwrap();
+    assert_eq!(winner, b.unwrap());
+    assert!(winner == left || winner == right);
+    let loser = if winner == left { right } else { left };
     assert!(
         store
             .backup(loser.backup_id.as_str())
             .await
             .unwrap()
             .is_none()
-    );
-    assert_eq!(
-        store.backup(original.backup_id.as_str()).await.unwrap(),
-        Some(serde_json::to_value(&original).unwrap())
-    );
-}
-
-#[tokio::test]
-async fn missing_or_wrong_predecessor_refuses_without_consuming_the_next_sequence() {
-    let database = database().await;
-    let store = service(database.pool());
-    let fixture = RootFixture::new(database.pool()).await;
-    let original = fixture.package;
-    let next = successor(&original);
-    assert!(put(&store, &next).await.is_err());
-    assert!(
-        store
-            .backup(next.backup_id.as_str())
-            .await
-            .unwrap()
-            .is_none()
-    );
-    put(&store, &original).await.unwrap();
-    let mut wrong = next.clone();
-    wrong.supersedes_digest = Some(Hash::new(format!("sha256:{}", "8".repeat(64))).unwrap());
-    sign(&mut wrong);
-    assert!(put(&store, &wrong).await.is_err());
-    assert!(
-        store
-            .backup(next.backup_id.as_str())
-            .await
-            .unwrap()
-            .is_none()
-    );
-    put(&store, &next).await.unwrap();
-    let latest = successor(&next);
-    put(&store, &latest).await.unwrap();
-    put(&store, &original).await.unwrap();
-    assert_eq!(
-        store.backup(latest.backup_id.as_str()).await.unwrap(),
-        Some(serde_json::to_value(latest).unwrap())
     );
 }
 
@@ -376,6 +401,7 @@ async fn another_subject_cannot_rebind_an_existing_backup_identity() {
     put(&store, &original).await.unwrap();
     let mut other = RootFixture::new(database.pool()).await.package;
     other.backup_id = original.backup_id.clone();
+    other.series_id = original.series_id.clone();
     sign(&mut other);
     let error = put(&store, &other).await.unwrap_err();
     assert_eq!(
@@ -429,7 +455,7 @@ async fn policy_revocation_after_preparation_rejects_new_root_and_keeps_old_orig
     let store = service(database.pool());
     let mut fixture = RootFixture::new(database.pool()).await;
     put(&store, &fixture.package).await.unwrap();
-    let prepared = successor(&fixture.package);
+    let prepared = fresh_deposit(&fixture.package);
     fixture.revoke_recipient(database.pool()).await;
     let error = put(&store, &prepared).await.unwrap_err();
     assert_eq!(
@@ -453,14 +479,14 @@ async fn policy_revocation_after_preparation_rejects_new_root_and_keeps_old_orig
 }
 
 #[tokio::test]
-async fn wrong_generation_authorization_or_pcr_cannot_consume_the_successor_slot() {
+async fn wrong_generation_authorization_or_pcr_cannot_replace_a_deposit() {
     use coland_storage::ConflictCode;
     let database = database().await;
     let store = service(database.pool());
     let fixture = RootFixture::new(database.pool()).await;
     let foreign = RootFixture::new(database.pool()).await;
     put(&store, &fixture.package).await.unwrap();
-    let valid = successor(&fixture.package);
+    let valid = fresh_deposit(&fixture.package);
     for (case, expected) in [
         ("generation", ConflictCode::BackupRevisionStale),
         ("authorization", ConflictCode::SignatureInvalid),
@@ -497,8 +523,8 @@ async fn wrong_generation_authorization_or_pcr_cannot_consume_the_successor_slot
     }
     let mut wrong = valid.clone();
     wrong.ciphertext_digest = Hash::new(format!("sha256:{}", "6".repeat(64))).unwrap();
-    sign(&mut wrong);
-    assert!(put(&store, &wrong).await.is_err());
+    assert!(wrong.signing_payload_bytes().is_err());
+    assert!(serde_json::to_value(&wrong).is_err());
     assert!(
         store
             .backup(valid.backup_id.as_str())
@@ -507,105 +533,4 @@ async fn wrong_generation_authorization_or_pcr_cannot_consume_the_successor_slot
             .is_none()
     );
     put(&store, &valid).await.unwrap();
-}
-
-#[tokio::test]
-async fn deleted_backup_identity_cannot_be_resurrected_or_rebound_after_reopen() {
-    use coland_storage::ConflictCode;
-    let database = database().await;
-    let store = service(database.pool());
-    let fixture = RootFixture::new(database.pool()).await;
-    let original = fixture.package;
-    put(&store, &original).await.unwrap();
-    let replacement = successor(&original);
-    put(&store, &replacement).await.unwrap();
-    assert!(
-        store
-            .delete_backup(original.backup_id.as_str())
-            .await
-            .unwrap()
-    );
-    let reopened = service(database.pool());
-    assert!(
-        reopened
-            .backup(original.backup_id.as_str())
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(
-        put(&reopened, &original).await.unwrap_err().conflict_code(),
-        Some(ConflictCode::FailedPrecondition)
-    );
-    let mut changed = original.clone();
-    changed.series_id =
-        BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap();
-    sign(&mut changed);
-    assert_eq!(
-        put(&reopened, &changed).await.unwrap_err().conflict_code(),
-        Some(ConflictCode::DuplicateConflict)
-    );
-    assert!(
-        reopened
-            .backup(original.backup_id.as_str())
-            .await
-            .unwrap()
-            .is_none()
-    );
-}
-
-#[tokio::test]
-async fn retained_root_prevents_series_erasure_and_deleted_identity_reuse() {
-    use coland_storage::ConflictCode;
-    let database = database().await;
-    let store = service(database.pool());
-    let fixture = RootFixture::new(database.pool()).await;
-    let original = fixture.package;
-    put(&store, &original).await.unwrap();
-    assert_eq!(
-        store
-            .delete_backup(original.backup_id.as_str())
-            .await
-            .unwrap_err()
-            .conflict_code(),
-        Some(ConflictCode::FailedPrecondition),
-    );
-    let mut restarted = original.clone();
-    restarted.backup_id = fresh_id();
-    sign(&mut restarted);
-    assert_eq!(
-        put(&store, &restarted).await.unwrap_err().conflict_code(),
-        Some(ConflictCode::SeriesSeqNotMonotonic)
-    );
-    let next = successor(&original);
-    put(&store, &next).await.unwrap();
-    assert!(
-        store
-            .delete_backup(original.backup_id.as_str())
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        store
-            .delete_backup(next.backup_id.as_str())
-            .await
-            .unwrap_err()
-            .conflict_code(),
-        Some(ConflictCode::FailedPrecondition),
-    );
-    assert_eq!(
-        put(&store, &original).await.unwrap_err().conflict_code(),
-        Some(ConflictCode::FailedPrecondition),
-    );
-    restarted.series_id =
-        BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap();
-    sign(&mut restarted);
-    put(&store, &restarted).await.unwrap();
-    assert!(
-        store
-            .backup(original.backup_id.as_str())
-            .await
-            .unwrap()
-            .is_none()
-    );
 }

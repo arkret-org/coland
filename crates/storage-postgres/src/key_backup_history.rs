@@ -64,6 +64,61 @@ pub(crate) async fn recipient(
     recipient_for_policy(conn, backup, &current).await
 }
 
+/// Resolve the holder's live recipient set once under the policy lock.
+pub(crate) async fn required_recipients(
+    conn: &mut AsyncPgConnection,
+    actor: &ActorId,
+) -> PersistenceResult<std::collections::BTreeSet<String>> {
+    let Some(account) = actor.as_account_id() else {
+        return Ok(Default::default());
+    };
+    let policy = crate::pcr_recovery_policy_unit::current_policy(conn, account)
+        .await
+        .map_err(crate::PgTransactionError::into_persistence)?
+        .ok_or_else(|| denied("current policy unavailable"))?;
+    let policy: RecoveryPolicy =
+        serde_json::from_value(policy.raw_payload).map_err(PersistenceError::database)?;
+    if &policy.account_id != account {
+        return Err(denied("policy subject mismatch"));
+    }
+    required_for_policy(&policy, arkret_canonical::Timestamp::now())
+}
+
+pub(crate) fn required_for_policy(
+    policy: &RecoveryPolicy,
+    at: arkret_canonical::Timestamp,
+) -> PersistenceResult<std::collections::BTreeSet<String>> {
+    let actor = ActorId::account(policy.account_id.clone());
+    let reference = RecoveryPolicyRef {
+        policy_id: policy.policy_id.clone(),
+        policy_revision: policy.policy_revision,
+    };
+    let mut required = std::collections::BTreeSet::new();
+    let mut enabled = false;
+    for method in &policy.methods {
+        let RecoveryMethod::RecoveryUnlock { keys } = method else {
+            continue;
+        };
+        enabled = true;
+        for key in keys {
+            let agreement = key.backup_hpke.key_agreement_ref.as_str();
+            let recipient = arkret_models_crypto::key_backup::BackupRecoveryRecipient {
+                subject: &actor,
+                policy_ref: &reference,
+                key_agreement_ref: agreement,
+                hpke_suite: Some("ak.hpke_x25519_aead_chacha20poly1305.v1"),
+            };
+            if recipient.validate(policy, at).is_ok() {
+                required.insert(agreement.to_owned());
+            }
+        }
+    }
+    if enabled && required.is_empty() {
+        return Err(denied("no currently usable recovery recipient"));
+    }
+    Ok(required)
+}
+
 pub(crate) async fn recipient_for_policy(
     conn: &mut AsyncPgConnection,
     backup: &KeyBackup,
@@ -118,7 +173,7 @@ pub(crate) async fn recipient_for_policy(
             .map(|key| {
                 (
                     key.backup_hpke.public_key_multibase.clone(),
-                    key.backup_hpke.expires_at,
+                    key.expires_at.min(key.backup_hpke.expires_at),
                 )
             })
     };
@@ -308,9 +363,8 @@ pub(crate) async fn qualify(
     if backup.actor_id != actor {
         return Err(denied("backup must belong to the current Account"));
     }
-    // A pointer change cannot invalidate an original signed reference. A
-    // rewrapped packet needs the confirmed series at this Device's current cut.
-    if replacement {
+    // Only secret storage participates in the active series.
+    if replacement && backup.backup_kind == arkret_models_crypto::BackupKind::SecretStorage {
         let active = crate::key_backup_current_states::confirmed_key_backup_pointer_for_active_device_in_connection(
             conn, &reader.account_id, &reader.device_id, arkret_canonical::Timestamp::now(),
         )

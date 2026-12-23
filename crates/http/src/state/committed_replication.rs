@@ -250,11 +250,10 @@ async fn prepare_or_replicate_one(
     item.validate()
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
     let event = &item.event_submission.event;
-    if item.join_admission_receipt_digest.is_some()
-        && hosted_member_join(state, event, &item.source_commit).is_none()
+    if item.join_grant.is_some() && hosted_member_join(state, event, &item.source_commit).is_none()
     {
         return Err(ServiceError::SchemaViolation(
-            "winning receipt digest must be delivered only to the joining member's Station".into(),
+            "winning grant must be delivered only to the joining member's Station".into(),
         ));
     }
     super::authority_port::refuse_actor_private_event(&event.kind)?;
@@ -354,7 +353,7 @@ async fn prepare_or_replicate_one(
                 ));
             }
             if receipt.is_none()
-                && item.join_admission_receipt_digest.is_none()
+                && item.join_grant.is_none()
                 && welcomes.is_empty()
                 && !matches!(
                     event.kind,
@@ -367,7 +366,7 @@ async fn prepare_or_replicate_one(
             }
             // A replay may retain exact Genesis provenance or queue outstanding
             // Welcomes only after re-proving this authenticated peer's origin.
-            if receipt.is_none() && item.join_admission_receipt_digest.is_none() {
+            if receipt.is_none() && item.join_grant.is_none() {
                 refresh_welcome_baseline(state, commit, &welcomes, located).await;
                 let outcome = state
                     .authority_commits()
@@ -457,7 +456,7 @@ async fn prepare_or_replicate_one(
             .as_account_id()
             .is_some_and(|a| a.station_id == state.service_core_id())
         && item.event_submission == arkret_wire::EventAdmissionSubmission::new(event.clone())
-        && item.join_admission_receipt_digest.is_none()
+        && item.join_grant.is_none()
         && item.genesis_event_ref.is_none()
         && item.welcomes.is_none()
         && item.producer_signer_fact.is_some()
@@ -482,7 +481,7 @@ async fn prepare_or_replicate_one(
             .and_then(|fact| fact.user_bundle_id())
             .and_then(|id| bundles.iter().find(|entry| &entry.endpoint_bundle_id == id))
             .cloned(),
-        join_admission_receipt_digest: item.join_admission_receipt_digest.clone(),
+        join_grant: item.join_grant.clone(),
         local_service_id: state.service_core_id(),
         authority: located.current_authority(),
         historical_commit: (commit.governance_generation < located.authority.current_generation())

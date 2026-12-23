@@ -602,8 +602,7 @@ pub(super) async fn active_direct_conversation_binding_for_realm(
     let Some(current) = facts.binding.as_ref() else {
         return Ok(None);
     };
-    let binding = crate::routing::identity::account::durable_binding_record(state, current)
-        .await
+    let binding = crate::routing::identity::account::durable_binding_record(&facts.founding_slot, current)
         .map_err(|_| "agent_context_authorization_ref_binding")?;
     Ok(
         crate::routing::identity::account::direct_binding_matches_projection(state, &binding)

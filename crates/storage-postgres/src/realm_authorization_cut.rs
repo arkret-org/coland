@@ -2995,10 +2995,19 @@ impl RealmAuthorizationCut {
         if self.profile_authorized() {
             return Ok((false, Vec::new()));
         }
-        let actions = Self::unconditional_actions(&event.kind);
+        let actions = Self::unconditional_actions(if event.kind == EventKind::StrandCreate {
+            &EventKind::StrandMove
+        } else {
+            &event.kind
+        });
         let owner =
             self.actor_is_root_controller() && actions.contains(&CapabilityActionId::REALM_OWNER);
-        let (target, mut facts) = self.event_operation(event);
+        let (mut target, mut facts) = self.event_operation(event);
+        if event.kind == EventKind::StrandCreate {
+            let strand = arkret_wire::StrandId::from_event_id(&event.event_id);
+            facts.strand_id = Some(strand.to_string());
+            target = WireResourceSelector::strand(self.realm_id.clone(), strand);
+        }
         facts.from_container_id = source.map(ToString::to_string);
         facts.to_container_id = destination.map(ToString::to_string);
         facts.space_id = destination.or(source).map(ToString::to_string);

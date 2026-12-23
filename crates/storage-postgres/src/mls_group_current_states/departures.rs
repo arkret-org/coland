@@ -169,7 +169,7 @@ pub(super) async fn require_current_claim_generation(
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
     let generation = sql_query("SELECT jsonb_build_object(
-          'reserved', EXISTS(SELECT 1 FROM mls_join_activations a
+          'granted', EXISTS(SELECT 1 FROM mls_join_activations a
               JOIN member_state_current_states m ON m.realm_id=a.realm_id AND m.current_commit_id=a.join_commit_id
               WHERE m.realm_id=$3 AND m.member_id=$2 AND m.membership='join' AND a.winning_add IS NULL),
           'departed', EXISTS(SELECT 1 FROM mls_membership_departures WHERE scope_key=$1 AND member_id=$2),
@@ -201,7 +201,7 @@ pub(super) async fn require_current_claim_generation(
         false
     };
     let claimed_join = proof.and_then(|p| p.target_membership_commit_id.as_ref());
-    if generation.payload["reserved"] == true
+    if generation.payload["granted"] == true
         && (!ordinary_device_add
             || welcome
                 .claim_source
@@ -227,8 +227,7 @@ pub(super) async fn require_current_claim_generation(
         && source.leaf_allocation.is_none()
     {
         let original = sql_query(
-            "SELECT receipt->'reservation' AS payload
-            FROM mls_join_activations WHERE realm_id=$1 AND join_commit_id=$2 FOR UPDATE",
+            "SELECT w.join_grant AS payload FROM mls_join_activations a JOIN mls_join_winning_grants w USING(realm_id,join_commit_id) WHERE realm_id=$1 AND join_commit_id=$2 FOR UPDATE OF a",
         )
         .bind::<Text, _>(realm.as_str())
         .bind::<Text, _>(join.as_str())
@@ -237,36 +236,22 @@ pub(super) async fn require_current_claim_generation(
         .optional()
         .map_err(PersistenceError::database)?
         .ok_or_else(|| {
-            failed_precondition("ordinary Add has no winning reservation or leaf grant")
+            failed_precondition("ordinary Add has no winning grant or leaf grant")
         })?;
-        let reservation: arkret_wire::MlsJoinReservation =
+        let grant: arkret_wire::MlsJoinKeypackageGrant =
             serde_json::from_value(original.payload).map_err(PersistenceError::database)?;
         let proof = &source.claim_attestation;
-        let approved_device = [&reservation.committer, &reservation.successor].into_iter().any(|approved| {
-            approved.actor_id == sender.actor
-                && approved.verification_method == sender.verification_method
-                && approved.authorization_event_ref == sender.key.authorization_ref.event_id
-                && matches!(&approved.endpoint, EndpointId::Device { device_id } if device_id == &sender.device_id)
-        });
-        if reservation.timeout_authorization.is_none()
-            || reservation.post_join_claim_max_count != Some(1)
-            || reservation.effective_scope != proof.intended_scope
-            || reservation
-                .effective_scope
-                .canonical_mls_group_id()
-                .ok()
-                .as_ref()
+        if grant.post_join_claim_max_count != 1
+            || grant.effective_scope != proof.intended_scope
+            || grant.effective_scope.canonical_mls_group_id().ok().as_ref()
                 != Some(&proof.mls_group_id)
-            || reservation.issuer_station_id != proof.source_station_id
-            || reservation.target.actor_id != proof.actor_id
-            || reservation.target.endpoint != proof.endpoint
-            || reservation.target.authorization_event_ref != proof.authorization_event_ref
-            || reservation.committer.actor_id != proof.requester_actor_id
+            || grant.target.actor_id != proof.actor_id
+            || grant.target.endpoint != proof.endpoint
+            || grant.target.authorization_event_ref != proof.authorization_event_ref
             || sender.actor != proof.requester_actor_id
-            || !approved_device
         {
             return Err(failed_precondition(
-                "Add differs from the winning join reservation",
+                "Add differs from the winning join grant",
             ));
         }
         // Derive the winning leaf from the installed RFC 9420 state; an
@@ -290,9 +275,9 @@ pub(super) async fn require_current_claim_generation(
             })
             .ok_or_else(|| failed_precondition("winning Add has no exact RFC leaf"))?;
         let now = arkret_canonical::Timestamp::now().max(transaction.commit.committed_at);
-        if now >= proof.expires_at || now >= reservation.expires_at {
+        if now >= proof.expires_at || now >= grant.expires_at {
             return Err(failed_precondition(
-                "first Add requires a live reservation and claim",
+                "first Add requires a live grant and claim",
             ));
         }
         let binding = serde_json::json!({
@@ -315,7 +300,7 @@ pub(super) async fn require_current_claim_generation(
                 .map_err(PersistenceError::database)?,
         )
         .await?;
-        return Ok(Some(reservation.expires_at));
+        return Ok(Some(grant.expires_at));
     }
     Ok(None)
 }
@@ -352,7 +337,7 @@ async fn require_first_add_winner(
         .await
         .optional()
         .map_err(PersistenceError::database)?
-        .ok_or_else(|| failed_precondition("Add conflicts with the reserved claim or terminal"))?;
+        .ok_or_else(|| failed_precondition("Add conflicts with the granted claim or terminal"))?;
     Ok(())
 }
 
@@ -534,15 +519,15 @@ mod first_add_tests {
         let database = crate::test_database::TestDatabase::lease().await;
         let mut conn = database.pool().get().await.unwrap();
         sql_query(
-            "INSERT INTO mls_join_winning_receipts VALUES ('realm','join','station','digest')",
+            "INSERT INTO mls_join_winning_grants VALUES ('realm','join','station','digest','{}')",
         )
         .execute(&mut *conn)
         .await
         .unwrap();
         sql_query(
             "INSERT INTO mls_join_activations
-            (realm_id,join_commit_id,issuer_station_id,admission_id,submission_digest,receipt)
-            VALUES ('realm','join','station','admission','digest','{}')",
+            (realm_id,join_commit_id,target_station_id,admission_id)
+            VALUES ('realm','join','station','admission')",
         )
         .execute(&mut *conn)
         .await

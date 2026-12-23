@@ -1600,17 +1600,19 @@ pub(crate) async fn advance_in_connection(
             )
             .await?;
         }
-        arkret_wire::EventKind::DirectConversationBound => {
+        arkret_wire::EventKind::MlsCommit => {
             crate::direct_conversation_admission::commit_binding_current_state_in_connection(
                 conn, event, commit,
             )
             .await?;
-            let value = crate::direct_conversation_admission::binding_current_in_connection(
+            let Some(value) = crate::direct_conversation_admission::binding_current_in_connection(
                 conn,
                 &event_realm_id,
             )
             .await?
-            .ok_or_else(|| malformed("accepted binding has no projected current"))?;
+            .filter(|value| value.binding_event_ref == event.event_id) else {
+                return Ok(());
+            };
             let pair_key = value.binding.pair_key.clone();
             crate::replica_authorization::save_row(
                 conn,
@@ -1948,6 +1950,10 @@ pub(crate) async fn advance_in_connection(
                 .await?;
         }
         arkret_wire::EventKind::StrandCreate => {
+            crate::strand_position_current_states::project_verified_event_in_connection(
+                conn, event, commit,
+            )
+            .await?;
             let (strand_id, value) =
                 crate::strand_current_states::strand_create_current_value(event, commit)?;
             upsert_keyed(
@@ -2617,168 +2623,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(unchanged.value, after.value);
-    }
-
-    #[tokio::test]
-    async fn binding_snapshot_keeps_original_current_and_rejects_successors_and_forks() {
-        use arkret_models_collaboration::events_payloads::direct_conversation::{
-            DirectConversationBindingCurrentValue, DirectConversationBoundPayload,
-        };
-        let database = TestDatabase::lease().await;
-        let pool = database.pool();
-        let mut conn = pool.get().await.unwrap();
-        let id = |byte| {
-            arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [byte; 32])
-        };
-        let realm = arkret_wire::RealmId::from_event_id(&id(1));
-        let actor = |name: &str| {
-            arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-                arkret_wire::DidCoreId::new(format!("ak:did_core:web:{name}.example")).unwrap(),
-                arkret_wire::DidCoreId::new("ak:did_core:web:binding-station.example").unwrap(),
-            ))
-        };
-        let at =
-            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-        let payload: DirectConversationBoundPayload = serde_json::from_value(json!({
-            "pair_key":format!("sha256:{}", "1".repeat(64)),
-            "unordered_participant_ids":[actor("alice"),actor("bob")],
-            "main_strand_id":arkret_wire::StrandId::from_event_id(&id(2)),
-            "founding_unit_digest":format!("sha256:{}", "2".repeat(64)),
-            "authorization_basis":{"kind":"accepted_contact","event_refs":[id(3),id(6)]},
-            "initial_exact_pair_group_state_event_id":id(4),
-        }))
-        .unwrap();
-        let initial = DirectConversationBindingCurrentValue {
-            binding_event_ref: id(5),
-            binding: payload.clone(),
-        };
-        let source = arkret_wire::StreamRef::Realm {
-            realm_id: realm.clone(),
-        };
-        let head = arkret_wire::CommitStreamHead {
-            stream_ref: source.clone(),
-            stream_position: 7,
-            commit_id: arkret_wire::StreamCommitId::from_digest([7; 32]),
-        };
-        let entry = arkret_wire::CurrentState::Value {
-            selector: arkret_wire::CurrentSelector::DirectConversationBinding {
-                pair_key: payload.pair_key.clone(),
-            },
-            revision: arkret_wire::CurrentRevision {
-                commit_id: head.commit_id.clone(),
-                stream_position: 7,
-            },
-            value: serde_json::to_value(&initial).unwrap(),
-        };
-        install_snapshot_in_connection(&mut conn, &realm, &head, std::slice::from_ref(&entry), at)
-            .await
-            .unwrap();
-        install_snapshot_in_connection(&mut conn, &realm, &head, std::slice::from_ref(&entry), at)
-            .await
-            .unwrap();
-        let event = arkret_wire::test_support::raw_event_for_actor_at(
-            "ak.direct_conversation.bound",
-            arkret_wire::ScopeRef::Realm {
-                realm_id: realm.clone(),
-            },
-            actor("bob"),
-            serde_json::to_value(&payload).unwrap(),
-            at,
-        )
-        .unwrap();
-        // Projection input is downstream of source Commit verification, as in
-        // the other replica fold tests. This is not a live signer fixture.
-        let commit = arkret_wire::StreamCommit {
-            producer_signer_fact_digest: None,
-            commit_id: arkret_wire::StreamCommitId::from_digest([8; 32]),
-
-            stream_ref: source.clone(),
-            stream_position: 8,
-            previous_commit_ref: Some(head.commit_id.clone()),
-            event_ref: event.event_id.clone(),
-            governance_generation: 0,
-            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(id(1)),
-            committed_at: at,
-            signature: arkret_wire::DetachedObjectSignature {
-                verification_method: arkret_wire::DidUrl::new(
-                    "did:web:binding-station.example#authority",
-                )
-                .unwrap(),
-                created_at: at,
-                signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
-            },
-        };
-        assert!(
-            crate::direct_conversation_admission::commit_binding_current_state_in_connection(
-                &mut conn, &event, &commit
-            )
-            .await
-            .is_err()
-        );
-        let current =
-            crate::direct_conversation_admission::binding_current_in_connection(&mut conn, &realm)
-                .await
-                .unwrap()
-                .unwrap();
-        assert_eq!(current, initial);
-        let complete = arkret_wire::CurrentState::Value {
-            selector: arkret_wire::CurrentSelector::DirectConversationBinding {
-                pair_key: payload.pair_key.clone(),
-            },
-            revision: arkret_wire::CurrentRevision {
-                commit_id: head.commit_id.clone(),
-                stream_position: 7,
-            },
-            value: serde_json::to_value(&current).unwrap(),
-        };
-        for mutation in 0..4 {
-            let mut bad = complete.clone();
-            let arkret_wire::CurrentState::Value {
-                revision,
-                value,
-                selector,
-            } = &mut bad;
-            match mutation {
-                0 => revision.stream_position = 6,
-                1 => revision.commit_id = arkret_wire::StreamCommitId::from_digest([9; 32]),
-                2 => {
-                    revision.stream_position = 9;
-                    *value = serde_json::to_value(&initial).unwrap();
-                }
-                _ => {
-                    *selector = arkret_wire::CurrentSelector::DirectConversationBinding {
-                        pair_key: arkret_wire::Hash::new(format!("sha256:{}", "4".repeat(64)))
-                            .unwrap(),
-                    }
-                }
-            }
-            assert!(
-                guard_snapshot_revisions(&mut conn, &realm, &[bad])
-                    .await
-                    .is_err()
-            );
-        }
-        let newer = arkret_wire::CommitStreamHead {
-            stream_ref: source,
-            stream_position: 8,
-            commit_id: commit.commit_id,
-        };
-        assert!(
-            install_snapshot_in_connection(&mut conn, &realm, &newer, &[], at)
-                .await
-                .is_err()
-        );
-        install_snapshot_in_connection(&mut conn, &realm, &newer, &[complete], at)
-            .await
-            .unwrap();
-        assert_eq!(
-            crate::direct_conversation_admission::binding_current_in_connection(&mut conn, &realm)
-                .await
-                .unwrap()
-                .unwrap()
-                .binding_event_ref,
-            initial.binding_event_ref
-        );
     }
 
     #[tokio::test]

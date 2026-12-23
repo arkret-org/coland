@@ -186,7 +186,7 @@ const TABLES: &[(&str, &str)] = &[
     ("mls_leaf_replacements", REALM_MLS_SCOPE),
     ("mls_membership_departures", REALM_MLS_SCOPE),
     ("mls_endpoint_current_bindings", REALM_MLS_SCOPE),
-    ("mls_join_winning_receipts", "t.realm_id=$1"),
+    ("mls_join_winning_grants", "t.realm_id=$1"),
     ("mls_join_activations", "t.realm_id=$1"),
     (
         "membership_compensation_evidence",

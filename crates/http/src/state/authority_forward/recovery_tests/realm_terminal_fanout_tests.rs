@@ -167,7 +167,7 @@ async fn install_opening_anchor(
                 .unwrap()
                 .endpoint_auth_bundle
                 .clone(),
-            join_admission_receipt_digest: None,
+            join_grant: None,
             local_service_id: receiver.state.service_core_id(),
             authority: tx.expected_authority.clone(),
             historical_commit: None,

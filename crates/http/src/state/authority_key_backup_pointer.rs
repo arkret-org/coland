@@ -42,6 +42,30 @@ pub(super) async fn submit_self_key_backup_pointer(
             commit: existing.commit,
         });
     }
+    let outcome = state
+        .key_backups()
+        .commit_active_series_pointer(prepare_pointer(state, event).await?)
+        .await?;
+    Ok(match outcome {
+        KeyBackupActiveSeriesCommitOutcome::Committed(commit) => {
+            AuthoritySubmitResponseBody::Accepted {
+                status: AuthorityCommitStatus::Committed,
+                commit,
+            }
+        }
+        KeyBackupActiveSeriesCommitOutcome::Duplicate(commit) => {
+            AuthoritySubmitResponseBody::Accepted {
+                status: AuthorityCommitStatus::Duplicate,
+                commit,
+            }
+        }
+    })
+}
+
+pub(crate) async fn prepare_pointer(
+    state: &AppState,
+    event: &arkret_wire::Event,
+) -> ServiceResult<KeyBackupActiveSeriesCommitWrite> {
     let committed_at = arkret_canonical::Timestamp::now();
     let method = arkret_wire::DidUrl::new(
         crate::routing::federation::federation_service_signature_key_id(
@@ -59,25 +83,8 @@ pub(super) async fn submit_self_key_backup_pointer(
             committed_at,
         )
         .await?;
-    let outcome = state
-        .key_backups()
-        .commit_active_series_pointer(KeyBackupActiveSeriesCommitWrite {
-            commit: transaction,
-            queued_at: committed_at,
-        })
-        .await?;
-    Ok(match outcome {
-        KeyBackupActiveSeriesCommitOutcome::Committed(commit) => {
-            AuthoritySubmitResponseBody::Accepted {
-                status: AuthorityCommitStatus::Committed,
-                commit,
-            }
-        }
-        KeyBackupActiveSeriesCommitOutcome::Duplicate(commit) => {
-            AuthoritySubmitResponseBody::Accepted {
-                status: AuthorityCommitStatus::Duplicate,
-                commit,
-            }
-        }
+    Ok(KeyBackupActiveSeriesCommitWrite {
+        commit: transaction,
+        queued_at: committed_at,
     })
 }

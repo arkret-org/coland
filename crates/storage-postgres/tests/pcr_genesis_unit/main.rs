@@ -26,7 +26,7 @@ use arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput;
 use arkret_wire::{
     BackupId, BackupSeriesId, DetachedSignatureContext, DeviceId, DidCoreId, DidUrl, EventKind,
     Hash, IdempotencyKey, PcrGenesisUnit, RealmId, StreamCommitAuthorityRef, StreamCommitId,
-    TransactionId, TrustDomainId, WebOrigin,
+    TransactionId, WebOrigin,
 };
 use coland_storage::authority_ports::*;
 use coland_storage::{
@@ -121,8 +121,8 @@ const NO_FOOTPRINT: GenesisFootprint = GenesisFootprint {
 const ACCEPTED_FOOTPRINT: GenesisFootprint = GenesisFootprint {
     genesis_units: 1,
     realm_authorities: 1,
-    canonical_events: 2,
-    stream_commits: 2,
+    canonical_events: 3,
+    stream_commits: 3,
     authority_roots: 1,
     principal_resolutions: 1,
     devices: 1,
@@ -240,13 +240,13 @@ fn unit(station: DidCoreId) -> PcrGenesisCommitUnit {
     assemble(station, fixture)
 }
 
-/// Re-author the genesis pair around a founding authorize payload that
+/// Re-author the genesis unit around a founding authorize payload that
 /// claims `generation`.
 ///
 /// The SDK refuses to build a registration-anchor possession transcript for any
 /// generation other than one, so the candidate device signs the exact canonical
 /// transcript with only that member changed. The root-committed descriptor
-/// digest, both producer proofs, the derived PCR id and the commit chain are
+/// digest, all three producer proofs, the derived PCR id and the commit chain are
 /// all recomputed; the only defect left is the claimed generation.
 fn reauthor_founding_generation(fixture: &mut DeviceHistoryFixture, generation: u64) {
     let payload = &fixture.events[1].payload;
@@ -318,9 +318,11 @@ fn reauthor_founding_generation(fixture: &mut DeviceHistoryFixture, generation: 
     fixture.events.clear();
     fixture.commits.clear();
     fixture.append(vec![create, authorize]);
+    let policy=fixture.event(EventKind::PolicySet,serde_json::json!({"policy_id":fixture.initial_policy.policy_id,"value":fixture.initial_policy}));
+    fixture.append(vec![policy]);
 }
 
-/// Relay the fixture's genesis pair and its commits as the complete unit the
+/// Relay the fixture's genesis unit and its commits as the complete unit the
 /// governance Station admits.
 fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisCommitUnit {
     let created_at = fixture.commits[0].committed_at;
@@ -369,7 +371,7 @@ fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisComm
                 .unwrap(),
             audience_id: station.clone(),
             origin: WebOrigin::new("https://principal.example").unwrap(),
-            trust_domain: TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
+            trust_domain: fixture.initial_policy.trust_domain.clone(),
             verification_key_multibase: arkret_canonical::ed25519_pubkey_to_did_key_multibase(
                 &ed25519_dalek::SigningKey::from_bytes(&[70; 32])
                     .verifying_key()
@@ -400,7 +402,7 @@ fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisComm
         identity_creation_control_proof: Some(proof),
         account_registration_control_proof: None,
         genesis_unit: PcrGenesisUnit {
-            events: [create.clone(), authorize.clone()],
+            events: [create.clone(), authorize.clone(), fixture.events[2].clone()],
         },
     };
     let authority = CurrentRealmAuthority {
@@ -413,6 +415,7 @@ fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisComm
     let transactions = [
         (create, fixture.commits[0].clone()),
         (authorize, fixture.commits[1].clone()),
+        (fixture.events[2].clone(), fixture.commits[2].clone()),
     ]
     .map(|(event, commit)| AuthorityCommitTransaction {
         expected_authority: authority.clone(),
@@ -433,7 +436,7 @@ fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisComm
 }
 
 #[tokio::test]
-async fn founding_device_conflict_rolls_back_both_commits_and_exact_replay_is_stable() {
+async fn founding_device_conflict_rolls_back_all_commits_and_exact_replay_is_stable() {
     let url = support::contract_database_url();
     support::ensure_contract_database(&url).await;
     let pool = Db::connect(&url, Default::default()).await.unwrap().pool;
@@ -650,8 +653,8 @@ fn unrelated_commit_id() -> StreamCommitId {
     StreamCommitId::from_digest(arkret_canonical::sha256_bytes(b"unrelated-commit"))
 }
 
-/// A genesis unit whose Commit pair is not the exact ordered chain over its
-/// Event pair (`authority-commit-log.md` section 3) is rejected before any
+/// A genesis unit whose Commits do not form the exact ordered chain over its
+/// three Events (`authority-commit-log.md` section 3) is rejected before any
 /// durable write.
 #[tokio::test]
 async fn misbound_genesis_commit_chain_is_rejected_with_no_durable_write() {
@@ -1004,7 +1007,7 @@ async fn current_principal_survives_index_eviction_and_refuses_missing_typed_cur
         .parse()
         .unwrap();
     let device_at =
-        accepted.transactions[1].commit.committed_at + jiff::SignedDuration::from_secs(1);
+        accepted.transactions[2].commit.committed_at + jiff::SignedDuration::from_secs(1);
     assert_eq!(
         devices.pcr_device_generation(&account).await.unwrap(),
         Some(coland_storage::PcrDeviceGeneration {
@@ -1098,7 +1101,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
     let station_did = fixture.station_did.clone();
     let genesis = assemble(station.clone(), fixture);
     let realm_id = genesis.submission.pcr_realm_id.clone();
-    let at = genesis.transactions[1].commit.committed_at;
+    let at = genesis.transactions[2].commit.committed_at;
     PgAuthorityCommitStore { pool: pool.clone() }
         .admit_pcr_genesis_unit(&genesis, at)
         .await
@@ -1119,7 +1122,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         .unwrap();
     assert_eq!(
         initial_pointer.authority_commit_id,
-        genesis.transactions[1].commit.commit_id
+        genesis.transactions[2].commit.commit_id
     );
     assert!(matches!(
         initial_pointer.secret_storage,
@@ -1236,7 +1239,31 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
     assert_eq!(second_page.page.payloads.len(), 1);
     assert_eq!(second_page.page.payloads[0]["backup_id"], second_id);
 
-    let target = DeviceId::new(format!("ak:device:{}", uuid::Uuid::now_v7())).unwrap();
+    let admit_target = async |head: arkret_wire::StreamCommit, seed| {
+        let (device, event) = accepted_device_event(
+            &account,
+            &account,
+            &realm_id,
+            &authorizer,
+            &device_method,
+            device_seed,
+            seed,
+            at,
+            1,
+        );
+        let commit = station_successor(&head, &event, &station_did, 1);
+        let mut tx = genesis.transactions[2].clone();
+        tx.event = event;
+        tx.commit = commit.clone();
+        PgAuthorityCommitStore { pool: pool.clone() }
+            .admit_accepted_device_authorization(&tx, commit.committed_at)
+            .await
+            .unwrap();
+        (device, commit)
+    };
+    let (target, first_head) = admit_target(genesis.transactions[2].commit.clone(), [91; 32]).await;
+    let (reject_target, head) = admit_target(first_head, [92; 32]).await;
+    let at = head.committed_at;
     let payload = serde_json::json!({
         "device_id": target,
         "revoked_by": authorizer,
@@ -1272,7 +1299,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         device_method.clone(),
         device_seed,
     );
-    let covering = station_successor(&genesis.transactions[1].commit, &revoke, &station_did, 1);
+    let covering = station_successor(&head, &revoke, &station_did, 1);
 
     let revoke_unit = PreparedEventUnit::new(
         arkret_canonical::DigestSuite::Sha256,
@@ -1361,7 +1388,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
             canonical_request,
         },
         commit: AuthorityCommitTransaction {
-            expected_authority: genesis.transactions[1].expected_authority.clone(),
+            expected_authority: genesis.transactions[2].expected_authority.clone(),
             event: revoke.clone(),
             commit: covering.clone(),
             producer_signer_fact: None,
@@ -1616,7 +1643,6 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
             == arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
     );
 
-    let reject_target = DeviceId::new(format!("ak:device:{}", uuid::Uuid::now_v7())).unwrap();
     let reject_event = device_history_fixture::sign_event(
         arkret_wire::test_support::raw_event(
             EventKind::DeviceRevoke.as_str(),
@@ -1688,7 +1714,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
                 canonical_request: reject_request_bytes,
             },
             commit: AuthorityCommitTransaction {
-                expected_authority: genesis.transactions[1].expected_authority.clone(),
+                expected_authority: genesis.transactions[2].expected_authority.clone(),
                 event: reject_event.clone(),
                 commit: reject_commit.clone(),
                 producer_signer_fact: None,
@@ -1966,15 +1992,15 @@ async fn key_backup_active_series_pointer_unit_commits_only_at_the_active_device
     let station_did = fixture.station_did.clone();
     let did = fixture.did.clone();
     let genesis = assemble(station.clone(), fixture);
-    let at = genesis.transactions[1].commit.committed_at;
+    let at = genesis.transactions[2].commit.committed_at;
     PgAuthorityCommitStore { pool: pool.clone() }
         .admit_pcr_genesis_unit(&genesis, at)
         .await
         .unwrap();
-    let head = genesis.transactions[1].commit.clone();
+    let head = genesis.transactions[2].commit.clone();
     let authorize_id = genesis.transactions[1].event.event_id.clone();
     let create_id = genesis.transactions[0].event.event_id.clone();
-    let authority = genesis.transactions[1].expected_authority.clone();
+    let authority = genesis.transactions[2].expected_authority.clone();
     let backups = PgKeyBackupStore { pool: pool.clone() };
     let series = BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap();
     let write = |event: arkret_wire::Event, commit: arkret_wire::StreamCommit| {
@@ -1993,7 +2019,7 @@ async fn key_backup_active_series_pointer_unit_commits_only_at_the_active_device
         }
     };
     let baseline = pointer_footprint(&pool, &author.realm_id).await;
-    assert_eq!(baseline, (2, 2, 0));
+    assert_eq!(baseline, (3, 3, 0));
 
     // Every rejected candidate leaves no Event, Commit or pointer behind.
     let mut rejected = Vec::new();
@@ -2232,7 +2258,7 @@ async fn key_backup_active_series_pointer_unit_commits_only_at_the_active_device
             .is_err(),
         "the same Event under a different Commit is not a replay"
     );
-    assert_eq!(pointer_footprint(&pool, &author.realm_id).await, (3, 3, 1));
+    assert_eq!(pointer_footprint(&pool, &author.realm_id).await, (4, 4, 1));
     let active = backups
         .confirmed_active_series_for_device(&author.account, &device, at)
         .await
@@ -2301,7 +2327,7 @@ async fn key_backup_active_series_pointer_unit_commits_only_at_the_active_device
             .await
             .is_err()
     );
-    assert_eq!(pointer_footprint(&pool, &author.realm_id).await, (3, 3, 1));
+    assert_eq!(pointer_footprint(&pool, &author.realm_id).await, (4, 4, 1));
     // An earlier accepted checkpoint under the same generation is not stale.
     let second = author.event(
         author.record(
@@ -2501,11 +2527,11 @@ async fn accepted_device_unit_admits_only_a_current_active_approver() {
     let method_a = fixture.device_verification_method.clone();
     let seed_a = fixture.founding_device_signing_seed;
     let genesis = assemble(station.clone(), fixture);
-    let at = genesis.transactions[1].commit.committed_at;
+    let at = genesis.transactions[2].commit.committed_at;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     store.admit_pcr_genesis_unit(&genesis, at).await.unwrap();
-    let head = genesis.transactions[1].commit.clone();
-    let authority = genesis.transactions[1].expected_authority.clone();
+    let head = genesis.transactions[2].commit.clone();
+    let authority = genesis.transactions[2].expected_authority.clone();
     let tx =
         |event: arkret_wire::Event, commit: arkret_wire::StreamCommit| AuthorityCommitTransaction {
             expected_authority: authority.clone(),
@@ -2763,12 +2789,12 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
         seed: fixture.founding_device_signing_seed,
     };
     let genesis = assemble(station.clone(), fixture);
-    let at = genesis.transactions[1].commit.committed_at;
+    let at = genesis.transactions[2].commit.committed_at;
     PgAuthorityCommitStore { pool: pool.clone() }
         .admit_pcr_genesis_unit(&genesis, at)
         .await
         .unwrap();
-    let authority = genesis.transactions[1].expected_authority.clone();
+    let authority = genesis.transactions[2].expected_authority.clone();
     let authorize_a = genesis.transactions[1].event.event_id.clone();
     let status = PgDeviceRevocationStore { pool: pool.clone() };
     let backups = PgKeyBackupStore { pool: pool.clone() };
@@ -2818,7 +2844,7 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
         author_a.seed,
     );
     let commit_b = station_successor(
-        &genesis.transactions[1].commit,
+        &genesis.transactions[2].commit,
         &authorize_b,
         &station_did,
         1,
@@ -3424,12 +3450,12 @@ async fn security_rotation_worker_units_and_erase_completion_are_atomic() {
         seed: fixture.founding_device_signing_seed,
     };
     let genesis = assemble(station.clone(), fixture);
-    let at = genesis.transactions[1].commit.committed_at;
+    let at = genesis.transactions[2].commit.committed_at;
     PgAuthorityCommitStore { pool: pool.clone() }
         .admit_pcr_genesis_unit(&genesis, at)
         .await
         .unwrap();
-    let authority = genesis.transactions[1].expected_authority.clone();
+    let authority = genesis.transactions[2].expected_authority.clone();
     let authorize_a = genesis.transactions[1].event.event_id.clone();
     let status = PgDeviceRevocationStore { pool: pool.clone() };
     let backups = PgKeyBackupStore { pool: pool.clone() };
@@ -3447,7 +3473,7 @@ async fn security_rotation_worker_units_and_erase_completion_are_atomic() {
         };
 
     // B, C and D are independently approved by A under generation 1.
-    let mut head = genesis.transactions[1].commit.clone();
+    let mut head = genesis.transactions[2].commit.clone();
     let mut install = async |seed: [u8; 32], hpke: [u8; 32]| {
         let device = DeviceId::new(format!("ak:device:{}", uuid::Uuid::now_v7())).unwrap();
         let payload = device_history_fixture::possession_with(
@@ -4234,156 +4260,41 @@ async fn policy_footprint(
     .unwrap()
 }
 
-/// One `ak.policy.set` recovery policy Event whose policy and producer proof
-/// are both signed with `seed` under `method`.
-#[allow(clippy::too_many_arguments)]
-fn recovery_policy_event(
-    account: &arkret_wire::AccountId,
-    realm_id: &RealmId,
-    method: &DidUrl,
-    seed: [u8; 32],
-    policy_id: &str,
-    version: u64,
-    supersedes: Option<&str>,
-    quorum: &[&DeviceId],
-) -> arkret_wire::Event {
-    let mut policy: arkret_models_crypto::RecoveryPolicy =
-        serde_json::from_value(serde_json::json!({
-            "schema": "ak.schema.recovery_policy.v1",
-            "policy_id": policy_id,
-            "account_id": account,
-            "policy_revision": version,
-            "supersedes_id": supersedes,
-            "trust_domain": "ak:trust_domain:station.example",
-            "issued_at": "2026-09-25T00:00:00.000Z",
-            "signature_proof": {
-                "verification_method": method,
-                "signature_algorithm": "Ed25519",
-                "signature": "AA"
-            },
-            "methods": [{"kind": "device_quorum", "min_device_count": 2, "member_ids": quorum}]
-        }))
-        .unwrap();
-    let transcript =
-        arkret_models_crypto::recovery_policy_signature_transcript_bytes(&policy).unwrap();
-    policy.signature_proof.signature =
-        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
-            SigningKey::from_bytes(&seed).sign(&transcript).to_bytes(),
-        ))
-        .unwrap();
-    let payload = serde_json::json!({"policy_id": policy_id, "value": policy});
-    device_history_fixture::sign_event(
-        arkret_wire::test_support::raw_event(
-            EventKind::PolicySet.as_str(),
-            arkret_wire::ScopeRef::Realm {
-                realm_id: realm_id.clone(),
-            },
-            account.principal_id.clone(),
-            account.station_id.clone(),
-            payload,
-        )
-        .unwrap(),
-        method.clone(),
-        seed,
-    )
-}
-
 #[tokio::test]
-async fn founding_recovery_policy_publication_reuses_the_genesis_signed_policy() {
-    use coland_storage::{
-        RecoveryPolicyPublicationOutcome, RecoveryPolicyPublicationWrite, RecoveryPolicyStore,
-    };
-
+async fn founding_recovery_policy_is_the_third_genesis_commit() {
+    use coland_storage::RecoveryPolicyStore;
     let (pool, station) = contract_store().await;
     let fixture = fixture(&station);
     let account = fixture.account.clone();
     let realm = fixture.events[0].require_realm_id().unwrap().clone();
-    let station_did = fixture.station_did.clone();
     let signed_policy = serde_json::to_value(&fixture.initial_policy).unwrap();
-    let policy_id = fixture.initial_policy.policy_id.clone();
-    let event = device_history_fixture::sign_event(
-        fixture.raw_event(
-            EventKind::PolicySet,
-            serde_json::json!({"policy_id": &policy_id, "value": &signed_policy}),
-            &realm,
-        ),
-        fixture.device_verification_method.clone(),
-        fixture.founding_device_signing_seed,
-    );
     let genesis = assemble(station, fixture);
-    let founding = &genesis.transactions[1];
-    let at = founding.commit.committed_at;
+    let commit = &genesis.transactions[2].commit;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
-    store.admit_pcr_genesis_unit(&genesis, at).await.unwrap();
-    let commit = station_successor(&founding.commit, &event, &station_did, 1);
-    let tx = |commit: arkret_wire::StreamCommit| AuthorityCommitTransaction {
-        expected_authority: founding.expected_authority.clone(),
-        event: event.clone(),
-        commit,
-        producer_signer_fact: None,
-        content_backup_source: None,
-        mls_state: None,
-        welcomes: Vec::new(),
-        recipient_queue_capacity: 0,
-    };
-    let before = policy_footprint(&pool, &realm, &account).await;
-    assert!(
-        store
-            .admit_event_transaction(&tx(commit.clone()), at)
-            .await
-            .is_err(),
-        "generic Event admission must not publish the founding policy"
-    );
-    assert_eq!(policy_footprint(&pool, &realm, &account).await, before);
     let policies = coland_storage_postgres::PgRecoveryPolicyStore { pool: pool.clone() };
-    let accepted = policies
-        .commit_publication(RecoveryPolicyPublicationWrite {
-            approval: None,
-            commit: tx(commit.clone()),
-            queued_at: at,
-        })
-        .await
-        .expect("publish the exact Genesis-bound policy");
-    let RecoveryPolicyPublicationOutcome::Committed(accepted) = accepted else {
-        panic!("first publication must commit");
-    };
-    assert_eq!(accepted.policy_id, policy_id.as_str());
-    assert_eq!(accepted.version, 1);
-    assert_eq!(accepted.raw_payload, signed_policy);
-    assert_eq!(accepted.acceptance_basis, commit.commit_id);
-    let after = policy_footprint(&pool, &realm, &account).await;
-    assert_eq!(
-        after,
-        PolicyFootprint {
-            events: before.events + 1,
-            commits: before.commits + 1,
-            policies: before.policies + 1,
-            policy_currents: before.policy_currents + 1,
-        }
-    );
-
-    let retry_commit = station_successor(&commit, &event, &station_did, 3);
-    let retry = policies
-        .commit_publication(RecoveryPolicyPublicationWrite {
-            approval: None,
-            commit: tx(retry_commit),
-            queued_at: at,
-        })
-        .await
-        .expect("exact Event retry must return the original publication");
-    let RecoveryPolicyPublicationOutcome::Duplicate(retry) = retry else {
-        panic!("original Event retry must be a duplicate");
-    };
-    assert_eq!(retry.raw_payload, signed_policy);
-    assert_eq!(retry.acceptance_basis, commit.commit_id);
-    assert_eq!(policy_footprint(&pool, &realm, &account).await, after);
-    let active = policies
-        .get_active_for_account(&account)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(active.raw_payload, signed_policy);
-    assert_eq!(active.acceptance_basis, commit.commit_id);
+    for _ in 0..2 {
+        store
+            .admit_pcr_genesis_unit(&genesis, commit.committed_at)
+            .await
+            .unwrap();
+        let active = policies
+            .get_active_for_account(&account)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(active.version, 1);
+        assert_eq!(active.raw_payload, signed_policy);
+        assert_eq!(active.acceptance_basis, commit.commit_id);
+        assert_eq!(
+            policy_footprint(&pool, &realm, &account).await,
+            PolicyFootprint {
+                events: 3,
+                commits: 3,
+                policies: 1,
+                policy_currents: 1
+            }
+        );
+    }
 }
 
 #[tokio::test]
@@ -4415,10 +4326,10 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
         .unwrap()
         .initial_recovery_policy;
     let genesis = assemble(station.clone(), fixture);
-    let at = genesis.transactions[1].commit.committed_at;
+    let at = genesis.transactions[2].commit.committed_at;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     store.admit_pcr_genesis_unit(&genesis, at).await.unwrap();
-    let authority = genesis.transactions[1].expected_authority.clone();
+    let authority = genesis.transactions[2].expected_authority.clone();
     let tx =
         |event: arkret_wire::Event, commit: arkret_wire::StreamCommit| AuthorityCommitTransaction {
             expected_authority: authority.clone(),
@@ -4435,7 +4346,7 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
     let (device_d, approve_d) = accepted_device_event(
         &account, &account, &realm_id, &device_a, &method_a, seed_a, seed_d, at, 1,
     );
-    let head = station_successor(&genesis.transactions[1].commit, &approve_d, &station_did, 1);
+    let head = station_successor(&genesis.transactions[2].commit, &approve_d, &station_did, 1);
     store
         .admit_accepted_device_authorization(&tx(approve_d, head.clone()), at)
         .await
@@ -4452,84 +4363,6 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
             .await
     };
     let before = policy_footprint(&pool, &realm_id, &account).await;
-    let refusal = async |event: &arkret_wire::Event, commit: arkret_wire::StreamCommit| {
-        let error = publish(event, commit).await.unwrap_err();
-        assert_eq!(
-            policy_footprint(&pool, &realm_id, &account).await,
-            before,
-            "a refused recovery policy publication must write nothing"
-        );
-        error.conflict_code()
-    };
-    let genesis_id = initial_policy.policy_id.to_string();
-    let members = [&device_a, &device_d];
-
-    // Only the founding device may sign the genesis policy.
-    let by_d = recovery_policy_event(
-        &account,
-        &realm_id,
-        &method_d,
-        seed_d,
-        &genesis_id,
-        1,
-        None,
-        &members,
-    );
-    assert_eq!(
-        refusal(&by_d, station_successor(&head, &by_d, &station_did, 1)).await,
-        Some(ConflictCode::DeviceUnauthorized)
-    );
-    // The first policy of an account is version 1.
-    let late = recovery_policy_event(
-        &account,
-        &realm_id,
-        &method_a,
-        seed_a,
-        &genesis_id,
-        2,
-        Some(&format!("ak:policy:{}", uuid::Uuid::now_v7())),
-        &members,
-    );
-    assert_eq!(
-        refusal(&late, station_successor(&head, &late, &station_did, 1)).await,
-        Some(ConflictCode::RecoveryPolicyGenesisNotV1)
-    );
-    // A quorum member that is not an active device leaves k unreachable.
-    let unknown = DeviceId::new(format!("ak:device:{}", uuid::Uuid::now_v7())).unwrap();
-    let unreachable = recovery_policy_event(
-        &account,
-        &realm_id,
-        &method_a,
-        seed_a,
-        &genesis_id,
-        1,
-        None,
-        &[&device_a, &unknown],
-    );
-    assert_eq!(
-        refusal(
-            &unreachable,
-            station_successor(&head, &unreachable, &station_did, 1)
-        )
-        .await,
-        Some(ConflictCode::FailedPrecondition)
-    );
-    // A's method, but the policy and proof are signed with another key.
-    let forged = recovery_policy_event(
-        &account,
-        &realm_id,
-        &method_a,
-        [0x77; 32],
-        &genesis_id,
-        1,
-        None,
-        &members,
-    );
-    assert_eq!(
-        refusal(&forged, station_successor(&head, &forged, &station_did, 1)).await,
-        Some(ConflictCode::SignatureInvalid)
-    );
-    // The generic Event path cannot commit recovery policy control state.
     let author_policy = |policy: &arkret_models_crypto::RecoveryPolicy,
                          cert: Option<&arkret_wire::RecoveryPolicyCert>,
                          method: &DidUrl,
@@ -4554,100 +4387,13 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
             seed,
         )
     };
-    let v1 = author_policy(&initial_policy, None, &method_a, seed_a);
-    let commit_v1 = station_successor(&head, &v1, &station_did, 1);
-    assert!(
-        store
-            .admit_event_transaction(&tx(v1.clone(), commit_v1.clone()), at)
-            .await
-            .is_err()
-    );
-    assert_eq!(policy_footprint(&pool, &realm_id, &account).await, before);
-
-    // Imported current-row collision tests the recovery writer's family guard;
-    // it does not model an admitted Agent management Policy.
-    {
-        use diesel::sql_types::Text;
-        use diesel_async::RunQueryDsl;
-        let mut conn = pool.get().await.unwrap();
-        diesel::sql_query("INSERT INTO policy_current_states(realm_id,policy_id,current_commit_id,current_stream_position,current_event_id,value,updated_at) VALUES($1,$2,$3,0,'imported-agent-policy','{\"schema\":\"ak.schema.policy.v1\",\"policy_kind\":\"agent\"}',now())")
-            .bind::<Text,_>(realm_id.as_str()).bind::<Text,_>(&genesis_id)
-            .bind::<Text,_>(head.commit_id.as_str()).execute(&mut conn).await.unwrap();
-        let collision = policy_footprint(&pool, &realm_id, &account).await;
-        let error = publish(&v1, commit_v1.clone()).await.unwrap_err();
-        assert_eq!(
-            error.conflict_code(),
-            Some(ConflictCode::FailedPrecondition)
-        );
-        assert_eq!(
-            policy_footprint(&pool, &realm_id, &account).await,
-            collision
-        );
-        diesel::sql_query("DELETE FROM policy_current_states WHERE policy_id=$1")
-            .bind::<Text, _>(&genesis_id)
-            .execute(&mut conn)
-            .await
-            .unwrap();
-        assert_eq!(policy_footprint(&pool, &realm_id, &account).await, before);
-    }
-
-    // The founding device publishes v1: Event, Commit and policy together.
-    let RecoveryPolicyPublicationOutcome::Committed(accepted) =
-        publish(&v1, commit_v1.clone()).await.unwrap()
-    else {
-        panic!("the first publication commits");
-    };
-    assert_eq!(accepted.acceptance_basis, commit_v1.commit_id);
-    assert_eq!(accepted.version, 1);
-    let after_v1 = policy_footprint(&pool, &realm_id, &account).await;
-    assert_eq!(
-        after_v1,
-        PolicyFootprint {
-            events: before.events + 1,
-            commits: before.commits + 1,
-            policies: before.policies + 1,
-            policy_currents: before.policy_currents + 1,
-        }
-    );
-    // An exact retry returns the accepted policy without a second write.
-    let RecoveryPolicyPublicationOutcome::Duplicate(replayed) =
-        publish(&v1, station_successor(&commit_v1, &v1, &station_did, 3))
-            .await
-            .unwrap()
-    else {
-        panic!("an exact retry is a duplicate");
-    };
-    assert_eq!(replayed.acceptance_basis, commit_v1.commit_id);
-    assert_eq!(policy_footprint(&pool, &realm_id, &account).await, after_v1);
-
-    // A successor must name v1 and advance its version.
     let v2_id = format!("ak:policy:{}", uuid::Uuid::now_v7());
-    let stale = recovery_policy_event(
-        &account,
-        &realm_id,
-        &method_d,
-        seed_d,
-        &v2_id,
-        2,
-        Some(&format!("ak:policy:{}", uuid::Uuid::now_v7())),
-        &members,
-    );
-    let error = publish(
-        &stale,
-        station_successor(&commit_v1, &stale, &station_did, 1),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(
-        error.conflict_code(),
-        Some(ConflictCode::RecoveryPolicySupersedesInvalid)
-    );
     // A current-generation device other than the founder may rotate it.
     let mut next = initial_policy.clone();
     next.policy_id = arkret_wire::PolicyId::new(v2_id.clone()).unwrap();
     next.policy_revision = 2;
     next.supersedes_id = Some(initial_policy.policy_id.clone());
-    next.issued_at = commit_v1.committed_at;
+    next.issued_at = head.committed_at;
     next.signature_proof.verification_method = method_d.clone();
     next.signature_proof.signature = arkret_signatures::endpoint_auth::sign_endpoint_input(
         &arkret_models_crypto::recovery_policy_signature_transcript_bytes(&next).unwrap(),
@@ -4658,14 +4404,14 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
     assert_eq!(
         publish(
             &missing,
-            station_successor(&commit_v1, &missing, &station_did, 1)
+            station_successor(&head, &missing, &station_did, 1)
         )
         .await
         .unwrap_err()
         .conflict_code(),
         Some(ConflictCode::FailedPrecondition)
     );
-    assert_eq!(policy_footprint(&pool, &realm_id, &account).await, after_v1);
+    assert_eq!(policy_footprint(&pool, &realm_id, &account).await, before);
     let material =
         arkret_crypto::identity_root::derive_identity_recovery_key_material(&[149; 32], 0).unwrap();
     let kid = initial_policy
@@ -4711,8 +4457,66 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
         )
         .unwrap(),
     ];
+    let mut stale = next.clone();
+    stale.supersedes_id =
+        Some(arkret_wire::PolicyId::new(format!("ak:policy:{}", uuid::Uuid::now_v7())).unwrap());
+    stale.signature_proof.signature = sign_endpoint_input(
+        &arkret_models_crypto::recovery_policy_signature_transcript_bytes(&stale).unwrap(),
+        &seed_d,
+    )
+    .unwrap();
+    let stale = author_policy(&stale, None, &method_d, seed_d);
+    assert_eq!(
+        publish(&stale, station_successor(&head, &stale, &station_did, 1))
+            .await
+            .unwrap_err()
+            .conflict_code(),
+        Some(ConflictCode::RecoveryPolicySupersedesInvalid)
+    );
+    let forged = author_policy(&next, Some(&cert), &method_d, seed_a);
+    assert_eq!(
+        publish(&forged, station_successor(&head, &forged, &station_did, 1))
+            .await
+            .unwrap_err()
+            .conflict_code(),
+        Some(ConflictCode::SignatureInvalid)
+    );
     let v2 = author_policy(&next, Some(&cert), &method_d, seed_d);
-    let commit_v2 = station_successor(&commit_v1, &v2, &station_did, 1);
+    let commit_v2 = station_successor(&head, &v2, &station_did, 1);
+    assert!(
+        store
+            .admit_event_transaction(&tx(v2.clone(), commit_v2.clone()), at)
+            .await
+            .is_err()
+    );
+    assert_eq!(policy_footprint(&pool, &realm_id, &account).await, before);
+    // Imported current-row collision tests the recovery writer's family guard;
+    // it does not model an admitted Agent management Policy.
+    {
+        use diesel::sql_types::Text;
+        use diesel_async::RunQueryDsl;
+        let mut conn = pool.get().await.unwrap();
+        diesel::sql_query("INSERT INTO policy_current_states(realm_id,policy_id,current_commit_id,current_stream_position,current_event_id,value,updated_at) VALUES($1,$2,$3,0,'imported-agent-policy','{\"schema\":\"ak.schema.policy.v1\",\"policy_kind\":\"agent\"}',now())")
+            .bind::<Text,_>(realm_id.as_str()).bind::<Text,_>(&v2_id)
+            .bind::<Text,_>(head.commit_id.as_str()).execute(&mut conn).await.unwrap();
+        let collision = policy_footprint(&pool, &realm_id, &account).await;
+        let error = publish(&v2, commit_v2.clone()).await.unwrap_err();
+        assert_eq!(
+            error.conflict_code(),
+            Some(ConflictCode::FailedPrecondition)
+        );
+        assert_eq!(
+            policy_footprint(&pool, &realm_id, &account).await,
+            collision
+        );
+        diesel::sql_query("DELETE FROM policy_current_states WHERE policy_id=$1")
+            .bind::<Text, _>(&v2_id)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(policy_footprint(&pool, &realm_id, &account).await, before);
+    }
+
     assert!(matches!(
         publish(&v2, commit_v2.clone()).await.unwrap(),
         RecoveryPolicyPublicationOutcome::Committed(_)
@@ -4724,11 +4528,19 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
         .unwrap();
     assert_eq!(active.policy_id, v2_id);
     assert_eq!(active.acceptance_basis, commit_v2.commit_id);
+    let RecoveryPolicyPublicationOutcome::Duplicate(replayed) =
+        publish(&v2, station_successor(&commit_v2, &v2, &station_did, 3))
+            .await
+            .unwrap()
+    else {
+        panic!("an exact retry is a duplicate");
+    };
+    assert_eq!(replayed.acceptance_basis, commit_v2.commit_id);
     let after_v2 = policy_footprint(&pool, &realm_id, &account).await;
-    assert_eq!(after_v2.events, before.events + 2);
-    assert_eq!(after_v2.commits, before.commits + 2);
-    assert_eq!(after_v2.policies, before.policies + 2);
-    assert_eq!(after_v2.policy_currents, before.policy_currents + 2);
+    assert_eq!(after_v2.events, before.events + 1);
+    assert_eq!(after_v2.commits, before.commits + 1);
+    assert_eq!(after_v2.policies, before.policies + 1);
+    assert_eq!(after_v2.policy_currents, before.policy_currents + 1);
     let material = store
         .realm_state_snapshot_material(&realm_id)
         .await
@@ -4867,12 +4679,10 @@ fn accountability_grant_event(
     grant.proof.payload_digest = Some(payload_digest.clone());
     let unsigned = grant.proof.unsigned_with_digest(payload_digest);
     grant.proof = unsigned
-        .finalize(
-            arkret_signatures::sign_native_ed25519(
-                &SigningKey::from_bytes(&proof_seed),
-                &grant.canonical_proof_binding_bytes().unwrap(),
-            ),
-        )
+        .finalize(arkret_signatures::sign_native_ed25519(
+            &SigningKey::from_bytes(&proof_seed),
+            &grant.canonical_proof_binding_bytes().unwrap(),
+        ))
         .unwrap();
     device_history_fixture::sign_event(
         arkret_wire::test_support::raw_event(
@@ -4910,11 +4720,11 @@ async fn profile_update_commits_actor_profile_current_and_rejects_forbidden_patc
     let method = fixture.device_verification_method.clone();
     let seed = fixture.founding_device_signing_seed;
     let genesis = assemble(station.clone(), fixture);
-    let at = genesis.transactions[1].commit.committed_at;
+    let at = genesis.transactions[2].commit.committed_at;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     store.admit_pcr_genesis_unit(&genesis, at).await.unwrap();
-    let authority = genesis.transactions[1].expected_authority.clone();
-    let head = genesis.transactions[1].commit.clone();
+    let authority = genesis.transactions[2].expected_authority.clone();
+    let head = genesis.transactions[2].commit.clone();
     let tx =
         |event: arkret_wire::Event, commit: arkret_wire::StreamCommit| AuthorityCommitTransaction {
             expected_authority: authority.clone(),
@@ -5123,7 +4933,7 @@ async fn profile_accountability_requires_active_grant_at_commit_cut() {
     let admit_genesis = async |fixture: DeviceHistoryFixture| {
         let genesis = assemble(station.clone(), fixture);
         store
-            .admit_pcr_genesis_unit(&genesis, genesis.transactions[1].commit.committed_at)
+            .admit_pcr_genesis_unit(&genesis, genesis.transactions[2].commit.committed_at)
             .await
             .unwrap();
         genesis
@@ -5166,10 +4976,10 @@ async fn profile_accountability_requires_active_grant_at_commit_cut() {
         welcomes: Vec::new(),
         recipient_queue_capacity: 0,
     };
-    let issuer_authority = issuer_genesis.transactions[1].expected_authority.clone();
-    let subject_authority = subject_genesis.transactions[1].expected_authority.clone();
-    let issuer_head = issuer_genesis.transactions[1].commit.clone();
-    let subject_head = subject_genesis.transactions[1].commit.clone();
+    let issuer_authority = issuer_genesis.transactions[2].expected_authority.clone();
+    let subject_authority = subject_genesis.transactions[2].expected_authority.clone();
+    let issuer_head = issuer_genesis.transactions[2].commit.clone();
+    let subject_head = subject_genesis.transactions[2].commit.clone();
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     let admit_profile = async |event: &arkret_wire::Event, commit: arkret_wire::StreamCommit| {
         profiles
@@ -5475,7 +5285,7 @@ async fn agent_provision_commits_four_families_or_none() {
     let admit_genesis = async |fixture: DeviceHistoryFixture| {
         let genesis = assemble(station.clone(), fixture);
         store
-            .admit_pcr_genesis_unit(&genesis, genesis.transactions[1].commit.committed_at)
+            .admit_pcr_genesis_unit(&genesis, genesis.transactions[2].commit.committed_at)
             .await
             .unwrap();
         genesis
@@ -5518,12 +5328,12 @@ async fn agent_provision_commits_four_families_or_none() {
         welcomes: Vec::new(),
         recipient_queue_capacity: 0,
     };
-    let controller_authority = controller_genesis.transactions[1]
+    let controller_authority = controller_genesis.transactions[2]
         .expected_authority
         .clone();
-    let other_authority = other_genesis.transactions[1].expected_authority.clone();
-    let head = controller_genesis.transactions[1].commit.clone();
-    let other_head = other_genesis.transactions[1].commit.clone();
+    let other_authority = other_genesis.transactions[2].expected_authority.clone();
+    let head = controller_genesis.transactions[2].commit.clone();
+    let other_head = other_genesis.transactions[2].commit.clone();
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     let admit = async |authority: &coland_storage::CurrentRealmAuthority,
                        event: &arkret_wire::Event,
@@ -5721,7 +5531,7 @@ async fn agent_profile_accountability_follows_the_provision_projection() {
     let admit_genesis = async |fixture: DeviceHistoryFixture| {
         let genesis = assemble(station.clone(), fixture);
         store
-            .admit_pcr_genesis_unit(&genesis, genesis.transactions[1].commit.committed_at)
+            .admit_pcr_genesis_unit(&genesis, genesis.transactions[2].commit.committed_at)
             .await
             .unwrap();
         genesis
@@ -5766,12 +5576,12 @@ async fn agent_profile_accountability_follows_the_provision_projection() {
         welcomes: Vec::new(),
         recipient_queue_capacity: 0,
     };
-    let controller_authority = controller_genesis.transactions[1]
+    let controller_authority = controller_genesis.transactions[2]
         .expected_authority
         .clone();
-    let agent_authority = agent_genesis.transactions[1].expected_authority.clone();
-    let controller_head = controller_genesis.transactions[1].commit.clone();
-    let agent_head = agent_genesis.transactions[1].commit.clone();
+    let agent_authority = agent_genesis.transactions[2].expected_authority.clone();
+    let controller_head = controller_genesis.transactions[2].commit.clone();
+    let agent_head = agent_genesis.transactions[2].commit.clone();
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     let realms = [&controller_realm, &agent_realm];
     let t0 = agent_head.committed_at;
@@ -6055,14 +5865,14 @@ async fn agent_pcr_genesis_requires_its_provision_declaration() {
     store
         .admit_pcr_genesis_unit(
             &controller_genesis,
-            controller_genesis.transactions[1].commit.committed_at,
+            controller_genesis.transactions[2].commit.committed_at,
         )
         .await
         .unwrap();
-    let controller_authority = controller_genesis.transactions[1]
+    let controller_authority = controller_genesis.transactions[2]
         .expected_authority
         .clone();
-    let head = controller_genesis.transactions[1].commit.clone();
+    let head = controller_genesis.transactions[2].commit.clone();
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
 
     let birth_key = ed25519_dalek::SigningKey::from_bytes(&[101; 32]);
@@ -6397,7 +6207,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     let admit_genesis = async |fixture: DeviceHistoryFixture| {
         let genesis = assemble(station.clone(), fixture);
         store
-            .admit_pcr_genesis_unit(&genesis, genesis.transactions[1].commit.committed_at)
+            .admit_pcr_genesis_unit(&genesis, genesis.transactions[2].commit.committed_at)
             .await
             .unwrap();
         genesis
@@ -6444,7 +6254,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     let stranger_seed = stranger_fixture.founding_device_signing_seed;
     let stranger_device = stranger_fixture.founding_device_id.clone();
     admit_genesis(stranger_fixture).await;
-    let head = controller_genesis.transactions[1].commit.clone();
+    let head = controller_genesis.transactions[2].commit.clone();
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     let tx = |event: arkret_wire::Event, commit: arkret_wire::StreamCommit| {
         let authority = coland_storage::CurrentRealmAuthority {
@@ -7071,7 +6881,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             .await
             .unwrap_err()
             .conflict_code(),
-        Some(ConflictCode::FailedPrecondition)
+        Some(ConflictCode::AgentDeactivated)
     );
 
     // The generic commit path never writes an Agent control Event.
@@ -7122,7 +6932,7 @@ async fn genesis_resolution_uses_event_time_when_station_acceptance_is_later() {
     }
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let PcrGenesisCommitOutcome::Committed(result) = store
-        .admit_pcr_genesis_unit(&accepted, accepted.transactions[1].commit.committed_at)
+        .admit_pcr_genesis_unit(&accepted, accepted.transactions[2].commit.committed_at)
         .await
         .unwrap()
     else {

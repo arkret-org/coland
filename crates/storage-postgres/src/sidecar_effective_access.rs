@@ -127,6 +127,26 @@ pub(crate) async fn effective_endpoints_in_connection(
         Option<&arkret_wire::EventId>,
     )>,
 ) -> PersistenceResult<Vec<SidecarEffectiveEndpoint>> {
+    endpoints_in_connection(conn, cut, endpoint, true).await
+}
+
+pub(crate) async fn controller_send_endpoints(
+    conn: &mut AsyncPgConnection,
+    cut: &SidecarParticipantAuthorityCut,
+) -> PersistenceResult<Vec<SidecarEffectiveEndpoint>> {
+    endpoints_in_connection(conn, cut, None, false).await
+}
+
+async fn endpoints_in_connection(
+    conn: &mut AsyncPgConnection,
+    cut: &SidecarParticipantAuthorityCut,
+    endpoint: Option<(
+        &DidCoreId,
+        &arkret_wire::DidUrl,
+        Option<&arkret_wire::EventId>,
+    )>,
+    require_consume: bool,
+) -> PersistenceResult<Vec<SidecarEffectiveEndpoint>> {
     let scope = ScopeRef::Realm {
         realm_id: cut.realm_id.clone(),
     };
@@ -270,7 +290,7 @@ pub(crate) async fn effective_endpoints_in_connection(
                 {
                     continue;
                 }
-                let consumed = crate::sidecar_mls_readiness::consumed_endpoint_in_connection(
+                let ready = crate::sidecar_mls_readiness::endpoint_delivery_in_connection(
                     conn,
                     &scope,
                     &actor,
@@ -282,9 +302,10 @@ pub(crate) async fn effective_endpoints_in_connection(
                     &arkret_wire::Base64UrlString::new(key_bytes.to_owned())
                         .map_err(PersistenceError::database)?,
                     current.epoch,
+                    require_consume,
                 )
                 .await?;
-                if consumed {
+                if ready {
                     let Some(floor) = Box::pin(
                         crate::sidecar_membership_provenance::agent_floor_in_connection(
                             conn,

@@ -377,7 +377,7 @@ async fn native_genesis_key(
 ) -> ServiceResult<Option<Vec<u8>>> {
     use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
     use arkret_models_kernel::events_payloads::realm::{RealmCreatePayload, RealmPurpose};
-    if full.commit.stream_position > 1
+    if full.commit.stream_position > 2
         || !matches!(full.commit.stream_ref, arkret_wire::StreamRef::Realm { .. })
     {
         return Ok(None);
@@ -400,10 +400,16 @@ async fn native_genesis_key(
             "native PCR founding authorization is not imported",
         ));
     };
-    let original = if full.commit.stream_position == 0 {
-        create
-    } else {
-        authorize
+    let policy = originals
+        .iter()
+        .find(|item| {
+            item.commit.stream_position == 2 && item.commit.stream_ref == full.commit.stream_ref
+        })
+        .ok_or_else(|| key_unavailable("native PCR founding policy is not imported"))?;
+    let original = match full.commit.stream_position {
+        0 => create,
+        1 => authorize,
+        _ => policy,
     };
     if full.commit.commit_id != original.commit.commit_id
         || full.event.event_id != original.event.event_id
@@ -415,6 +421,7 @@ async fn native_genesis_key(
     arkret_event_draft::bootstrap::build_pcr_genesis_unit(
         create.event.clone(),
         authorize.event.clone(),
+        policy.event.clone(),
     )
     .map_err(signature_refused)?;
     let descriptor = payload
@@ -437,6 +444,7 @@ async fn native_genesis_key(
         || descriptor.device_public_key_did != device.device_public_key_did
         || descriptor.hpke_key != device.hpke_key
         || descriptor.algorithms != device.algorithms
+        || policy.commit.previous_commit_ref.as_ref() != Some(&authorize.commit.commit_id)
         || authorize.commit.previous_commit_ref.as_ref() != Some(&create.commit.commit_id)
     {
         return Err(signature_refused(

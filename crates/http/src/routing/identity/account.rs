@@ -1251,7 +1251,7 @@ async fn read_principal_resolution_audit(
                 realm_id: record.pcr_realm_id.clone(),
             },
             direction: arkret_wire::StreamScanDirection::After(None),
-            limit: 2,
+            limit: 3,
         })
         .await
         .map_err(|error| AppError::internal(format!("load PCR genesis unit: {error}")))?;
@@ -1266,7 +1266,13 @@ async fn read_principal_resolution_audit(
             "principal resolution audit unavailable",
         ));
     };
-    if create.event != record.genesis_event
+    let Some(arkret_wire::CommittedEventView::Full(policy)) = genesis.next() else {
+        return Err(AppError::not_found(
+            "principal resolution audit unavailable",
+        ));
+    };
+    if policy.commit.stream_position != 2
+        || create.event != record.genesis_event
         || create.commit.stream_position != 0
         || authorize.commit.stream_position != 1
     {
@@ -1275,7 +1281,7 @@ async fn read_principal_resolution_audit(
         ));
     }
     let founding_device_authorize_event = authorize.event;
-    let genesis_commits = [create.commit, authorize.commit];
+    let genesis_commits = [create.commit, authorize.commit, policy.commit];
     let current_resolution_commit = state
         .content_authority()
         .committed_event(&record.current_event.event_id)
@@ -1304,6 +1310,7 @@ async fn read_principal_resolution_audit(
         account_id: record.account_id,
         principal_control_realm_id: record.pcr_realm_id,
         founding_device_authorize_event,
+        initial_recovery_policy_event: policy.event,
         genesis_commits,
         principal_genesis_event: record.genesis_event,
         current_resolution_event: record.current_event,
@@ -1476,24 +1483,48 @@ async fn resolve_direct_peer(
             AppError::internal(format!("direct durable-state lookup failed: {error}"))
         })?;
     if let Some(facts) = &durable
-        && facts.provisional_peer_mls_admission
-            == Some(arkret_models_collaboration::direct_conversation::DirectConversationPeerMlsAdmission::Pending)
+        && facts.binding.is_none()
     {
-        let realm_id = RealmId::new(facts.founding_slot.realm_id.clone())
-            .map_err(|error| AppError::internal(format!("Direct Realm id: {error}")))?;
-        crate::boxed_future(|| crate::state::refresh_direct_conversation_peer_claim(state, &realm_id))
+        let realm = RealmId::new(facts.founding_slot.realm_id.clone())
+            .map_err(|error| AppError::internal(error.to_string()))?;
+        if state
+            .authority_commits()
+            .current_authority(&realm)
             .await
-            .map_err(|error| AppError::internal(format!("Direct peer claim refresh: {error}")))?;
-        durable = state
-            .event_queries()
-            .direct_conversation_durable_state(state.config().trust_domain.as_str(), &pair_key)
+            .map_err(|error| AppError::internal(error.to_string()))?
+            .is_some_and(|authority| authority.service_id != state.service_core_id())
+        {
+            // The first pair Commit may already be signed at G while this replica still has only
+            // its founding prefix.
+            let requester = actor.as_account_id().ok_or_else(|| AppError::internal("direct peer session has no account"))?;
+            if crate::boxed_future(|| {
+                crate::state::refresh_account_snapshot(state, &realm, requester)
+            })
             .await
-            .map_err(|error| AppError::internal(format!("Direct refreshed state: {error}")))?;
+            .is_err()
+            {
+                return json_ok(
+                    DirectConversationResolveResponseBody::TemporarilyUnavailable {
+                        retry_after_ms: Some(250),
+                    },
+                );
+            }
+            durable = state
+                .event_queries()
+                .direct_conversation_durable_state(state.config().trust_domain.as_str(), &pair_key)
+                .await
+                .map_err(|error| AppError::internal(error.to_string()))?;
+        }
     }
-    let raw_binding = match durable.as_ref().and_then(|facts| facts.binding.as_ref()) {
-        Some(binding) => Some(durable_binding_record(state, binding).await?),
-        None => None,
-    };
+    let raw_binding = durable
+        .as_ref()
+        .and_then(|facts| {
+            facts
+                .binding
+                .as_ref()
+                .map(|current| durable_binding_record(&facts.founding_slot, current))
+        })
+        .transpose()?;
     if let Some(binding) = raw_binding {
         let coordinates = direct_coordinates(pair_key_hash, &binding)?;
         let group_state = durable
@@ -1697,10 +1728,6 @@ async fn resolve_direct_peer(
             coordinates,
             authorization_basis: facts.founding_slot.authorization_basis.clone(),
             group_state_ref: facts.group_state_ref.clone(),
-            initial_exact_pair_group_state_ref: facts.initial_exact_pair_group_state_ref.clone(),
-            peer_mls_admission: facts.provisional_peer_mls_admission.ok_or_else(|| {
-                AppError::internal("provisional Direct Conversation has no peer admission state")
-            })?,
         });
     }
 
@@ -1879,27 +1906,21 @@ fn direct_coordinates(
     })
 }
 
-pub(crate) async fn durable_binding_record(
-    state: &AppState,
+pub(crate) fn durable_binding_record(
+    slot: &coland_storage::DirectConversationFoundingSlotRecord,
     current: &arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingCurrentValue,
 ) -> Result<DirectConversationBindingRecord, AppError> {
     current
-        .binding
         .validate_shape()
         .map_err(|error| AppError::internal(error.to_string()))?;
     let binding = &current.binding;
-    let original = state
-        .authority_commits()
-        .committed_event(&current.binding_event_ref)
-        .await
-        .map_err(|e| AppError::internal(e.to_string()))?
-        .ok_or_else(|| AppError::internal("missing Direct binding Event"))?
-        .event;
-    if serde_json::to_value(&original.payload).map_err(|e| AppError::internal(e.to_string()))?
-        != serde_json::to_value(binding).map_err(|e| AppError::internal(e.to_string()))?
+    if binding.pair_key.as_str() != slot.pair_key
+        || binding.main_strand_id.as_str() != slot.main_strand_id
+        || binding.founding_unit_digest.as_str() != slot.founding_unit_digest
+        || binding.authorization_basis != slot.authorization_basis
     {
         return Err(AppError::internal(
-            "Direct binding differs from its signed Event",
+            "Direct pair projection differs from its accepted founding".to_owned(),
         ));
     }
     Ok(DirectConversationBindingRecord {
@@ -1908,12 +1929,9 @@ pub(crate) async fn durable_binding_record(
             .iter()
             .map(ToString::to_string)
             .collect(),
-        realm_id: original
-            .require_realm_id()
-            .map_err(|e| AppError::internal(e.to_string()))?
-            .to_string(),
+        realm_id: slot.realm_id.clone(),
         main_strand_id: binding.main_strand_id.to_string(),
-        created_at: original.created_at,
+        created_at: slot.accepted_at,
         binding_event_ref: current.binding_event_ref.to_string(),
     })
 }

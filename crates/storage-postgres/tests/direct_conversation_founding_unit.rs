@@ -2188,8 +2188,8 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         .require_realm_id()
         .expect("Realm fixture")
         .clone();
-    let controller_head = controller_fixture.unit.transactions[1].commit.clone();
-    let controller_authority = controller_fixture.unit.transactions[1]
+    let controller_head = controller_fixture.unit.transactions[2].commit.clone();
+    let controller_authority = controller_fixture.unit.transactions[2]
         .expected_authority
         .clone();
     let controller_method = controller_fixture
@@ -2562,8 +2562,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
     assert!(matches!(error, PersistenceError::Conflict(ref detail)
         if detail == "revision_unavailable: Agent delivery has no current endpoint binding"));
 
-    // An owned Agent never needs a Contact round. Its provisional Message
-    // and peer Add use the current controller/provision branch at the cut.
+    // An owned Agent uses the current controller/provision branch at the cut.
     let realm_id = realm_of(&unit);
     use coland_storage::CapabilityGrantCurrentStateStore;
     let content_request = coland_storage::AgentSessionAuthorityRequest {
@@ -2608,26 +2607,12 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
 
     let founder = pair.founder_actor();
     let facts = unit.facts().unwrap();
-    let create_ref = unit.transactions[0].event.event_id.clone();
     let (genesis, mut encryption_group, tracker, scope) =
         boxed_source(|| direct_group_genesis(&pair, &unit, unit_at)).await;
     PgEventCommitUnitOfWork::new(pool.clone())
         .commit_event(genesis.clone())
         .await
         .unwrap();
-    let message = sourced_cited(
-        &pair,
-        &genesis.authority_commit,
-        EventKind::MessageCreate,
-        founder.clone(),
-        ciphertext(
-            &facts.main_strand_id,
-            0,
-            &genesis.authority_commit.event.event_id,
-        ),
-        Cites::Bootstrap(&create_ref),
-    )
-    .await;
     let peer = pair.peer_actor();
     let peer_identity = arkret_mls::ArkretMlsIdentity::new_agent(
         peer.clone(),
@@ -2665,15 +2650,10 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         )
     })
     .await;
-    for request in [&message, &add] {
-        assert_eq!(
-            store
-                .direct_conversation_admission(&request.authority_commit.event)
-                .await
-                .unwrap(),
-            coland_storage::DirectConversationAdmissionCut::Passed
-        );
-    }
+    assert_eq!(
+        store.direct_conversation_admission(&add.authority_commit.event).await.unwrap(),
+        coland_storage::DirectConversationAdmissionCut::Passed
+    );
     // The same owned-Agent branch must admit encrypted Session Signals in a
     // read-only cut after exact-pair MLS and binding, without a Contact row.
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
@@ -2698,28 +2678,22 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
     })
     .await;
     let add_ref = add.authority_commit.event.event_id.clone();
-    let bound_at = now().max(add.authority_commit.commit.committed_at);
-    let bound = sourced_cited_at(
+    let message = sourced_cited(
         &pair,
         &add.authority_commit,
-        EventKind::DirectConversationBound,
+        EventKind::MessageCreate,
         founder.clone(),
-        serde_json::json!({
-            "pair_key":facts.pair_key, "unordered_participant_ids":[founder,peer],
-            "main_strand_id":facts.main_strand_id,
-            "founding_unit_digest":facts.founding_unit_digest,
-            "authorization_basis":basis.authorization_basis,
-            "initial_exact_pair_group_state_event_id":add_ref,
-        }),
-        Cites::Bootstrap(&create_ref),
-        bound_at,
-    )
-    .await;
-    uow.commit_event(bound.clone()).await.unwrap();
+        ciphertext(&facts.main_strand_id, 1, &add_ref),
+        Cites::Participant(&add_ref),
+    ).await;
+    assert_eq!(
+        store.direct_conversation_admission(&message.authority_commit.event).await.unwrap(),
+        coland_storage::DirectConversationAdmissionCut::Passed
+    );
     let signal_scope = arkret_wire::ScopeRef::Realm {
         realm_id: realm_id.clone(),
     };
-    let signal_at = bound.authority_commit.commit.committed_at + jiff::SignedDuration::from_secs(1);
+    let signal_at = add.authority_commit.commit.committed_at + jiff::SignedDuration::from_secs(1);
     let signal = store
         .signal_scope_authority(coland_storage::SignalScopeAuthorityQuery {
             sender_endpoint: None,
@@ -2728,7 +2702,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
             product_agent: None,
 
             scope: &signal_scope,
-            authority_commit_id: &bound.authority_commit.commit.commit_id,
+            authority_commit_id: &add.authority_commit.commit.commit_id,
             sender: &peer,
             signal_class: arkret_wire::SignalClass::Session,
             sent_at: signal_at,
@@ -2792,7 +2766,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
                 product_agent: None,
 
                 scope: &signal_scope,
-                authority_commit_id: &bound.authority_commit.commit.commit_id,
+                authority_commit_id: &add.authority_commit.commit.commit_id,
                 sender: &peer,
                 signal_class: arkret_wire::SignalClass::Session,
                 sent_at: signal_at,
@@ -2825,7 +2799,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
                 product_agent: None,
 
                 scope: &signal_scope,
-                authority_commit_id: &bound.authority_commit.commit.commit_id,
+                authority_commit_id: &add.authority_commit.commit.commit_id,
                 sender: &peer,
                 signal_class: arkret_wire::SignalClass::Session,
                 sent_at: signal_at,
@@ -2957,7 +2931,6 @@ async fn profile_admission_table_refuses_in_registered_precedence_with_zero_writ
         .await
         .unwrap();
     let realm_id = realm_of(&unit);
-    let facts = unit.facts().unwrap();
     let head = unit.transactions[3].clone();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     // An unrelated, genuinely accepted Human device reaches the profile
@@ -3103,17 +3076,6 @@ async fn profile_admission_table_refuses_in_registered_precedence_with_zero_writ
         .await,
         ConflictCode::DirectConversationRootMaskViolation
     );
-    // The founder's provisional Message has no accepted group Genesis.
-    assert_eq!(
-        Box::pin(refused(
-            EventKind::MessageCreate,
-            &pair.founder,
-            ordinary_realm::message_payload(&facts.main_strand_id, "hello"),
-        ))
-        .await,
-        ConflictCode::DirectConversationParticipantAuthorityDenied
-    );
-
     let evaluate = async |kind: EventKind, actor: &AccountId, payload: serde_json::Value| {
         let request = ordinary_realm::next_request(&head, kind, &actor.principal_id, payload, at);
         store
@@ -3140,25 +3102,6 @@ async fn profile_admission_table_refuses_in_registered_precedence_with_zero_writ
             ConflictCode::DirectConversationTerminalForbidden
         );
     }
-    assert_eq!(
-        Box::pin(evaluate(
-            EventKind::DirectConversationBound,
-            &pair.peer,
-            serde_json::json!({
-                "pair_key":facts.pair_key,
-                "unordered_participant_ids":[pair.founder_actor(), pair.peer_actor()],
-                "main_strand_id":facts.main_strand_id,
-                "founding_unit_digest":facts.founding_unit_digest,
-                "authorization_basis":{"kind":"accepted_contact","event_refs":[
-                    unique_event_id("request"), unique_event_id("response")
-                ]},
-                "initial_exact_pair_group_state_event_id":unique_event_id("group-state"),
-            }),
-        ))
-        .await,
-        DirectConversationAdmissionCut::Refused(ConflictCode::DirectConversationBindingInvalid)
-    );
-
     // A participant who left still counts for the exact-two gate
     // (`contact-and-direct-conversation.md` §8.4): the pair-external invite
     // keeps its third-party reason.  This pre-binding Realm cannot use repair:
@@ -3469,134 +3412,6 @@ fn ciphertext(
     })
 }
 
-/// The peer's durable acceptance of its Welcome of `commit`, as the claim,
-/// Welcome queue and consume services leave it (their own suites cover how):
-/// the claim ledger row consumed, bound to the Welcome, queued to the peer.
-async fn consume_peer_welcome(
-    pool: &PgPool,
-    station: &DidCoreId,
-    commit: &coland_storage::EventCommitRequest,
-    peer: &ActorId,
-) {
-    let mut conn = pool.get().await.unwrap();
-    let changed=diesel::sql_query("UPDATE peer_keypackage_claims c SET state='consumed' FROM keypackage_claim_welcome_bindings b \
-        WHERE b.commit_event_ref=$1 AND c.source_id=b.source_id AND c.claim_request_token=b.claim_request_token")
-        .bind::<Text,_>(commit.authority_commit.event.event_id.as_str()).execute(&mut *conn).await.unwrap();
-    drop(conn);
-    if changed == 0 {
-        record_peer_welcome(pool, station, commit, peer, "consumed", 0).await;
-    }
-}
-
-async fn record_peer_welcome(
-    pool: &PgPool,
-    station: &DidCoreId,
-    commit: &coland_storage::EventCommitRequest,
-    peer: &ActorId,
-    state: &str,
-    ordinal: i64,
-) -> (String, String, String) {
-    let claim_id = format!("ak:keypackage_claim:{}", uuid::Uuid::now_v7());
-    let welcome_id = format!("ak:mls_welcome_delivery:{}", uuid::Uuid::now_v7());
-    let request_id = uuid::Uuid::now_v7().simple().to_string();
-    let now = arkret_canonical::Timestamp::now();
-    let mut conn = pool.get().await.unwrap();
-    diesel::sql_query(
-        "INSERT INTO peer_keypackage_claims \
-         (source_id,claim_request_token,request_digest,key_package_use,keypackage_id,outcome, \
-          terminal_receipt,consume_receipt,claim_expires_at_unix_ms,expires_at,state,updated_at) \
-         VALUES ($1,$2,$3,'single_use',NULL,'{}'::jsonb,NULL,'{}'::jsonb,$4,$5,$7,$6)",
-    )
-    .bind::<Text, _>(station.as_str())
-    .bind::<Text, _>(&request_id)
-    .bind::<Text, _>(format!("sha256:{}", "6".repeat(64)))
-    .bind::<BigInt, _>(now.as_millisecond() + 3_600_000)
-    .bind::<BigInt, _>(now.as_second() + 86_400)
-    .bind::<BigInt, _>(now.as_second())
-    .bind::<Text, _>(state)
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    diesel::sql_query(
-        "INSERT INTO mls_welcome_deliveries \
-         (welcome_id,realm_id,commit_event_pk,recipient,recipient_endpoint_kind,recipient_device_id,\
-          recipient_verification_method,recipient_authorization_event_ref,\
-          recipient_device_authorization,keypackage_claim_ref,delivery_json,state,delivered_at) \
-         SELECT $1,$2,pk,$3,'device','device-1',NULL,$4,'{}'::jsonb,$5,$6,'delivered',now() \
-         FROM canonical_events WHERE envelope->>'event_id'=$7",
-    )
-    .bind::<Text, _>(&welcome_id)
-    .bind::<Text, _>(commit.authority_commit.event.require_realm_id().expect("Realm fixture").as_str())
-    .bind::<Text, _>(peer.signing_principal_id().unwrap().as_str())
-    .bind::<Text, _>(unique_event_id("peer-device").as_str())
-    .bind::<Text, _>(&claim_id)
-    .bind::<diesel::sql_types::Jsonb, _>(serde_json::json!({ "recipient_actor_id": peer }))
-    .bind::<Text, _>(commit.authority_commit.event.event_id.as_str())
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    diesel::sql_query(
-        "INSERT INTO keypackage_claim_welcome_bindings \
-         (claim_id,source_id,claim_request_token,welcome_id,welcome_digest,commit_event_ref) \
-         VALUES ($1,$2,$3,$4,$5,$6)",
-    )
-    .bind::<Text, _>(&claim_id)
-    .bind::<Text, _>(station.as_str())
-    .bind::<Text, _>(&request_id)
-    .bind::<Text, _>(&welcome_id)
-    .bind::<Text, _>(format!("sha256:{}", "7".repeat(64)))
-    .bind::<Text, _>(commit.authority_commit.event.event_id.as_str())
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-
-    // These admission-cut fixtures seed the storage projection left by the
-    // separately verified MLS processor, not synthetic protocol acceptance.
-    let event = &commit.authority_commit.event;
-    let scope_key =
-        String::from_utf8(arkret_canonical::canonical_json_bytes(&event.scope_ref).unwrap())
-            .unwrap();
-    let epoch = commit.authority_commit.mls_state.as_ref().unwrap().epoch;
-    diesel::sql_query(
-        "INSERT INTO mls_consumed_proposal_provenance \
-         (realm_id,scope_key,commit_event_ref,commit_stream_position,epoch,consumed_proposal_ordinal, \
-          proposal_type,proposal_wire,proposal_ref,sender_actor_id,sender_leaf_index,sender_signature_key, \
-          target_after_actor_id,target_after_leaf_index,target_after_signature_key,created_at) \
-         VALUES ($1,$2,$3,$4,$5,$6,1,decode('01','hex'),decode('01','hex'),$7,0,repeat('a',43),$8,1,repeat('b',43),now())",
-    ).bind::<Text,_>(event.require_realm_id().expect("Realm fixture").as_str()).bind::<Text,_>(&scope_key)
-     .bind::<Text,_>(event.event_id.as_str())
-     .bind::<BigInt,_>(commit.authority_commit.commit.stream_position as i64)
-     .bind::<BigInt,_>(epoch as i64).bind::<BigInt,_>(ordinal)
-     .bind::<diesel::sql_types::Jsonb,_>(serde_json::to_value(&event.actor_id).unwrap())
-     .bind::<diesel::sql_types::Jsonb,_>(serde_json::to_value(peer).unwrap())
-     .execute(&mut *conn).await.unwrap();
-    diesel::sql_query(
-        "INSERT INTO mls_welcome_provenance \
-         (welcome_id,realm_id,scope_key,commit_event_ref,recipient_station_id,claim_id, \
-          delivery_digest,delivery_canonical_json,accepted_at) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now())",
-    )
-    .bind::<Text, _>(&welcome_id)
-    .bind::<Text, _>(event.require_realm_id().expect("Realm fixture").as_str())
-    .bind::<Text, _>(&scope_key)
-    .bind::<Text, _>(event.event_id.as_str())
-    .bind::<Text, _>(
-        peer.fixed_route_service_id()
-            .expect("Account fixture has a fixed Station")
-            .as_str(),
-    )
-    .bind::<Text, _>(&claim_id)
-    .bind::<Text, _>(format!("sha256:{}", "7".repeat(64)))
-    .bind::<diesel::sql_types::Binary, _>(
-        arkret_canonical::canonical_json_bytes(&serde_json::json!({"recipient_actor_id":peer}))
-            .unwrap(),
-    )
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    (claim_id, welcome_id, request_id)
-}
-
 /// Every row an admitted Direct Conversation Event can leave for `realm_id`.
 async fn dc_footprint(pool: &PgPool, realm_id: &RealmId) -> [i64; 8] {
     let [authorities, events, commits, slots, members] = footprint(pool, realm_id).await;
@@ -3764,7 +3579,7 @@ async fn assert_direct_replica_governance_fixed(
             .await
             .unwrap(),
         ),
-        join_admission_receipt_digest: None,
+        join_grant: None,
         local_service_id: member_station.clone(),
         authority,
         historical_commit: None,
@@ -4212,14 +4027,8 @@ async fn binding_current_row(pool: &PgPool, realm_id: &RealmId) -> arkret_wire::
 
 /// `contact-and-direct-conversation.md` Â§7.2, Â§8.3 and Â§8.4 at the accepting
 /// cut: the root's materialization mask admits the one group Genesis; the
-/// bootstrap source's provisional phase lets only the founder send and Add the
-/// peer; once the peer's Welcome of the first exact-pair Commit is durable,
-/// the completion phase admits one immutable participant binding, whose integrity is
-/// checked against the founding facts and that Commit; after the first
-/// binding both phases exit and every participant write names the binding
-/// under the participant source, with the pair's Contact still granting
-/// `direct_message`. A request authored against an older cut is re-decided
-/// at the current one, and every refusal writes nothing.
+/// founder adds the peer, and that accepted Commit records the permanent
+/// binding used by participant actions at subsequent cuts.
 #[tokio::test]
 async fn participant_authority_and_read_only_signal_scope_follow_the_group_and_binding_at_the_cut()
 {
@@ -4280,7 +4089,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
     })
     .await;
 
-    let (genesis_ref, add, add_ref, mut encryption_group, scope) = boxed_source(|| async {
+    let (genesis_ref, add, add_ref, _encryption_group, _scope) = boxed_source(|| async {
         // realm-and-space.md §2.5 row 5: the founding create fixed history.
         assert_eq!(
             count(
@@ -4293,23 +4102,6 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
             1
         );
 
-        // A bootstrap Message before the group Genesis has no provisional phase.
-        let early = boxed_source(|| {
-            sourced_cited(
-                &pair,
-                &unit.transactions[3],
-                EventKind::MessageCreate,
-                founder.clone(),
-                ciphertext(&facts.main_strand_id, 0, &create_ref),
-                Cites::Bootstrap(&create_ref),
-            )
-        })
-        .await;
-        assert_eq!(
-            refused(&early).await,
-            ConflictCode::DirectConversationParticipantAuthorityDenied
-        );
-
         let (genesis, mut encryption_group, tracker, scope) =
             boxed_source(|| direct_group_genesis(&pair, &unit, at)).await;
         uow.commit_event(genesis.clone()).await.unwrap();
@@ -4320,68 +4112,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
         .await;
         assert_eq!(group_state(&pool, &realm_id).await, (false, None));
 
-        let head = if prove_direct_call {
-            // Establish the actual pair/MLS/Welcome/Binding without mixing in
-            // the independent encrypted Message root-package fixture.
-            genesis.authority_commit.clone()
-        } else {
-            // Provisional: the founder alone sends under the bootstrap source.
-            let provisional = boxed_source(|| {
-                sourced_cited(
-                    &pair,
-                    &genesis.authority_commit,
-                    EventKind::MessageCreate,
-                    founder.clone(),
-                    ciphertext(&facts.main_strand_id, 0, &genesis_ref),
-                    Cites::Bootstrap(&create_ref),
-                )
-            })
-            .await;
-            uow.commit_event(provisional.clone()).await.unwrap();
-            let head = provisional.authority_commit.clone();
-            for denied in [
-                boxed_source(|| {
-                    sourced_cited(
-                        &pair,
-                        &head,
-                        EventKind::MessageCreate,
-                        founder.clone(),
-                        ciphertext(&facts.main_strand_id, 0, &genesis_ref),
-                        Cites::Nothing,
-                    )
-                })
-                .await,
-                boxed_source(|| {
-                    sourced_cited(
-                        &pair,
-                        &head,
-                        EventKind::MessageCreate,
-                        founder.clone(),
-                        ciphertext(&facts.main_strand_id, 0, &genesis_ref),
-                        Cites::Bootstrap(&genesis_ref),
-                    )
-                })
-                .await,
-                boxed_source(|| {
-                    sourced_cited(
-                        &pair,
-                        &head,
-                        EventKind::MessageCreate,
-                        peer.clone(),
-                        ciphertext(&facts.main_strand_id, 0, &genesis_ref),
-                        Cites::Bootstrap(&create_ref),
-                    )
-                })
-                .await,
-            ] {
-                assert_eq!(
-                    refused(&denied).await,
-                    ConflictCode::DirectConversationParticipantAuthorityDenied
-                );
-            }
-            head
-        };
-
+        let head = genesis.authority_commit.clone();
         // The founder's Add makes the roster exactly the pair: the first such
         // Commit is the binding's initial group state.
         let peer_device =
@@ -4423,7 +4154,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
         .await;
         uow.commit_event(add.clone()).await.unwrap();
         boxed_source(|| {
-            assert_direct_governance_fixed(&pair, &add.authority_commit, &create_ref, false)
+            assert_direct_governance_fixed(&pair, &add.authority_commit, &create_ref, true)
         })
         .await;
         encryption_group
@@ -4445,283 +4176,12 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
         (genesis_ref, add, add_ref, encryption_group, scope)
     })
     .await;
-    let basis = boxed_source(|| async {
-        {
-            #[derive(diesel::QueryableByName)]
-            struct BasisRow {
-                #[diesel(sql_type = diesel::sql_types::Jsonb)]
-                authorization_basis: serde_json::Value,
-            }
-            let mut conn = pool.get().await.unwrap();
-            diesel::sql_query(
-            "SELECT authorization_basis FROM direct_conversation_founding_slots WHERE realm_id=$1",
-        )
-        .bind::<Text, _>(realm_id.as_str())
-        .get_result::<BasisRow>(&mut *conn)
-        .await
-        .unwrap()
-        .authorization_basis
-        }
-    })
-    .await;
-    // The canonical basis is the round's accepted request and accept heads.
-    assert_eq!(basis["kind"], "accepted_contact");
-    assert_eq!(basis["event_refs"].as_array().unwrap().len(), 2);
-    let binding_payload = |group_state_ref: &arkret_wire::EventId, _seconds: i64| {
-        serde_json::json!({
-            "pair_key": facts.pair_key,
-            "unordered_participant_ids": [founder.clone(), peer.clone()],
-            "main_strand_id": facts.main_strand_id,
-            "founding_unit_digest": facts.founding_unit_digest,
-            "authorization_basis": basis,
-            "initial_exact_pair_group_state_event_id": group_state_ref,
-        })
-    };
+    let head = add.authority_commit.clone();
+    let binding_ref = add_ref.clone();
     if prove_direct_call {
-        record_peer_welcome(&pool, &pair.station, &add, &peer, "claimed", 0).await;
-        consume_peer_welcome(&pool, &pair.station, &add, &peer).await;
-        let confirmation = boxed_source(|| {
-            sourced_cited(
-                &pair,
-                &add.authority_commit,
-                EventKind::DirectConversationBound,
-                peer.clone(),
-                binding_payload(&add_ref, 1),
-                Cites::Bootstrap(&create_ref),
-            )
-        })
-        .await;
-        let head = confirmation.authority_commit.clone();
-        assert!(
-            commit_participant_request(&pool, confirmation)
-                .await
-                .unwrap()
-                .event_inserted
-        );
-        boxed_source(|| {
-            exercise_bound_direct_call(&pair, &head, &create_ref, &head.event.event_id)
-        })
-        .await;
+        boxed_source(|| exercise_bound_direct_call(&pair, &head, &create_ref, &binding_ref)).await;
         return;
     }
-    let (stale_provisional, later_provisional) = boxed_source(|| async {
-        record_peer_welcome(&pool, &pair.station, &add, &peer, "claimed", 0).await;
-        // Until the peer's Welcome is durable the Realm stays provisional: no
-        // binding, while the founder still sends at the new epoch.
-        let early_binding = boxed_source(|| {
-            sourced_cited(
-                &pair,
-                &add.authority_commit,
-                EventKind::DirectConversationBound,
-                peer.clone(),
-                binding_payload(&add_ref, 1),
-                Cites::Bootstrap(&create_ref),
-            )
-        })
-        .await;
-        assert_eq!(
-            refused(&early_binding).await,
-            ConflictCode::DirectConversationParticipantAuthorityDenied
-        );
-        // Distinct real RFC 9420 messages use the actual accepted pair Add above,
-        // rather than merging a staged transition or manufacturing a receipt.
-        let mut encrypted_request = async |body:&str| {
-            use coland_storage::KeyBackupStore as _;
-            let content = arkret_models_collaboration::events_payloads::message::ContentBlock::text(body);
-            let plaintext_payload = serde_json::json!({"strand_id":facts.main_strand_id,
-                "track_name":"discussion","content":content});
-            let original = cited(&add.authority_commit,EventKind::MessageCreate,founder.clone(),
-                plaintext_payload,Cites::Bootstrap(&create_ref)).authority_commit.event;
-            let backups = coland_storage_postgres::PgKeyBackupStore {pool:pool.clone()}.snapshot_all().await.unwrap()
-                .into_iter().filter_map(|wire|serde_json::from_value(wire).ok()).collect::<Vec<_>>();
-            let material = coland_test_support::mls_content::retained_material(
-                &encryption_group,&original,&add_ref,&backups).expect("Direct content requires its native root publication");
-            let outer = material.outer_event.clone();
-            let header = arkret_models_crypto::EventContentPreEncryptionHeader::reconstruct(
-                "1.0","application/vnd.arkret.message+json",arkret_wire::EncryptedPayloadScheme::EpochContentAead,
-                scope.clone(),EventKind::MessageCreate.as_str(),encryption_group.epoch(),add_ref.clone(),
-                encryption_group.local_content_sender_domain().unwrap(),
-                arkret_models_crypto::EventContentRoutingContext::None,material,
-            ).unwrap();
-            let envelope = encryption_group.encrypt_payload(header,&arkret_canonical::canonical_json_bytes(&content).unwrap())
-                .unwrap().to_envelope().unwrap();
-            let request = sourced_cited_at(&pair,&add.authority_commit,EventKind::MessageCreate,founder.clone(),
-                serde_json::json!({"strand_id":facts.main_strand_id,"track_name":"discussion","encrypted_content":envelope}),
-                Cites::Bootstrap(&create_ref),original.created_at).await;
-            assert_eq!(arkret_models_crypto::EventContentMaterial::outer_event_for(&request.authority_commit.event).unwrap(),outer);
-            request
-        };
-        let stale_provisional = encrypted_request("older provisional").await;
-        let later_provisional = encrypted_request("later provisional").await;
-        assert_ne!(stale_provisional.authority_commit.event.event_id,later_provisional.authority_commit.event.event_id);
-        uow.commit_event(later_provisional.clone()).await.unwrap();
-
-        (stale_provisional, later_provisional)
-    })
-    .await;
-    let (head, binding_ref, rejected_confirmation) = boxed_source(|| async {
-        // Completion: once the peer consumed its Welcome, only an endorsement is
-        // admitted. The provisional Message authored at the older cut is re-decided
-        // at this one and refused.
-        consume_peer_welcome(&pool, &pair.station, &add, &peer).await;
-        let head = later_provisional.authority_commit.clone();
-        boxed_source(|| assert_direct_governance_fixed(&pair, &head, &create_ref, false)).await;
-        let replayed = ordinary_realm::request_for_event(
-            &head,
-            stale_provisional.authority_commit.event.clone(),
-            head.commit.committed_at,
-        );
-        assert_eq!(
-            refused(&replayed).await,
-            ConflictCode::DirectConversationParticipantAuthorityDenied
-        );
-        for (mutated, code) in [
-            (
-                binding_payload(&genesis_ref, 1),
-                ConflictCode::DirectConversationBindingInvalid,
-            ),
-            (
-                {
-                    let mut payload = binding_payload(&add_ref, 1);
-                    payload["pair_key"] = serde_json::json!(fixture_hash('9'));
-                    payload
-                },
-                ConflictCode::DirectConversationBindingInvalid,
-            ),
-            (
-                {
-                    let mut payload = binding_payload(&add_ref, 1);
-                    payload["authorization_basis"]["event_refs"][0] =
-                        serde_json::json!(unique_event_id("other-head"));
-                    payload
-                },
-                ConflictCode::DirectConversationBindingInvalid,
-            ),
-        ] {
-            let request = boxed_source(|| {
-                sourced_cited(
-                    &pair,
-                    &head,
-                    EventKind::DirectConversationBound,
-                    peer.clone(),
-                    mutated,
-                    Cites::Bootstrap(&create_ref),
-                )
-            })
-            .await;
-            assert_eq!(refused(&request).await, code);
-        }
-        // A complete, genuinely accepted pair MLS state is still insufficient
-        // for a Signal until the single participant confirmation is accepted.
-        let signal_before = dc_footprint(&pool, &realm_id).await;
-        let signal_at = head.commit.committed_at + jiff::SignedDuration::from_secs(1);
-        assert!(
-            store
-                .signal_scope_authority(coland_storage::SignalScopeAuthorityQuery {
-                    sender_endpoint: None,
-                    recipient: None,
-                    include_product_authority: false,
-                    product_agent: None,
-                    scope: &arkret_wire::ScopeRef::Realm {
-                        realm_id: realm_id.clone(),
-                    },
-                    authority_commit_id: &head.commit.commit_id,
-                    sender: &peer,
-                    signal_class: arkret_wire::SignalClass::Session,
-                    sent_at: signal_at,
-                    at: signal_at,
-                })
-                .await
-                .unwrap()
-                .is_none(),
-            "accepted Genesis and pair MLS cannot manufacture a binding"
-        );
-        assert_eq!(dc_footprint(&pool, &realm_id).await, signal_before);
-        let accepted_binding = boxed_source(|| {
-            sourced_cited(
-                &pair,
-                &head,
-                EventKind::DirectConversationBound,
-                peer.clone(),
-                binding_payload(&add_ref, 1),
-                Cites::Bootstrap(&create_ref),
-            )
-        })
-        .await;
-        let founder_endorsement = boxed_source(|| {
-            sourced_cited(
-                &pair,
-                &head,
-                EventKind::DirectConversationBound,
-                founder.clone(),
-                binding_payload(&add_ref, 1),
-                Cites::Bootstrap(&create_ref),
-            )
-        })
-        .await;
-        assert_ne!(
-            accepted_binding.authority_commit.event.event_id,
-            founder_endorsement.authority_commit.event.event_id
-        );
-        assert_eq!(
-            accepted_binding.authority_commit.event.payload,
-            founder_endorsement.authority_commit.event.payload
-        );
-        let before = dc_footprint(&pool, &realm_id).await;
-        let (peer_result, founder_result) = tokio::join!(
-            uow.commit_event(accepted_binding.clone()),
-            uow.commit_event(founder_endorsement.clone()),
-        );
-        assert_ne!(peer_result.is_ok(), founder_result.is_ok());
-        let (winner, loser, accepted, refused_result) = if peer_result.is_ok() {
-            (
-                accepted_binding,
-                founder_endorsement,
-                peer_result,
-                founder_result,
-            )
-        } else {
-            (
-                founder_endorsement,
-                accepted_binding,
-                founder_result,
-                peer_result,
-            )
-        };
-        assert!(accepted.unwrap().event_inserted);
-        assert_eq!(
-            refusal_code(refused_result),
-            ConflictCode::DuplicateConflict
-        );
-        let mut expected = before;
-        for index in [1, 2, 6] {
-            expected[index] += 1;
-        }
-        assert_eq!(dc_footprint(&pool, &realm_id).await, expected);
-        let binding_ref = winner.authority_commit.event.event_id.clone();
-        let original = store.committed_event(&binding_ref).await.unwrap().unwrap();
-        assert_eq!(original.event, winner.authority_commit.event);
-        assert_eq!(original.commit, winner.authority_commit.commit);
-        assert!(
-            store
-                .committed_event(&loser.authority_commit.event.event_id)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        let replay = uow.commit_event(winner.clone()).await.unwrap();
-        assert!(!replay.event_inserted);
-        assert_eq!(replay.projections_inserted, 0);
-        assert_eq!(replay.outbox_inserted, 0);
-        assert_eq!(dc_footprint(&pool, &realm_id).await, expected);
-        assert_eq!(
-            store.committed_event(&binding_ref).await.unwrap().unwrap(),
-            original
-        );
-        assert_eq!(refused(&loser).await, ConflictCode::DuplicateConflict);
-        (winner.authority_commit, binding_ref, loser)
-    })
-    .await;
     boxed_source(|| assert_direct_governance_fixed(&pair, &head, &create_ref, true)).await;
     let original_binding = binding_current_row(&pool, &realm_id).await;
     let arkret_wire::CurrentState::Value {
@@ -4754,7 +4214,6 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
         let value: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingCurrentValue =
             serde_json::from_value(binding.1.clone()).unwrap();
         assert_eq!(value.binding_event_ref,binding_ref);
-        assert!(!value.references(&rejected_confirmation.authority_commit.event.event_id));
     }
     let stranger = AccountId::new(
         DidCoreId::new("ak:did_core:web:outsider.example".to_owned()).unwrap(),
@@ -4839,7 +4298,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
                 EventKind::MessageCreate,
                 peer.clone(),
                 ciphertext(&facts.main_strand_id, 1, &add_ref),
-                Cites::Participant(&add_ref),
+                Cites::Participant(&genesis_ref),
             ))
             .await
         )
@@ -4962,7 +4421,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
         assert_eq!(count(&pool, "SELECT COUNT(*) AS count FROM strand_watch_current_states WHERE realm_id=$1 AND value->>'level'='all'", &realm_id).await, rows_before + 1);
     }
 
-    // Both participants cite the original immutable confirmation.
+    // Both participants cite the first accepted pair Commit.
     let peer_message = boxed_source(|| sourced_cited(
         &pair,
         &head,
@@ -5560,606 +5019,6 @@ async fn exercise_bound_direct_deadline(
     assert!(fact.key.media_assignment_ref.is_none());
 }
 
-// These admission tests vary verified provenance rows independently of transport
-// batching. Capacity reservation still needs the actual public group at each cut.
-async fn commit_admission_step(
-    pair: &Pair,
-    history: &arkret_models_identity::AuthenticatedServiceResolution,
-    unit: &DirectConversationFoundingCommitUnit,
-    head: &AuthorityCommitTransaction,
-    group: &mut arkret_mls::ArkretMlsGroup,
-    tracker: &mut arkret_mls::MlsPublicGroupTracker,
-    cites: Cites<'_>,
-) -> coland_storage::EventCommitRequest {
-    let founder = pair.founder_actor();
-    let peer = pair.peer_actor();
-    let peer_device =
-        arkret_wire::DeviceId::new(pair.peer_method.as_str().split_once('#').unwrap().1).unwrap();
-    let peer_identity = arkret_mls::ArkretMlsIdentity::new_human_device(
-        peer.clone(),
-        peer_device,
-        arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(
-            ed25519_dalek::SigningKey::from_bytes(&pair.peer_signing_seed),
-        ),
-    )
-    .unwrap()
-    .with_endpoint_auth_bundle(
-        coland_storage::EndpointAuthorityStore::endpoint_auth_bundle(
-            &coland_storage_postgres::PgPersistenceStore::new(pair.pool.clone()),
-            &pair.peer,
-            &pair.peer_guard.as_ref().unwrap().authorization_ref.event_id,
-            arkret_canonical::Timestamp::now(),
-        )
-        .await
-        .unwrap(),
-    )
-    .unwrap();
-
-    let scope = &head.event.scope_ref;
-    let groups = coland_storage_postgres::PgMlsGroupCurrentStore {
-        pool: pair.pool.clone(),
-    };
-    let current = coland_storage::MlsGroupCurrentStore::current(&groups, scope)
-        .await
-        .unwrap()
-        .unwrap()
-        .value;
-    let base = &current.current_mls_commit_event_ref;
-    let binding = arkret_models_crypto::MlsGovernanceBindingPayload::realm(
-        head.event.require_realm_id().unwrap(),
-        Some(base.clone()),
-        current.epoch,
-        current.epoch + 1,
-        current.current_key_access_revision,
-    )
-    .unwrap();
-    let facts = unit.facts().unwrap();
-    let (package, proof) = boxed_source(|| {
-        claim_peer_package(
-            pair,
-            scope,
-            &facts.pair_key,
-            &facts.main_strand_id,
-            peer_identity.key_package_record().unwrap(),
-            Some(history),
-        )
-    })
-    .await;
-    let add = if current.epoch == 0 {
-        group.add_member_with_governance_binding(&package, &binding)
-    } else {
-        group.replace_member_endpoint(&package, &peer, Some(&binding))
-    }
-    .unwrap();
-    let (info, tree) = group
-        .pending_public_group_state_bytes(&add.commit, &binding)
-        .unwrap();
-    tracker
-        .process_public_handshake(&arkret_canonical::base64url_decode(&add.commit.commit).unwrap())
-        .unwrap();
-    let payload = coland_test_support::mls_content::commit_payload(
-        group,
-        base.clone(),
-        current.current_key_access_revision,
-        &add.commit,
-        binding,
-    )
-    .unwrap();
-    let mut step = with_group(
-        boxed_source(|| {
-            sourced_cited_at(
-                pair,
-                head,
-                EventKind::MlsCommit,
-                founder.clone(),
-                serde_json::to_value(payload).unwrap(),
-                cites,
-                proof.claimed_at.max(head.commit.committed_at),
-            )
-        })
-        .await,
-        Some((base, current.epoch)),
-        current.epoch + 1,
-        &[&founder, &peer],
-    );
-    let material = step.authority_commit.mls_state.as_mut().unwrap();
-    material.public_state = tracker.export_state().unwrap();
-    material.public_blobs = vec![public_blob(&info), public_blob(&tree)];
-    PgEventCommitUnitOfWork::new(pair.pool.clone())
-        .commit_event(step.clone())
-        .await
-        .unwrap();
-    group
-        .install_accepted_commit(
-            &arkret_wire::CommittedEventFullView {
-                event: step.authority_commit.event.clone(),
-                commit: step.authority_commit.commit.clone(),
-            },
-            &current,
-        )
-        .unwrap();
-    let SelfProducerCommitGuard::HumanDevice(creator) = &pair.founder_guard else {
-        unreachable!()
-    };
-    let bindings = tracker
-        .leaves()
-        .unwrap()
-        .into_iter()
-        .map(|leaf| {
-            let (endpoint, authorization) = if leaf.actor_id == founder {
-                (group.local_endpoint_identity(), &creator.authorization_ref)
-            } else {
-                assert_eq!(leaf.actor_id, peer);
-                (
-                    package.endpoint.clone(),
-                    &pair.peer_guard.as_ref().unwrap().authorization_ref,
-                )
-            };
-            arkret_mls::MlsVerifiedLeafBinding {
-                leaf_index: leaf.leaf_index,
-                actor_id: leaf.actor_id,
-                endpoint,
-                signature_key: leaf.signature_key,
-                device_authorize_event_id: Some(authorization.event_id.clone()),
-            }
-        })
-        .collect();
-    group.install_verified_leaf_bindings(bindings).unwrap();
-    step
-}
-
-#[tokio::test]
-async fn replicated_peer_welcome_durability_is_independent_of_batch_position() {
-    use arkret_models_collaboration::direct_conversation::DirectConversationPeerMlsAdmission as Admission;
-    let (_database, pool) = contract_pool().await;
-    let issuer = historical_control_source::HistoricalControlStation::new(
-        "direct-peer-admission",
-        device_authorization_history::STATION_AUTHORITY_SEED,
-    );
-    let pair = Box::pin(pair_with_station(&pool, issuer.did.clone())).await;
-    let at = now();
-    let unit = founding_unit(&pair, &UnitShape::exact(&pair), key(), at).await;
-    pair.store()
-        .admit_self_direct_conversation_founding_unit(&unit, &pair.guards(), at)
-        .await
-        .unwrap();
-    let realm = realm_of(&unit);
-    let peer = pair.peer_actor();
-    let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let (genesis, mut group, mut tracker, _) =
-        boxed_source(|| direct_group_genesis(&pair, &unit, at)).await;
-    uow.commit_event(genesis.clone()).await.unwrap();
-    let added = boxed_source(|| {
-        commit_admission_step(
-            &pair,
-            &issuer.history,
-            &unit,
-            &genesis.authority_commit,
-            &mut group,
-            &mut tracker,
-            Cites::Bootstrap(&unit.transactions[0].event.event_id),
-        )
-    })
-    .await;
-
-    let (claim, welcome, request) =
-        record_peer_welcome(&pool, &pair.station, &added, &peer, "consumed", 0).await;
-    let recipient = peer.fixed_route_service_id().unwrap().as_str();
-    let event = added.authority_commit.event.event_id.as_str();
-    let outbox_id = uuid::Uuid::now_v7().to_string();
-    let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("DELETE FROM keypackage_claim_welcome_bindings WHERE claim_id=$1")
-        .bind::<Text, _>(&claim)
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-    diesel::sql_query("INSERT INTO federation_outbox (id,peer_id,endpoint,idempotency_key,payload_json,state,next_attempt_at,created_at) VALUES ($1,$2,'/_arkret/peer/events',$1,'{}','delivered',0,0)")
-        .bind::<Text,_>(&outbox_id).bind::<Text,_>(recipient).execute(&mut *conn).await.unwrap();
-    diesel::sql_query("INSERT INTO federation_outbox (id,peer_id,endpoint,idempotency_key,payload_json,state,next_attempt_at,created_at) VALUES ($1,$2,'/_arkret/peer/keys/keypackages/claim',$3,'{}','delivered',0,0)")
-        .bind::<Text,_>(uuid::Uuid::now_v7().to_string())
-        .bind::<Text,_>(recipient).bind::<Text,_>(&request)
-        .execute(&mut *conn).await.unwrap();
-    // Only the already verified storage projections are varied here. This is
-    // not a claim-signature or federation HTTP acceptance fixture.
-    for (replication_position, welcome_position, claim_position) in
-        [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)]
-    {
-        let mut claims = vec![serde_json::json!({"claim_id":"unrelated-claim"}); claim_position];
-        claims.push(serde_json::json!({"claim_id":claim}));
-        let outcome =
-            serde_json::json!({"claims":claims,"claim_receipt":{"destination_id":recipient}});
-        let receipt =
-            serde_json::json!({"recipient_durable_receipt":{"welcome_delivery_id":welcome}});
-        diesel::sql_query("UPDATE peer_keypackage_claims SET outcome=$2,consume_receipt=$3 WHERE claim_request_token=$1")
-            .bind::<Text,_>(&request).bind::<diesel::sql_types::Jsonb,_>(&outcome)
-            .bind::<diesel::sql_types::Jsonb,_>(&receipt).execute(&mut *conn).await.unwrap();
-        let mut welcomes =
-            vec![serde_json::json!({"welcome_id":"unrelated-welcome"}); welcome_position];
-        welcomes.push(serde_json::json!({"welcome_id":welcome,"keypackage_claim_id":claim}));
-        let mut replications = vec![
-            serde_json::json!({"source_commit":{"event_id":"unrelated-event"},"welcomes":[]});
-            replication_position
-        ];
-        replications
-            .push(serde_json::json!({"source_commit":{"event_id":event},"welcomes":welcomes}));
-        let payload = serde_json::json!({"replications":replications}).to_string();
-        diesel::sql_query("UPDATE federation_outbox SET payload_json=$2 WHERE id=$1")
-            .bind::<Text, _>(&outbox_id)
-            .bind::<Text, _>(&payload)
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-        diesel::sql_query("UPDATE peer_keypackage_claims SET state='claimed', consume_receipt=NULL WHERE claim_request_token=$1")
-            .bind::<Text,_>(&request).execute(&mut *conn).await.unwrap();
-        let query = pair
-            .store()
-            .direct_conversation_pending_peer_claim_query(&realm)
-            .await
-            .unwrap()
-            .expect("the exact pending claim survives transport batching");
-        assert_eq!(query.claim_request_token, request);
-        assert_eq!(query.peer_id, recipient);
-        diesel::sql_query("UPDATE peer_keypackage_claims SET state='consumed', consume_receipt=$2 WHERE claim_request_token=$1")
-            .bind::<Text,_>(&request).bind::<diesel::sql_types::Jsonb,_>(&receipt).execute(&mut *conn).await.unwrap();
-        assert!(
-            pair.store()
-                .direct_conversation_pending_peer_claim_query(&realm)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        let state = PgEventStore { pool: pool.clone() }
-            .direct_conversation_durable_state_for_realm(realm.as_str())
-            .await
-            .unwrap_or_else(|error| panic!("current peer durable receipt must survive transport batching at ({replication_position},{welcome_position},{claim_position}): {error:?}"))
-            .unwrap();
-        assert_eq!(
-            state.provisional_peer_mls_admission,
-            Some(Admission::Durable)
-        );
-        assert_eq!(
-            state.group_state_ref,
-            Some(added.authority_commit.event.event_id.clone())
-        );
-    }
-    let exact_welcome = serde_json::json!({"welcome_id":welcome,"keypackage_claim_id":claim});
-    let exact_replication =
-        serde_json::json!({"source_commit":{"event_id":event},"welcomes":[exact_welcome]});
-    let exact_payload = serde_json::json!({"replications":[exact_replication]});
-    let exact_receipt =
-        serde_json::json!({"recipient_durable_receipt":{"welcome_delivery_id":welcome}});
-    let exact_outcome = serde_json::json!({"claims":[{"claim_id":claim}],"claim_receipt":{"destination_id":recipient}});
-    for invalid in [
-        "commit",
-        "welcome",
-        "claim_binding",
-        "obsolete_receipt_alias",
-        "cross_replication",
-        "destination",
-        "endpoint",
-        "delivery",
-        "receipt",
-        "claim",
-    ] {
-        let mut payload = exact_payload.clone();
-        let mut receipt = exact_receipt.clone();
-        let mut outcome = exact_outcome.clone();
-        let mut destination = recipient;
-        let mut endpoint = "/_arkret/peer/events";
-        let mut delivery_state = "delivered";
-        match invalid {
-            "commit" => {
-                payload["replications"][0]["source_commit"]["event_id"] = "unrelated-event".into()
-            }
-            "welcome" => {
-                payload["replications"][0]["welcomes"][0]["welcome_id"] = "unrelated-welcome".into()
-            }
-            "claim_binding" => {
-                payload["replications"][0]["welcomes"][0]["keypackage_claim_id"] =
-                    "unrelated-claim".into()
-            }
-            "cross_replication" => {
-                payload["replications"][0]["welcomes"] = serde_json::json!([]);
-                payload["replications"].as_array_mut().unwrap().push(serde_json::json!({"source_commit":{"event_id":"unrelated-event"},"welcomes":[exact_welcome]}));
-            }
-            "destination" => destination = "ak:did_core:web:unrelated.example",
-            "endpoint" => endpoint = "/_arkret/peer/keys/keypackages/claim",
-            "delivery" => delivery_state = "pending",
-            "obsolete_receipt_alias" => {
-                receipt = serde_json::json!({"recipient_durable_receipt":{"welcome_ref":welcome}});
-            }
-            "receipt" => {
-                receipt["recipient_durable_receipt"]["welcome_delivery_id"] =
-                    "unrelated-welcome".into()
-            }
-            "claim" => outcome["claims"][0]["claim_id"] = "unrelated-claim".into(),
-            _ => unreachable!(),
-        }
-        diesel::sql_query("UPDATE peer_keypackage_claims SET outcome=$2,consume_receipt=$3 WHERE claim_request_token=$1")
-            .bind::<Text,_>(&request).bind::<diesel::sql_types::Jsonb,_>(&outcome)
-            .bind::<diesel::sql_types::Jsonb,_>(&receipt).execute(&mut *conn).await.unwrap();
-        diesel::sql_query("UPDATE federation_outbox SET payload_json=$2,peer_id=$3,endpoint=$4,state=$5 WHERE id=$1")
-            .bind::<Text,_>(&outbox_id).bind::<Text,_>(payload.to_string())
-            .bind::<Text,_>(destination).bind::<Text,_>(endpoint).bind::<Text,_>(delivery_state)
-            .execute(&mut *conn).await.unwrap();
-        if !matches!(invalid, "receipt" | "obsolete_receipt_alias") {
-            diesel::sql_query("UPDATE peer_keypackage_claims SET state='claimed', consume_receipt=NULL WHERE claim_request_token=$1")
-                .bind::<Text,_>(&request).execute(&mut *conn).await.unwrap();
-            assert!(
-                pair.store()
-                    .direct_conversation_pending_peer_claim_query(&realm)
-                    .await
-                    .unwrap()
-                    .is_none(),
-                "{invalid}"
-            );
-            diesel::sql_query("UPDATE peer_keypackage_claims SET state='consumed', consume_receipt=$2 WHERE claim_request_token=$1")
-                .bind::<Text,_>(&request).bind::<diesel::sql_types::Jsonb,_>(&receipt).execute(&mut *conn).await.unwrap();
-        }
-        let result = PgEventStore { pool: pool.clone() }
-            .direct_conversation_durable_state_for_realm(realm.as_str())
-            .await;
-        assert!(
-            matches!(result, Err(coland_storage::PersistenceError::Internal(ref message)) if message == "current Direct peer admission evidence unavailable"),
-            "unrelated {invalid} evidence must not complete the current peer leaf: {result:?}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn terminal_founding_claim_repairs_the_same_group_and_keeps_the_first_binding_ref() {
-    use arkret_models_collaboration::direct_conversation::DirectConversationPeerMlsAdmission as Admission;
-    let (_database, pool) = contract_pool().await;
-    let issuer = historical_control_source::HistoricalControlStation::new(
-        "direct-peer-admission",
-        device_authorization_history::STATION_AUTHORITY_SEED,
-    );
-    let pair = Box::pin(pair_with_station(&pool, issuer.did.clone())).await;
-    let store = pair.store();
-    let at = now();
-    let unit = founding_unit(&pair, &UnitShape::exact(&pair), key(), at).await;
-    store
-        .admit_self_direct_conversation_founding_unit(&unit, &pair.guards(), at)
-        .await
-        .unwrap();
-    let realm = realm_of(&unit);
-    let facts = unit.facts().unwrap();
-    let create_ref = unit.transactions[0].event.event_id.clone();
-    let founder = pair.founder_actor();
-    let peer = pair.peer_actor();
-    let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let (genesis, mut group, mut tracker, _) =
-        boxed_source(|| direct_group_genesis(&pair, &unit, at)).await;
-    uow.commit_event(genesis.clone()).await.unwrap();
-    let initial = boxed_source(|| {
-        commit_admission_step(
-            &pair,
-            &issuer.history,
-            &unit,
-            &genesis.authority_commit,
-            &mut group,
-            &mut tracker,
-            Cites::Bootstrap(&create_ref),
-        )
-    })
-    .await;
-
-    record_peer_welcome(&pool, &pair.station, &initial, &peer, "revoked", 0).await;
-    let initial_ref = initial.authority_commit.event.event_id.clone();
-    let read = async || {
-        PgEventStore { pool: pool.clone() }
-            .direct_conversation_durable_state_for_realm(realm.as_str())
-            .await
-            .unwrap()
-            .unwrap()
-    };
-    let first = read().await;
-    assert_eq!(
-        first.provisional_peer_mls_admission,
-        Some(Admission::RepairRequired)
-    );
-    assert_eq!(
-        first.initial_exact_pair_group_state_ref,
-        Some(initial_ref.clone())
-    );
-    let repaired = boxed_source(|| {
-        commit_admission_step(
-            &pair,
-            &issuer.history,
-            &unit,
-            &initial.authority_commit,
-            &mut group,
-            &mut tracker,
-            Cites::Bootstrap(&create_ref),
-        )
-    })
-    .await;
-
-    seed_peer_remove(&pool, &repaired, &peer).await;
-    let (_, _, repaired_token) =
-        record_peer_welcome(&pool, &pair.station, &repaired, &peer, "claimed", 0).await;
-    let repaired_ref = repaired.authority_commit.event.event_id.clone();
-    assert_eq!(
-        read().await.provisional_peer_mls_admission,
-        Some(Admission::Pending)
-    );
-    // A timely accepted Add retains its obligation after the first-use
-    // deadline. No second Add may be requested merely because time passed.
-    let deadline = repaired
-        .authority_commit
-        .commit
-        .committed_at
-        .as_millisecond()
-        + 1;
-    assert!(deadline < now().as_millisecond());
-    {
-        let mut conn = pool.get().await.unwrap();
-        assert_eq!(
-            diesel::sql_query("UPDATE peer_keypackage_claims SET claim_expires_at_unix_ms=$1 WHERE claim_request_token=$2")
-                .bind::<BigInt, _>(deadline)
-                .bind::<Text, _>(&repaired_token)
-                .execute(&mut *conn).await.unwrap(),
-            1
-        );
-    }
-    assert_eq!(
-        read().await.provisional_peer_mls_admission,
-        Some(Admission::Pending)
-    );
-    let payload = |reference: &arkret_wire::EventId| {
-        serde_json::json!({
-            "pair_key": facts.pair_key, "unordered_participant_ids":[founder,peer],
-            "main_strand_id":facts.main_strand_id,
-            "founding_unit_digest":facts.founding_unit_digest,
-            "authorization_basis": first.founding_slot.authorization_basis,
-            "initial_exact_pair_group_state_event_id": reference,
-        })
-    };
-    let bound = cited(
-        &repaired.authority_commit,
-        EventKind::DirectConversationBound,
-        founder.clone(),
-        payload(&initial_ref),
-        Cites::Bootstrap(&create_ref),
-    );
-    let before = dc_footprint(&pool, &realm).await;
-    assert_eq!(
-        refusal_code(uow.commit_event(bound.clone()).await),
-        ConflictCode::DirectConversationParticipantAuthorityDenied
-    );
-    assert_eq!(dc_footprint(&pool, &realm).await, before);
-    let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("UPDATE peer_keypackage_claims c SET state='consumed' FROM keypackage_claim_welcome_bindings b \
-        WHERE b.commit_event_ref=$1 AND c.source_id=b.source_id AND c.claim_request_token=b.claim_request_token")
-        .bind::<Text,_>(repaired_ref.as_str()).execute(&mut *conn).await.unwrap();
-    drop(conn);
-    let current = read().await;
-    assert_eq!(
-        current.provisional_peer_mls_admission,
-        Some(Admission::Durable)
-    );
-    assert_eq!(current.group_state_ref, Some(repaired_ref.clone()));
-    assert_eq!(
-        current.initial_exact_pair_group_state_ref,
-        Some(initial_ref.clone())
-    );
-    let wrong = cited(
-        &repaired.authority_commit,
-        EventKind::DirectConversationBound,
-        founder.clone(),
-        payload(&repaired_ref),
-        Cites::Bootstrap(&create_ref),
-    );
-    assert_eq!(
-        refusal_code(uow.commit_event(wrong).await),
-        ConflictCode::DirectConversationBindingInvalid
-    );
-    uow.commit_event(bound.clone()).await.unwrap();
-    let binding_ref = bound.authority_commit.event.event_id.clone();
-    Box::pin(assert_direct_handoff_refused(
-        &pool,
-        &store,
-        &realm,
-        &pair.station_did,
-        at,
-    ))
-    .await;
-    let handoff = cited(
-        &bound.authority_commit,
-        EventKind::RealmGovernanceStationChange,
-        founder.clone(),
-        serde_json::json!({"expected_governance_generation":"0",
-            "expected_realm_stream_commit_id":bound.authority_commit.commit.commit_id,
-            "new_governance_station_id":"ak:did_core:web:other-station.example"}),
-        Cites::Participant(&binding_ref),
-    );
-    let before = dc_footprint(&pool, &realm).await;
-    assert_eq!(
-        refusal_code(
-            store
-                .direct_conversation_admission(&handoff.authority_commit.event)
-                .await
-        ),
-        ConflictCode::FailedPrecondition
-    );
-    assert_eq!(dc_footprint(&pool, &realm).await, before);
-    // A participant read after binding uses the new winning state. A local
-    // ledger for a later Welcome is not a precondition to reading that state.
-    let later = boxed_source(|| {
-        commit_admission_step(
-            &pair,
-            &issuer.history,
-            &unit,
-            &bound.authority_commit,
-            &mut group,
-            &mut tracker,
-            Cites::Participant(&binding_ref),
-        )
-    })
-    .await;
-
-    seed_peer_remove(&pool, &later, &peer).await;
-    let (_, _, request_id) =
-        record_peer_welcome(&pool, &pair.station, &later, &peer, "claimed", 0).await;
-    let mut conn = pool.get().await.unwrap();
-    let removed = diesel::sql_query(
-        "DELETE FROM peer_keypackage_claims WHERE source_id=$1 AND claim_request_token=$2",
-    )
-    .bind::<Text, _>(pair.station.as_str())
-    .bind::<Text, _>(&request_id)
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    assert_eq!(removed, 1);
-    drop(conn);
-    let after_binding = read().await;
-    assert_eq!(
-        after_binding.initial_exact_pair_group_state_ref,
-        Some(initial_ref)
-    );
-    assert_eq!(
-        after_binding.group_state_ref.as_ref(),
-        Some(&later.authority_commit.event.event_id)
-    );
-    assert_eq!(after_binding.group_current_exact_pair, Some(true));
-    assert_eq!(
-        after_binding
-            .binding
-            .as_ref()
-            .map(|binding| &binding.binding_event_ref),
-        Some(&binding_ref)
-    );
-    let by_pair = PgEventStore { pool: pool.clone() }
-        .direct_conversation_durable_state(TRUST_DOMAIN, facts.pair_key.as_str())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(by_pair, after_binding);
-}
-
-async fn seed_peer_remove(
-    pool: &PgPool,
-    commit: &coland_storage::EventCommitRequest,
-    peer: &ActorId,
-) {
-    let event = &commit.authority_commit.event;
-    let scope_key =
-        String::from_utf8(arkret_canonical::canonical_json_bytes(&event.scope_ref).unwrap())
-            .unwrap();
-    let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("INSERT INTO mls_consumed_proposal_provenance \
-        (realm_id,scope_key,commit_event_ref,commit_stream_position,epoch,consumed_proposal_ordinal,proposal_type, \
-         proposal_wire,proposal_ref,sender_actor_id,sender_leaf_index,sender_signature_key, \
-         target_before_actor_id,target_before_leaf_index,target_before_signature_key,created_at) \
-        VALUES ($1,$2,$3,$4,$5,2,3,decode('01','hex'),decode('01','hex'),$6,0,repeat('a',43),$7,1,repeat('b',43),now())")
-        .bind::<Text,_>(event.require_realm_id().expect("Realm fixture").as_str()).bind::<Text,_>(&scope_key).bind::<Text,_>(event.event_id.as_str())
-        .bind::<BigInt,_>(commit.authority_commit.commit.stream_position as i64)
-        .bind::<BigInt,_>(commit.authority_commit.mls_state.as_ref().unwrap().epoch as i64)
-        .bind::<diesel::sql_types::Jsonb,_>(serde_json::to_value(&event.actor_id).unwrap())
-        .bind::<diesel::sql_types::Jsonb,_>(serde_json::to_value(peer).unwrap())
-        .execute(&mut *conn).await.unwrap();
-}
-
 // Each request runs as a normal Tokio task, as it does at the HTTP boundary.
 // This avoids retaining the long scenario's poll frames during a transaction.
 async fn commit_participant_request(
@@ -6301,6 +5160,7 @@ async fn exercise_flat_topics(
                 EventKind::StrandCreate,
                 founder.clone(),
                 serde_json::to_value(StrandCreatePayload {
+                    initial_placement: None,
                     object: chat,
                     participant_authority_digest: None,
                     audience_revision: None,
@@ -6773,7 +5633,11 @@ async fn direct_group_add(
         let claim_source = coland_storage_postgres::PgMlsKeyPackageStore {
             pool: pair.pool.clone(),
         }
-        .claim_source_for_add(&proof.claim_id)
+        .claim_source_for_add(
+            &proof.claim_id,
+            &proof.requester_actor_id,
+            Some(&proof.request_digest),
+        )
         .await
         .unwrap()
         .expect("retained Agent Add claim");

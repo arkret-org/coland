@@ -637,22 +637,21 @@ async fn membership_targets(
 }
 
 /// A snapshot may precede the authenticated, recipient-specific original.
-pub(crate) async fn retain_winning_receipt(
+pub(crate) async fn retain_winning_grant(
     conn: &mut AsyncPgConnection,
     commit: &arkret_wire::StreamCommit,
     recipient: &arkret_wire::DidCoreId,
-    digest: &arkret_wire::Hash,
+    grant: &arkret_wire::MlsJoinKeypackageGrant,
 ) -> Result<(), PgTransactionError> {
-    let kept = sql_query("INSERT INTO mls_join_winning_receipts AS w (realm_id,join_commit_id,recipient_station_id,receipt_digest)
-        VALUES ($1,$2,$3,$4) ON CONFLICT (realm_id,join_commit_id) DO UPDATE SET receipt_digest=EXCLUDED.receipt_digest
-        WHERE w.receipt_digest=EXCLUDED.receipt_digest AND w.recipient_station_id=EXCLUDED.recipient_station_id")
+    let kept = sql_query("INSERT INTO mls_join_winning_grants AS w (realm_id,join_commit_id,recipient_station_id,grant_digest,join_grant)
+        VALUES ($1,$2,$3,$4,$5) ON CONFLICT (realm_id,join_commit_id) DO UPDATE SET grant_digest=EXCLUDED.grant_digest
+        WHERE w.grant_digest=EXCLUDED.grant_digest AND w.recipient_station_id=EXCLUDED.recipient_station_id")
         .bind::<Text,_>(commit.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(commit.commit_id.as_str())
-        .bind::<Text,_>(recipient.as_str()).bind::<Text,_>(digest.as_str()).execute(&mut *conn).await?;
+        .bind::<Text,_>(recipient.as_str()).bind::<Text,_>(arkret_canonical::canonical_sha256(grant).map_err(PersistenceError::database)?).bind::<Jsonb,_>(serde_json::to_value(grant).map_err(PersistenceError::database)?).execute(&mut *conn).await?;
     if kept != 1 {
-        return Err(PersistenceError::Conflict(
-            "duplicate_conflict: winning admission receipt differs".into(),
-        )
-        .into());
+        return Err(
+            PersistenceError::Conflict("duplicate_conflict: winning grant differs".into()).into(),
+        );
     }
     Ok(())
 }
@@ -661,56 +660,49 @@ async fn activate_join(
     conn: &mut AsyncPgConnection,
     source: &arkret_wire::EventAdmissionSubmission,
     commit: &arkret_wire::StreamCommit,
-) -> Result<Option<(arkret_wire::DidCoreId, arkret_wire::Hash)>, PgTransactionError> {
-    let Some(receipt) = source
-        .mls_join_admission_receipt
-        .as_deref()
-        .filter(|receipt| receipt.reservation.post_join_claim_max_count == Some(1))
-    else {
+) -> Result<
+    Option<(
+        arkret_wire::DidCoreId,
+        Box<arkret_wire::MlsJoinKeypackageGrant>,
+    )>,
+    PgTransactionError,
+> {
+    let Some(grant) = source.mls_join_keypackage_grant.as_deref() else {
         return Ok(None);
     };
     source
         .validate()
         .map_err(PersistenceError::wire_validation)?;
-    let r = &receipt.reservation;
+    let r = grant;
     let target = r.target.actor_id.as_account_id().ok_or_else(|| {
         PersistenceError::SchemaViolation("post-join allocation requires a target Account".into())
     })?;
     if source.event.event_id != commit.event_ref
-        || receipt.validate_live_at(commit.committed_at).is_err()
-        || r.governance_generation != commit.governance_generation
+        || grant.validate_live_at(commit.committed_at).is_err()
     {
         return Err(PersistenceError::Conflict(
-            "failed_precondition: reservation is outside the accepted membership cut".into(),
+            "failed_precondition: grant is outside the accepted membership cut".into(),
         )
         .into());
     }
-    crate::mls_join_receipts::require_governor_leaves(conn, r).await?;
-    crate::mls_join_receipts::require_committers(conn, r, false, commit.committed_at).await?;
-    let digest = arkret_wire::Hash::new(
-        arkret_canonical::canonical_sha256(receipt).map_err(PersistenceError::database)?,
+    retain_winning_grant(conn, commit, &target.station_id, grant).await?;
+    let inserted = sql_query(
+        "INSERT INTO mls_join_activations (realm_id,join_commit_id,target_station_id,admission_id)
+        VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
     )
-    .map_err(PersistenceError::database)?;
-    let submission_digest =
-        arkret_canonical::canonical_sha256(source).map_err(PersistenceError::database)?;
-    retain_winning_receipt(conn, commit, &target.station_id, &digest).await?;
-    let inserted = sql_query("INSERT INTO mls_join_activations (realm_id,join_commit_id,issuer_station_id,admission_id,submission_digest,receipt)
-        SELECT $1,$2,$3,$4,$5,$6 FROM mls_group_current_states g WHERE g.realm_id=$1 AND g.mls_group_id=$7
-        AND g.value->>'current_mls_commit_event_id'=$8 AND g.value->>'epoch'=$9 AND g.value->>'current_key_access_revision'=$10 AND g.value->>'cipher_suite'=$11
-        ON CONFLICT DO NOTHING")
-        .bind::<Text,_>(r.realm_id.as_str()).bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(r.issuer_station_id.as_str())
-        .bind::<Text,_>(&r.admission_id).bind::<Text,_>(&submission_digest)
-        .bind::<Jsonb,_>(serde_json::to_value(receipt).map_err(PersistenceError::database)?)
-        .bind::<Text,_>(r.effective_scope.canonical_mls_group_id().map_err(PersistenceError::database)?.as_str()).bind::<Text,_>(r.base_group_state_ref.as_str())
-        .bind::<Text,_>(r.previous_epoch.to_string()).bind::<Text,_>(r.key_access_revision.to_string())
-        .bind::<Text,_>(r.cipher_suite.as_str()).execute(&mut *conn).await?;
+    .bind::<Text, _>(r.realm_id.as_str())
+    .bind::<Text, _>(commit.commit_id.as_str())
+    .bind::<Text, _>(target.station_id.as_str())
+    .bind::<Text, _>(&r.admission_id)
+    .execute(&mut *conn)
+    .await?;
     if inserted != 1 {
         return Err(PersistenceError::Conflict(
             "failed_precondition: admission already consumed or MLS group changed".into(),
         )
         .into());
     }
-    Ok(Some((target.station_id.clone(), digest)))
+    Ok(Some((target.station_id.clone(), Box::new(grant.clone()))))
 }
 
 /// Whether a frozen fanout intent to `peer` is still owed at the current
@@ -794,26 +786,28 @@ pub(crate) async fn plan_realm_fanout_in_connection(
         }
         _ => false,
     };
+    let mut requires_grant = false;
     if ordinary_device_join {
         let required = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM realm_bootstrap_current_states r
             JOIN mls_group_current_states g ON g.realm_id=r.realm_id WHERE r.realm_id=$1
               AND r.state_family='realm_genesis' AND r.value->>'purpose'='collaboration' AND g.scope_key=$2)) AS payload")
             .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(crate::mls_group_current_states::scope_key(&event.scope_ref)?)
             .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-        if required.payload == true
+        requires_grant = required.payload == true;
+        if requires_grant
             && source.is_none_or(|s| {
-                s.mls_join_admission_receipt
+                s.mls_join_keypackage_grant
                     .as_ref()
-                    .is_none_or(|receipt| receipt.reservation.post_join_claim_max_count != Some(1))
+                    .is_none_or(|grant| grant.post_join_claim_max_count != 1)
             })
         {
             return Err(PersistenceError::Conflict(
-                "failed_precondition: ordinary encrypted join requires its one-use receipt".into(),
+                "failed_precondition: ordinary encrypted join requires its one-use grant".into(),
             )
             .into());
         }
     }
-    let winning = match source {
+    let winning = match source.filter(|_| requires_grant) {
         Some(submission) => activate_join(conn, submission, commit).await?,
         None => None,
     };
@@ -887,7 +881,7 @@ pub(crate) async fn plan_realm_fanout_in_connection(
             genesis_event_ref.clone(),
             replicated_welcomes.remove(&station),
         );
-        item.join_admission_receipt_digest = winning
+        item.join_grant = winning
             .as_ref()
             .and_then(|(recipient, digest)| (recipient == &station).then(|| digest.clone()));
         let request = if arkret_models_kernel::authority_commit::uses_compensation_delegation(event)

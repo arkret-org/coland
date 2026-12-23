@@ -2,6 +2,12 @@ use super::*;
 
 #[async_trait]
 pub trait MlsPort: Send + Sync {
+    async fn reconcile_first_leaf(
+        &self,
+        request: &arkret_wire::MlsFirstLeafRequestBody,
+        issuer: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<Option<arkret_wire::MlsLeafAllocation>>;
+
     /// Bind the member's accepted target to immutable Genesis provenance at
     /// one current/target authorized cut, without disclosing a prejoin Event.
     async fn mls_member_roster_selector(

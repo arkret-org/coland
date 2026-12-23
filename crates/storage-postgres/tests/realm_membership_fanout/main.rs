@@ -1188,7 +1188,7 @@ fn replica(
     };
     CommittedReplica {
         endpoint_auth_bundle: None,
-        join_admission_receipt_digest: None,
+        join_grant: None,
         producer_signer_fact: request.authority_commit.producer_signer_fact.clone(),
         local_service_id: member_station(),
         authority: governance_authority(unit),

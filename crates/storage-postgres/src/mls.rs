@@ -366,60 +366,28 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         crate::mls_claim_closure::freeze(&self.pool, source, request, digest, issuer, sign).await
     }
 
-    async fn join_receipt_stage(
+    async fn join_grant(
         &self,
-        command: &arkret_wire::MlsJoinReceiptIssueRequestBody,
-        verified: Option<coland_storage::VerifiedJoinReceiptStage<'_>>,
-    ) -> PersistenceResult<Option<arkret_wire::MlsJoinReceiptIssueResponseBody>> {
+        join: &arkret_wire::StreamCommitId,
+    ) -> PersistenceResult<Option<arkret_wire::MlsJoinKeypackageGrant>> {
         let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_, crate::PgTransactionError, _>(async |conn| {
-            crate::mls_join_receipts::stage(conn, command, verified).await
-        })
+        let row = sql_query(
+            "SELECT join_grant AS payload FROM mls_join_winning_grants WHERE join_commit_id=$1",
+        )
+        .bind::<Text, _>(join.as_str())
+        .get_result::<crate::JsonPayloadRow>(&mut conn)
         .await
-        .map_err(crate::PgTransactionError::into_persistence)
-    }
-
-    async fn check_join_device(
-        &self,
-        signer: &arkret_wire::MlsJoinSigner,
-        issued_at: arkret_canonical::Timestamp,
-        expiry: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<arkret_canonical::Timestamp> {
-        let denied = || PersistenceError::Conflict("reservation device unavailable".into());
-        let account = signer.actor_id.as_account_id().ok_or_else(denied)?;
-        let arkret_wire::EndpointId::Device { device_id } = &signer.endpoint else {
-            return Err(denied());
-        };
-        let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_, crate::PgTransactionError, _>(async |conn| {
-            let endpoint = crate::mls_keypackage_claim_endpoints::device(
-                conn,
-                account,
-                device_id,
-                &signer.authorization_event_ref,
-            )
-            .await?;
-            crate::realm_authorization_cut::lock_realm_authorization_cut(conn, endpoint.realm())
-                .await?;
-            endpoint.require_current(conn).await?;
-            let checked =
-                arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-            if !endpoint.window().permits_at(issued_at)
-                || !endpoint.window().permits_at(checked)
-                || !arkret_wire::ProtocolTimeToleranceScenario::MlsReservation
-                    .accepts_window(issued_at, expiry, checked)
-            {
-                return Err(denied().into());
-            }
-            Ok(checked)
-        })
-        .await
-        .map_err(crate::PgTransactionError::into_persistence)
+        .optional()
+        .map_err(PersistenceError::database)?;
+        row.map(|r| serde_json::from_value(r.payload).map_err(PersistenceError::database))
+            .transpose()
     }
 
     async fn claim_source_for_add(
         &self,
         claim: &arkret_wire::KeypackageClaimId,
+        requester: &arkret_wire::ActorId,
+        request_digest: Option<&arkret_wire::Hash>,
     ) -> PersistenceResult<Option<arkret_models_kernel::authority_commit::MlsAddClaimSource>> {
         let mut conn = pg_conn(&self.pool).await?;
         let rows = sql_query("WITH sources AS (
@@ -435,16 +403,39 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             WHERE h.value->>'service_id'=s.result#>>'{claim_outcome,claim_receipt,destination_id}'
         ) SELECT DISTINCT jsonb_build_object('claim_attestation',item->'claim_attestation','claim_issuer_resolution',history) || CASE WHEN request_body ? 'leaf_allocation' THEN jsonb_build_object('leaf_allocation',request_body->'leaf_allocation') ELSE '{}'::jsonb END AS payload
         FROM sources CROSS JOIN LATERAL jsonb_array_elements(outcome->'claims') item
-        WHERE item->>'claim_id'=$1 AND history IS NOT NULL LIMIT 2")
-            .bind::<Text,_>(claim.as_str()).get_results::<crate::JsonPayloadRow>(&mut conn).await.map_err(PersistenceError::database)?;
+        WHERE item->>'claim_id'=$1 AND history IS NOT NULL
+            AND item#>'{claim_attestation,requester_actor_id}'=$2
+            AND ($3::text IS NULL OR item#>>'{claim_attestation,request_digest}'=$3)
+        ORDER BY payload LIMIT 2")
+            .bind::<Text,_>(claim.as_str())
+            .bind::<Jsonb,_>(serde_json::to_value(requester).map_err(PersistenceError::database)?)
+            .bind::<Nullable<Text>,_>(request_digest.map(|d|d.as_str())).get_results::<crate::JsonPayloadRow>(&mut conn).await.map_err(PersistenceError::database)?;
         let mut rows = rows.into_iter();
         let Some(row) = rows.next() else {
             return Ok(None);
         };
-        if rows.next().is_some() {
-            return Err(PersistenceError::Conflict(
-                "duplicate_conflict: ambiguous original Add claim".into(),
-            ));
+        if let Some(other) = rows.next() {
+            let same_join = row
+                .payload
+                .pointer("/claim_attestation/target_membership_commit_id")
+                .is_some()
+                && [
+                    "target_membership_commit_id",
+                    "keypackage_ref",
+                    "endpoint",
+                    "authorization_event_id",
+                    "actor_id",
+                    "intended_scope",
+                ]
+                .into_iter()
+                .all(|key| {
+                    row.payload["claim_attestation"][key] == other.payload["claim_attestation"][key]
+                });
+            if !same_join {
+                return Err(PersistenceError::Conflict(
+                    "duplicate_conflict: ambiguous original Add claim".into(),
+                ));
+            }
         }
         serde_json::from_value(row.payload)
             .map(Some)
@@ -570,13 +561,19 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                   OR ($2::jsonb IS NULL AND device_id IS NULL AND agent_key_authorize_event_id IS NOT NULL)) \
              AND (cardinality($3::text[])=0 OR device_id=ANY($3)) \
              AND ($4::text IS NULL OR keypackage_ref=$4) \
-             AND claimed_by_mls_group_id IS NULL AND consumed_at IS NULL \
+             AND consumed_at IS NULL AND disposal_proof IS NULL AND (
+                 claimed_by_mls_group_id IS NULL OR EXISTS (
+                     SELECT 1 FROM mls_post_join_allocations a
+                     WHERE a.join_commit_id=$5 AND a.keypackage_id=mls_key_packages.id
+                 )
+             ) \
              ORDER BY created_at ASC,id ASC",
         )
         .bind::<Text,_>(principal.as_str())
         .bind::<Nullable<Jsonb>,_>(owner)
         .bind::<diesel::sql_types::Array<Text>,_>(devices)
         .bind::<Nullable<Text>,_>(reference)
+        .bind::<Nullable<Text>,_>(body.target_membership_commit_id.as_ref().map(|join|join.as_str()))
         .load::<MlsKeyPackagePgRow>(&mut conn).await.map_err(PersistenceError::database)?
         .into_iter().map(validated_keypackage_row).collect()
     }
@@ -937,8 +934,11 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             "SELECT source_id, claim_request_token, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at \
              FROM peer_keypackage_claims \
              WHERE (outcome->'claims' @> jsonb_build_array(jsonb_build_object('claim_id', $1::text)) \
-                    OR consume_receipt #>> '{recipient_durable_receipt,claim_id}' = $1) \
-             LIMIT 2",
+                    OR consume_receipt #>> '{recipient_durable_receipt,claim_id}' = $1)
+             AND CASE WHEN EXISTS (SELECT 1 FROM keypackage_claim_welcome_bindings WHERE claim_id=$1)
+                 THEN EXISTS (SELECT 1 FROM keypackage_claim_welcome_bindings b WHERE b.claim_id=$1
+                   AND b.source_id=peer_keypackage_claims.source_id AND b.claim_request_token=peer_keypackage_claims.claim_request_token)
+                 ELSE reused_join_id IS NULL END LIMIT 2",
         )
         .bind::<Text, _>(claim_id)
         .load::<PeerKeyPackageClaimPgRow>(&mut conn)
@@ -1025,7 +1025,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             .map_err(PersistenceError::database)?;
         sql_query(
             "SELECT source_id, claim_request_token, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at \
-             FROM peer_keypackage_claims WHERE key_package_use = 'single_use' AND keypackage_id = $1",
+             FROM peer_keypackage_claims WHERE key_package_use = 'single_use' AND keypackage_id = $1 AND reused_join_id IS NULL",
         )
         .bind::<Text, _>(keypackage_id)
         .get_result::<PeerKeyPackageClaimPgRow>(&mut conn)
@@ -1087,6 +1087,50 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                     && (existing.state != "pending" || existing.request_digest != attempt.ledger.request_digest) {
                         return Ok(PeerKeyPackageClaimAttemptResult::Existing(Box::new(existing)));
                     }
+                if let Some(admission) = &attempt.admission
+                    && let Some(grant) = admission.post_join.as_ref().and_then(|a| a.grant.as_ref())
+                    && let Some(join) = &admission.request.target_membership_commit_id
+                {
+                    // Publication and delivery locks serialize first allocation and every authorized rebinding.
+                    let frozen = sql_query("SELECT jsonb_build_object('id',a.keypackage_id,'outcome',p.outcome,'live',
+                            p.state='claimed' AND k.consumed_at IS NULL AND k.disposal_proof IS NULL
+                            AND NOT EXISTS(SELECT 1 FROM keypackage_claim_welcome_bindings b WHERE b.claim_id=p.outcome#>>'{claims,0,claim_id}')) AS payload
+                        FROM mls_post_join_allocations a JOIN peer_keypackage_claims p USING(source_id,claim_request_token)
+                        JOIN mls_key_packages k ON k.id=a.keypackage_id
+                        WHERE a.realm_id=$1 AND a.join_commit_id=$2 AND a.grant_digest=$3 FOR SHARE OF a,p")
+                        .bind::<Text,_>(grant.realm_id.as_str()).bind::<Text,_>(join.as_str())
+                        .bind::<Text,_>(arkret_canonical::canonical_sha256(grant).map_err(PersistenceError::database)?)
+                        .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional()?;
+                    if let Some(frozen) = frozen {
+                        if frozen.payload["id"] != attempt.keypackage_id || frozen.payload["live"] != true {
+                            return Ok(PeerKeyPackageClaimAttemptResult::KeyPackageUnavailable);
+                        }
+                        let existing:arkret_models_crypto::KeyPackagesClaimResponseBody = serde_json::from_value(frozen.payload["outcome"].clone()).map_err(PersistenceError::database)?;
+                        let join_id = join.to_string();
+                        let mut original = attempt.ledger.clone();
+                        let mut response:arkret_models_crypto::KeyPackagesClaimResponseBody = serde_json::from_value(original.outcome.clone().ok_or_else(||PersistenceError::SchemaViolation("missing claim draft".into()))?).map_err(PersistenceError::database)?;
+                        let [winning] = existing.claims.as_slice() else {return Err(PersistenceError::SchemaViolation("invalid join allocation".into()).into());};
+                        let [draft] = response.claims.as_mut_slice() else {return Err(PersistenceError::SchemaViolation("invalid join claim".into()).into());};
+                        let deadline = winning.expires_at.min(draft.expires_at);
+                        if deadline <= arkret_canonical::Timestamp::now() || winning.keypackage_ref!=draft.keypackage_ref {
+                            return Ok(PeerKeyPackageClaimAttemptResult::KeyPackageUnavailable);
+                        }
+                        draft.claim_id.clone_from(&winning.claim_id);
+                        draft.claim_attestation.claim_id.clone_from(&winning.claim_attestation.claim_id);
+                        draft.expires_at=deadline;
+                        response.claim_receipt.expires_at=deadline;
+                        original.claim_expires_at_unix_ms=Some(deadline.as_millisecond());
+                        original.outcome=Some(serde_json::to_value(response).map_err(PersistenceError::database)?);
+                        let attempt = PeerKeyPackageClaimAttempt { ledger:&original, ..attempt };
+                        let ledger=crate::mls_keypackage_claim_admission::finalize_claim_ledger(&attempt,&candidate,arkret_canonical::Timestamp::now().as_millisecond())?;
+                        let attempt=PeerKeyPackageClaimAttempt {ledger:&ledger,..attempt};
+                        crate::mls_keypackage_claim_admission::require_outcome(&attempt,&candidate)?;
+                        crate::boxed_future(||crate::mls_keypackage_claim_admission::require_admission(conn,&attempt)).await?;
+                        insert_peer_claim_strict(conn,&ledger,Some(join_id.as_str())).await?;
+                        crate::realm_claim_history::retain(conn,&attempt).await?;
+                        return Ok(PeerKeyPackageClaimAttemptResult::Claimed(Box::new(candidate),Box::new(ledger)));
+                    }
+                }
                 crate::devices::reserve_welcome_for_claim_in_connection(conn, attempt.ledger, attempt.welcome_queue_capacity).await?;
                 // Freeze the issuance coordinate after locking the publication and authorization.
                 let claimed_at_ms = if attempt.admission.is_some() {
@@ -1143,7 +1187,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                         let deadline=arkret_canonical::Timestamp::from_millisecond(attempt.claim_expires_at_unix_ms).ok().ok_or_else(||PersistenceError::SchemaViolation("invalid claim expiry".into()))?;
                         crate::boxed_future(||crate::mls_keypackage_claim_admission::require_target(conn,&claimed,guard,deadline)).await?;
                     }
-                    insert_peer_claim_strict(conn, attempt.ledger).await?;
+                    insert_peer_claim_strict(conn, attempt.ledger, None).await?;
                     crate::boxed_future(||crate::mls_keypackage_claim_admission::freeze_post_join_allocation(conn,&attempt)).await?;
                     crate::realm_claim_history::retain(conn,&attempt).await?;
                     crate::boxed_future(||crate::mls_keypackage_claim_admission::require_admission(conn,&attempt)).await?;
@@ -1199,7 +1243,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                     let deadline=arkret_canonical::Timestamp::from_millisecond(attempt.claim_expires_at_unix_ms).ok().ok_or_else(||PersistenceError::SchemaViolation("invalid claim expiry".into()))?;
                         crate::boxed_future(||crate::mls_keypackage_claim_admission::require_target(conn,&claimed,guard,deadline)).await?;
                 }
-                insert_peer_claim_strict(conn, attempt.ledger).await?;
+                insert_peer_claim_strict(conn, attempt.ledger, None).await?;
                     crate::boxed_future(||crate::mls_keypackage_claim_admission::freeze_post_join_allocation(conn,&attempt)).await?;
                     crate::realm_claim_history::retain(conn,&attempt).await?;
                     crate::boxed_future(||crate::mls_keypackage_claim_admission::require_admission(conn,&attempt)).await?;
@@ -1540,13 +1584,14 @@ async fn insert_peer_claim(
 async fn insert_peer_claim_strict(
     conn: &mut diesel_async::AsyncPgConnection,
     record: &PeerKeyPackageClaimLedgerRecord,
+    reused_join_id: Option<&str>,
 ) -> PersistenceResult<()> {
     let written = sql_query(
         "INSERT INTO peer_keypackage_claims \
-         (source_id, claim_request_token, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+         (source_id, claim_request_token, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at, reused_join_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
          ON CONFLICT (source_id, claim_request_token) DO UPDATE SET \
-           key_package_use=EXCLUDED.key_package_use, keypackage_id=EXCLUDED.keypackage_id, \
+           reused_join_id=EXCLUDED.reused_join_id, key_package_use=EXCLUDED.key_package_use, keypackage_id=EXCLUDED.keypackage_id, \
            outcome=EXCLUDED.outcome, claim_expires_at_unix_ms=EXCLUDED.claim_expires_at_unix_ms, \
            expires_at=EXCLUDED.expires_at, state=EXCLUDED.state, updated_at=EXCLUDED.updated_at \
          WHERE peer_keypackage_claims.state='pending' \
@@ -1564,6 +1609,7 @@ async fn insert_peer_claim_strict(
     .bind::<BigInt, _>(record.expires_at)
     .bind::<Text, _>(&record.state)
     .bind::<BigInt, _>(record.updated_at)
+    .bind::<Nullable<Text>,_>(reused_join_id)
     .execute(conn)
     .await
     .map_err(PersistenceError::database)?;

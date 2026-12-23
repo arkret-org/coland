@@ -132,12 +132,15 @@ pub(crate) async fn recovery_unlock_manifest(
     for backup in backups {
         let typed: KeyBackup = serde_json::from_value(backup.clone())
             .map_err(|error| AppError::internal(error.to_string()))?;
-        let pointer = match typed.backup_kind {
-            BackupKind::SecretStorage => &pointers.secret_storage,
+        let selected = match typed.backup_kind {
+            BackupKind::SecretStorage => {
+                pointers.secret_storage.series_id() == Some(&typed.series_id)
+            }
+            BackupKind::ContentEpochRootDeposit => true,
         };
         // Controller deposits require the independent current-device
         // history gate and cannot be unlocked by a replacement candidate.
-        if pointer.series_id() == Some(&typed.series_id)
+        if selected
             && backup
                 .pointer("/signature_proof/agent_authorization_event_id")
                 .is_none()

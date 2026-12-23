@@ -500,7 +500,10 @@ impl ProjectionState {
                     );
                 }
                 CallRosterDelta::Leave {
-                    actor_id, endpoint, ..
+                    actor_id,
+                    endpoint,
+                    end_if_empty,
+                    ..
                 } => {
                     // The covering Commit already decided the whole-axis CAS.
                     // This cache only restores its accepted effective roster.
@@ -511,6 +514,12 @@ impl ProjectionState {
                             || entry.get("value").and_then(|value| value.get("endpoint"))
                                 != Some(&serde_json::json!(endpoint))
                     });
+                    if entries.is_empty() && *end_if_empty == Some(true) {
+                        writes.push((
+                            FacetRef::new(facet::CALL_STATE, &call_id),
+                            Value::String("ended".into()),
+                        ));
+                    }
                 }
             }
             writes.push((roster, Value::Array(entries)));

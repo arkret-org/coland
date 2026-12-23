@@ -6,7 +6,7 @@
 //! inside the accepting transaction and before any action authority, kind
 //! writer or StreamCommit, in the registered precedence order:
 //!
-//! 1. `binding_integrity` for `ak.direct_conversation.bound`;
+//! 1. `binding_integrity` for `the first exact-pair MLS Commit`;
 //! 2. `terminal_guard` for `ak.realm.tombstone`;
 //! 3. `exact_two_projection` for every write;
 //! 4. `third_party_member_guard` for invite and membership candidates;
@@ -29,7 +29,7 @@
 use std::collections::BTreeSet;
 
 use arkret_models_collaboration::events_payloads::direct_conversation::{
-    DirectConversationBindingCurrentValue, DirectConversationBoundPayload,
+    DirectConversationBindingCurrentValue, DirectConversationBindingFacts,
 };
 use arkret_models_collaboration::objects::direct_conversation::DirectConversationAuthorizationBasis;
 use arkret_wire::{ActorId, AuthoritySourceId, EventId, EventKind, RealmId, ScopeRef};
@@ -335,10 +335,7 @@ fn repair_action(event: &arkret_wire::Event) -> bool {
 /// Whether the Event maps to an action of the bootstrap source's allowlist
 /// (`ak.authority.direct_conversation_bootstrap_participant.v1`).
 fn bootstrap_action(event: &arkret_wire::Event) -> bool {
-    matches!(
-        event.kind,
-        EventKind::DirectConversationBound | EventKind::MessageCreate | EventKind::MlsCommit
-    )
+    matches!(event.kind, EventKind::MlsCommit)
 }
 
 /// The send-like actions the directional Contact heads gate: new content or
@@ -409,7 +406,7 @@ fn root_reliant(event: &arkret_wire::Event) -> bool {
 }
 
 /// The root phase mask's closed `masked_actions` of the phase after the
-/// founding unit: until the first binding Event is accepted the Realm is
+/// founding unit: until the first exact-pair MLS Commit is accepted the Realm is
 /// materializing and the root may carry the scope's unique `ak.mls.genesis`
 /// and the `ak.mls.commit` adding the other participant; once `found`, the
 /// mask is empty. The founding phase's four-Event unit never reaches here.
@@ -641,105 +638,6 @@ pub(crate) async fn contact_grants_direct_message(
     Ok(true)
 }
 
-/// Read the current peer leaf's creation provenance, never an obsolete Add.
-/// Update preserves a leaf's Add; Remove permanently retires that occurrence.
-pub(crate) async fn peer_mls_admission_snapshot(
-    conn: &mut AsyncPgConnection,
-    realm_id: &RealmId,
-) -> PersistenceResult<
-    arkret_models_collaboration::direct_conversation::DirectConversationPeerMlsAdmission,
-> {
-    use arkret_models_collaboration::direct_conversation::DirectConversationPeerMlsAdmission;
-    #[derive(QueryableByName)]
-    struct AdmissionRow {
-        #[diesel(sql_type = diesel::sql_types::Bool)]
-        has_peer: bool,
-        #[diesel(sql_type = diesel::sql_types::Bool)]
-        durable: bool,
-        #[diesel(sql_type = diesel::sql_types::Bool)]
-        pending: bool,
-        #[diesel(sql_type = diesel::sql_types::Bool)]
-        unknown: bool,
-    }
-    let scope = ScopeRef::Realm {
-        realm_id: realm_id.clone(),
-    };
-    let key = String::from_utf8(
-        arkret_canonical::canonical_json_bytes(&scope).map_err(PersistenceError::database)?,
-    )
-    .map_err(PersistenceError::database)?;
-    // Every accepted Add freezes the producer-signed Welcome at the same cut.
-    // Recipient roster attestations arrive later and are not claim provenance.
-    // A single-use claim's deadline gates first acceptance, not delivery of
-    // the winning Welcome (device-lifecycle §9.2.5). Only last-resort claims
-    // keep their live deadline. Unknown outcomes cannot authorize a re-Add.
-    let row = sql_query(
-        "WITH active AS ( \
-         SELECT p.* FROM mls_consumed_proposal_provenance p \
-         JOIN direct_conversation_founding_slots f ON f.realm_id=p.realm_id \
-         WHERE p.scope_key=$1 AND p.proposal_type=1 \
-           AND p.target_after_actor_id=f.peer_id::jsonb \
-           AND NOT EXISTS(SELECT 1 FROM mls_consumed_proposal_provenance removed \
-             WHERE removed.scope_key=p.scope_key AND removed.proposal_type=3 \
-               AND removed.target_before_leaf_index=p.target_after_leaf_index \
-               AND removed.commit_stream_position>p.commit_stream_position)), \
-         claims AS (SELECT a.*,att.welcome_id,att.claim_id,c.state,c.key_package_use,c.claim_expires_at_unix_ms, \
-           (c.state='consumed' AND (b.claim_id IS NOT NULL OR EXISTS( \
-             SELECT 1 FROM federation_outbox fan \
-             CROSS JOIN LATERAL jsonb_array_elements(fan.payload_json::jsonb->'replications') replication(value) \
-             CROSS JOIN LATERAL jsonb_array_elements(replication.value->'welcomes') welcome(value) \
-             WHERE fan.endpoint='/_arkret/peer/events' AND fan.state='delivered' \
-               AND replication.value #>> '{source_commit,event_id}'=a.commit_event_ref \
-               AND welcome.value->>'welcome_id'=att.welcome_id \
-               AND welcome.value->>'keypackage_claim_id'=att.claim_id \
-               AND fan.peer_id=att.recipient_station_id \
-               AND fan.peer_id=c.outcome #>> '{claim_receipt,destination_id}' \
-               AND c.consume_receipt #>> '{recipient_durable_receipt,welcome_delivery_id}'=att.welcome_id \
-           ))) AS durable \
-         FROM active a \
-         LEFT JOIN mls_welcome_provenance att ON att.scope_key=a.scope_key \
-           AND att.commit_event_ref=a.commit_event_ref \
-           AND convert_from(att.delivery_canonical_json,'UTF8')::jsonb->'recipient_actor_id' \
-               =a.target_after_actor_id \
-         LEFT JOIN keypackage_claim_welcome_bindings b ON b.claim_id=att.claim_id \
-           AND b.welcome_id=att.welcome_id AND b.commit_event_ref=a.commit_event_ref \
-         LEFT JOIN peer_keypackage_claims c ON \
-           (b.claim_id IS NOT NULL AND c.source_id=b.source_id AND c.claim_request_token=b.claim_request_token) \
-           OR (b.claim_id IS NULL AND EXISTS( \
-             SELECT 1 FROM jsonb_array_elements(c.outcome->'claims') claim(value) \
-             WHERE claim.value->>'claim_id'=att.claim_id))) \
-         SELECT EXISTS(SELECT 1 FROM active) AS has_peer, \
-           EXISTS(SELECT 1 FROM claims WHERE durable) AS durable, \
-           EXISTS(SELECT 1 FROM claims WHERE (state='claimed' AND key_package_use='single_use') \
-             OR (state='last_resort_claimed' AND claim_expires_at_unix_ms>$2)) AS pending, \
-           (EXISTS(SELECT 1 FROM claims WHERE claim_id IS NULL OR state IS NULL \
-             OR state NOT IN ('claimed','last_resort_claimed','consumed','revoked','closed_invalidated','expired') \
-             OR (state='claimed' AND key_package_use<>'single_use') \
-             OR (state='expired' AND key_package_use<>'last_resort') \
-             OR (state='consumed' AND NOT durable)) \
-            OR (NOT EXISTS(SELECT 1 FROM active) AND EXISTS( \
-              SELECT 1 FROM direct_conversation_group_states WHERE realm_id=$3 AND current_exact_pair))) AS unknown",
-    ).bind::<Text, _>(&key)
-     .bind::<diesel::sql_types::BigInt, _>(arkret_canonical::Timestamp::now().as_millisecond())
-    .bind::<Text, _>(realm_id.as_str())
-     .get_result::<AdmissionRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    if row.unknown {
-        return Err(PersistenceError::Internal(
-            "current Direct peer admission evidence unavailable".into(),
-        ));
-    }
-    Ok(if !row.has_peer {
-        DirectConversationPeerMlsAdmission::Missing
-    } else if row.durable {
-        DirectConversationPeerMlsAdmission::Durable
-    } else if row.pending {
-        DirectConversationPeerMlsAdmission::Pending
-    } else {
-        DirectConversationPeerMlsAdmission::RepairRequired
-    })
-}
-
-/// The one critical semantic ref of `role` an authority source requires.
 fn critical_ref<'a>(event: &'a arkret_wire::Event, role: &str) -> Option<&'a str> {
     let mut refs = event
         .semantic_refs
@@ -749,52 +647,6 @@ fn critical_ref<'a>(event: &'a arkret_wire::Event, role: &str) -> Option<&'a str
         (Some(reference), None) if reference.critical => Some(reference.id.as_str()),
         _ => None,
     }
-}
-
-fn bound_payload(event: &arkret_wire::Event) -> Option<DirectConversationBoundPayload> {
-    serde_json::to_value(&event.payload)
-        .ok()
-        .and_then(|value| serde_json::from_value(value).ok())
-        .filter(|payload: &DirectConversationBoundPayload| payload.validate_shape().is_ok())
-}
-
-/// Binding integrity (`ak.direct_conversation.admission.binding_integrity.v1`):
-/// every immutable field of the binding equals the accepted founding facts,
-/// the canonical authorization basis and the first exact-pair winning state of
-/// the unique scope-derived group, and an already accepted binding carries the
-/// same original Event and payload.
-fn binding_is_exact(
-    event: &arkret_wire::Event,
-    founding: Option<&FoundingFacts>,
-    group: Option<&GroupState>,
-) -> bool {
-    let Ok(event_realm_id) = event.require_realm_id() else {
-        return false;
-    };
-    let (Some(founding), Some(payload)) = (founding, bound_payload(event)) else {
-        return false;
-    };
-    let normalized_refs = |basis: &DirectConversationAuthorizationBasis| {
-        basis.event_refs.iter().cloned().collect::<BTreeSet<_>>()
-    };
-    let fields_match = event_realm_id
-        == arkret_wire::RealmId::from_event_id(&founding.create_event_id)
-        && founding.pair().contains(&event.actor_id)
-        && payload.pair_key.as_str() == founding.pair_key
-        && payload.main_strand_id.as_str() == founding.main_strand_id
-        && payload.founding_unit_digest.as_str() == founding.founding_unit_digest
-        && payload.authorization_basis.kind == founding.authorization_basis.kind
-        && normalized_refs(&payload.authorization_basis)
-            == normalized_refs(&founding.authorization_basis)
-        && payload
-            .unordered_participant_ids
-            .iter()
-            .collect::<BTreeSet<_>>()
-            == founding.pair();
-    let group_state_is_initial = group
-        .and_then(|group| group.initial_exact_pair_group_state_ref.as_ref())
-        == Some(&payload.initial_exact_pair_group_state_ref);
-    fields_match && group_state_is_initial
 }
 
 /// The cut inputs stage 7 reads besides the Event.
@@ -867,29 +719,17 @@ async fn participant_authority_admits(
             if !bootstrap_action(event) || !names_founding {
                 return Ok(false);
             }
-            match (binding, &group.initial_exact_pair_group_state_ref) {
-                // The first bound Event permanently exits both bootstrap phases.
-                (Some(_), _) => false,
-                // `exact_pair_founding_completion`.
-                (None, Some(_)) if peer_mls_admission_snapshot(conn, &event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?).await?
-                    == arkret_models_collaboration::direct_conversation::DirectConversationPeerMlsAdmission::Durable => {
-                    event.kind == EventKind::DirectConversationBound && group.current_exact_pair
-                }
-                // `provisional_history_send`: the founder alone manages its
-                // own leaf, sends and Adds the peer.
-                (None, _) => {
-                    event.actor_id == founding.founder
-                        && event.kind != EventKind::DirectConversationBound
-                }
-            }
+            binding.is_none()
+                && group.initial_exact_pair_group_state_ref.is_none()
+                && actor_membership == Some("join")
+                && event.actor_id == founding.founder
         }
         _ => false,
     };
     if !admitted {
         return Ok(false);
     }
-    if (event.kind == EventKind::DirectConversationBound
-        || send_like(&event.kind)
+    if (send_like(&event.kind)
         || repair_action(event)
         || event.kind == EventKind::StrandWatchSet
         || arkret_models_collaboration::direct_conversation::direct_conversation_structure_action(
@@ -1026,14 +866,6 @@ async fn evaluate_in_connection(
     let founding = realm.founding.as_ref();
     let group = group_state(conn, &event_realm_id).await?;
     let binding = binding_current_in_connection(conn, &event_realm_id).await?;
-    if event.kind == EventKind::DirectConversationBound
-        && !binding_is_exact(event, founding, group.as_ref())
-    {
-        return Ok(Err(ConflictCode::DirectConversationBindingInvalid));
-    }
-    if event.kind == EventKind::DirectConversationBound && binding.is_some() {
-        return Ok(Err(ConflictCode::DuplicateConflict));
-    }
     if matches!(event.kind, EventKind::RealmTombstone) {
         return Ok(Err(ConflictCode::DirectConversationTerminalForbidden));
     }
@@ -1214,20 +1046,46 @@ pub(crate) async fn record_group_state_in_connection(
     Ok(())
 }
 
-/// Install the sole bound Event and payload in its accepting transaction.
+/// Materialize the first exact-pair Commit in its accepting transaction.
 pub(crate) async fn commit_binding_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    if event.kind != EventKind::MlsCommit {
+        return Ok(());
+    }
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    if event.kind != EventKind::DirectConversationBound {
+    let Some(realm) = direct_conversation_realm_in_connection(conn, &event_realm_id).await? else {
+        return Ok(());
+    };
+    let Some(group) = group_state(conn, &event_realm_id).await? else {
+        return Ok(());
+    };
+    if group.initial_exact_pair_group_state_ref.as_ref() != Some(&event.event_id) {
         return Ok(());
     }
-    let payload = bound_payload(event)
-        .ok_or_else(|| PersistenceError::SchemaViolation("invalid bound payload".into()))?;
+    let invalid = || refusal(ConflictCode::DirectConversationBindingInvalid, event);
+    let founding = realm.founding.as_ref().ok_or_else(invalid)?;
+    if !group.current_exact_pair
+        || !founding.pair().contains(&event.actor_id)
+        || arkret_wire::RealmId::from_event_id(&founding.create_event_id) != event_realm_id
+    {
+        return Err(invalid());
+    }
+    let payload = DirectConversationBindingFacts {
+        pair_key: arkret_wire::Hash::new(founding.pair_key.clone()).map_err(|_| invalid())?,
+        unordered_participant_ids: vec![founding.founder.clone(), founding.peer.clone()],
+        main_strand_id: arkret_wire::StrandId::new(founding.main_strand_id.clone())
+            .map_err(|_| invalid())?,
+        founding_unit_digest: arkret_wire::Hash::new(founding.founding_unit_digest.clone())
+            .map_err(|_| invalid())?,
+        authorization_basis: founding.authorization_basis.clone(),
+        initial_exact_pair_group_state_ref: event.event_id.clone(),
+    };
+    payload.validate_shape().map_err(|_| invalid())?;
     if *commit
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?

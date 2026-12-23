@@ -447,12 +447,12 @@ pub(crate) async fn issue_head_in_connection(
     .await
 }
 
-pub(crate) async fn issue_actor_head_in_connection(
+pub(crate) async fn matching_actor_head(
     conn: &mut AsyncPgConnection,
     actor: &arkret_wire::ActorId,
     material: &coland_storage::RealmStateSnapshotMaterial,
-    signed: arkret_wire::RealmStateSnapshot,
-) -> PersistenceResult<arkret_wire::RealmStateSnapshot> {
+    method: Option<&str>,
+) -> PersistenceResult<Option<arkret_wire::RealmStateSnapshot>> {
     let account_key = actor_key(actor)?;
     let generation = i64::try_from(material.governance_generation).map_err(|_| {
         PersistenceError::SchemaViolation("snapshot generation exceeds storage range".to_owned())
@@ -476,39 +476,41 @@ pub(crate) async fn issue_actor_head_in_connection(
     .load::<IssuedCandidateRow>(&mut *conn)
     .await
     .map_err(snapshot_cut_error)?;
-    let mut issued = None;
     for candidate in candidates {
         let existing: arkret_wire::RealmStateSnapshot =
             crate::issued_realm_snapshots::load_pages(&mut *conn, candidate.snapshot_json)
                 .await
                 .map_err(PersistenceError::database)?;
         if !coland_storage::signed_snapshot_matches_material(&existing, material)
-            || existing.signature.verification_method != signed.signature.verification_method
+            || method.is_some_and(|key| key != existing.signature.verification_method.as_str())
             || derived_snapshot_id(&existing)? != existing.snapshot_id
         {
             continue;
         }
-        let touched = sql_query(
-            "UPDATE realm_state_snapshot_issuances SET issued_at = now() \
-             WHERE snapshot_id=$1 AND account_id=$2",
-        )
-        .bind::<Text, _>(existing.snapshot_id.as_str())
-        .bind::<Text, _>(&account_key)
-        .execute(&mut *conn)
-        .await
-        .map_err(|error| snapshot_write_error("reissue_recency", error))?;
-        if touched == 1 {
-            issued = Some(existing);
-            break;
-        }
+        return Ok(Some(existing));
     }
-    let issued = match issued {
-        Some(existing) => existing,
-        None => {
-            store_actor_issuance(conn, actor, &material.realm_id, &signed).await?;
-            signed
-        }
-    };
+    Ok(None)
+}
+
+pub(crate) async fn issue_actor_head_in_connection(
+    conn: &mut AsyncPgConnection,
+    actor: &arkret_wire::ActorId,
+    material: &coland_storage::RealmStateSnapshotMaterial,
+    signed: arkret_wire::RealmStateSnapshot,
+) -> PersistenceResult<arkret_wire::RealmStateSnapshot> {
+    let account_key = actor_key(actor)?;
+    if let Some(existing) = matching_actor_head(
+        conn,
+        actor,
+        material,
+        Some(signed.signature.verification_method.as_str()),
+    )
+    .await?
+    {
+        return Ok(existing);
+    }
+    store_actor_issuance(conn, actor, &material.realm_id, &signed).await?;
+    let issued = signed;
     sql_query(
         "WITH doomed AS ( \
            SELECT issued.snapshot_id, issued.account_id \
@@ -3190,7 +3192,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unchanged_cut_reissue_can_serialize_without_a_handoff() {
+    async fn unchanged_cut_reuses_one_original_across_read_only_transactions() {
         let database = crate::test_database::TestDatabase::lease().await;
         let pool = database.pool();
         let alice = account("ak:did_core:web:alice.example");
@@ -3212,7 +3214,7 @@ mod tests {
         let mut current = pg_conn(&pool).await.unwrap();
         let result = stale
             .transaction::<_, PgTransactionError, _>(async |conn| {
-                sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                     .execute(&mut *conn)
                     .await?;
                 // This SELECT establishes the old MVCC cut, just as the
@@ -3220,7 +3222,7 @@ mod tests {
                 crate::sync_cursor::retention::lock(conn, false).await?;
                 let reissued = current
                     .transaction::<_, PgTransactionError, _>(async |conn| {
-                        sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                        sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                             .execute(&mut *conn)
                             .await?;
                         crate::sync_cursor::retention::lock(conn, false).await?;
@@ -3235,20 +3237,9 @@ mod tests {
                     .map_err(Into::into)
             })
             .await;
-        let error = match result {
-            Ok(_) => panic!("stale repeatable-read issuance must lose the row-update race"),
-            Err(error) => snapshot_transaction_error(error),
-        };
         assert_eq!(
-            error.conflict_code(),
-            Some(coland_storage::ConflictCode::TemporarilyUnavailable),
-        );
-        // Match our SQLSTATE 40001 mapping, not PostgreSQL's localized text.
-        assert!(
-            error
-                .to_string()
-                .contains("the database transaction lost a concurrent write race"),
-            "expected serialization failure mapping: {error}",
+            result.map_err(snapshot_transaction_error).unwrap(),
+            snapshot
         );
         let retained =
             sql_query("SELECT snapshot_json FROM realm_state_snapshots WHERE snapshot_id=$1")
@@ -3267,14 +3258,11 @@ mod tests {
         .get_result::<CountRow>(&mut *stale)
         .await
         .unwrap();
-        assert_eq!(
-            count.present, 1,
-            "failed issuance must create no duplicate row"
-        );
+        assert_eq!(count.present, 1, "both readers share a single issuance");
         // A new transaction sees the unchanged object and safely reissues it.
         let reissued = stale
             .transaction::<_, PgTransactionError, _>(async |conn| {
-                sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                     .execute(&mut *conn)
                     .await?;
                 crate::sync_cursor::retention::lock(conn, false).await?;

@@ -1115,6 +1115,17 @@ async fn audience_projection(
     };
     // A project confirmation alone never reopens a solo group, even for
     // a project roster containing only its owner.
+    let sendable;
+    let effective = if group.is_some() && binding_current {
+        sendable = crate::sidecar_effective_access::controller_send_endpoints(conn, cut)
+            .await?
+            .into_iter()
+            .map(|ep| ep.agent_account_id.principal_id)
+            .collect::<Vec<_>>();
+        sendable.as_slice()
+    } else {
+        effective
+    };
     let pending = (group.is_some() && !binding_current)
         || cut
             .desired_agents
@@ -1135,7 +1146,7 @@ async fn audience_projection(
             participant_authority_digest: cut.participant_authority_digest.clone(),
             audience_revision: audience_revision(conn, cut, at).await?,
             encryption_mode,
-            confirmation_pending: pending || !(plaintext || confirmed),
+            confirmation_pending: !(plaintext || confirmed),
             governance_station_id: cut.controller_account_id.station_id.clone(),
             issued_at: arkret_canonical::normalize_timestamp_canonical(at),
         },
@@ -1314,7 +1325,7 @@ pub(crate) async fn list_views(
             sidecar.encryption_mode = unsigned.encryption_mode;
             let mut effective_endpoints=Vec::new();
             if fresh && sidecar.state==SidecarState::Active && (binding_current || plaintext) {
-                effective_endpoints=crate::sidecar_effective_access::effective_endpoints_in_connection(conn,&cut,None).await?;
+                effective_endpoints=crate::sidecar_effective_access::controller_send_endpoints(conn,&cut).await?;
             }
             let access_readiness=if !fresh || sidecar.state!=SidecarState::Active {
                 SidecarAccessReadiness::Failed

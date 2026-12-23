@@ -46,7 +46,6 @@ pub(super) async fn claim_owned_welcome_package(
         .clone();
     let mut claim_command = arkret_models_crypto::KeyPackagesClaimRequestBody {
         leaf_allocation: None,
-        mls_join_admission_receipt: None,
         target_membership_commit_id: None,
         claim_request_token: request_id.clone(),
         target_account_id: None,

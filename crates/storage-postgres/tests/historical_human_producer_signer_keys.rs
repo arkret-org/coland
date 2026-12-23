@@ -92,7 +92,7 @@ async fn historical_human_true_signature_atomic_bootstrap_and_exact_coordinate()
         );
         assert_eq!(
             result.key().unwrap().revision_anchor.commit_id,
-            fixture.pcr.unit.transactions[1].commit.commit_id
+            fixture.pcr.unit.transactions[2].commit.commit_id
         );
         assert_ne!(
             result
@@ -121,7 +121,7 @@ async fn historical_human_true_signature_atomic_bootstrap_and_exact_coordinate()
             .is_none(),
         "ordinary facts cannot enter the PCR exception or bypass their reader floor"
     );
-    for registration in &fixture.pcr.unit.transactions {
+    for registration in &fixture.pcr.unit.transactions[..2] {
         assert!(
             store
                 .historical_self_pcr_producer_signer_key(
@@ -660,7 +660,7 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
     let authority = join.authority_commit.expected_authority.clone();
     let replica = |request: &coland_storage::EventCommitRequest, role| CommittedReplica {
         endpoint_auth_bundle: None,
-        join_admission_receipt_digest: None,
+        join_grant: None,
         local_service_id: member_account.station_id.clone(),
         authority: authority.clone(),
         historical_commit: None,

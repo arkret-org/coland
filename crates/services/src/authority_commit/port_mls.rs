@@ -1,6 +1,12 @@
 use super::*;
 
 impl AuthorityCommitApplication {
+    pub async fn reconcile_first_leaf(
+        &self,
+        request: &arkret_wire::MlsFirstLeafRequestBody,
+        issuer: &arkret_wire::DidCoreId,
+    ) -> ServiceResult<Option<arkret_wire::MlsLeafAllocation>> { Ok(self.store().reconcile_first_leaf(request,issuer).await?) }
+
     pub async fn read_mls_removal_targets(
         &self,
         request: &arkret_models_kernel::mls_roster_authority::MlsRemovalTargetsReadRequestBody,

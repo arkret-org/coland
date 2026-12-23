@@ -657,6 +657,68 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         } => (generation, head),
     };
     let selector = match &request.selector {
+        ExactCurrentStateSelector::MlsGroup(selector) => {
+            use arkret_models_applet::exact_current_state::{
+                CurrentMlsGroup, NeverWrittenExactCurrentSelector,
+            };
+            if crate::authority_commit::accepted_ordinary_realm_purpose_in_connection(
+                conn,
+                &request_realm_id,
+            )
+            .await?
+            .is_none()
+            {
+                return Ok(SelfExactCurrentRead::NotFound);
+            }
+            #[derive(QueryableByName)]
+            struct Group {
+                #[diesel(sql_type = Text)]
+                current_commit_id: String,
+                #[diesel(sql_type = BigInt)]
+                current_stream_position: i64,
+                #[diesel(sql_type = Jsonb)]
+                value: serde_json::Value,
+            }
+            let key = crate::mls_group_current_states::scope_key(&ScopeRef::Realm {
+                realm_id: request_realm_id.clone(),
+            })?;
+            let row = sql_query("SELECT current_commit_id,current_stream_position,value FROM mls_group_current_states WHERE scope_key=$1 AND realm_id=$2")
+                .bind::<Text, _>(key)
+                .bind::<Text, _>(request_realm_id.as_str())
+                .get_result::<Group>(&mut *conn).await.optional()?;
+            let response = match row {
+                Some(row) => ExactCurrentStateReadResponseBody::Present {
+                    carrier_event_ref: None,
+                    attribution: None,
+                    governance_generation: generation,
+                    effective_stream_head: head,
+                    current_state: ExactCurrentState::MlsGroup(CurrentMlsGroup {
+                        selector: selector.clone(),
+                        revision: CurrentRevision {
+                            commit_id: row
+                                .current_commit_id
+                                .parse()
+                                .map_err(PersistenceError::database)?,
+                            stream_position: to_u64(
+                                row.current_stream_position,
+                                "MLS group position",
+                            )?,
+                        },
+                        value: serde_json::from_value(row.value)
+                            .map_err(PersistenceError::database)?,
+                    }),
+                },
+                None => ExactCurrentStateReadResponseBody::NeverWritten {
+                    selector: NeverWrittenExactCurrentSelector::MlsGroup(selector.clone()),
+                    governance_generation: generation,
+                    effective_stream_head: head,
+                },
+            };
+            response
+                .validate_for_request(request, generation)
+                .map_err(PersistenceError::database)?;
+            return Ok(SelfExactCurrentRead::Answer(response));
+        }
         ExactCurrentStateSelector::ActorProfileRealmOverride(selector) => {
             use arkret_models_applet::exact_current_state::{
                 CurrentActorProfileRealmOverride, NeverWrittenExactCurrentSelector,

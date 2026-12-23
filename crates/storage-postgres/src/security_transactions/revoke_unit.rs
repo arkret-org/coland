@@ -375,6 +375,19 @@ pub(super) async fn commit_revoke_proposal_in_connection(
         }
         return Ok(commit.clone());
     }
+    // An accepted proposal makes its target pending. Resolve conflicting
+    // retries against the locked original before checking live eligibility.
+    let mut initial = resource.clone();
+    initial.revoke_proposal = None;
+    if *existing.rotation()? != initial
+        || existing.canonical_request != write.transaction.canonical_request
+    {
+        return Err(rejected(
+            ConflictCode::DuplicateConflict,
+            "rotation proposal changed the prepared transaction",
+        ));
+    }
+
     require_current_pair(conn, &write.transaction).await?;
     let status = confirmed_pcr_device_status_cut_in_connection(
         conn,
@@ -447,17 +460,6 @@ pub(super) async fn commit_revoke_proposal_in_connection(
             "revoke producer proof does not match current device key",
         )
     })?;
-
-    let mut initial = resource.clone();
-    initial.revoke_proposal = None;
-    if *existing.rotation()? != initial
-        || existing.canonical_request != write.transaction.canonical_request
-    {
-        return Err(rejected(
-            ConflictCode::DuplicateConflict,
-            "rotation proposal changed the prepared transaction",
-        ));
-    }
 
     queue_event_in_connection(conn, event, write.queued_at).await?;
     match commit_verified_pcr_revoke_proposal_in_connection(conn, &write.commit).await? {

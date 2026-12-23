@@ -1,5 +1,4 @@
 use arkret_models_crypto::*;
-use arkret_models_identity::*;
 use coland_storage::MlsClaimRemoteDeviceEvidence;
 use coland_test_support::signed_claim;
 use ed25519_dalek::SigningKey;

@@ -4,7 +4,6 @@
 
 use arkret_models_crypto::{ContentBackupSourceDraft, ContentRootContext, KeyOperationSignature};
 use arkret_models_kernel::content_history::ContentBackupSource;
-use coland_storage::RecoveryPolicyPublicationWrite;
 use coland_storage_postgres::PgPersistenceStore;
 
 use super::*;
@@ -259,24 +258,6 @@ async fn foreign_original_requires_signed_native_custody_without_copying_foreign
     // private state, database connection or backend is shared between them.
     let governor_store = PgPersistenceStore::new(governor_pool.clone());
     fixture.pcr.admit_into(&governor_store).await.unwrap();
-    governor_store
-        .recovery_policies()
-        .commit_publication(RecoveryPolicyPublicationWrite {
-            approval: None,
-            commit: coland_storage::AuthorityCommitTransaction {
-                expected_authority: fixture.pcr.unit.transactions[1].expected_authority.clone(),
-                event: fixture.pcr.history.events.last().unwrap().clone(),
-                commit: fixture.pcr.history.commits.last().unwrap().clone(),
-                producer_signer_fact: None,
-                content_backup_source: None,
-                mls_state: None,
-                welcomes: vec![],
-                recipient_queue_capacity: 0,
-            },
-            queued_at: fixture.policy.issued_at,
-        })
-        .await
-        .unwrap();
     let profile = Box::pin(admit_owner_profile(&origin_pool, &fixture)).await;
     governor_store
         .actor_profiles()

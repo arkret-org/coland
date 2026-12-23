@@ -23,7 +23,7 @@ use coland_storage::{
 };
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::test_fixtures::{
-    join_material_receipt, ordinary_realm, pcr_genesis, remote_member_join,
+    join_material_grant, ordinary_realm, pcr_genesis, remote_member_join,
 };
 use coland_storage_postgres::{
     PgAuthorityCommitStore, PgDeviceMessageStore, PgEventCommitUnitOfWork, PgMlsGroupCurrentStore,
@@ -802,23 +802,18 @@ async fn realm_mls_material_read_authorizes_exact_member_and_target_cut() {
 /// Genesis Event, but it can request epoch-0 public bytes at a later accepted
 /// MLS Commit cut that it is allowed to replicate.
 /// G freezes the signed claim coordinates, not a fabricated proof of Add.
-/// Until a terminal Commit actually exists the issuer must refuse a receipt.
-async fn assert_activated_reservation(pool: &PgPool, join: &EventCommitRequest) {
+async fn assert_activated_grant(pool: &PgPool, join: &EventCommitRequest) {
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let original = join.realm_fanout_source.as_ref().unwrap();
-    let receipt = original.mls_join_admission_receipt.as_deref().unwrap();
-    assert!(receipt.reservation.timeout_authorization.is_some());
+    let receipt = original.mls_join_keypackage_grant.as_deref().unwrap();
     let commit = &join.authority_commit.commit;
     let activation = store
-        .compensation_activation(&receipt.reservation.realm_id, &commit.commit_id)
+        .compensation_activation(&receipt.realm_id, &commit.commit_id)
         .await
         .unwrap()
-        .expect("the accepted membership freezes the reservation before any claim");
-    assert_eq!(&activation.receipt, receipt);
+        .expect("the accepted membership freezes the grant before any claim");
+    assert_eq!(&activation.grant, receipt);
     assert_eq!(&activation.join.commit, commit);
-    let mut obsolete = serde_json::to_value(original).unwrap();
-    obsolete["post_join_claim_attestation"] = serde_json::json!({});
-    assert!(serde_json::from_value::<arkret_wire::EventAdmissionSubmission>(obsolete).is_err());
 }
 
 #[tokio::test]
@@ -911,12 +906,6 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
         ordinary_realm::request_for_event(&genesis.authority_commit, event, at),
     ))
     .await;
-    let group = PgMlsGroupCurrentStore { pool: pool.clone() }
-        .current(&realm_scope(&realm_id))
-        .await
-        .unwrap()
-        .unwrap();
-    let founder_history = ordinary_realm::human_profile::fixture(&station, "ordinary-founder");
     let signer = |tx: &coland_storage::AuthorityCommitTransaction, method| {
         let fact = tx
             .producer_signer_fact
@@ -933,9 +922,8 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
             verification_method: method,
         }
     };
-    join.realm_fanout_source = Some(join_material_receipt::signed_submission(
+    join.realm_fanout_source = Some(join_material_grant::signed_submission(
         &join.authority_commit,
-        &group.value,
         (
             signer(
                 &join.authority_commit,
@@ -943,17 +931,10 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
             ),
             target_history.history.founding_device_signing_seed,
         ),
-        (
-            signer(
-                unit.transactions.last().unwrap(),
-                founder_history.history.device_verification_method,
-            ),
-            founder_history.history.founding_device_signing_seed,
-        ),
     ));
     Box::pin(prepare_remote_member_join(&home, &station, &mut join)).await;
     uow.commit_event(join.clone()).await.unwrap();
-    Box::pin(assert_activated_reservation(&pool, &join)).await;
+    Box::pin(assert_activated_grant(&pool, &join)).await;
     let after_join = PgMlsGroupCurrentStore { pool: pool.clone() }
         .current(&realm_scope(&realm_id))
         .await
@@ -1479,13 +1460,19 @@ fn signed_device_allocation(
             authorization_event_ref: recipient.authorization_ref.event_id.clone(),
             verification_method: method.clone(),
         },
-        committer: arkret_wire::MlsJoinSigner {
-            actor_id: committer.actor.clone(),
-            endpoint: arkret_wire::EndpointId::Device {
-                device_id: committer.device_id.clone(),
-            },
-            authorization_event_ref: committer.key.authorization_ref.event_id.clone(),
-            verification_method: committer.verification_method.clone(),
+        committer: if replaced_leaf.is_some() {
+            arkret_wire::MlsLeafCommitter::Exact(arkret_wire::MlsJoinSigner {
+                actor_id: committer.actor.clone(),
+                endpoint: arkret_wire::EndpointId::Device {
+                    device_id: committer.device_id.clone(),
+                },
+                authorization_event_ref: committer.key.authorization_ref.event_id.clone(),
+                verification_method: committer.verification_method.clone(),
+            })
+        } else {
+            arkret_wire::MlsLeafCommitter::Current(
+                arkret_wire::MlsScopeMember::AnyCurrentScopeMember,
+            )
         },
         issued_at: at,
         expires_at: at + jiff::SignedDuration::from_mins(5),

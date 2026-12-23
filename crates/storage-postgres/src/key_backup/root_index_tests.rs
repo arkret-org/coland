@@ -131,7 +131,7 @@ async fn real_private_packet_never_duplicates_secret_names_in_retained_identity(
 }
 
 #[tokio::test]
-async fn signed_root_index_keeps_exact_items_and_refuses_wrong_root_or_deleted_body() {
+async fn signed_root_index_keeps_exact_items_and_returns_the_winning_deposit() {
     let fixture = Box::pin(active_holder_fixture()).await;
     let packet = root_packet(&fixture);
     let store = PgKeyBackupStore {
@@ -248,17 +248,25 @@ async fn signed_root_index_keeps_exact_items_and_refuses_wrong_root_or_deleted_b
         content_history::content_root_ref(&root.root_base64url, &root.root_context).unwrap(),
         original.roots[0].0
     );
-    store
+    let winner = store
         .put(
             replacement.backup_id.to_string(),
             serde_json::to_value(&replacement).unwrap(),
         )
         .await
         .unwrap();
+    assert_eq!(winner, packet);
+    assert!(
+        store
+            .get(replacement.backup_id.as_str())
+            .await
+            .unwrap()
+            .is_none()
+    );
     let mut conn = fixture.pool.get().await.unwrap();
     let retained = crate::content_root_packages::read_in_connection(
         &mut conn,
-        &replacement.backup_id,
+        &winner.backup_id,
         &[original.roots[0].0.to_string()],
     )
     .await
@@ -266,68 +274,20 @@ async fn signed_root_index_keeps_exact_items_and_refuses_wrong_root_or_deleted_b
     .unwrap();
     assert_eq!(retained.roots, original.roots);
     retained.require_current_recipient(&mut conn).await.unwrap();
-    drop(conn);
-    assert!(store.delete(packet.backup_id.as_str()).await.unwrap());
-    let mut conn = fixture.pool.get().await.unwrap();
-    assert!(
-        crate::content_root_packages::read_retained_envelope(&mut conn, &packet.backup_id)
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        crate::content_root_packages::original_index_in_connection(&mut conn, &packet.backup_id)
-            .await
-            .unwrap()
-            .roots,
-        original.roots
-    );
-    crate::content_root_packages::require_original_binding(
-        &mut conn,
-        std::slice::from_ref(&packet.backup_id),
-        &packet.actor_id,
-        &original.roots[0].0,
-        &original.roots[0].1,
-    )
-    .await
-    .unwrap();
-    drop(conn);
-
-    // The surviving replacement is now the last sufficient package itself.
-    let replacement_before = retained_root_rows(&fixture.pool, &replacement).await;
-    assert_eq!(
-        store
-            .delete(replacement.backup_id.as_str())
-            .await
-            .unwrap_err()
-            .conflict_code(),
-        Some(coland_storage::ConflictCode::FailedPrecondition)
-    );
-    assert_eq!(
-        retained_root_rows(&fixture.pool, &replacement).await,
-        replacement_before
-    );
-    let mut conn = fixture.pool.get().await.unwrap();
-    let remaining =
-        crate::content_root_packages::read_retained_envelope(&mut conn, &replacement.backup_id)
-            .await
-            .unwrap();
-    assert_eq!(
-        serde_json::to_value(remaining).unwrap(),
-        serde_json::to_value(&replacement).unwrap()
-    );
 }
 
 #[tokio::test]
 async fn genuinely_signed_root_and_private_mixture_keeps_the_original_zero_write_refusal() {
     let fixture = Box::pin(active_holder_fixture()).await;
     let mut packet = root_packet(&fixture);
+    let mut unsigned = serde_json::to_value(&packet).unwrap();
     packet
         .contents
         .push(private_packet(&fixture).contents.remove(0));
     let key = SigningKey::from_bytes(&fixture.controller.history.founding_device_signing_seed);
     // The validated signing API deliberately refuses this malformed mixture.
     // Sign its exact JCS preimage only to show that valid Ed bytes grant no bypass.
-    let mut unsigned = serde_json::to_value(&packet).unwrap();
+    unsigned["contents"] = serde_json::to_value(&packet.contents).unwrap();
     unsigned["signature_proof"]
         .as_object_mut()
         .unwrap()
@@ -345,15 +305,13 @@ async fn genuinely_signed_root_and_private_mixture_keeps_the_original_zero_write
         packet.signature_proof.signature.as_str()
     ));
     assert!(packet.validate().is_err());
+    unsigned["signature_proof"]["signature"] = serde_json::json!(packet.signature_proof.signature);
     let store = PgKeyBackupStore {
         pool: fixture.pool.clone(),
     };
     assert!(
         store
-            .put(
-                packet.backup_id.to_string(),
-                serde_json::to_value(&packet).unwrap()
-            )
+            .put(packet.backup_id.to_string(), unsigned)
             .await
             .is_err()
     );

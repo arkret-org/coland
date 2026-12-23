@@ -11,7 +11,7 @@ use coland_storage::{
     MlsGroupCurrentStore as _, MlsInstalledBase, MlsPublicBlob, MlsStateInstallation,
 };
 use coland_storage_postgres::test_fixtures::{
-    join_material_receipt, ordinary_realm, remote_member_join,
+    join_material_grant, ordinary_realm, remote_member_join,
 };
 use coland_storage_postgres::{
     PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgMlsGroupCurrentStore, PgPool, TestDatabase,
@@ -585,8 +585,10 @@ async fn another_rfc_leaf_actor_refuses_genesis_without_installing_any_original_
     );
 }
 
-async fn owner_discussion(pool: &PgPool, fixture: &RootFixture) -> ordinary_realm::Discussion {
-    admit_owner_profile(pool, fixture).await;
+async fn owner_discussion(pool: &PgPool, fixture: &mut RootFixture) -> ordinary_realm::Discussion {
+    let profile = admit_owner_profile(pool, fixture).await;
+    fixture.pcr.history.events.push(profile.event);
+    fixture.pcr.history.commits.push(profile.commit);
     let unit = ordinary_realm::bootstrap_unit_for_account(
         "native-root-dependent-original",
         &fixture.pcr.history.account,
@@ -787,67 +789,6 @@ async fn mismatched_sidecar_creator(
     ordinary_realm::source_pcr_request(pool, request).await
 }
 
-async fn select_root_series(pool: &PgPool, fixture: &mut RootFixture) {
-    use arkret_models_kernel::events_payloads::key_backup::{
-        ControllerBackupTrustAnchor, UnsignedKeyBackupActiveSeries,
-    };
-    use coland_storage::{
-        EventProjectionStoreRegistry as _, KeyBackupActiveSeriesCommitOutcome,
-        KeyBackupActiveSeriesCommitWrite,
-    };
-    let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
-    let history = &mut fixture.pcr.history;
-    let head = history.commits.last().unwrap();
-    let unsigned = UnsignedKeyBackupActiveSeries::new(
-        ActorId::account(history.account.clone()),
-        arkret_models_crypto::BackupKind::SecretStorage,
-        fixture.package.series_id.clone(),
-        1,
-        vec![],
-        head.commit_id.clone(),
-        head.committed_at,
-        history.device_verification_method.clone(),
-        ControllerBackupTrustAnchor {
-            authorize_event_id: history.events[1].event_id.clone(),
-            generation_ref: 1,
-        },
-    )
-    .unwrap();
-    let signature = ed25519_dalek::SigningKey::from_bytes(&history.founding_device_signing_seed)
-        .sign(&unsigned.signing_payload_bytes().unwrap())
-        .to_bytes();
-    let pointer = unsigned
-        .attach_signature(
-            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(signature))
-                .unwrap(),
-        )
-        .unwrap();
-    let event = history.event(EventKind::KeyBackupActiveSeries, json!(pointer));
-    history.append(vec![event.clone()]);
-    let commit = history.commits.last().unwrap().clone();
-    let accepted = persistence
-        .key_backups()
-        .commit_active_series_pointer(KeyBackupActiveSeriesCommitWrite {
-            queued_at: commit.committed_at,
-            commit: coland_storage::AuthorityCommitTransaction {
-                expected_authority: fixture.pcr.unit.transactions[1].expected_authority.clone(),
-                event,
-                commit: commit.clone(),
-                producer_signer_fact: None,
-                content_backup_source: None,
-                mls_state: None,
-                welcomes: vec![],
-                recipient_queue_capacity: 0,
-            },
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        accepted,
-        KeyBackupActiveSeriesCommitOutcome::Committed(commit)
-    );
-}
-
 async fn owner_recovery_group(pool: &PgPool, fixture: &mut RootFixture) -> PreparedGroup {
     let profile = Box::pin(admit_owner_profile(pool, fixture)).await;
     assert!(profile.producer_signer_fact.is_none());
@@ -879,10 +820,10 @@ async fn sidecar_mls_genesis_refuses_mismatched_current_creator_without_membersh
     let database = TestDatabase::lease().await;
     database.bind_device_inventory_station("ak:did_core:web:backup-test.example");
     let pool = database.pool();
-    let fixture = Box::pin(RootFixture::new(pool.clone())).await;
+    let mut fixture = Box::pin(RootFixture::new(pool.clone())).await;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
+    let discussion = Box::pin(owner_discussion(&pool, &mut fixture)).await;
     let controller = &fixture.pcr.history.account;
-    let discussion = Box::pin(owner_discussion(&pool, &fixture)).await;
     let create = Box::pin(ordinary_realm::sourced_private_create(
         &pool,
         &discussion.head.authority_commit,
@@ -977,7 +918,6 @@ async fn recover_encrypted_message(unresolved_claim: bool) {
         station,
     ))
     .await;
-    Box::pin(select_root_series(&pool, &mut fixture)).await;
     let mut conn = pool.get().await.unwrap();
     let history=diesel::sql_query("SELECT value AS payload FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_history_access'")
         .bind::<Text,_>(fixture.pcr.history.events[0].require_realm_id().expect("fixture Realm").as_str()).get_result::<BindingRow>(&mut *conn).await.unwrap();
@@ -1255,8 +1195,7 @@ async fn encrypted_original_requires_real_root_backup_and_binds_one_immutable_ke
     database.bind_device_inventory_station("ak:did_core:web:backup-test.example");
     let pool = database.pool();
     let mut fixture = Box::pin(RootFixture::new(pool.clone())).await;
-    Box::pin(select_root_series(&pool, &mut fixture)).await;
-    let discussion = Box::pin(owner_discussion(&pool, &fixture)).await;
+    let discussion = Box::pin(owner_discussion(&pool, &mut fixture)).await;
     let prepared = Box::pin(prepared_group_from_discussion(&pool, discussion, false)).await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     uow.commit_event(prepared.request.clone()).await.unwrap();
@@ -1328,7 +1267,7 @@ async fn encrypted_original_requires_real_root_backup_and_binds_one_immutable_ke
     );
     let backups = key_backup_tests::service(pool.clone());
     key_backup_tests::put(&backups, &package).await.unwrap();
-    fixture.package = key_backup_tests::successor(&package);
+    fixture.package = fixture.rewrap(pool.clone(), &package).await;
     let replacement = sealed_root_package(&fixture, &context, &root);
     assert_ne!(replacement.encryption.aead.enc, package.encryption.aead.enc);
     key_backup_tests::put(&backups, &replacement).await.unwrap();
@@ -1446,7 +1385,9 @@ async fn encrypted_original_requires_real_root_backup_and_binds_one_immutable_ke
     );
     // The frozen original still names the deleted first package. The current
     // sufficient package is a native mapping, never a rewritten Event.
-
+    // Refresh the Device signer evidence after the policy Commit advanced the PCR.
+    let request = ordinary_realm::source_request(&pool, request).await;
+    assert_eq!(request.authority_commit.event, event);
     uow.commit_event(request.clone()).await.unwrap();
     uow.commit_event(request.clone()).await.unwrap();
     assert_eq!(

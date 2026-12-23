@@ -151,7 +151,8 @@ async fn admit_fixture_inner(pool: &PgPool, fixture: pcr_genesis::PcrGenesisFixt
         .await
         .unwrap();
     retain_signing_material(&fixture);
-    let previous = &fixture.unit.transactions[1].commit;
+    let head = fixture.unit.transactions.last().unwrap();
+    let previous = &head.commit;
     let at = previous.committed_at + jiff::SignedDuration::from_secs(1);
     let event = device_authorization_history::sign_event(
         arkret_wire::test_support::raw_event_at(
@@ -189,7 +190,7 @@ async fn admit_fixture_inner(pool: &PgPool, fixture: pcr_genesis::PcrGenesisFixt
     PgActorProfileStore { pool: pool.clone() }
         .admit_profile(ActorProfileAdmissionWrite {
             commit: AuthorityCommitTransaction {
-                expected_authority: fixture.unit.transactions[1].expected_authority.clone(),
+                expected_authority: head.expected_authority.clone(),
                 event,
                 commit,
                 producer_signer_fact: None,

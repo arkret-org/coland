@@ -1615,7 +1615,11 @@ async fn forward_claim_sources(
         }
         let source = state
             .mls_admission()
-            .claim_source_for_add(&welcome.keypackage_claim_ref)
+            .claim_source_for_add(
+                &welcome.keypackage_claim_ref,
+                &submission.commit_event.actor_id,
+                None,
+            )
             .await?
             .ok_or_else(|| {
                 ServiceError::protocol(

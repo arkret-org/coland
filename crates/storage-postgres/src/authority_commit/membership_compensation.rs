@@ -26,17 +26,17 @@ pub(super) async fn activation(
     #[derive(QueryableByName)]
     struct Row {
         #[diesel(sql_type=Jsonb)]
-        receipt: Value,
+        join_grant: Value,
         #[diesel(sql_type=Text)]
-        receipt_digest: String,
+        grant_digest: String,
         #[diesel(sql_type=Jsonb)]
         envelope: Value,
         #[diesel(sql_type=Jsonb)]
         commit_json: Value,
     }
     let source = sql_query(
-        "SELECT a.receipt,w.receipt_digest,e.envelope,c.commit_json FROM mls_join_activations a
-        JOIN mls_join_winning_receipts w ON w.realm_id=a.realm_id AND w.join_commit_id=a.join_commit_id
+        "SELECT w.join_grant,w.grant_digest,e.envelope,c.commit_json FROM mls_join_activations a
+        JOIN mls_join_winning_grants w ON w.realm_id=a.realm_id AND w.join_commit_id=a.join_commit_id
         JOIN stream_commits c ON c.commit_id=a.join_commit_id AND c.realm_id=a.realm_id
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
         WHERE a.realm_id=$1 AND a.join_commit_id=$2 AND a.winning_add IS NULL AND a.delegation IS NULL",
@@ -49,16 +49,16 @@ pub(super) async fn activation(
     .map_err(PersistenceError::database)?;
     source
         .map(|row| {
-            if arkret_canonical::canonical_sha256(&row.receipt)
+            if arkret_canonical::canonical_sha256(&row.join_grant)
                 .map_err(PersistenceError::database)?
-                != row.receipt_digest
+                != row.grant_digest
             {
                 return Err(PersistenceError::Conflict(
-                    "membership_compensation_conflict: frozen receipt differs".into(),
+                    "membership_compensation_conflict: frozen grant differs".into(),
                 ));
             }
             Ok(MembershipCompensationActivation {
-                receipt: decode_json(row.receipt, "admission receipt")?,
+                grant: decode_json(row.join_grant, "join grant")?,
                 join: coland_storage::CommittedEventRecord {
                     event: decode_json(row.envelope, "original member Event")?,
                     commit: decode_json(row.commit_json, "original membership Commit")?,
@@ -253,15 +253,12 @@ pub(super) async fn commit(
         arkret_canonical::Timestamp::now(),
         Some(head_committed_at),
     )?;
-    let reservation = &activation.receipt.reservation;
+    let grant = &activation.grant;
     comp.validate_shape().map_err(invalid)?;
-    activation.receipt.validate_linkage().map_err(invalid)?;
-    reservation
+    grant
         .verify_member_event(&activation.join.event)
         .map_err(invalid)?;
-    if reservation.timeout_authorization.is_none()
-        || reservation.post_join_claim_max_count != Some(1)
-        || comp.checked_at < reservation.expires_at
+    if comp.checked_at < grant.expires_at
         || comp.checked_at > at
         || comp.governance_generation != authority.generation
         || event.executed_by.as_ref() != Some(&ActorId::service(local.clone()))
@@ -273,16 +270,14 @@ pub(super) async fn commit(
     {
         return Err(inconsistent().into());
     }
-    let target_subject = activation.receipt.reservation.target.actor_id.clone();
-    let admission_id = activation.receipt.reservation.admission_id.clone();
+    let target_subject = activation.grant.target.actor_id.clone();
+    let admission_id = activation.grant.admission_id.clone();
     let compensation_id = arkret_canonical::canonical_sha256(comp).map_err(invalid)?;
     let position = to_i64(
         activation.join.commit.stream_position,
         "join stream position",
     )?;
-    let scope = crate::mls_group_current_states::scope_key(
-        &activation.receipt.reservation.effective_scope,
-    )?;
+    let scope = crate::mls_group_current_states::scope_key(&activation.grant.effective_scope)?;
     #[derive(QueryableByName)]
     struct Cut {
         #[diesel(sql_type=Bool)]
@@ -298,11 +293,11 @@ pub(super) async fn commit(
     }
     let group = crate::mls_group_current_states::locked_group(
         conn,
-        &crate::mls_group_current_states::scope_key(&reservation.effective_scope)?,
+        &crate::mls_group_current_states::scope_key(&grant.effective_scope)?,
     )
     .await?
     .ok_or_else(inconsistent)?;
-    let group_id = reservation
+    let group_id = grant
         .effective_scope
         .canonical_mls_group_id()
         .map_err(invalid)?;
@@ -321,7 +316,7 @@ pub(super) async fn commit(
     // Serialize across every Add path and this one-use consumption of J.
     let changed = sql_query("UPDATE mls_join_activations SET delegation=$3,delegation_id=$4
         WHERE realm_id=$1 AND join_commit_id=$2 AND winning_add IS NULL AND delegation IS NULL AND terminal_receipt IS NULL")
-        .bind::<Text,_>(reservation.realm_id.as_str()).bind::<Text,_>(join.as_str())
+        .bind::<Text,_>(grant.realm_id.as_str()).bind::<Text,_>(join.as_str())
         .bind::<Jsonb,_>(serde_json::to_value(comp).map_err(invalid)?)
         .bind::<Text,_>(&compensation_id).execute(&mut *conn).await?;
     if changed != 1 {
@@ -334,7 +329,7 @@ pub(super) async fn commit(
         .map_err(invalid)?,
         join_commit_ref: join.clone(),
         member_event: activation.join.event,
-        mls_join_admission_receipt: activation.receipt,
+        mls_join_keypackage_grant: activation.grant,
         compensation_submission: unit.clone(),
     };
     let fact =

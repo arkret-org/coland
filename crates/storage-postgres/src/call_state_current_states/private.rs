@@ -370,6 +370,7 @@ pub(crate) async fn admit(
             actor_id,
             endpoint: leg,
             expected_commit_id,
+            ..
         }) => {
             if actor_id != &event.actor_id
                 || leg != &endpoint
@@ -388,6 +389,27 @@ pub(crate) async fn admit(
             return Err(conflict("active call leg required"));
         }
         None => {}
+    }
+    if matches!(
+        &payload.roster_delta,
+        Some(CallRosterDelta::Leave {
+            end_if_empty: Some(true),
+            ..
+        })
+    ) && participants.len() == 1
+    {
+        write_lifecycle(
+            conn,
+            commit,
+            call,
+            &CallStateTransition {
+                from: state.to,
+                to: CallLifecycleState::Ended,
+                timeout_basis: None,
+                failure_reason_code: None,
+            },
+        )
+        .await?;
     }
     if let Some(t) = &payload.state_transition {
         validate_transition(state.to, t)?;

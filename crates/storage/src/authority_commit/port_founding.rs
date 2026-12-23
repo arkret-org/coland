@@ -83,13 +83,6 @@ pub trait FoundingPort: Send + Sync {
         event: &Event,
     ) -> PersistenceResult<DirectConversationAdmissionCut>;
 
-    /// Find the first exact-pair Add's pending remote claim, if its durable
-    /// consume receipt has not yet been observed on the governing Station.
-    async fn direct_conversation_pending_peer_claim_query(
-        &self,
-        realm_id: &arkret_wire::RealmId,
-    ) -> PersistenceResult<Option<DirectConversationPendingPeerClaimQuery>>;
-
     /// Install the complete PCR genesis, founding device current, and exact
     /// idempotency receipt in one durable transaction.
     async fn admit_pcr_genesis_unit(

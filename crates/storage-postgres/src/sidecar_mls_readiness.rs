@@ -520,6 +520,31 @@ pub(crate) async fn consumed_endpoint_in_connection(
     signature_key: &arkret_wire::Base64UrlString,
     current_epoch: u64,
 ) -> coland_storage::PersistenceResult<bool> {
+    endpoint_delivery_in_connection(
+        conn,
+        scope,
+        actor,
+        owner_account,
+        endpoint,
+        authorization_ref,
+        signature_key,
+        current_epoch,
+        true,
+    )
+    .await
+}
+
+pub(crate) async fn endpoint_delivery_in_connection(
+    conn: &mut crate::AsyncPgConnection,
+    scope: &ScopeRef,
+    actor: &ActorId,
+    owner_account: &arkret_wire::AccountId,
+    endpoint: &EndpointId,
+    authorization_ref: &EventId,
+    signature_key: &arkret_wire::Base64UrlString,
+    current_epoch: u64,
+    require_consume: bool,
+) -> coland_storage::PersistenceResult<bool> {
     use arkret_models_crypto::http_bodies::{KeyPackageConsumeReceipt, RecipientMlsDurableSigner};
     use coland_storage::PersistenceError;
     let invalid = |message: &str| PersistenceError::SchemaViolation(message.to_owned());
@@ -581,6 +606,24 @@ pub(crate) async fn consumed_endpoint_in_connection(
             verification_method,
         } => ("", verification_method.as_str()),
     };
+    if !require_consume && matches!(endpoint, EndpointId::AgentRuntime { .. }) {
+        let queued=diesel::sql_query("SELECT EXISTS(
+            SELECT 1 FROM mls_welcome_deliveries d
+            JOIN mls_welcome_provenance w ON w.welcome_id=d.welcome_id AND w.claim_id=d.keypackage_claim_ref
+            JOIN canonical_events e ON e.pk=d.commit_event_pk AND e.state='committed' AND e.envelope->>'event_id'=w.commit_event_ref
+            JOIN mls_roster_add_claims a ON a.scope_key=w.scope_key AND a.commit_event_ref=w.commit_event_ref AND a.claim_id=w.claim_id
+            WHERE w.scope_key=$1 AND w.claim_id=$2 AND w.recipient_station_id=$3
+            AND d.recipient=$4 AND d.recipient_endpoint_kind='agent_runtime' AND d.recipient_verification_method=$5
+            AND d.recipient_authorization_event_ref=$6 AND d.state IN ('queued','deferred','delivered')
+            AND d.delivery_json=convert_from(w.delivery_canonical_json,'UTF8')::jsonb
+        ) AS present")
+        .bind::<Text,_>(&scope_key).bind::<Text,_>(origin.claim_id.as_str()).bind::<Text,_>(account.station_id.as_str())
+        .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(method).bind::<Text,_>(authorization_ref.as_str())
+        .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        if queued.present {
+            return Ok(true);
+        }
+    }
     let evidence = diesel::sql_query("SELECT convert_from(w.delivery_canonical_json,'UTF8')::jsonb AS delivery, \
         p.consume_receipt AS receipt,p.consume_request_digest,p.claim_request_token,k.keypackage_ref,b.consume_issuer_resolution \
         FROM mls_key_packages k JOIN accounts a ON a.principal_id=k.owner_actor_id->'account_id'->>'principal_id' AND a.station_id=k.owner_actor_id->'account_id'->>'station_id' \

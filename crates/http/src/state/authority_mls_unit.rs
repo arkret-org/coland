@@ -445,7 +445,7 @@ async fn admit_mls_event_inner(
             request_attestation: None,
             recovery_policy_approval: None,
             mls_group_state_material: None,
-            mls_join_admission_receipt: None,
+            mls_join_keypackage_grant: None,
             event: event.clone(),
             approval_signatures: native_request
                 .as_ref()
@@ -1105,7 +1105,7 @@ async fn verify_welcomes(
         } else {
             state
                 .mls_admission()
-                .claim_source_for_add(&welcome.keypackage_claim_ref)
+                .claim_source_for_add(&welcome.keypackage_claim_ref, &event.actor_id, None)
                 .await?
         }
         .ok_or_else(|| failed_precondition("missing original Add claim source"))?;
@@ -1124,8 +1124,13 @@ async fn verify_welcomes(
                     && grant.effective_scope == proof.intended_scope
                     && grant.effective_scope.canonical_mls_group_id().ok().as_ref()
                         == Some(&proof.mls_group_id)
-                    && grant.committer.actor_id == event.actor_id
-                    && grant.committer.verification_method.as_str() == producer_method.as_str()
+                    && match &grant.committer {
+                        arkret_wire::MlsLeafCommitter::Current(_) => true,
+                        arkret_wire::MlsLeafCommitter::Exact(signer) => {
+                            signer.actor_id == event.actor_id
+                                && signer.verification_method.as_str() == producer_method.as_str()
+                        }
+                    }
                     && grant.is_live_at(proof.claimed_at)
                     && proof.expires_at <= grant.expires_at => {}
             _ => {
@@ -1256,9 +1261,18 @@ pub(super) async fn resolve_claim(
     arkret_models_identity::AuthenticatedServiceResolution,
 )> {
     let local = state.service_core_id();
+    let source = state
+        .mls_admission()
+        .claim_source_for_add(&welcome.keypackage_claim_ref, &event.actor_id, None)
+        .await?
+        .ok_or_else(|| failed_precondition("missing claim source for the accepted requester"))?;
+    let proof = &source.claim_attestation;
     let row = state
         .mls_key_packages()
-        .peer_claim_by_claim_id(welcome.keypackage_claim_ref.as_str())
+        .peer_claim(
+            proof.source_station_id.as_str(),
+            proof.claim_request_token.as_str(),
+        )
         .await?
         .ok_or_else(|| {
             failed_precondition("the Welcome's KeyPackage claim is not in the ledger")

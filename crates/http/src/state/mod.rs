@@ -26,7 +26,7 @@ mod authority_contact;
 mod authority_direct_conversation;
 pub(crate) mod authority_forward;
 mod authority_handoff;
-mod authority_key_backup_pointer;
+pub(crate) mod authority_key_backup_pointer;
 mod authority_managed_device;
 mod authority_mls_unit;
 mod authority_organization_pcr_genesis;
@@ -70,8 +70,7 @@ pub(crate) use authority_producer_validation::{
     verify_account_device_payload_proof, verify_mimi_binding_producer, verify_self_event_producer,
 };
 pub(crate) use authority_self_event_unit::{
-    refresh_direct_conversation_peer_claim, submit_applet_event, submit_applet_ghost_creation,
-    submit_mimi_binding_event,
+    submit_applet_event, submit_applet_ghost_creation, submit_mimi_binding_event,
 };
 pub use coland_services::events::{RealmDirectoryEntry, RealmDirectoryIndex, RealmDirectoryQuery};
 pub use notification::{

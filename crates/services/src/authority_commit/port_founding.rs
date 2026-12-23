@@ -124,18 +124,8 @@ impl AuthorityCommitApplication {
         Ok(self.store().direct_conversation_admission(event).await?)
     }
 
-    pub async fn direct_conversation_pending_peer_claim_query(
-        &self,
-        realm_id: &arkret_wire::RealmId,
-    ) -> ServiceResult<Option<coland_storage::DirectConversationPendingPeerClaimQuery>> {
-        Ok(self
-            .store()
-            .direct_conversation_pending_peer_claim_query(realm_id)
-            .await?)
-    }
-
-    /// Atomically publish both PCR genesis Events and Commits, the identity
-    /// resolution current result and the founding device current result.
+    /// Atomically publish all three PCR Events and Commits with the current
+    /// identity resolution, founding device and first recovery policy.
     pub async fn admit_pcr_genesis_unit(
         &self,
         unit: &PcrGenesisCommitUnit,

@@ -43,7 +43,7 @@ fn proof(
         account_id: challenge.account_id.clone(),
         requesting_device_id: challenge.requesting_device_id.clone(),
         backup_id: challenge.backup_id.clone(),
-        backup_kind: BackupKind::SecretStorage,
+        backup_kind: fixture.package.backup_kind,
         series_id: challenge.series_id.clone(),
         ciphertext_digest: challenge.ciphertext_digest.clone(),
         challenge: challenge.challenge.clone(),
@@ -267,7 +267,8 @@ pub(super) async fn exercise(
         arkret_wire::PolicyId::new(format!("ak:policy:{}", uuid::Uuid::now_v7())).unwrap();
     successor.supersedes_id = Some(fixture.policy.policy_id.clone());
     successor.policy_revision += 1;
-    fixture.policy = RootFixture::publish(&persistence, &mut fixture.pcr, successor).await;
+    fixture.policy =
+        RootFixture::publish(&persistence, &mut fixture.pcr, &fixture.policy, successor).await;
     let (retained, guard) = store
         .human_pcr_history_unlock_delivery(&reader, &valid, "authenticated-session:jkt")
         .await

@@ -255,7 +255,7 @@ impl FoundingPort for PgAuthorityCommitStore {
             if authority_inserted != 1 {
                 return Err(PersistenceError::Conflict("pcr_genesis_conflict".to_owned()).into());
             }
-            for transaction in &unit.transactions {
+            for transaction in &unit.transactions[..2] {
                 queue_event_in_connection(conn, &transaction.event, queued_at).await?;
                 match commit_verified_pcr_device_transaction_in_connection(conn, transaction).await? {
                     AuthorityCommitWriteOutcome::Committed => {}
@@ -333,12 +333,20 @@ impl FoundingPort for PgAuthorityCommitStore {
             if device_inserted != 1 {
                 return Err(PersistenceError::Conflict("founding_device_already_exists".to_owned()).into());
             }
+            // The policy signer check reads the accepted genesis on this connection.
+            // All three commits and this result become visible together at transaction commit.
             sql_query("UPDATE pcr_genesis_units SET commits_json=$2,result_json=$3 WHERE realm_id=$1")
                 .bind::<Text, _>(realm_id)
                 .bind::<Jsonb, _>(&commits_json)
                 .bind::<Jsonb, _>(&result_json)
                 .execute(&mut *conn)
                 .await?;
+            let write = coland_storage::RecoveryPolicyPublicationWrite {
+                commit: unit.transactions[2].clone(), queued_at, approval: None,
+            };
+            if !matches!(crate::pcr_recovery_policy_unit::commit_recovery_policy_unit_in_connection(conn,&write,true).await?,coland_storage::RecoveryPolicyPublicationOutcome::Committed(_)) {
+                return Err(PersistenceError::Conflict("pcr_genesis_conflict".to_owned()).into());
+            }
             Ok(PcrGenesisCommitOutcome::Committed(result))
         })
         .await
@@ -461,75 +469,6 @@ impl FoundingPort for PgAuthorityCommitStore {
         })
         .await
         .map_err(PgTransactionError::into_persistence)
-    }
-
-    async fn direct_conversation_pending_peer_claim_query(
-        &self,
-        realm_id: &arkret_wire::RealmId,
-    ) -> PersistenceResult<Option<coland_storage::DirectConversationPendingPeerClaimQuery>> {
-        #[derive(QueryableByName)]
-        struct Row {
-            #[diesel(sql_type = Text)]
-            peer_id: String,
-            #[diesel(sql_type = Text)]
-            original_request_body: String,
-            #[diesel(sql_type = Text)]
-            claim_request_token: String,
-            #[diesel(sql_type = Text)]
-            request_digest: String,
-        }
-        let mut conn = pg_conn(&self.pool).await?;
-        // A repaired leaf can have a different winning Add from the immutable
-        // founding reference. Select only an occupied peer leaf and its own
-        // Welcome, then pair both inside the same delivered replication.
-        let scope = arkret_wire::ScopeRef::Realm {
-            realm_id: realm_id.clone(),
-        };
-        let scope_key = String::from_utf8(
-            arkret_canonical::canonical_json_bytes(&scope).map_err(PersistenceError::database)?,
-        )
-        .map_err(PersistenceError::database)?;
-        let row = sql_query(
-            "SELECT o.peer_id, o.payload_json AS original_request_body, \
-                    c.claim_request_token, c.request_digest \
-             FROM mls_consumed_proposal_provenance p \
-             JOIN direct_conversation_founding_slots f ON f.realm_id=p.realm_id \
-             JOIN mls_welcome_provenance att ON att.scope_key=p.scope_key \
-               AND att.commit_event_ref=p.commit_event_ref \
-               AND convert_from(att.delivery_canonical_json,'UTF8')::jsonb->'recipient_actor_id'=p.target_after_actor_id \
-             JOIN federation_outbox fan ON fan.endpoint='/_arkret/peer/events' \
-               AND fan.peer_id=att.recipient_station_id AND fan.state='delivered' \
-             CROSS JOIN LATERAL jsonb_array_elements(fan.payload_json::jsonb->'replications') replication(value) \
-             CROSS JOIN LATERAL jsonb_array_elements(replication.value->'welcomes') welcome(value) \
-             JOIN peer_keypackage_claims c ON c.state IN ('claimed','last_resort_claimed') \
-               AND c.outcome #>> '{claim_receipt,destination_id}'=att.recipient_station_id \
-               AND EXISTS(SELECT 1 FROM jsonb_array_elements(c.outcome->'claims') item(value) \
-                          WHERE item.value->>'claim_id'=att.claim_id) \
-             JOIN federation_outbox o ON o.idempotency_key=c.claim_request_token \
-               AND o.endpoint='/_arkret/peer/keys/keypackages/claim' AND o.peer_id=fan.peer_id \
-             WHERE p.scope_key=$1 AND p.proposal_type=1 AND p.target_after_actor_id=f.peer_id::jsonb \
-               AND replication.value #>> '{source_commit,event_id}'=p.commit_event_ref \
-               AND welcome.value->>'welcome_id'=att.welcome_id \
-               AND welcome.value->>'keypackage_claim_id'=att.claim_id \
-               AND NOT EXISTS(SELECT 1 FROM mls_consumed_proposal_provenance removed \
-                 WHERE removed.scope_key=p.scope_key AND removed.proposal_type=3 \
-                   AND removed.target_before_leaf_index=p.target_after_leaf_index \
-                   AND removed.commit_stream_position>p.commit_stream_position) \
-             ORDER BY p.commit_stream_position DESC, att.claim_id LIMIT 1",
-        )
-        .bind::<Text, _>(&scope_key)
-        .get_result::<Row>(&mut conn)
-        .await
-        .optional()
-        .map_err(PersistenceError::database)?;
-        Ok(row.map(
-            |row| coland_storage::DirectConversationPendingPeerClaimQuery {
-                peer_id: row.peer_id,
-                original_request_body: row.original_request_body,
-                claim_request_token: row.claim_request_token,
-                request_digest: row.request_digest,
-            },
-        ))
     }
 
     async fn admit_self_ordinary_realm_bootstrap_unit(

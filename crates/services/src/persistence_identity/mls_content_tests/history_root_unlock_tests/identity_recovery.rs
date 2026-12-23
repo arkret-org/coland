@@ -102,6 +102,29 @@ pub(super) async fn recover(
             applet_id: None,
         },
     );
+    // Bind generation 2 to both the exact predecessor and its latest accepted policy.
+    let founding: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
+        serde_json::from_value(serde_json::to_value(&pcr.history.events[1].payload).unwrap())
+            .unwrap();
+    let previous = founding.account_generation_certificate.unwrap();
+    let replacement = authorize_payload
+        .account_generation_certificate
+        .as_mut()
+        .unwrap();
+    replacement.initial_recovery_policy = policy.endpoint_projection().unwrap();
+    replacement.previous_generation_cert_digest = Some(hash(&previous));
+    replacement.previous_policy_digest = Some(hash(&replacement.initial_recovery_policy));
+    use arkret_signatures::endpoint_auth::{
+        generation_certificate_input, sign_endpoint_input, sign_generation_anchor_pop,
+    };
+    sign_generation_anchor_pop(replacement, &replacement_seed).unwrap();
+    replacement.authority_proof.signatures = vec![
+        sign_endpoint_input(
+            &generation_certificate_input(replacement).unwrap(),
+            &device_authorization_history::DeviceHistoryFixtureOptions::default().root_seed,
+        )
+        .unwrap(),
+    ];
     // Re-sign the possession transcript after binding this unique session.
     authorize_payload.recovery_session_id = Some(session_id.clone());
     authorize_payload.device_signature = SignatureMaterial::NonEmptyString(
@@ -225,7 +248,7 @@ pub(super) async fn recover(
         .await
         .unwrap();
     let reanchor_payload = DeviceReanchorPayload {
-        account_generation_certificate: None,
+        account_generation_certificate: authorize_payload.account_generation_certificate.clone(),
         recovery_authority_kind: RecoveryAuthorityKind::PcrPolicy,
         recovery_policy_id: policy_id.clone(),
         recovery_policy_revision: policy.policy_revision,

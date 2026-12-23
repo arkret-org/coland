@@ -721,7 +721,7 @@ fn committed_replication_payload(suffix: &str) -> String {
             endpoint_auth_bundles: Vec::new(),
             branch: CommittedReplicationBranch::CommittedReplication,
             replications: vec![CommittedEventSubmission {
-                join_admission_receipt_digest: None,
+                join_grant: None,
                 producer_signer_fact: None,
                 event_submission: arkret_wire::EventAdmissionSubmission::new(event),
                 source_commit,

@@ -456,7 +456,8 @@ async fn different_controllers_can_reserve_the_same_agent_slug() {
         arkret_canonical::DigestSuite::Sha256,
         arkret_canonical::sha256_bytes(agent.as_str().as_bytes()),
     ));
-    let (parent, _) = admit_controller_recovery_policy(&f.pool, &other, &f.method, &f.issuer).await;
+    let (parent, _) =
+        coland_test_support::sidecar_agent::controller_recovery_recipient(&f.pool, &other).await;
     let at = parent.committed_at + SignedDuration::from_secs(1);
     let event = agent_provision_event(
         &other.history,

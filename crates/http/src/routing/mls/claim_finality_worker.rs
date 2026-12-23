@@ -138,7 +138,7 @@ async fn check_entry(state: &AppState, p: &KeyPackageClaimAttestation) -> Result
     }
     let Some(source) = state
         .mls_admission()
-        .claim_source_for_add(&p.claim_id)
+        .claim_source_for_add(&p.claim_id, &p.requester_actor_id, Some(&p.request_digest))
         .await
         .map_err(|e| AppError::internal(e.to_string()))?
     else {

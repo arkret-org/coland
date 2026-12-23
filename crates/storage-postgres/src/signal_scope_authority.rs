@@ -662,7 +662,6 @@ impl Cut {
             EventKind::RealmFreeze => self.frozen = true,
             EventKind::RealmUnfreeze => self.frozen = false,
             EventKind::RealmTombstone => self.terminal = true,
-            EventKind::DirectConversationBound => self.bound = true,
             EventKind::MlsGenesis => {
                 let p = event.as_mls_genesis().map_err(unavailable)?;
                 p.validate().map_err(unavailable)?;
@@ -1106,9 +1105,24 @@ async fn read_in_connection(
     {
         return Err(unavailable("selected historical cut is not covered"));
     }
-    let historical = fold(&rows, declared.stream_position)?;
+    let mut historical = fold(&rows, declared.stream_position)?;
     let current_rows = history(conn, &stream, u64::MAX).await?;
-    let current = fold(&current_rows, current_rows.head.stream_position)?;
+    let mut current = fold(&current_rows, current_rows.head.stream_position)?;
+    if current.direct {
+        #[derive(diesel::QueryableByName)]
+        struct BindingPosition {
+            #[diesel(sql_type = diesel::sql_types::BigInt)]
+            position: i64,
+        }
+        let binding = diesel::sql_query("SELECT current_stream_position AS position FROM direct_conversation_binding_current_states WHERE realm_id=$1")
+            .bind::<diesel::sql_types::Text,_>(realm.as_str())
+            .get_result::<BindingPosition>(conn).await.optional().map_err(unavailable)?;
+        if let Some(binding) = binding {
+            let position = u64::try_from(binding.position).map_err(unavailable)?;
+            historical.bound = position <= declared.stream_position;
+            current.bound = position <= current_rows.head.stream_position;
+        }
+    }
     if current.terminal
         || current.frozen
         || current.archived

@@ -191,6 +191,7 @@ async fn consume_approval(
 pub(crate) async fn commit_recovery_policy_unit_in_connection(
     conn: &mut AsyncPgConnection,
     write: &RecoveryPolicyPublicationWrite,
+    founding: bool,
 ) -> Result<RecoveryPolicyPublicationOutcome, PgTransactionError> {
     let event = &write.commit.event;
     let commit = &write.commit.commit;
@@ -245,6 +246,12 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
         .validate_shape()
         .map_err(|error| rejected(ConflictCode::SchemaViolation, &error.to_string()))?;
     let policy = &payload.value;
+    if (policy.policy_revision == 1) != founding {
+        return Err(rejected(
+            ConflictCode::FailedPrecondition,
+            "revision one belongs exclusively to account founding",
+        ));
+    }
     let account = event.actor_id.as_account_id().ok_or_else(|| {
         rejected(
             ConflictCode::SchemaViolation,
@@ -552,7 +559,12 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
             ));
         }
     }
-    root_coverage::require_human_coverage(conn, policy).await?;
+    root_coverage::require_human_coverage(
+        conn,
+        policy,
+        current.as_ref().map(|row| &row.raw_payload),
+    )
+    .await?;
     let historical = crate::producer_signer_keys::prepare_confirmed_human_outcome_in_connection(
         conn, event, commit, &status, account, &signer,
     )

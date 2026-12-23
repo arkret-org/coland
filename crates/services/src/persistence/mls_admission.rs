@@ -110,36 +110,22 @@ impl MlsAdmission<'_> {
             .await
     }
 
-    pub async fn join_receipt_stage(
+    pub async fn join_grant(
         &self,
-        command: &arkret_wire::MlsJoinReceiptIssueRequestBody,
-        verified: Option<coland_storage::VerifiedJoinReceiptStage<'_>>,
-    ) -> PersistenceResult<Option<arkret_wire::MlsJoinReceiptIssueResponseBody>> {
-        self.persistence
-            .mls_key_packages()
-            .join_receipt_stage(command, verified)
-            .await
-    }
-
-    pub async fn check_join_device(
-        &self,
-        signer: &arkret_wire::MlsJoinSigner,
-        issued_at: arkret_canonical::Timestamp,
-        expiry: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<arkret_canonical::Timestamp> {
-        self.persistence
-            .mls_key_packages()
-            .check_join_device(signer, issued_at, expiry)
-            .await
+        join: &arkret_wire::StreamCommitId,
+    ) -> PersistenceResult<Option<arkret_wire::MlsJoinKeypackageGrant>> {
+        self.persistence.mls_key_packages().join_grant(join).await
     }
 
     pub async fn claim_source_for_add(
         &self,
         claim: &arkret_wire::KeypackageClaimId,
+        requester: &arkret_wire::ActorId,
+        request_digest: Option<&arkret_wire::Hash>,
     ) -> PersistenceResult<Option<arkret_models_kernel::authority_commit::MlsAddClaimSource>> {
         self.persistence
             .mls_key_packages()
-            .claim_source_for_add(claim)
+            .claim_source_for_add(claim, requester, request_digest)
             .await
     }
 

@@ -100,6 +100,23 @@ pub(crate) async fn commit_authority_position_in_connection(
     };
     let mut accepted_approvals = Vec::new();
     let (board, strand, destination, rank, from, expected, reorder) = match event.kind {
+        arkret_wire::EventKind::StrandCreate => {
+            let Some(value) = event.payload.get("initial_placement") else {
+                return Ok(());
+            };
+            let p: arkret_models_collaboration::events_payloads::strand::InitialPlacement =
+                serde_json::from_value(value.clone())
+                    .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+            (
+                p.board_space_id,
+                StrandId::from_event_id(&event.event_id),
+                Some(p.target_space_id),
+                Some(p.rank),
+                None,
+                Some(None),
+                false,
+            )
+        }
         arkret_wire::EventKind::StrandMove => {
             let body: StrandMovePayload = serde_json::from_value(json!(&event.payload))
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
@@ -153,8 +170,11 @@ pub(crate) async fn commit_authority_position_in_connection(
     if strand_row.realm_id != event_realm_id.as_str() {
         return Err(refused("space_realm_mismatch"));
     }
-    if strand_row.current_stream_position >= position
-        || strand_row.value.get("state") != Some(&json!("active"))
+    if (if event.kind == arkret_wire::EventKind::StrandCreate {
+        strand_row.current_stream_position != position
+    } else {
+        strand_row.current_stream_position >= position
+    }) || strand_row.value.get("state") != Some(&json!("active"))
     {
         return Err(refused("strand_not_active"));
     }
@@ -180,11 +200,13 @@ pub(crate) async fn commit_authority_position_in_connection(
     let previous = diesel::sql_query("SELECT p.realm_id,p.current_stream_position,p.value,(c.commit_id IS NOT NULL) AS covered FROM strand_position_current_states p LEFT JOIN stream_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=p.realm_id WHERE p.board_space_id=$1 AND p.strand_id=$2 FOR UPDATE OF p")
         .bind::<Text,_>(board.as_str()).bind::<Text,_>(strand.as_str())
         .get_result::<PositionRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    if previous.as_ref().is_some_and(|row| {
-        !row.covered
-            || row.realm_id != event_realm_id.as_str()
-            || row.current_stream_position >= position
-    }) {
+    if (event.kind == arkret_wire::EventKind::StrandCreate && previous.is_some())
+        || previous.as_ref().is_some_and(|row| {
+            !row.covered
+                || row.realm_id != event_realm_id.as_str()
+                || row.current_stream_position >= position
+        })
+    {
         return Err(refused("space_realm_mismatch"));
     }
     let current: Option<StrandPositionCurrent> = previous
@@ -454,6 +476,22 @@ pub(crate) async fn project_verified_event_in_connection(
     };
     let payload = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
     let (board, strand, current) = match event.kind {
+        arkret_wire::EventKind::StrandCreate => {
+            let Some(value) = event.payload.get("initial_placement") else {
+                return Ok(());
+            };
+            let p: arkret_models_collaboration::events_payloads::strand::InitialPlacement =
+                serde_json::from_value(value.clone())
+                    .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+            (
+                p.board_space_id,
+                StrandId::from_event_id(&event.event_id),
+                Some(StrandPositionCurrent {
+                    list_space_id: p.target_space_id,
+                    rank: p.rank,
+                }),
+            )
+        }
         arkret_wire::EventKind::StrandMove => {
             let body: StrandMovePayload = serde_json::from_value(payload)
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;

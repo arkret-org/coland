@@ -3176,6 +3176,29 @@ impl PgAuthorityCommitStore {
                     &transaction.commit,
                  None)
                 .await?;
+                let prepared = unit.event_approvals.get(index).and_then(Option::as_ref);
+                match transaction.event.kind {
+                    arkret_wire::EventKind::StrandCreate => Box::pin(
+                        crate::strand_current_states::commit_strand_create_current_state_in_connection(
+                            conn, &transaction.event, &transaction.commit, prepared,
+                        )
+                    ).await?,
+                    arkret_wire::EventKind::RealmDefaultStrandSet => Box::pin(
+                        crate::realm_default_strand_current_states::commit_realm_default_strand_current_state_in_connection(
+                            conn, &transaction.event, &transaction.commit,
+                        )
+                    ).await?,
+                    arkret_wire::EventKind::MlsGenesis => {
+                        let mut missing = None;
+                        crate::mls_group_current_states::commit_mls_group_current_state_in_connection(
+                            conn, transaction, prepared, &mut missing,
+                        ).await?;
+                        if let Some(error) = missing {
+                            return Err(error.into());
+                        }
+                    }
+                    _ => {}
+                }
                 // This closed founding unit has no pre-existing Realm grants
                 // or governance Policy. Evidence is still verified and its
                 // nonce consumed at the successful target's accepting cut.

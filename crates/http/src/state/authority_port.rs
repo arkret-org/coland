@@ -126,7 +126,6 @@ fn self_event_route(kind: &arkret_wire::EventKind) -> ServiceResult<SelfEventRou
         | EventKind::RealmPolicyBundle
         | EventKind::PolicySet
         | EventKind::PolicyAction
-        | EventKind::DirectConversationBound
         | EventKind::RealmDefaultStrandSet
         | EventKind::ScopeReadReceiptPolicy
         | EventKind::RealmPlaintextVisibleServices
@@ -321,6 +320,17 @@ impl AuthorityProtocolPort for AppState {
         super::committed_replication::receive_compensation(self, peer, request, bundles).await
     }
 
+    async fn submit_call_founder(
+        &self,
+        session: &SessionIdentityState,
+        unit: arkret_models_kernel::authority_commit::CallFounderSubmission,
+    ) -> ServiceResult<arkret_models_kernel::authority_commit::CallFounderOutcome> {
+        crate::boxed_future(|| {
+            super::authority_self_event_unit::commit_call_founder(self, session, unit)
+        })
+        .await
+    }
+
     async fn submit_self_ordinary_realm_bootstrap(
         &self,
         session: &SessionIdentityState,
@@ -403,10 +413,22 @@ impl AuthorityProtocolPort for AppState {
         )
         .map_err(|error| ServiceError::Internal(error.to_string()))?;
         let committed_at = arkret_canonical::Timestamp::now();
+        let genesis_state = match request.events.last() {
+            Some(slot) if slot.event.kind == arkret_wire::EventKind::MlsGenesis => Some(
+                Box::pin(super::authority_mls_unit::verify_genesis(
+                    self,
+                    &slot.event,
+                    slot.mls_group_state_material.as_ref(),
+                ))
+                .await?,
+            ),
+            _ => None,
+        };
         let mut unit = self
             .authority_commits()
             .prepare_ordinary_realm_bootstrap_unit(
                 request.clone(),
+                genesis_state,
                 exact_request_body.to_vec(),
                 &expected_authority,
                 method,
@@ -1202,7 +1224,6 @@ mod tests {
             EventKind::PolicySet,
             EventKind::PolicyAction,
             EventKind::AgentActionApprove,
-            EventKind::DirectConversationBound,
             EventKind::MemberIdentityUpdate,
             EventKind::RealmOrganization,
             EventKind::RealmOwnerTransfer,
@@ -1322,7 +1343,6 @@ mod tests {
             EventKind::SpaceCreate,
             EventKind::SpaceParent,
             EventKind::SpaceTombstone,
-            EventKind::DirectConversationBound,
             EventKind::RealmDefaultStrandSet,
             EventKind::CallCreate,
             EventKind::CallState,

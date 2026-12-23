@@ -39,7 +39,7 @@ async fn consent_full_holder_current_and_call_cut_keep_exact_peers_empty_and_ind
     let payload = |revision: Option<arkret_wire::CurrentRevision>, scopes: &[&str]| serde_json::json!({"peer":full_request.peer,"expected_commit_id":revision.map(|revision| revision.commit_id),"permissions":scopes.iter().map(|s|serde_json::json!({"consent_scope":s})).collect::<Vec<_>>()});
     let first = support::write(
         &f,
-        &f.unit.transactions[1].commit,
+        &f.unit.transactions[2].commit,
         EventKind::ConsentReplace,
         payload(None, &["voice_call", "video_call"]),
     );

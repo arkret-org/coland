@@ -53,14 +53,7 @@ struct Source {
 /// Include only stable slot coordinates. Renewing a signature or changing a nonce
 /// cannot discard an unresolved result or reset a reservation's backoff.
 fn allocation_slot(request: &KeyPackagesClaimRequestBody) -> PersistenceResult<Option<String>> {
-    let tuple = if let Some(receipt) = &request.mls_join_admission_receipt {
-        let reservation = &receipt.reservation;
-        serde_json::json!([
-            "join",
-            reservation.issuer_station_id,
-            reservation.admission_id
-        ])
-    } else if let Some(grant) = &request.leaf_allocation {
+    let tuple = if let Some(grant) = &request.leaf_allocation {
         serde_json::json!([
             "leaf",
             grant.effective_scope,
@@ -105,21 +98,6 @@ async fn require_slot_retry(
             "previous slot attempt has no qualifying terminal receipt",
         ));
     }
-    if request.mls_join_admission_receipt.is_some() {
-        let failures = prior.payload["attempts"]
-            .as_u64()
-            .ok_or_else(|| denied("missing attempt count"))?;
-        let closed = prior.payload["closed_at"]
-            .as_i64()
-            .ok_or_else(|| denied("missing terminal timestamp"))?;
-        let wait = 60_i64.saturating_mul(1_i64 << failures.saturating_sub(1).min(56));
-        // The ledger timestamp is stored in whole seconds. Round upward to avoid early dispatch.
-        if arkret_canonical::Timestamp::now().as_second()
-            < closed.saturating_add(1).saturating_add(wait)
-        {
-            return Err(denied("original reservation is in backoff"));
-        }
-    }
     Ok(())
 }
 
@@ -150,7 +128,7 @@ pub(crate) async fn prepare(
             conn, request, &station
         ).await?;
         let mut realms = vec![endpoint.realm()];
-        if request.mls_join_admission_receipt.is_some() {
+        if request.target_membership_commit_id.is_some() {
             realms.push(&request_realm_id);
         }
         realms.sort_unstable();
@@ -171,16 +149,6 @@ pub(crate) async fn prepare(
         let actor = serde_json::to_value(actor).map_err(denied)?;
         // Only the authenticated original may be relayed after its execution
         // window. The destination then returns its ledger or refuses allocation.
-        if let Some(receipt) = &request.mls_join_admission_receipt {
-            let r = &receipt.reservation;
-            let registered = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM mls_join_receipt_attempts a
-                JOIN mls_join_receipt_journals j USING(issuer_station_id,admission_id)
-                WHERE a.issuer_station_id=$1 AND a.admission_id=$2 AND a.claim_request_token=$3 AND j.receipt=$4 AND j.claim_terminal_receipt IS NULL)) AS payload")
-                .bind::<Text,_>(r.issuer_station_id.as_str()).bind::<Text,_>(&r.admission_id)
-                .bind::<Text,_>(request.claim_request_token.as_str()).bind::<Jsonb,_>(serde_json::json!(receipt))
-                .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-            if registered.payload != true { return Err(denied("claim differs from its issued journal attempt").into()); }
-        }
         let original = sql_query("SELECT s.actor_id,s.request_digest,s.request_body,e.envelope->>'event_id' AS authorization_event_ref,s.authorization_commit_id FROM ordinary_keypackage_claim_sources s JOIN canonical_events e ON e.pk=s.authorization_event_pk WHERE s.source_id=$1 AND s.claim_request_token=$2 FOR SHARE OF s,e")
             .bind::<Text, _>(station.as_str()).bind::<Text, _>(request.claim_request_token.as_str())
             .get_result::<Source>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
@@ -214,24 +182,6 @@ pub(crate) async fn prepare(
             // A concurrent writer or a missing authorization must never
             // authorize a dispatch with unverified source bytes.
             return Err(PersistenceError::Conflict("temporarily_unavailable: retry original claim source".into()).into());
-        }
-        if let Some(receipt) = &request.mls_join_admission_receipt {
-            let r = &receipt.reservation;
-            let join = request.target_membership_commit_id.as_ref().ok_or_else(|| denied("missing membership commit"))?;
-            crate::mls_keypackage_claim_admission::require_current_generation(
-                conn, &r.realm_id, &r.target.actor_id, join, &station, true,
-            ).await?;
-            // C has the signed Event in its own private journal. Bind this
-            // exact original to the accepted J before dispatch becomes possible.
-            let observed = sql_query("SELECT to_jsonb(e.envelope=j.reservation_request->'event') AS payload
-                FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
-                JOIN mls_join_receipt_journals j ON j.issuer_station_id=$3 AND j.admission_id=$4
-                WHERE c.realm_id=$1 AND c.commit_id=$2")
-                .bind::<Text,_>(r.realm_id.as_str()).bind::<Text,_>(join.as_str())
-                .bind::<Text,_>(station.as_str()).bind::<Text,_>(&r.admission_id)
-                .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
-                .ok_or_else(|| PersistenceError::Conflict("temporarily_unavailable: accepted membership original unavailable".into()))?;
-            if observed.payload != true { return Err(denied("membership commit differs from the original signed reservation").into()); }
         }
         // All writer waits happened under the same PCR fence as recovery.
         crate::boxed_future(|| endpoint.require_current(conn)).await?;

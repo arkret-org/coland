@@ -243,14 +243,14 @@ impl StreamCommitPort for PgAuthorityCommitStore {
         let mut conn = crate::pg_conn(&self.pool).await?;
         let now =
             arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-        let rows=sql_query("SELECT jsonb_build_array(a.receipt#>'{reservation,target,actor_id}',a.realm_id,a.join_commit_id,r.generation,
+        let rows=sql_query("SELECT jsonb_build_array(w.join_grant#>'{target,actor_id}',a.realm_id,a.join_commit_id,r.generation,
             g.value->'current_mls_commit_event_id') AS payload
-            FROM mls_join_activations a JOIN realm_authorities r ON r.realm_id=a.realm_id
+            FROM mls_join_activations a JOIN mls_join_winning_grants w USING(realm_id,join_commit_id) JOIN realm_authorities r ON r.realm_id=a.realm_id
             JOIN member_state_current_states m ON m.realm_id=a.realm_id AND m.current_commit_id=a.join_commit_id AND m.membership='join'
-            JOIN mls_group_current_states g ON g.realm_id=a.realm_id AND g.value->'effective_scope'=a.receipt#>'{reservation,effective_scope}'
+            JOIN mls_group_current_states g ON g.realm_id=a.realm_id AND g.value->'effective_scope'=w.join_grant#>'{effective_scope}'
             WHERE r.service_id=$1 AND a.winning_add IS NULL AND a.delegation IS NULL AND a.terminal_receipt IS NULL
-            AND a.receipt#>>'{reservation,timeout_authorization}'='leave_if_no_admitted_add_and_no_active_leaf'
-            AND (a.receipt#>>'{reservation,expires_at}')::timestamptz<=$2 AND a.join_commit_id>$3
+            AND w.join_grant#>>'{timeout_authorization}'='leave_if_no_admitted_add_and_no_active_leaf'
+            AND (w.join_grant#>>'{expires_at}')::timestamptz<=$2 AND a.join_commit_id>$3
             ORDER BY a.join_commit_id LIMIT 32")
             .bind::<Text,_>(local.as_str()).bind::<Timestamptz,_>(now).bind::<Text,_>(after)
             .load::<crate::JsonPayloadRow>(&mut conn).await.map_err(PersistenceError::database)?;
@@ -294,7 +294,6 @@ impl StreamCommitPort for PgAuthorityCommitStore {
                 local,
                 method,
                 realm,
-                &request.admission_id,
                 &request.join_commit_id,
                 Some(request),
                 sign,

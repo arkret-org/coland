@@ -1060,7 +1060,7 @@ pub async fn ensure_private(
     create: &EventCommitRequest,
     _strand_id: &arkret_wire::StrandId,
 ) -> EventCommitRequest {
-    use arkret_models_collaboration::sidecar_operations::SidecarEnsureResponseBody;
+    use coland_storage::SidecarEnsureReceipt;
     let event = &create.authority_commit.event;
     let realm_id = arkret_wire::RealmId::from_event_id(&event.event_id);
     let at = create.authority_commit.commit.committed_at;
@@ -1081,10 +1081,7 @@ pub async fn ensure_private(
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(
-        outcome,
-        SidecarEnsureResponseBody::Committed { .. }
-    ));
+    assert!(matches!(outcome, SidecarEnsureReceipt::Committed { .. }));
     main
 }
 
@@ -1102,15 +1099,17 @@ pub async fn submit_ensure(
     pool: &PgPool,
     create: &EventCommitRequest,
     main: &EventCommitRequest,
-) -> coland_storage::PersistenceResult<
-    Option<arkret_models_collaboration::sidecar_operations::SidecarEnsureResponseBody>,
-> {
+) -> coland_storage::PersistenceResult<Option<coland_storage::SidecarEnsureReceipt>> {
     use arkret_models_collaboration::sidecar_operations::SidecarEnsureJournalEntry;
     let body = SidecarEnsureJournalEntry {
         idempotency_key: arkret_wire::IdempotencyKey::new(uuid::Uuid::now_v7().to_string())
             .unwrap(),
-        create_event: create.authority_commit.event.clone(),
-        main_strand_event: main.authority_commit.event.clone(),
+
+        body: arkret_models_collaboration::sidecar_operations::SidecarEnsureHttpBody {
+            create_event: Some(create.authority_commit.event.clone()),
+            main_strand_event: Some(main.authority_commit.event.clone()),
+            ..Default::default()
+        },
     };
     body.validate_shape().unwrap();
     let positions = [private_position(create), private_position(main)];
@@ -1118,7 +1117,17 @@ pub async fn submit_ensure(
         .commit_sidecar_ensure(&body, &positions)
         .await?;
     if let Some(receipt) = &outcome {
-        receipt.validate_for_request(&body).unwrap();
+        let (coland_storage::SidecarEnsureReceipt::Committed {
+            committed_event_refs,
+        }
+        | coland_storage::SidecarEnsureReceipt::Duplicate {
+            committed_event_refs,
+        }) = receipt;
+        assert_eq!(committed_event_refs.len(), positions.len());
+        for (reference, position) in committed_event_refs.iter().zip(&positions) {
+            assert_eq!(reference.commit_id, position.commit.commit_id);
+            assert_eq!(reference.event_id, position.commit.event_ref);
+        }
     }
     Ok(outcome)
 }

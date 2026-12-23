@@ -143,7 +143,6 @@ impl TryFrom<DirectConversationDurableStateRow> for DirectConversationDurableSta
                 .map(arkret_wire::EventId::new)
                 .transpose()
                 .map_err(|error| PersistenceError::Database(error.to_string()))?,
-            provisional_peer_mls_admission: None,
             members,
         })
     }
@@ -158,16 +157,6 @@ async fn complete_direct_conversation_read(
         .transpose()?;
     if let Some(facts) = &mut facts {
         crate::replica_direct_mls::apply_in_connection(conn, facts).await?;
-        // The accepted binding retired the founding phases. A member Station
-        // can verify the winning public state without the private claim ledger.
-        if facts.binding.is_none() {
-            let realm = arkret_wire::RealmId::new(facts.founding_slot.realm_id.clone())
-                .map_err(|error| PersistenceError::Database(error.to_string()))?;
-            facts.provisional_peer_mls_admission = Some(
-                crate::direct_conversation_admission::peer_mls_admission_snapshot(conn, &realm)
-                    .await?,
-            );
-        }
     }
     Ok(facts)
 }

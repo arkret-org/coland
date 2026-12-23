@@ -188,7 +188,7 @@ async fn pcr_profile_blob_dependency_is_atomic_and_cannot_be_purged_or_rebound()
 
 use super::*;
 
-fn sealed(mut package: KeyBackup) -> KeyBackup {
+pub(in crate::persistence_identity) fn sealed(mut package: KeyBackup) -> KeyBackup {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../../../arkret/spec/v1/artifacts/fixtures/content-history-fixture.json"
     ))
@@ -196,6 +196,7 @@ fn sealed(mut package: KeyBackup) -> KeyBackup {
     let mut bag: arkret_models_crypto::KeyBackupPlaintext =
         serde_json::from_value(fixture["root_backup"]["plaintext"].clone()).unwrap();
     bag.backup_id = package.backup_id.clone();
+    bag.backup_kind = package.backup_kind;
     bag.series_id = package.series_id.clone();
     bag.series_sequence = package.series_sequence;
     let reference = package.encryption.recipient_key_ref.as_deref().unwrap();
@@ -250,7 +251,7 @@ async fn seed_retained_original(pool: &PgPool, fixture: &RootFixture, package: &
 async fn first_put_root_cannot_be_deleted_before_any_content_or_forwarding() {
     let database = database().await;
     let store = service(database.pool());
-    let fixture = RootFixture::new(database.pool()).await;
+    let mut fixture = RootFixture::new(database.pool()).await;
     let original = sealed(fixture.package.clone());
     put(&store, &original).await.unwrap();
     assert_eq!(
@@ -268,7 +269,7 @@ async fn first_put_root_cannot_be_deleted_before_any_content_or_forwarding() {
             .unwrap()
             .is_some()
     );
-    let replacement = sealed(successor(&original));
+    let replacement = sealed(fixture.rewrap(database.pool(), &original).await);
     put(&store, &replacement).await.unwrap();
     assert!(
         store
@@ -290,7 +291,7 @@ async fn first_put_root_cannot_be_deleted_before_any_content_or_forwarding() {
 async fn last_retained_root_requires_a_durable_current_recipient_substitute() {
     let database = database().await;
     let store = service(database.pool());
-    let fixture = RootFixture::new(database.pool()).await;
+    let mut fixture = RootFixture::new(database.pool()).await;
     let original = sealed(fixture.package.clone());
     put(&store, &original).await.unwrap();
     seed_retained_original(&database.pool(), &fixture, &original).await;
@@ -302,7 +303,7 @@ async fn last_retained_root_requires_a_durable_current_recipient_substitute() {
             .conflict_code(),
         Some(ConflictCode::FailedPrecondition)
     );
-    let replacement = sealed(successor(&original));
+    let replacement = sealed(fixture.rewrap(database.pool(), &original).await);
     assert_ne!(
         original.encryption.aead.enc,
         replacement.encryption.aead.enc
@@ -351,10 +352,10 @@ async fn last_retained_root_requires_a_durable_current_recipient_substitute() {
 async fn concurrent_root_deletion_cannot_remove_every_sufficient_copy() {
     let database = database().await;
     let store = service(database.pool());
-    let fixture = RootFixture::new(database.pool()).await;
+    let mut fixture = RootFixture::new(database.pool()).await;
     let original = sealed(fixture.package.clone());
-    let replacement = sealed(successor(&original));
     put(&store, &original).await.unwrap();
+    let replacement = sealed(fixture.rewrap(database.pool(), &original).await);
     put(&store, &replacement).await.unwrap();
     seed_retained_original(&database.pool(), &fixture, &original).await;
     let (left, right) = tokio::join!(
@@ -384,8 +385,8 @@ async fn a_revoked_recipient_copy_is_not_a_sufficient_retention_substitute() {
     let store = service(database.pool());
     let mut fixture = RootFixture::new(database.pool()).await;
     let original = sealed(fixture.package.clone());
-    let replacement = sealed(successor(&original));
     put(&store, &original).await.unwrap();
+    let replacement = sealed(fixture.rewrap(database.pool(), &original).await);
     put(&store, &replacement).await.unwrap();
     seed_retained_original(&database.pool(), &fixture, &original).await;
     fixture.revoke_recipient(database.pool()).await;
@@ -542,7 +543,8 @@ async fn unlock_issuance_cannot_rebind_history_after_old_challenge_expires() {
         error.to_string().contains("duplicate_conflict"),
         "{error:?}"
     );
-    let renewed = unlock_issuance(&fixture, &package, later, Some(history));
+    let mut renewed = unlock_issuance(&fixture, &package, later, Some(history));
+    renewed["request_id"] = json!(format!("ak:request:{}", uuid::Uuid::now_v7()));
     assert_eq!(
         store
             .issue_unlock_challenge(renewed.clone(), later)

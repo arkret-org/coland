@@ -1087,12 +1087,15 @@ pub(super) async fn install_committed_replica_in_connection(
     replica: &CommittedReplica,
 ) -> Result<CommittedReplicaOutcome, PgTransactionError> {
     let outcome = install_registered_replica_in_connection(conn, replica).await?;
-    if let Some(digest) = &replica.join_admission_receipt_digest {
+    if let Some(digest) = &replica.join_grant {
+        digest
+            .verify_member_event(&replica.event)
+            .map_err(PersistenceError::wire_validation)?;
         if !matches!(&replica.role, CommittedReplicaRole::OpeningJoin { member_account_id } if member_account_id.station_id == replica.local_service_id)
         {
-            return Err(invalid("winning receipt requires a hosted joining member").into());
+            return Err(invalid("winning grant requires a hosted joining member").into());
         }
-        crate::realm_fanout::retain_winning_receipt(
+        crate::realm_fanout::retain_winning_grant(
             conn,
             &replica.commit,
             &replica.local_service_id,

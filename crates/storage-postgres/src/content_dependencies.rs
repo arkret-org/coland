@@ -455,6 +455,17 @@ async fn local_packages(
     let mut source_valid_until = arkret_canonical::Timestamp::MAX;
     let mut roots = RootDependencies::new();
     let mut packet_roots = BTreeMap::new();
+    let mut packet_recipients = BTreeMap::new();
+    let human = matches!(endpoint.endpoint, arkret_wire::EndpointId::Device { .. })
+        && endpoint.actor_id.as_account_id().is_some();
+    let required = if human {
+        if actors.values().any(|actor| actor != &endpoint.actor_id) {
+            return Err(missing("root deposit belongs to another Account").into());
+        }
+        crate::key_backup_history::required_recipients(conn, &endpoint.actor_id).await?
+    } else {
+        BTreeSet::new()
+    };
     let wanted = required_roots.keys().cloned().collect::<Vec<_>>();
     for id in &backup_ids {
         let original = crate::content_root_packages::original_index_in_connection(conn, id).await?;
@@ -483,7 +494,7 @@ async fn local_packages(
             .iter()
             .filter(|(root, _)| wanted.iter().any(|wanted| wanted == root.as_str()))
         {
-            let (packet, until) = crate::content_root_packages::current_root_in_connection(
+            let (packet, until, keys) = crate::content_root_packages::current_root_in_connection(
                 conn,
                 id,
                 &original.actor,
@@ -501,6 +512,7 @@ async fn local_packages(
             }
             source_valid_until = source_valid_until.min(until);
             used = true;
+            packet_recipients.insert((id.clone(), root_ref.as_str().to_owned()), keys);
             selected.insert(root_ref.as_str().to_owned());
             match &basis {
                 OriginalBasis::Realm(declaration, _) => {
@@ -541,6 +553,18 @@ async fn local_packages(
         let EncryptedEnvelopeEncryptionContext::EpochContent { protection, .. } =
             &carrier.envelope.encryption_context;
         for root in &protection.root_refs {
+            let covered = protection
+                .backup_refs
+                .iter()
+                .filter_map(|id| packet_recipients.get(&(id.clone(), root.as_str().to_owned())))
+                .flatten()
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            if !required.is_subset(&covered) {
+                return Err(
+                    missing("signed root references omit a required recovery recipient").into(),
+                );
+            }
             if !protection.backup_refs.iter().any(|id| {
                 packet_roots
                     .get(id)
@@ -1084,63 +1108,16 @@ pub(crate) async fn guard_delete_in_connection(
         let (Some(root), Some(context)) = (&item.root_ref, &item.root_context) else {
             return Err(invalid("root package has an incomplete public index").into());
         };
-        let selector = serde_json::json!([{"item_kind":"content_epoch_root","root_ref":root,"root_context":context}]);
-        let mut after = uuid::Uuid::nil();
-        let mut sufficient = false;
-        // This is bounded storage pagination, never the ordinary 64-object
-        // download allowance. Arbitrarily many compacted packages remain valid.
-        loop {
-            #[derive(QueryableByName)]
-            struct Candidate {
-                #[diesel(sql_type=diesel::sql_types::Uuid)]
-                id: uuid::Uuid,
-            }
-            let page = sql_query("SELECT b.id FROM key_backups b JOIN key_backup_identities i ON i.id=b.id WHERE b.actor_id=$1 AND b.id<>$2 AND b.id>$3 AND i.deleted_at IS NULL AND i.content_index @> $4 ORDER BY b.id LIMIT 64 FOR SHARE OF b,i")
-                .bind::<Text,_>(backup.actor_id.to_string())
-                .bind::<diesel::sql_types::Uuid,_>(crate::ids::typed_uuid_part_expect_internal(backup.backup_id.as_str()))
-                .bind::<diesel::sql_types::Uuid,_>(after).bind::<Jsonb,_>(&selector)
-                .get_results::<Candidate>(&mut *conn).await?;
-            let final_page = page.len() < 64;
-            for candidate in page {
-                after = candidate.id;
-                let id = arkret_wire::BackupId::new(format!("ak:backup:{}", candidate.id))
-                    .map_err(|error| invalid(error.to_string()))?;
-                let replacement = crate::content_root_packages::read_in_connection(
-                    conn,
-                    &id,
-                    &[root.as_str().to_owned()],
-                )
-                .await?;
-                if replacement
-                    .expires_at
-                    .is_some_and(|expiry| expiry <= arkret_canonical::Timestamp::now())
-                {
-                    continue;
-                }
-                if !replacement
-                    .roots
-                    .iter()
-                    .any(|(reference, basis)| reference == root && basis == context)
-                {
-                    continue;
-                }
-                if !replacement.replacement_series_is_current(conn).await? {
-                    continue;
-                }
-                match replacement.require_current_recipient(conn).await {
-                    Ok(_) => {
-                        sufficient = true;
-                        break;
-                    }
-                    Err(PersistenceError::Conflict(_)) => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            if sufficient || final_page {
-                break;
-            }
-        }
-        if !sufficient {
+        if crate::content_root_packages::covering_deposits(
+            conn,
+            &backup.actor_id,
+            &root.clone().into(),
+            context,
+            Some(&backup.backup_id),
+        )
+        .await?
+        .is_none()
+        {
             return Err(missing("ordinary deletion would remove the last sufficient current-recipient content root package").into());
         }
     }

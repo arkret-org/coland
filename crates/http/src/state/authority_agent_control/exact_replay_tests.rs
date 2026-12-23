@@ -110,13 +110,7 @@ impl Fixture {
         pcr.admit_founding_device(&PgPersistenceStore::new(pool.clone()))
             .await
             .unwrap();
-        coland_test_support::agent_origin::admit_controller_recovery_policy(
-            &pool,
-            &pcr,
-            &method,
-            &SigningKey::from_bytes(&[83; 32]),
-        )
-        .await;
+        coland_test_support::sidecar_agent::controller_recovery_recipient(&pool, &pcr).await;
         let controller = &pcr.history.account;
         let persistence = PgPersistenceStore::new(pool.clone());
         let account_pk = persistence

@@ -32,7 +32,8 @@ fn coordinates<'a>(
         Entry::CalendarScheduleSource(row) => (request_stream, &row.revision),
         // This selector's only registered exception belongs to the original
         // owned Agent issuer, not an Applet Device or the owning Service.
-        Entry::ActorProfileRealmOverride(_)
+        Entry::MlsGroup(_)
+        | Entry::ActorProfileRealmOverride(_)
         | Entry::StrandWatch(_)
         | Entry::Sidecar(_)
         | Entry::MemberJoinOrigin(_) => {
@@ -165,6 +166,9 @@ pub(super) async fn prepare(
         }
         Outcome::NeverWritten { selector, .. } => {
             match selector {
+                NeverWrittenExactCurrentSelector::MlsGroup(_) => {
+                    return Err(refused("MLS group current requires the member endpoint"));
+                }
                 NeverWrittenExactCurrentSelector::Policy(selector) => {
                     resources.push(PolicyResourceSelector {
                         kind: PolicyResourceKind::Object,

@@ -117,7 +117,6 @@ pub(super) async fn validate_original(
             | EventKind::AgentDeactivate
             | EventKind::MlsHistoryRecovery
     ) || event.actor_id.as_account_id() != Some(agent)
-        || event.executed_by.as_ref().and_then(ActorId::as_account_id) != Some(owner)
         || original.commit.stream_ref
             != (StreamRef::Realm {
                 realm_id: realm.clone(),
@@ -129,14 +128,6 @@ pub(super) async fn validate_original(
             "Agent control original is outside its registered exposure",
         ));
     }
-    let expected = if event.kind == EventKind::RealmCreate {
-        arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF.to_owned()
-    } else {
-        realm.event_id().to_string()
-    };
-    if event.authorization_ref.as_deref() != Some(expected.as_str()) {
-        return Err(unavailable("Agent control original delegation differs"));
-    }
     original.validate_shape().map_err(unavailable)?;
     event
         .verify_event_id_matches_content_with_digest_suite(realm.digest_suite_code().digest_suite())
@@ -145,6 +136,23 @@ pub(super) async fn validate_original(
         .commit
         .validate_content_address()
         .map_err(unavailable)?;
+    // §8.2 permits the controller to read §10 progress, never to sign it.
+    if event.kind == EventKind::MlsHistoryRecovery {
+        return crate::security_transactions::recovery_checkpoint::verify_agent_archive(
+            conn, original, owner, realm,
+        )
+        .await;
+    }
+    let expected = if event.kind == EventKind::RealmCreate {
+        arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF.to_owned()
+    } else {
+        realm.event_id().to_string()
+    };
+    if event.executed_by.as_ref().and_then(ActorId::as_account_id) != Some(owner)
+        || event.authorization_ref.as_deref() != Some(expected.as_str())
+    {
+        return Err(unavailable("Agent control original delegation differs"));
+    }
     crate::agent_interaction_current_states::require_owned_controller_source(
         conn,
         event,

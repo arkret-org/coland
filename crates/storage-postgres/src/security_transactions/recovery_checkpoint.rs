@@ -38,6 +38,95 @@ impl NativeProgress {
     }
 }
 
+/// Read only an already accepted progress original. The current controller and
+/// device were qualified under the archive guard. The original key need not
+/// still be active, and this check grants no access to the recovery blobs.
+pub(crate) async fn verify_agent_archive(
+    conn: &mut AsyncPgConnection,
+    original: &arkret_wire::CommittedEventFullView,
+    owner: &arkret_wire::AccountId,
+    realm: &arkret_wire::RealmId,
+) -> PersistenceResult<()> {
+    let event = &original.event;
+    let progress = NativeProgress::from_event(event)?;
+    let (authorization, commit) = super::content_recovery_source::original(
+        conn,
+        &progress.replacement.authorization_event_ref,
+        realm,
+    )
+    .await?;
+    if authorization
+        .executed_by
+        .as_ref()
+        .and_then(arkret_wire::ActorId::as_account_id)
+        != Some(owner)
+        || authorization
+            .as_agent_key_authorize()
+            .map_err(invalid)?
+            .supersedes
+            .is_empty()
+        || commit.stream_position >= original.commit.stream_position
+        || commit.committed_at > original.commit.committed_at
+        || progress.pcr_cut.event_id != authorization.event_id
+        || progress.pcr_cut.stream_ref != commit.stream_ref
+        || progress.pcr_cut.stream_position != commit.stream_position
+        || progress.pcr_cut.commit_id != commit.commit_id
+    {
+        return Err(invalid(
+            "archived progress differs from the replacement cut",
+        ));
+    }
+    super::agent_recovery_episode::accepted_authorization(conn, &authorization).await?;
+    let (endpoint, _) = super::agent_recovery_episode::endpoint(&authorization)?;
+    if endpoint != progress.replacement {
+        return Err(invalid(
+            "archived progress differs from the authorized endpoint",
+        ));
+    }
+    verify_native_proof(event, realm, &endpoint)
+}
+
+fn verify_native_proof(
+    event: &arkret_wire::Event,
+    realm: &arkret_wire::RealmId,
+    endpoint: &arkret_models_crypto::ContentEndpoint,
+) -> PersistenceResult<()> {
+    let proof = event
+        .producer_proof
+        .as_ref()
+        .ok_or_else(|| invalid("missing native signature"))?;
+    if event.executed_by.is_some()
+        || event.authorization_ref.is_some()
+        || event.actor_id != endpoint.actor_id
+        || event.scope_ref != ScopeRef::realm(realm.clone())
+        || matches!(&endpoint.endpoint, arkret_wire::EndpointId::AgentRuntime { verification_method }
+            if *verification_method != proof.verification_method)
+    {
+        return Err(invalid("wrong native checkpoint producer"));
+    }
+    let suite = realm.digest_suite_code().digest_suite();
+    event
+        .verify_event_id_matches_content_with_digest_suite(suite)
+        .map_err(invalid)?;
+    event
+        .verify_producer_proof_self_consistency(suite)
+        .map_err(invalid)?;
+    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
+        proof,
+        &arkret_signatures::EventProofBuilder::new()
+            .envelope_bytes(event)
+            .map_err(invalid)?,
+        &event.actor_id,
+        &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+            bytes: arkret_canonical::base64url_decode(&endpoint.signature_key_base64url)
+                .map_err(invalid)?,
+        },
+        suite,
+    )
+    .map_err(invalid)?;
+    Ok(())
+}
+
 pub(crate) async fn accept(
     conn: &mut AsyncPgConnection,
     tx: &AuthorityCommitTransaction,
@@ -80,29 +169,7 @@ pub(crate) async fn accept(
     {
         return Err(invalid("does not bind the prepared personal stream"));
     }
-    let suite = realm.digest_suite_code().digest_suite();
-    event
-        .verify_event_id_matches_content_with_digest_suite(suite)
-        .map_err(invalid)?;
-    event
-        .verify_producer_proof_self_consistency(suite)
-        .map_err(invalid)?;
-    arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
-        event
-            .producer_proof
-            .as_ref()
-            .ok_or_else(|| invalid("missing native signature"))?,
-        &arkret_signatures::EventProofBuilder::new()
-            .envelope_bytes(event)
-            .map_err(invalid)?,
-        &event.actor_id,
-        &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
-            bytes: arkret_canonical::base64url_decode(&endpoint.signature_key_base64url)
-                .map_err(invalid)?,
-        },
-        suite,
-    )
-    .map_err(invalid)?;
+    verify_native_proof(event, &realm, endpoint)?;
     let total = inventory
         .pcr_cut
         .stream_position
@@ -141,4 +208,88 @@ pub(crate) async fn accept(
         .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arkret_models_crypto::{
+        ContentEndpoint, ContentRecoveryCheckpoint, HistoryRecoveryProgress,
+    };
+    use arkret_wire::{
+        AccountId, ActorId, BlobRef, CommittedEventRef, DidCoreId, DidUrl, EndpointId, EventId,
+        RealmId, StreamCommitId, StreamRef,
+    };
+
+    #[test]
+    fn agent_archive_requires_native_checkpoint_signature_and_exact_runtime() {
+        let method = "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime";
+        let actor = ActorId::account(AccountId::new(
+            DidCoreId::new("ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG")
+                .unwrap(),
+            DidCoreId::new("ak:did_core:web:station.example").unwrap(),
+        ));
+        let suite = arkret_canonical::DigestSuite::Sha256;
+        let realm = RealmId::from_event_id(&EventId::from_digest(suite, [17; 32]));
+        let authorization = EventId::from_digest(suite, [19; 32]);
+        let key = |seed| {
+            arkret_canonical::base64url_encode(
+                ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
+                    .verifying_key()
+                    .to_bytes(),
+            )
+        };
+        let endpoint = ContentEndpoint {
+            actor_id: actor.clone(),
+            endpoint: EndpointId::AgentRuntime {
+                verification_method: DidUrl::new(method).unwrap(),
+            },
+            signature_key_base64url: key(7),
+            authorization_event_ref: authorization.clone(),
+        };
+        let checkpoint = ContentRecoveryCheckpoint {
+            state: ContentRecoveryState::Ready,
+            pcr_cut: CommittedEventRef {
+                event_id: authorization,
+                commit_id: StreamCommitId::from_digest([22; 32]),
+                stream_ref: StreamRef::Realm {
+                    realm_id: realm.clone(),
+                },
+                stream_position: 5,
+            },
+            restored_event_count: 0,
+            inventory_blob_ref: BlobRef::from_bytes(b"inventory"),
+            cleanup_blob_ref: Some(BlobRef::from_bytes(b"cleanup")),
+            replacement: endpoint.clone(),
+        };
+        let at = "2026-09-16T00:00:00.000Z".parse().unwrap();
+        let mut authored = arkret_event_draft::TypedEventDraft::<
+            arkret_wire::event_spec::MlsHistoryRecovery,
+        >::new(
+            ScopeRef::realm(realm.clone()),
+            actor.clone(),
+            HistoryRecoveryProgress::Endpoint(checkpoint),
+        )
+        .unwrap()
+        .author_with_digest_suite(at, suite)
+        .unwrap();
+        arkret_signatures::sign_event(
+            &mut authored,
+            &arkret_signatures::Ed25519DetachedJwsSigner::from_seed([7; 32], method),
+            arkret_signatures::SignEventOptions::new().with_created_at(at),
+        )
+        .unwrap();
+        let mut original = authored.into_event();
+        verify_native_proof(&original, &realm, &endpoint).unwrap();
+        let mut wrong = endpoint.clone();
+        wrong.signature_key_base64url = key(8);
+        assert!(verify_native_proof(&original, &realm, &wrong).is_err());
+        wrong = endpoint.clone();
+        wrong.endpoint = EndpointId::AgentRuntime {
+            verification_method: DidUrl::new(format!("{method}-2")).unwrap(),
+        };
+        assert!(verify_native_proof(&original, &realm, &wrong).is_err());
+        original.executed_by = Some(actor);
+        assert!(verify_native_proof(&original, &realm, &endpoint).is_err());
+    }
 }

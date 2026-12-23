@@ -6687,14 +6687,28 @@ BEGIN
  ELSE RETURN NEW;
  END IF;
  UPDATE mls_welcome_deliveries w SET state='invalidated'
- WHERE w.realm_id=NEW.realm_id AND w.state IN ('queued','deferred')
+ WHERE w.state IN ('queued','deferred')
  AND (w.delivery_json->'recipient_actor_id'=actor OR (w.recipient_endpoint_kind='agent_runtime'
      AND EXISTS(SELECT 1 FROM agent_principals a WHERE a.id=w.recipient
        AND a.controller_principal_id=actor#>>'{account_id,principal_id}'
        AND w.delivery_json#>>'{recipient_actor_id,account_id,station_id}'=actor#>>'{account_id,station_id}')))
- AND (NEW.membership IN ('leave','ban') OR EXISTS (
+ AND (
+   (w.realm_id=NEW.realm_id AND (NEW.membership IN ('leave','ban') OR EXISTS (
      SELECT 1 FROM stream_commits c WHERE c.event_pk=w.commit_event_pk AND c.realm_id=NEW.realm_id
-       AND c.stream_position<NEW.current_stream_position));
+       AND c.stream_position<NEW.current_stream_position)))
+   OR (
+     -- Only Agent delivery depends on source membership. The controller's
+     -- own private device membership survives a project leave. Never compare
+     -- the two streams' positions or infer termination from an initial join.
+     w.recipient_endpoint_kind='agent_runtime' AND
+     (NEW.membership IN ('leave','ban') OR
+       (TG_OP='UPDATE' AND OLD.membership='join'
+        AND OLD.current_stream_position<NEW.current_stream_position))
+     AND EXISTS (SELECT 1 FROM sidecar_current_states s
+       WHERE s.source_realm_id=NEW.realm_id AND s.sidecar_id=w.realm_id
+         AND (s.controller_account_id=actor->'account_id' OR w.delivery_json->'recipient_actor_id'=actor))
+   )
+ );
  RETURN NEW;
 END $$;
 CREATE TRIGGER end_member_welcomes AFTER INSERT OR UPDATE ON member_state_current_states

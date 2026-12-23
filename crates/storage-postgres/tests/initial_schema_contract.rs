@@ -29,8 +29,31 @@ fn push_registration_outcomes_are_keyed_by_source_and_registration() {
 }
 
 #[test]
-fn initial_migration_supports_awaiting_source_commit() {
-    assert!(INITIAL_UP.contains("awaiting_source_commit"));
+fn initial_migration_indexes_committed_agent_authorizations_without_pairing_receipts() {
+    let principal = INITIAL_UP
+        .split_once("CREATE TABLE public.agent_principals (")
+        .unwrap()
+        .1
+        .split_once(");")
+        .unwrap()
+        .0;
+    for column in [
+        "authorized_event_ref text",
+        "authorized_public_key_digest text",
+        "authorized_key_event jsonb",
+    ] {
+        assert!(principal.contains(column), "missing {column}");
+    }
+    for retired in [
+        "agent_pairing_receipts",
+        "pending_pairing_commit_intent",
+        "awaiting_source_commit",
+    ] {
+        assert!(
+            !INITIAL_UP.contains(retired),
+            "retired pairing state {retired}"
+        );
+    }
 }
 
 #[test]

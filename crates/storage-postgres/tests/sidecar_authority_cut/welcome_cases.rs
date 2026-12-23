@@ -425,7 +425,7 @@ pub(super) async fn owned_welcome_held_delivery_scenario(
         .unwrap();
     assert!(
         matches!(&error, coland_storage::PersistenceError::Conflict(reason)
-        if reason == "revision_unavailable: current private Sidecar delivery authority is unavailable"),
+        if reason == "revision_unavailable: Welcome is not currently deliverable"),
         "{error}"
     );
     assert_eq!(
@@ -497,10 +497,9 @@ pub(super) async fn owned_welcome_held_delivery_scenario(
             .err()
             .unwrap();
         assert!(
-            error
-                .to_string()
-                .contains("Agent management refuses content disclosure"),
-            "the exact {operation} ceiling must reject at its registered management gate: {error}"
+            matches!(&error, coland_storage::PersistenceError::Conflict(reason)
+                if reason == "revision_unavailable: Welcome is not currently deliverable"),
+            "the {operation} ceiling must stop disclosure at the queued Welcome gate: {error}"
         );
         assert_eq!(
             owned_welcome_footprint(

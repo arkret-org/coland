@@ -196,10 +196,30 @@ pub fn agent_control_event(
     agent: &AccountId,
     agent_pcr: &RealmId,
     authorization_ref: &str,
-    mut payload: serde_json::Value,
+    payload: serde_json::Value,
     at: arkret_canonical::Timestamp,
 ) -> arkret_wire::Event {
-    certify_runtime(&mut payload, controller);
+    agent_control_event_with_seed(
+        controller,
+        agent,
+        agent_pcr,
+        authorization_ref,
+        payload,
+        at,
+        AUTHORIZED_RUNTIME_SEED,
+    )
+}
+
+pub fn agent_control_event_with_seed(
+    controller: &device_authorization_history::DeviceHistoryFixture,
+    agent: &AccountId,
+    agent_pcr: &RealmId,
+    authorization_ref: &str,
+    mut payload: serde_json::Value,
+    at: arkret_canonical::Timestamp,
+    seed: [u8; 32],
+) -> arkret_wire::Event {
+    certify_runtime(&mut payload, controller, seed);
     let mut event = arkret_wire::test_support::raw_event_for_actor_at(
         EventKind::AgentKeyAuthorize.as_str(),
         arkret_wire::ScopeRef::Realm {
@@ -230,11 +250,27 @@ pub fn runtime_key_authorization(
     expected_control_commit_id: &arkret_wire::StreamCommitId,
     at: arkret_canonical::Timestamp,
 ) -> serde_json::Value {
+    runtime_key_authorization_with_seed(
+        agent_did,
+        controller,
+        expected_control_commit_id,
+        at,
+        AUTHORIZED_RUNTIME_SEED,
+    )
+}
+
+pub fn runtime_key_authorization_with_seed(
+    agent_did: &arkret_wire::Did,
+    controller: &AccountId,
+    expected_control_commit_id: &arkret_wire::StreamCommitId,
+    at: arkret_canonical::Timestamp,
+    seed: [u8; 32],
+) -> serde_json::Value {
     let mut payload = crate::agent_origin::agent_key_authorization(
         agent_did,
         &controller.principal_id,
         "runtime-1",
-        AUTHORIZED_RUNTIME_SEED,
+        seed,
         Vec::new(),
         at,
     );
@@ -248,6 +284,7 @@ pub fn runtime_key_authorization(
 fn certify_runtime(
     authorization: &mut serde_json::Value,
     controller: &device_authorization_history::DeviceHistoryFixture,
+    seed: [u8; 32],
 ) {
     use arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload;
     use arkret_signatures::endpoint_auth::{
@@ -282,11 +319,8 @@ fn certify_runtime(
         candidate_pop_signature: empty.clone(),
         issuer_signature: empty,
     };
-    cert.candidate_pop_signature = sign_endpoint_input(
-        &capability_candidate_pop_input(&cert).unwrap(),
-        &AUTHORIZED_RUNTIME_SEED,
-    )
-    .unwrap();
+    cert.candidate_pop_signature =
+        sign_endpoint_input(&capability_candidate_pop_input(&cert).unwrap(), &seed).unwrap();
     countersign_endpoint_capability(&mut cert, &controller.founding_device_signing_seed).unwrap();
     authorization["endpoint_capability_certificate"] = serde_json::to_value(cert).unwrap();
     authorization["expires_at"] =
@@ -299,8 +333,18 @@ pub fn first_runtime_key_claim(
     agent_pcr_id: &RealmId,
     at: arkret_canonical::Timestamp,
 ) -> arkret_wire::agent_runtime_key_claim::AgentRuntimeKeyClaim {
+    first_runtime_key_claim_with_seed(agent, controller, agent_pcr_id, at, AUTHORIZED_RUNTIME_SEED)
+}
+
+pub fn first_runtime_key_claim_with_seed(
+    agent: &AccountId,
+    controller: &AccountId,
+    agent_pcr_id: &RealmId,
+    at: arkret_canonical::Timestamp,
+    seed: [u8; 32],
+) -> arkret_wire::agent_runtime_key_claim::AgentRuntimeKeyClaim {
     arkret_signatures::agent::build_agent_runtime_key_claim(
-        &ed25519_dalek::SigningKey::from_bytes(&AUTHORIZED_RUNTIME_SEED),
+        &ed25519_dalek::SigningKey::from_bytes(&seed),
         agent.clone(),
         controller.clone(),
         agent_pcr_id.clone(),

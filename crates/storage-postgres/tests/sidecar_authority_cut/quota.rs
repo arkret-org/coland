@@ -32,7 +32,7 @@ pub(super) async fn owned_consumer_quota_scenario() {
     let default = Box::pin(ordinary_realm::source_request(&fixture.pool,
         ordinary_realm::next_request_for_actor(&strand.authority_commit, EventKind::RealmDefaultStrandSet,
             ActorId::account(fixture.founder.clone()),
-            serde_json::json!({"realm_id":realm,"strand_id":strand_id,"expected_default_strand_id":null}),
+            serde_json::json!({"strand_id":strand_id,"expected_default_strand_id":null}),
             at + jiff::SignedDuration::from_millis(1)))).await;
     fixture_commit_step(&fixture.pool, default.clone())
         .await
@@ -40,7 +40,7 @@ pub(super) async fn owned_consumer_quota_scenario() {
     let quota = Box::pin(owned_consumer_root_grant(&fixture, &default.authority_commit,
         &controller, &["ak.message.create"], serde_json::json!([{"kind":"realm","realm_id":realm}]),
         Some(serde_json::json!([{"constraint_kind":"quota","constraint_subkind":"rate","effect":"allow",
-            "max_operation_count":1,"period":"P1D","constraint_scope":"per_actor"}])))).await;
+            "max_operation_count":1,"period_ms":86400000,"constraint_scope":"per_actor"}])))).await;
     fixture_commit_step(&fixture.pool, quota.clone())
         .await
         .unwrap();
@@ -48,7 +48,14 @@ pub(super) async fn owned_consumer_quota_scenario() {
         arkret_wire::GrantId::from_event_id(&quota.authority_commit.event.event_id);
     let mut head = quota.authority_commit.clone();
     for agent in &fixture.agents {
-        let issued = head.commit.committed_at + jiff::SignedDuration::from_millis(1);
+        let evidence =
+            owned_consumer_grant_scope_step(agent._vault.state.clone(), agent.endpoint.clone())
+                .await;
+        let issued = head
+            .commit
+            .committed_at
+            .max(evidence.accepted_binding().verified_at)
+            + jiff::SignedDuration::from_millis(1);
         let source =
             arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef::OwnedAgent {
                 realm_id: realm.clone(),
@@ -68,10 +75,7 @@ pub(super) async fn owned_consumer_quota_scenario() {
             issued,
         );
         let mut grant = Box::pin(ordinary_realm::source_request(&fixture.pool, grant)).await;
-        grant.agent_grant_scope_evidence = Some(
-            owned_consumer_grant_scope_step(agent._vault.state.clone(), agent.endpoint.clone())
-                .await,
-        );
+        grant.agent_grant_scope_evidence = Some(evidence);
         fixture_commit_step(&fixture.pool, grant.clone())
             .await
             .unwrap();

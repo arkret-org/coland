@@ -233,19 +233,9 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         drop(conn);
         // Materialize the serving layer's local endpoint index from the same
         // accepted Agent PCR and runtime authorization used by the cut above.
-        let mut record = if content_scope.is_some() {
-            coland_storage::AgentStore::get(
-                &coland_storage_postgres::PgAgentStore { pool: pool.clone() }, agent.principal_id.as_str(),
-            ).await.unwrap().unwrap()
-        } else {
-            coland_storage::AgentPrincipalRecord::new(
-            agent.principal_id.to_string(),
-            controller.principal_id.to_string(),
-            genesis.event.require_realm_id().expect("Realm fixture").to_string(),
-            arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
-            genesis.commit.committed_at,
-        )
-        };
+        let mut record = coland_storage::AgentStore::get(
+            &coland_storage_postgres::PgAgentStore { pool: pool.clone() }, agent.principal_id.as_str(),
+        ).await.unwrap().unwrap();
         record.controller_account_pk = Some(coland_storage::AccountPk(owner));
         record.authorized_event_ref = Some(key_event.event_id.to_string());
         record.authorized_verification_method = Some(method.to_string());
@@ -259,8 +249,15 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         ).unwrap();
         record.signer_resolution_evidence_ref = Some(evidence.signer_evidence_ref().unwrap());
         record.current_signer_evidence = Some(evidence);
-        record.authorized_public_key_digest =
-            Some(arkret_canonical::canonical_sha256(&key_event.payload["public_key"]).unwrap());
+        // Preserve the accepted key commitment when binding the local owner.
+        let key = arkret_models_identity::agent_signer_evidence::AgentAuthorizedSigningKey::from_event(
+            &key_event,
+        ).unwrap();
+        assert_eq!(
+            record.authorized_public_key_digest.as_deref(),
+            Some(key.public_key_digest.as_str()),
+            "local owner indexing must retain the original runtime key digest",
+        );
 
         coland_storage::AgentStore::put(
             &coland_storage_postgres::PgAgentStore { pool: pool.clone() },

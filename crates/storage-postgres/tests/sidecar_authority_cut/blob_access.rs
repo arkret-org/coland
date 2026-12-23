@@ -392,46 +392,44 @@ async fn owned_consumer_device_messages_refusal(
         fixture_commit_step(pool, leave).await.unwrap();
     }
     let before = owned_welcome_footprint(pool, realm, &endpoint.pcr_realm_id).await;
-    let private_before = if require_zero_newcut {
-        Some(owned_consumer_private_queue_cut_footprint(pool).await)
+    // client-sync §10: only the affected Welcomes disappear. The endpoint
+    // remains valid, and an empty page must not issue any ACK or cursor.
+    let expected_state = if policy_deny {
+        "deferred"
     } else {
-        None
+        "invalidated"
     };
-    let mut refused = Box::pin(owned_consumer_http_get(
+    let expected_count = if require_zero_newcut { 2 } else { 1 };
+    let private_before = owned_consumer_private_queue_cut_footprint(
+        pool,
+        expected_count,
+        if policy_deny { "queued" } else { "invalidated" },
+    )
+    .await;
+    let mut response = Box::pin(owned_consumer_http_get(
         http,
         path,
         arkret_wire::ServiceOperationId::SELF_DEVICE_MESSAGES_READ_LIST_V1,
     ))
     .await;
-    assert_eq!(
-        refused.status_code,
-        Some(salvo::http::StatusCode::FORBIDDEN)
-    );
-    let bytes = owned_consumer_take_response_bytes(&mut refused)
-        .await
-        .unwrap();
-    let problem = serde_json::from_slice::<arkret_wire::Problem>(&bytes).unwrap();
-    assert_eq!(
-        problem.error_code(),
-        Some(arkret_wire::error_codes::ErrorCode::CapabilityDenied)
-    );
-    let public = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap();
-    assert!(
-        public.get("deliveries").is_none()
-            && public.get("acknowledgement_token").is_none()
-            && public.get("next_cursor").is_none(),
-        "refused route emits no Welcome or private queue coordinates"
-    );
+    assert_eq!(response.status_code, Some(salvo::http::StatusCode::OK));
+    let page = owned_consumer_take_response_json::<
+        arkret_models_kernel::device_messages::DeviceMessagesGetResponseBody,
+    >(&mut response)
+    .await
+    .unwrap();
+    assert!(page.deliveries.is_empty());
+    assert!(page.acknowledgement_token.is_none() && page.next_cursor.is_none());
+    assert!(!page.has_more && !page.lost.unwrap_or(false));
     assert!(
         before == owned_welcome_footprint(pool, realm, &endpoint.pcr_realm_id).await,
         "refused physical read cannot consume Welcome, quota, notification or relay effects"
     );
-    if let Some(before) = private_before {
-        assert!(
-            before == owned_consumer_private_queue_cut_footprint(pool).await,
-            "refused continuation cannot allocate an ACK/cursor cut or mutate queue progress"
-        );
-    }
+    assert_eq!(
+        private_before,
+        owned_consumer_private_queue_cut_footprint(pool, expected_count, expected_state).await,
+        "no new ACK or cursor, no queue mutation beyond the verified visibility state"
+    );
 }
 
 pub(super) async fn case_owned_agent_device_messages_rechecks_owner_leave_before_signed_welcome_bytes()

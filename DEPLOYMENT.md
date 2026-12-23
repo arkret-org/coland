@@ -863,6 +863,20 @@ Coland keeps the current pre-1.0 schema in
 run that migration as a unit; the historical per-feature R3 migration list is
 no longer part of this repository.
 
+An existing database with the initial migration recorded will **not** replay
+edits to that migration at startup. Before enabling Sidecar delivery on such
+a database, verify that the installed `invalidate_member_welcomes()` function
+covers the source Realm through `sidecar_current_states`. For an otherwise
+matching baseline, pause writers and delivery, take a backup, and replace
+the function in a transaction using the exact definition from the current
+initial migration with `CREATE OR REPLACE FUNCTION`. Preserve the existing
+`end_member_welcomes` trigger. Reconcile pending Sidecar Welcomes against
+accepted source membership history before resuming delivery. Invalidate
+only proven ended bindings, retaining their identity and claim records.
+Do not treat a policy pause as termination or compare positions across
+the two Realms. If the baseline differs elsewhere, validate the upgrade
+on a restored copy first.
+
 ### `ak.realm.media_service.foci[]` shape
 
 R3 uses a `foci[]` array so that a realm can advertise multiple

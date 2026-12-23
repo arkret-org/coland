@@ -328,7 +328,7 @@ async fn controller_rejoin_case() {
         &leave.authority_commit,
         EventKind::MemberState,
         ActorId::account(controller.clone()),
-        json!({"member_actor_id":ActorId::account(controller.clone()),"membership":"join"}),
+        json!({"realm_id":realm,"member_actor_id":ActorId::account(controller.clone()),"membership":"join"}),
         rejoin_at,
     );
     let rejoin = ordinary_realm::source_request(pool, rejoin).await;

@@ -336,10 +336,9 @@ pub(super) async fn owned_consumer_queue_later_welcome(
         .await
         .unwrap()
         .unwrap();
-    assert!(
-        accepted_runtime.runtime_bindings().is_ok(),
-        "continuation starts with the original accepted runtime binding"
-    );
+    accepted_runtime
+        .runtime_bindings()
+        .expect("continuation starts with the original accepted runtime binding");
     let accepted_key_digest =
         arkret_signatures::agent::agent_runtime_public_key_digest(&authorization.public_key)
             .unwrap();
@@ -669,6 +668,8 @@ pub(super) async fn owned_consumer_queue_later_welcome(
 
 pub(super) async fn owned_consumer_private_queue_cut_footprint(
     pool: &coland_storage_postgres::PgPool,
+    count: usize,
+    expected_state: &str,
 ) -> String {
     use diesel_async::RunQueryDsl;
     #[derive(diesel::QueryableByName)]
@@ -683,7 +684,14 @@ pub(super) async fn owned_consumer_private_queue_cut_footprint(
         'cursor',(SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY id),'[]'::jsonb) FROM sync_cursor_handles x), \
         'queue',(SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY welcome_id),'[]'::jsonb) FROM mls_welcome_deliveries x)) AS value"
     ).get_result::<Row>(&mut *conn).await.unwrap();
-    arkret_canonical::canonical_sha256(&row.value).unwrap()
+    let mut snapshot = row.value;
+    let queue = snapshot["queue"].as_array_mut().unwrap();
+    assert_eq!(queue.len(), count);
+    for welcome in queue {
+        assert_eq!(welcome["state"], expected_state);
+        welcome.as_object_mut().unwrap().remove("state");
+    }
+    arkret_canonical::canonical_sha256(&snapshot).unwrap()
 }
 
 pub(super) async fn owned_consumer_exact_welcome_cursor(

@@ -1316,6 +1316,7 @@ async fn owned_agent_join_requires_complete_binding_after_active_genesis() {
 // retains its complete accepted PCR/DID binding, real runtime signature and
 // encrypted verifier custody through the original production owners.
 struct OwnedConsumerCandidate {
+    runtime_seed: [u8; 32],
     account: AccountId,
     genesis: coland_storage::AuthorityCommitTransaction,
     endpoint: coland_storage::AgentEndpointGuard,
@@ -1453,21 +1454,24 @@ async fn owned_consumer_fixture_with_constraints(
             arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(2),
         )
         .max(genesis.commit.committed_at);
-        let mut authorization = sidecar_agent::runtime_key_authorization(
+        let runtime_seed = [0x61u8.checked_add(u8::try_from(index).unwrap()).unwrap(); 32];
+        let mut authorization = sidecar_agent::runtime_key_authorization_with_seed(
             &did,
             &controller.history.account,
             &genesis.commit.commit_id,
             key_at,
+            runtime_seed,
         );
         authorization["agent_key_scope"] = serde_json::to_value(&scope).unwrap();
         authorization["audience"] = serde_json::json!([station.core]);
-        let key = sidecar_agent::agent_control_event(
+        let key = sidecar_agent::agent_control_event_with_seed(
             &controller.history,
             &account,
             &genesis.event.require_realm_id().expect("Realm fixture"),
             genesis.event.event_id.as_str(),
             authorization,
             key_at,
+            runtime_seed,
         );
         let committed = sidecar_agent::station_successor(
             &genesis.commit,
@@ -1487,11 +1491,12 @@ async fn owned_consumer_fixture_with_constraints(
                 recipient_queue_capacity: 0,
             },
             queued_at: committed.committed_at,
-            agent_runtime_key_claim: Some(sidecar_agent::first_runtime_key_claim(
+            agent_runtime_key_claim: Some(sidecar_agent::first_runtime_key_claim_with_seed(
                 &account,
                 &controller.history.account,
                 &genesis.event.require_realm_id().unwrap(),
                 key_at,
+                runtime_seed,
             )),
         };
         fixture_agent_control_step(pool.clone(), key_write)
@@ -1561,6 +1566,7 @@ async fn owned_consumer_fixture_with_constraints(
         );
         head = public.authority_commit;
         agents.push(OwnedConsumerCandidate {
+            runtime_seed,
             account,
             genesis,
             endpoint,
@@ -1599,7 +1605,7 @@ fn owned_consumer_signed_request(
     let event = device_authorization_history::sign_event(
         event,
         agent.endpoint.verification_method.clone(),
-        [0x61; 32],
+        agent.runtime_seed,
     );
     assert!(event.executed_by.is_none());
     assert!(event.account_device_producer().unwrap().is_none());
@@ -1613,7 +1619,7 @@ fn owned_consumer_signed_request(
         &envelope,
         &event.actor_id,
         &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
-            bytes: ed25519_dalek::SigningKey::from_bytes(&[0x61; 32])
+            bytes: ed25519_dalek::SigningKey::from_bytes(&agent.runtime_seed)
                 .verifying_key()
                 .as_bytes()
                 .to_vec(),
@@ -1697,6 +1703,19 @@ async fn owned_consumer_root_grant(
     if let Some(constraints) = constraints {
         grant["constraints"] = constraints;
     }
+    // The accepted scope evidence must predate the Station commit.
+    let evidence = if let Some(agent) = fixture
+        .agents
+        .iter()
+        .find(|agent| subject.as_account_id() == Some(&agent.account))
+    {
+        Some(
+            owned_consumer_grant_scope_step(agent._vault.state.clone(), agent.endpoint.clone())
+                .await,
+        )
+    } else {
+        None
+    };
     let request = ordinary_realm::next_request_for_actor(
         previous,
         EventKind::CapabilityGrant,
@@ -1711,16 +1730,7 @@ async fn owned_consumer_root_grant(
             + jiff::SignedDuration::from_millis(1),
     );
     let mut request = Box::pin(ordinary_realm::source_request(&fixture.pool, request)).await;
-    if let Some(agent) = fixture
-        .agents
-        .iter()
-        .find(|agent| subject.as_account_id() == Some(&agent.account))
-    {
-        request.agent_grant_scope_evidence = Some(
-            owned_consumer_grant_scope_step(agent._vault.state.clone(), agent.endpoint.clone())
-                .await,
-        );
-    }
+    request.agent_grant_scope_evidence = evidence;
     request
 }
 
@@ -1900,7 +1910,10 @@ async fn owned_consumer_http_for_endpoint_with_storage(
             ),
             (
                 "COLAND_KEYSTORE_MASTER_KEY".to_owned(),
-                arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
+                base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    rand::random::<[u8; 32]>(),
+                ),
             ),
         ]);
         config.key_store = coland_http::config::KeyStoreConfig::from_values(&values).unwrap();
@@ -3231,7 +3244,7 @@ async fn native_public_reply_quota_or_unknown_future_fields_never_consume() {
     fixture_step(fixture_future(|| async {
         for constraints in [
             serde_json::json!([{"constraint_kind":"quota","constraint_subkind":"rate","effect":"allow",
-                "max_operation_count":1,"period":"P1D","constraint_scope":"per_realm"}]),
+                "max_operation_count":1,"period_ms":86400000,"constraint_scope":"per_realm"}]),
             serde_json::json!([{"constraint_kind":"field_access","effect":"allow","allowed_write_fields":["metadata.title"]}]),
         ] {
             let fixture = Box::pin(native_reply_preparation_fixture(Some(constraints), true, jiff::SignedDuration::from_hours(1))).await;
@@ -3744,7 +3757,9 @@ async fn agent_content_session_owned_grant_requires_current_source_and_never_rev
         let mut request = content_session_request(&fixture, Some(strand));
         request.requested_scope = vec!["ak.message.create".to_owned()];
         assert!(content_session_source(pool, &request).await.unwrap().granted_scope.is_empty());
-        at = parent.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1);
+        let evidence = owned_consumer_grant_scope_step(agent._vault.state.clone(), agent.endpoint.clone()).await;
+        at = parent.authority_commit.commit.committed_at.max(evidence.accepted_binding().verified_at)
+            + jiff::SignedDuration::from_millis(1);
         let source = arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef::OwnedAgent {
             realm_id: realm.clone(), controller_account_id: fixture.controller.history.account.clone(),
             controller_join_event_id: fixture.controller_join.event.event_id.clone(), agent_join_event_id: agent.join.event.event_id.clone(),
@@ -3755,7 +3770,7 @@ async fn agent_content_session_owned_grant_requires_current_source_and_never_rev
                 "constraints":[{"constraint_kind":"authority_control","effect":"allow","max_authority_depth":0,"authority_regrant_allowed":false}],
                 "issuer_authority_refs":[source],"issued_at":arkret_canonical::format_timestamp_canonical(at)}}), at);
         let mut granted = Box::pin(ordinary_realm::source_request(pool, granted)).await;
-        granted.agent_grant_scope_evidence = Some(owned_consumer_grant_scope_step(agent._vault.state.clone(), agent.endpoint.clone()).await);
+        granted.agent_grant_scope_evidence = Some(evidence);
         fixture_commit_step(pool, granted.clone()).await.unwrap();
         let actual = content_session_source(pool, &request).await.unwrap();
         assert_eq!(actual.granted_scope, request.requested_scope);

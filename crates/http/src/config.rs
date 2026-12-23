@@ -1919,7 +1919,7 @@ fn load_object_storage_config(
                 .unwrap_or_else(|| std::env::temp_dir().join("coland-objects"));
             Ok(ObjectStorageConfig::Local { root, prefix })
         }
-        "s3" => {
+        "s3" | "s3-compatible" => {
             let bucket = required_env(values, "COLAND_OBJECT_STORAGE_S3_BUCKET")?;
             let region = env_non_empty(values, "COLAND_OBJECT_STORAGE_S3_REGION")
                 .unwrap_or_else(|| "us-east-1".to_owned());
@@ -1948,7 +1948,9 @@ fn load_object_storage_config(
             })
         }
         other => {
-            anyhow::bail!("COLAND_OBJECT_STORAGE_BACKEND must be filesystem or s3, got {other}")
+            anyhow::bail!(
+                "COLAND_OBJECT_STORAGE_BACKEND must be filesystem, s3 or s3-compatible, got {other}"
+            )
         }
     }
 }
@@ -2449,6 +2451,36 @@ fn lookup(values: &BTreeMap<String, String>, name: &str) -> Result<String, std::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn s3_compatible_alias_preserves_s3_config_and_validation() {
+        let backend = "COLAND_OBJECT_STORAGE_BACKEND";
+        let mut values = BTreeMap::from([
+            (backend.to_owned(), "s3".to_owned()),
+            ("COLAND_OBJECT_STORAGE_S3_BUCKET".into(), "media".into()),
+            (
+                "COLAND_OBJECT_STORAGE_S3_ENDPOINT".into(),
+                "https://objects.example.com".into(),
+            ),
+            (
+                "COLAND_OBJECT_STORAGE_S3_FORCE_PATH_STYLE".into(),
+                "false".into(),
+            ),
+        ]);
+        let expected = load_object_storage_config(&values).unwrap();
+        values.insert(backend.into(), "s3-compatible".into());
+        let actual = load_object_storage_config(&values).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.backend_name(), "s3");
+
+        values.remove("COLAND_OBJECT_STORAGE_S3_BUCKET");
+        let error = load_object_storage_config(&values).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("COLAND_OBJECT_STORAGE_S3_BUCKET")
+        );
+    }
 
     #[test]
     fn last_resort_requires_explicit_standard_deployment_consent() {

@@ -25,6 +25,8 @@ fn challenge(connection: &str, nonce: &str) -> WebsocketAuthChallengeRecord {
 fn replay(jti: &str) -> WebsocketAuthReplayRecord {
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     WebsocketAuthReplayRecord {
+        challenge_started: std::time::Instant::now(),
+        proof_iat: at.as_second(),
         cnf_jkt: "holder-thumbprint".to_owned(),
         jti: jti.to_owned(),
         proof_context: arkret_wire::websocket_binding::WEBSOCKET_AUTH_REPLAY_CONTEXT.to_owned(),
@@ -141,7 +143,8 @@ async fn expired_or_unknown_challenge_consumes_no_replay_entry() {
     c.issued_at -= SignedDuration::from_secs(10);
     c.expires_at -= SignedDuration::from_secs(10);
     store.prepare_challenge(&c).await.unwrap();
-    let r = replay("never-accepted");
+    let mut r = replay("never-accepted");
+    r.challenge_started -= std::time::Duration::from_secs(5);
     assert!(
         !store
             .consume_challenge(&c.connection_id, &c.nonce, &r)

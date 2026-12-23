@@ -201,6 +201,7 @@ fn test_session(actor: &str) -> SessionRecord {
         },
         audience: "did:web:coland.test".to_owned(),
         session_public_key: None,
+        issuer_clock: None,
         session_grant: None,
         expires_at: now() + jiff::SignedDuration::from_mins(5),
         created_at: now(),

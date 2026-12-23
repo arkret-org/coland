@@ -2096,11 +2096,11 @@ fn validate_peer_claim_time_window(body: &KeyPackagesClaimRequestBody) -> Result
         | PeerKeyPackageRequesterAuthorization::Agent { signed_at, .. } => *signed_at,
     };
     let current = now();
-    if signed_at > current + jiff::SignedDuration::from_secs(60)
-        || body.expires_at <= signed_at
-        || body.expires_at.duration_since(signed_at) > jiff::SignedDuration::from_mins(5)
-        || body.expires_at <= current
-    {
+    if !arkret_wire::ProtocolTimeToleranceScenario::ClaimRequest.accepts_window(
+        signed_at,
+        body.expires_at,
+        current,
+    ) {
         return Err(peer_claim_schema_violation(
             "peer KeyPackage claim authorization time window is invalid",
         ));
@@ -4068,7 +4068,11 @@ async fn receipt_matches_welcome_binding(
         .find(|record| record.claim_id == claim_id)
         .ok_or_else(|| AppError::internal("the bound claim is not in its outcome"))?;
     let request = &record.claim_attestation;
-    if commit.commit.committed_at >= record.claim_attestation.expires_at {
+    if !arkret_wire::ProtocolTimeToleranceScenario::MlsClaimReplay.accepts_window(
+        request.claimed_at,
+        request.expires_at,
+        commit.commit.committed_at,
+    ) {
         return Err(mismatch(
             "the Add was not admitted within the original claim window",
         ));

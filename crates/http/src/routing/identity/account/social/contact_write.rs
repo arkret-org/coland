@@ -405,7 +405,8 @@ async fn validate_request_acceptance_receipt(
         || request_event.actor_id != receipt.core.holder.contact_actor_id()
         || requested_payload.peer != receipt.core.peer
         || request_digest != receipt.core.request_digest()
-        || receipt.core.accepted_at < request_event.created_at
+        || !arkret_wire::ProtocolTimeToleranceScenario::ContactOperation
+            .accepts_at(request_event.created_at, receipt.core.accepted_at)
     {
         return Err(crate::app_error!(
             FailedPrecondition,

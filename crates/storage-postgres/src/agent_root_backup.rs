@@ -46,7 +46,8 @@ pub(crate) fn active_recipient(
     now: Timestamp,
 ) -> Option<&arkret_models_crypto::RecoveryKeyEntry> {
     if policy.validate_shape().is_err()
-        || policy.issued_at > now
+        || !arkret_wire::ProtocolTimeToleranceScenario::RecoveryKey
+            .accepts_at(policy.issued_at, now)
         || policy.not_before.is_some_and(|t| t > now)
         || policy.expires_at.is_some_and(|t| t <= now)
     {
@@ -279,7 +280,8 @@ async fn current(
             != Some(&provision.controller_principal_id)
         || key.agent_id != endpoint.agent_id
         || key.verification_method != endpoint.verification_method
-        || key.issued_at > now
+        || !arkret_wire::ProtocolTimeToleranceScenario::AgentAuthorization
+            .accepts_at(key.issued_at, now)
     {
         return Err(denied());
     }

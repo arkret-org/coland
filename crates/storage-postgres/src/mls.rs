@@ -296,17 +296,19 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         )>,
     > {
         let mut conn = pg_conn(&self.pool).await?;
+        let cut =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         sql_query("WITH due AS (
             SELECT source_id, claim_request_token FROM peer_keypackage_claims
             WHERE keypackage_id IS NOT NULL AND key_package_use='single_use'
               AND outcome IS NOT NULL AND state IN ('claimed','revoked','expired','consumed')
-              AND claim_expires_at_unix_ms<=extract(epoch FROM clock_timestamp())*1000
-              AND (finality_retry_at IS NULL OR finality_retry_at<=clock_timestamp())
+              AND claim_expires_at_unix_ms<=$3
+              AND (finality_retry_at IS NULL OR finality_retry_at<=$4)
               AND (source_id,claim_request_token)>($1,$2)
             ORDER BY source_id,claim_request_token LIMIT 16 FOR UPDATE SKIP LOCKED
         ), reserved AS (
             UPDATE peer_keypackage_claims p SET
-              finality_retry_at=clock_timestamp()+interval '1 minute'*(1<<p.finality_retry_exponent),
+              finality_retry_at=$4::timestamptz+interval '1 minute'*(1<<p.finality_retry_exponent),
               finality_retry_exponent=least(5,p.finality_retry_exponent+1)
             FROM due WHERE (p.source_id,p.claim_request_token)=(due.source_id,due.claim_request_token)
             RETURNING p.*
@@ -315,6 +317,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             WHERE NOT EXISTS(SELECT 1 FROM keypackage_claim_welcome_bindings b WHERE b.claim_id=e->>'claim_id' AND b.source_id=l.source_id AND b.claim_request_token=l.claim_request_token)
               AND NOT EXISTS(SELECT 1 FROM mls_claim_entry_finalities f WHERE f.source_id=l.source_id AND f.claim_request_token=l.claim_request_token AND f.claim_id=e->>'claim_id')), '[]'::jsonb))
             AS payload FROM reserved l ORDER BY source_id,claim_request_token").bind::<Text,_>(after.0).bind::<Text,_>(after.1)
+            .bind::<BigInt,_>(cut.as_millisecond()).bind::<diesel::sql_types::Timestamptz,_>(cut)
             .get_results::<crate::JsonPayloadRow>(&mut conn).await.map_err(PersistenceError::database)?.into_iter()
             .map(|r|serde_json::from_value(r.payload).map_err(PersistenceError::database)).collect()
     }
@@ -325,6 +328,11 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         authority: &serde_json::Value,
     ) -> PersistenceResult<()> {
         let mut conn = pg_conn(&self.pool).await?;
+        if !proof.is_timely_at(arkret_canonical::Timestamp::now()) {
+            return Err(PersistenceError::Conflict(
+                "invalid finality proof observation time".into(),
+            ));
+        }
         let original = &proof.claim_attestation;
         sql_query("INSERT INTO mls_claim_entry_finalities(source_id,claim_request_token,claim_id,proof,governance_resolution,authority_bundle)
             SELECT l.source_id,l.claim_request_token,$3,$4,$5,$6 FROM peer_keypackage_claims l CROSS JOIN LATERAL jsonb_array_elements(l.outcome->'claims') e
@@ -398,8 +406,8 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                 arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
             if !endpoint.window().permits_at(issued_at)
                 || !endpoint.window().permits_at(checked)
-                || issued_at > checked
-                || checked >= expiry
+                || !arkret_wire::ProtocolTimeToleranceScenario::MlsReservation
+                    .accepts_window(issued_at, expiry, checked)
             {
                 return Err(denied().into());
             }

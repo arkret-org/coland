@@ -414,6 +414,8 @@ pub struct AppConfig {
     /// unless `development_mode` is on. See [`crate::failpoints`].
     pub failpoints: crate::failpoints::FailpointRegistry,
     pub session_grant_introspection_url: Option<String>,
+    /// Only supply bounds guaranteed across requests to this Account Authority.
+    pub issuer_clock_bounds: coland_storage::session_budget::IssuerClockBounds,
     /// Fixed logout endpoint on the registered Authority origin.
     pub auth_session_logout_url: Option<String>,
     pub internal_authority_shared_secret: Option<String>,
@@ -1044,6 +1046,7 @@ impl AppConfig {
             probes: ConformanceProbes::default(),
             failpoints: crate::failpoints::FailpointRegistry::disabled(),
             session_grant_introspection_url: None,
+            issuer_clock_bounds: Default::default(),
             auth_session_logout_url: None,
             internal_authority_shared_secret: None,
             internal_authority_channel: None,
@@ -1648,6 +1651,21 @@ impl AppConfig {
             probes: ConformanceProbes::resolve(values, development_mode)?,
             failpoints,
             session_grant_introspection_url,
+            issuer_clock_bounds: coland_storage::session_budget::IssuerClockBounds {
+                sample: match (
+                    env_u64(values, "COLAND_ISSUER_RATE_ERROR_PPM")?,
+                    env_u64(values, "COLAND_ISSUER_SAMPLE_ERROR_MS")?,
+                ) {
+                    (None, None) => None,
+                    (Some(ppm), Some(ms)) if ppm < 1_000_000 && ms > 0 => {
+                        Some((u32::try_from(ppm)?, u32::try_from(ms)?))
+                    }
+                    _ => anyhow::bail!(
+                        "issuer sampling requires both rate error below 1000000 ppm and positive sample error in ms"
+                    ),
+                },
+                sync_error_ms: env_u64(values, "COLAND_ISSUER_SYNC_ERROR_MS")?,
+            },
             auth_session_logout_url,
             internal_authority_shared_secret,
             internal_authority_channel,

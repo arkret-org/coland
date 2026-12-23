@@ -32,7 +32,7 @@ pub fn validate_lease_handoff(
     };
     let issued = arkret_canonical::normalize_timestamp_canonical(*issued_at);
     let expires = arkret_canonical::normalize_timestamp_canonical(*authority_valid_until);
-    if now < issued || expires <= now || frame.validate().is_err() {
+    if frame.validate_at(now).is_err() {
         return None;
     }
     Some(ValidatedCallLease {

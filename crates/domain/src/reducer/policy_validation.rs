@@ -467,9 +467,10 @@ pub fn join_gate_proof_binding_holds(
     {
         return false;
     }
-    // A proof stamped after the Event that carries it was not in the
-    // applicant's hands when they signed, so it cannot be evidence for it.
-    if proof.created_at > event_created_at {
+    // Replay uses only the original signed Event cut.
+    if !arkret_wire::ProtocolTimeToleranceScenario::JoinGateEvent
+        .accepts_at(proof.created_at, event_created_at)
+    {
         return false;
     }
     match max_proof_age {

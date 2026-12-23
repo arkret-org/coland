@@ -512,8 +512,6 @@ pub(super) async fn verify_mimi_consent_write_authority(
     Ok((Some(source_id), None))
 }
 
-const MIMI_OPERATION_PROOF_WINDOW_SECONDS: i64 = 300;
-
 /// Signer identity an inbound MIMI operation proof has to resolve to.
 ///
 /// The two arms are not interchangeable: `PrincipalDevice` requires an
@@ -567,11 +565,7 @@ async fn verify_mimi_operation_proof(
         ))
         .with_reason_code(arkret_wire::ReasonCode::PROOF_INVALID));
     }
-    let age_seconds = now()
-        .duration_since(proof.created_at)
-        .as_secs()
-        .unsigned_abs();
-    if age_seconds > MIMI_OPERATION_PROOF_WINDOW_SECONDS as u64 {
+    if !arkret_wire::ProtocolTimeToleranceScenario::MimiProof.accepts_at(proof.created_at, now()) {
         return Err(AppError::param_invalid(format!(
             "{label} proof created_at is outside the accepted replay window"
         ))
@@ -2148,6 +2142,7 @@ mod consent_proof_tests {
             },
             audience: fixture.history.account.station_id.to_string(),
             session_public_key: None,
+            issuer_clock: None,
             session_grant: Some({
                 let mut grant =
                     crate::routing::identity::auth_grant_dpop::tests::test_introspection_grant();

@@ -1591,7 +1591,8 @@ async fn blob_presign(
 }
 
 pub(super) const BLOB_PRESIGN_MAX_TTL_SECONDS: i64 = 300;
-const BLOB_PRESIGN_CLOCK_SKEW_SECONDS: i64 = 30;
+const PRESIGN_TIME: arkret_wire::ProtocolTimeToleranceScenario =
+    arkret_wire::ProtocolTimeToleranceScenario::BlobPresignTtl;
 
 pub(super) async fn issue_presign_grant(
     state: &AppState,
@@ -1626,7 +1627,8 @@ pub(super) async fn issue_presign_grant(
             "invalid presign purpose or lifetime",
         ));
     }
-    let purge_after = expires_at + jiff::SignedDuration::from_secs(BLOB_PRESIGN_CLOCK_SKEW_SECONDS);
+    let purge_after =
+        expires_at + jiff::SignedDuration::from_millis(PRESIGN_TIME.rule().tolerance_ms());
     state
         .authority_commits()
         .store_blob_presign_grant(&canonical::sha256_bytes(token), &grant, purge_after)
@@ -1701,10 +1703,11 @@ async fn validate_presign_query(
 }
 
 fn presign_is_current(payload: &BlobPresignGrant, at: arkret_canonical::Timestamp) -> bool {
-    let skew = jiff::SignedDuration::from_secs(BLOB_PRESIGN_CLOCK_SKEW_SECONDS);
-    payload.expires_at > payload.issued_at
-        && payload.issued_at <= at + skew
-        && payload.expires_at >= at - skew
+    PRESIGN_TIME.accepts_lifetime(payload.issued_at, payload.expires_at)
+        && PRESIGN_TIME
+            .rule()
+            .accepts_future_offset_ms(payload.issued_at.as_millisecond() - at.as_millisecond())
+        && PRESIGN_TIME.before_expiry(at, payload.expires_at)
         && payload.expires_at - payload.issued_at
             <= jiff::SignedDuration::from_secs(BLOB_PRESIGN_MAX_TTL_SECONDS)
 }
@@ -2621,6 +2624,7 @@ mod tests {
             },
             audience: state.service_id().clone(),
             session_public_key: None,
+            issuer_clock: None,
             session_grant: None,
             expires_at: now() + jiff::SignedDuration::from_mins(5),
             created_at: now(),
@@ -2650,6 +2654,7 @@ mod tests {
             },
             audience: "ak:did_core:web:other-station.example".to_owned(),
             session_public_key: None,
+            issuer_clock: None,
             session_grant: None,
             expires_at: now() + jiff::SignedDuration::from_mins(5),
             created_at: now(),
@@ -2698,6 +2703,7 @@ mod tests {
             },
             audience: state.service_id().to_string(),
             session_public_key: None,
+            issuer_clock: None,
             session_grant: None,
             expires_at: now() + jiff::SignedDuration::from_mins(5),
             created_at: now(),

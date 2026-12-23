@@ -236,7 +236,8 @@ fn quota(state: &AppState) -> arkret_wire::NewSourceQuotaConstraints {
 async fn peer_proxy(
     depot: &mut Depot,
     req: &mut Request,
-) -> JsonResult<ConsentPrivateProxyResponseBody> {
+    res: &mut Response,
+) -> Result<(), AppError> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let peer = super::events::peer::authenticated_peer_context(state, req, true).await?;
     let bytes = req.payload().await.map_err(invalid)?;
@@ -254,7 +255,92 @@ async fn peer_proxy(
     };
     let outcome =
         execute_at_authority(state, &request, &peer.source_service_id, key.as_deref()).await?;
-    json_ok(outcome)
+    let body = arkret_canonical::canonical_json_bytes(&outcome).map_err(unavailable)?;
+    if request.command.is_read_only() {
+        let mut signatures = req.headers().get_all("signature").iter();
+        let signature = signatures
+            .next()
+            .and_then(|h| h.to_str().ok())
+            .filter(|_| signatures.next().is_none())
+            .ok_or_else(|| invalid("missing or duplicate request Signature"))?;
+        let method = arkret_wire::DidUrl::new(
+            super::federation::federation_service_signature_key_id(state.service_did().as_str()),
+        )
+        .map_err(unavailable)?;
+        let signed = arkret_signatures::consent_proxy::ConsentReadHeaders::sign(
+            signature,
+            &body,
+            arkret_canonical::Timestamp::now().as_second(),
+            &method,
+            state.station_signing_key().as_ref(),
+        )
+        .map_err(unavailable)?;
+        for (name, value) in [
+            ("content-digest", signed.content_digest),
+            ("signature-input", signed.signature_input),
+            ("signature", signed.signature),
+        ] {
+            res.headers_mut()
+                .insert(name, value.parse().map_err(unavailable)?);
+        }
+    }
+    res.headers_mut().insert(
+        "content-type",
+        salvo::http::HeaderValue::from_static("application/json"),
+    );
+    res.write_body(body).map_err(unavailable)
+}
+
+async fn verify_read_response(
+    state: &AppState,
+    service: &arkret_wire::DidCoreId,
+    request_signature: Option<reqwest::header::HeaderValue>,
+    headers: &reqwest::header::HeaderMap,
+    body: &[u8],
+) -> Result<(), AppError> {
+    let field = |name: &'static str| {
+        let mut values = headers.get_all(name).iter();
+        values
+            .next()
+            .and_then(|v| v.to_str().ok())
+            .filter(|_| values.next().is_none())
+            .map(str::to_owned)
+            .ok_or_else(|| unavailable("missing or duplicate Consent signature header"))
+    };
+    let signed = arkret_signatures::consent_proxy::ConsentReadHeaders {
+        content_digest: field("content-digest")?,
+        signature: field("signature")?,
+        signature_input: field("signature-input")?,
+    };
+    let method = signed.method().map_err(unavailable)?;
+    let key = super::federation::verifying_key_for_service_id(
+        state,
+        service.as_str(),
+        method.as_str(),
+        true,
+    )
+    .await?;
+    let signature = request_signature
+        .as_ref()
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| unavailable("missing outbound Signature"))?;
+    signed
+        .verify(
+            signature,
+            body,
+            arkret_canonical::Timestamp::now().as_second(),
+            &method,
+            &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+                bytes: key.to_bytes().to_vec(),
+            },
+        )
+        .map_err(unavailable)?;
+    coland_http::http_signature::claim_transport_nonce(
+        state,
+        service.as_str(),
+        &signed.input().map_err(unavailable)?,
+    )
+    .await
 }
 
 pub(super) async fn require_peer_holder(
@@ -405,8 +491,9 @@ pub(super) async fn execute_until(
         command,
     };
     request
-        .validate_at(&state.service_core_id(), arkret_canonical::Timestamp::now())
+        .validate_for_send(&state.service_core_id(), arkret_canonical::Timestamp::now())
         .map_err(invalid)?;
+    let started = std::time::Instant::now();
     let outcome = if service == state.service_core_id() {
         execute_at_authority(state, &request, &state.service_core_id(), key).await?
     } else {
@@ -415,31 +502,29 @@ pub(super) async fn execute_until(
             return Err(invalid("private PCR request exceeds 64 KiB"));
         }
         let path = "/_arkret/peer/consents/proxy";
-        let response = if let Some(key) = key {
-            super::federation::outbox::signed_peer_command(
+        let target =
+            super::federation::resolved_peer_target(state, service.as_str(), "station", false)
+                .await
+                .map_err(unavailable)?;
+        let (response, signature, headers) =
+            super::federation::outbox::signed_peer_exchange_to_target(
                 state,
                 service.as_str(),
+                &target,
                 path,
                 &bytes,
                 key,
                 65_536,
             )
             .await
-        } else {
-            super::federation::outbox::signed_peer_request(
-                state,
-                service.as_str(),
-                path,
-                &bytes,
-                65_536,
-            )
-            .await
-        }
-        .map_err(unavailable)?;
+            .map_err(unavailable)?;
         if response.status != 200 {
             return Err(unavailable(
                 "private accepting authority refused the command",
             ));
+        }
+        if request.command.is_read_only() {
+            verify_read_response(state, &service, signature, &headers, &response.body).await?;
         }
         serde_json::from_slice::<ConsentPrivateProxyResponseBody>(&response.body)
             .map_err(unavailable)?
@@ -454,6 +539,16 @@ pub(super) async fn execute_until(
     {
         return Err(unavailable("private reply crossed an authority transition"));
     }
+    let check_release = || {
+        let now = arkret_canonical::Timestamp::now();
+        if request.command.is_read_only() {
+            outcome.validate_read_at(&request, now, started.elapsed())
+        } else {
+            outcome.validate_for_request(&request, now)
+        }
+        .map_err(unavailable)
+    };
+    check_release()?;
     state
         .consent_requests()
         .observe_consent_private_cut(&request, &outcome)
@@ -478,9 +573,11 @@ pub(super) async fn execute_until(
             &service,
             &current.current_authority(),
             &current.bundle.current_assertion.realm_stream_head,
+            Some(started),
         )
         .await?;
     }
+    check_release()?;
     Ok(outcome.response_body)
 }
 
@@ -549,6 +646,7 @@ async fn project_publication(
         source,
         &located.current_authority(),
         &located.bundle.current_assertion.realm_stream_head,
+        None,
     )
     .await
 }
@@ -558,15 +656,17 @@ async fn project_verified_effects(
     source: &arkret_wire::DidCoreId,
     authority: &coland_storage::CurrentRealmAuthority,
     head: &arkret_wire::CommitStreamHead,
+    read_started: Option<std::time::Instant>,
 ) -> Result<ConsentPrivateEffectsPublishResponseBody, AppError> {
     let projection = state
         .consent_requests()
-        .project_consent_effect_publication(
+        .project_verified_consent_effects(
             request,
             source,
             &state.service_core_id(),
             authority,
             head,
+            read_started,
         )
         .await
         .map_err(private_command_error)?;

@@ -412,6 +412,13 @@ account/device view. Device identity is not encoded as a sentinel scope.
 coland no longer exposes a Principal-local credential issuance endpoint for
 production grants.
 
+For a session duration limit, configure only clock bounds the deployment can
+guarantee continuously. The station accepts either an authenticated sample with
+both error bounds or an independent synchronization bound. It intersects both
+when present. Missing or conflicting evidence leaves the budget unknown.
+Restart, expiry or a clock discontinuity invalidates the observation. The
+station never treats the HTTP acceptance window as an offset guarantee.
+
 Account subscribe and Events API cursors are structured `ak:cursor:` tokens
 bound to the principal, device, service DID, filter hash, stream positions, and
 expiry. `/_arkret/self/account/subscribe` resumes with `after`; `/_arkret/self/events`

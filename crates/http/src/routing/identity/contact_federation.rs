@@ -593,7 +593,12 @@ pub(crate) async fn verify_original_contact_operation(
     operation: &ContactOperationEvidence,
 ) -> Result<(), AppError> {
     operation.validate_shape().map_err(contact_error)?;
-    if operation.accepted_at() > now() || operation.source_signature().created_at > now() {
+    let cut = now();
+    if !arkret_wire::ProtocolTimeToleranceScenario::ContactOperation
+        .accepts_at(operation.accepted_at(), cut)
+        || !arkret_wire::ProtocolTimeToleranceScenario::ContactSourceSignature
+            .accepts_at(operation.source_signature().created_at, cut)
+    {
         return Err(contact_error("Contact source confirmation in the future"));
     }
     cache_assertion_at(
@@ -711,7 +716,11 @@ async fn verify_current_proof(
     proof: &ContactCurrentProof,
 ) -> Result<(), AppError> {
     proof.validate_shape().map_err(contact_error)?;
-    if proof.issued_at > now() {
+    if !arkret_wire::ProtocolTimeToleranceScenario::ContactCurrent
+        .accepts_at(proof.issued_at, now())
+        || !arkret_wire::ProtocolTimeToleranceScenario::ContactCurrent
+            .accepts_lifetime(proof.issued_at, proof.cache_expires_at)
+    {
         return Err(contact_error("Contact current issued in future"));
     }
     cache_assertion_at(state, &proof.signature, proof.issued_at).await?;
@@ -1778,6 +1787,7 @@ async fn verify_glare_attestation(
         .iter()
         .find(|r| r.core.holder.contact_actor_id() == attestation.subject_id)
         .ok_or_else(|| contact_error("glare subject outside exact pair"))?;
+    let cut = now();
     if attestation.trust_domain_id != own.core.trust_domain_id
         || attestation.initial_contact_round_id != own.core.initial_contact_round_id
         || attestation.contact_round_id != round
@@ -1786,7 +1796,10 @@ async fn verify_glare_attestation(
         || attestation.peer_id != own.core.peer.contact_actor_id()
         || attestation.issuer_id != own.core.issuer_id
         || attestation.request_receipt_digests != digests
-        || attestation.observed_at > now()
+        || !arkret_wire::ProtocolTimeToleranceScenario::GlareConcurrency
+            .accepts_at(attestation.observed_at, cut)
+        || !arkret_wire::ProtocolTimeToleranceScenario::GlareSignature
+            .accepts_at(attestation.signature.created_at, cut)
         || attestation.signature.created_at != attestation.observed_at
     {
         return Err(contact_error(

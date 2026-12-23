@@ -598,10 +598,13 @@ async fn foreign_original_dependencies_in_connection(
         .attestation
         .validate_at(now)
         .map_err(|e| invalid(e.to_string()))?;
-    source
-        .attestation
-        .validate_at(transaction.commit.committed_at)
-        .map_err(|e| invalid(e.to_string()))?;
+    if !arkret_wire::ProtocolTimeToleranceScenario::ContentBackupCommit.accepts_window(
+        source.attestation.attested_at,
+        source.attestation.expires_at,
+        transaction.commit.committed_at,
+    ) {
+        return Err(invalid("backup source does not cover its original commit").into());
+    }
     source
         .validate_submission_binding(
             event,

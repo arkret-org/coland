@@ -204,8 +204,9 @@ pub(crate) async fn freeze(
         let Some(row)=sql_query("SELECT outcome AS payload FROM peer_keypackage_claims
             WHERE source_id=$1 AND claim_request_token=$2 AND request_digest=$3 AND keypackage_id IS NOT NULL
             AND key_package_use='single_use' AND state IN ('claimed','consumed','revoked','expired')
-            AND outcome IS NOT NULL AND expires_at<=floor(extract(epoch FROM clock_timestamp())) FOR UPDATE")
-            .bind::<Text,_>(source).bind::<Text,_>(request).bind::<Text,_>(digest).get_result::<JsonPayloadRow>(&mut *conn)
+            AND outcome IS NOT NULL AND expires_at<=$4 FOR UPDATE")
+            .bind::<Text,_>(source).bind::<Text,_>(request).bind::<Text,_>(digest)
+            .bind::<BigInt,_>(arkret_canonical::Timestamp::now().as_second()).get_result::<JsonPayloadRow>(&mut *conn)
             .await.optional()? else {return Ok(())};
         let batch:KeyPackagesClaimResponseBody=serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
         let intent_row = sql_query("SELECT request_body AS payload FROM keypackage_claim_sources WHERE source_id=$1 AND claim_request_token=$2 AND request_digest=$3 FOR SHARE")

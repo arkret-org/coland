@@ -35,6 +35,16 @@ pub(super) fn retire(
     epoch: u64,
     terminal: Option<&CommittedEventRef>,
 ) -> PersistenceResult<ContentRetiredScopeCleanup> {
+    let cut = arkret_canonical::Timestamp::now();
+    if !arkret_wire::ProtocolTimeToleranceScenario::ContentCleanupCommit.accepts_window(
+        auth.attested_at,
+        auth.expires_at,
+        cut,
+    ) {
+        return Err(unavailable(
+            "cleanup authorization expired before retirement",
+        ));
+    }
     let entry = &auth.inventory_entry;
     let state = if terminal.is_some() {
         "terminated"
@@ -47,7 +57,7 @@ pub(super) fn retire(
         "genesis_event_id":entry.genesis_event_ref,"governance_station_id":governor.service,
         "governance_generation":governor.generation.to_string(),"scope_cut":scope_cut,"group_state_event_id":group_state,
         "epoch":epoch.to_string(),"nonce_base64url":auth.nonce_base64url,
-        "attested_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),"verification_method":governor.method});
+        "attested_at":arkret_canonical::format_timestamp_canonical(cut),"verification_method":governor.method});
     if let Some(terminal_ref) = terminal {
         let mut bytes = b"ak.mls.scope_terminal_source.v1\n".to_vec();
         bytes.extend(arkret_canonical::canonical_json_bytes(&json!({"effective_scope":entry.effective_scope,
@@ -69,6 +79,25 @@ pub(super) fn deliver(
     cleanup: ContentRetiredScopeCleanup,
     governor: &Governor<'_>,
 ) -> PersistenceResult<Response> {
+    let cut = arkret_canonical::Timestamp::now();
+    let expires_at = auth.expires_at.min(governor.assertion_expires_at).min(
+        cut + jiff::SignedDuration::from_millis(
+            arkret_wire::ProtocolTimeToleranceScenario::ContentDelivery
+                .rule()
+                .max_lifetime_ms
+                .expect("delivery lifetime"),
+        ),
+    );
+    if !arkret_wire::ProtocolTimeToleranceScenario::ContentDeliveryCommit
+        .accepts_window(cut, expires_at, cut)
+        || !arkret_wire::ProtocolTimeToleranceScenario::DeliverySource.accepts_window(
+            auth.attested_at,
+            auth.expires_at,
+            cut,
+        )
+    {
+        return Err(unavailable("cleanup delivery authorization expired"));
+    }
     let delivery_attestation: ContentScopeRetirementDeliveryAttestation = signed(
         governor,
         b"ak.mls.scope_retirement_delivery.v1\n",
@@ -78,8 +107,8 @@ pub(super) fn deliver(
             "proof_digest":arkret_canonical::canonical_sha256(&cleanup.retirement_proof).map_err(unavailable)?,
             "recipient_service_id":recipient,"governance_station_id":governor.service,"governance_generation":governor.generation.to_string(),
             "nonce_base64url":auth.nonce_base64url,"delivery_challenge_base64url":auth.delivery_challenge_base64url,
-            "attested_at":arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now()),
-            "expires_at":arkret_canonical::format_timestamp_canonical(auth.expires_at.min(governor.assertion_expires_at)),
+            "attested_at":arkret_canonical::format_timestamp_canonical(cut),
+            "expires_at":arkret_canonical::format_timestamp_canonical(expires_at),
             "verification_method":governor.method
         }),
     )?;
@@ -147,8 +176,11 @@ pub(crate) fn verify_original_retirement(
         || resolution.service_kind != "station"
         || resolution.service_id != *governance_station_id
         || source.attestation.destination_service_id != *governance_station_id
-        || *attested_at < source.attestation.attested_at
-        || *attested_at >= source.attestation.expires_at
+        || !arkret_wire::ProtocolTimeToleranceScenario::ContentCleanupReplay.accepts_window(
+            source.attestation.attested_at,
+            source.attestation.expires_at,
+            *attested_at,
+        )
     {
         return Err(unavailable(
             "incomplete original retirement source or method",

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use arkret_identifiers::Hlc;
 use arkret_identifiers::hlc::{HLC_MAX_LOGICAL, HLC_MAX_PHYSICAL_MS, parse_hlc};
 use arkret_keystore::{KeyBytes, KeyStore};
-use arkret_wire::hlc_generator::{HlcError, HlcGenerator, HlcScope, Result};
+use arkret_wire::hlc_generator::{HlcClockGuard, HlcError, HlcGenerator, HlcScope, Result};
 use parking_lot::Mutex;
 
 const FLOOR_KEY: &str = "local-node-floor-v1";
@@ -23,6 +23,7 @@ enum Clock {
 }
 
 struct DurableClock {
+    guard: HlcClockGuard,
     store: Box<dyn KeyStore>,
     node_id: String,
 }
@@ -50,12 +51,14 @@ impl ServerHlc {
             0,
         )?
         .current();
+        let now = utc_ms();
         let clock = DurableClock {
+            guard: HlcClockGuard::new(now),
             store,
             node_id: parse_hlc(initial.as_str())?.node_id,
         };
         if let Some(previous) = clock.load()? {
-            clock.checked_previous(&previous)?;
+            clock.check(now, clock.checked_previous(&previous)?.0)?;
         }
         Ok(Self {
             inner: Arc::new(Clock::Durable(clock)),
@@ -66,10 +69,7 @@ impl ServerHlc {
     pub fn now(&self) -> Result<String> {
         match self.inner.as_ref() {
             Clock::Fixture(clock) => Ok(clock.lock().generate()?.to_string()),
-            Clock::Durable(clock) => {
-                let now = arkret_canonical::Timestamp::now().as_millisecond();
-                clock.advance(u64::try_from(now).unwrap_or(0))
-            }
+            Clock::Durable(clock) => clock.advance(utc_ms()),
         }
     }
 
@@ -80,6 +80,7 @@ impl ServerHlc {
             Clock::Durable(clock) => {
                 if let Some(previous) = clock.load()? {
                     let (physical, logical) = clock.checked_previous(&previous)?;
+                    clock.check(utc_ms(), physical)?;
                     Ok(Hlc::from_components(physical, logical, &clock.node_id)?.to_string())
                 } else {
                     Ok(Hlc::from_components(0, 0, &clock.node_id)?.to_string())
@@ -89,7 +90,25 @@ impl ServerHlc {
     }
 }
 
+fn utc_ms() -> u64 {
+    u64::try_from(arkret_canonical::Timestamp::now().as_millisecond()).unwrap_or(0)
+}
+
 impl DurableClock {
+    fn check(&self, now: u64, physical: u64) -> Result<()> {
+        match self.guard.check(now, physical) {
+            Ok(arkret_identifiers::hlc::HlcFutureDrift::SoftFail) => {
+                tracing::warn!(now, physical, "HLC ahead of UTC")
+            }
+            Ok(_) => (),
+            Err(error) => {
+                tracing::error!(%error,now,physical,"HLC writes suspended");
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     fn load(&self) -> Result<Option<KeyBytes>> {
         match self.store.load(FLOOR_KEY) {
             Ok(bytes) => Ok(Some(bytes)),
@@ -124,6 +143,7 @@ impl DurableClock {
                 None => (now, 0),
                 Some(previous) => {
                     let (floor, counter) = self.checked_previous(previous)?;
+                    self.check(now, floor)?;
                     if now > floor {
                         (now, 0)
                     } else if counter < HLC_MAX_LOGICAL {
@@ -135,6 +155,7 @@ impl DurableClock {
                     }
                 }
             };
+            self.check(now, physical)?;
             let stamp = Hlc::from_components(physical, logical, &self.node_id)?;
             let expected = previous.as_ref().map(KeyBytes::as_slice);
             if self

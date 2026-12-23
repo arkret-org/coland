@@ -374,7 +374,7 @@ impl GovernanceChain {
             last_handoff_ref: Some(handoff_id.clone()),
             realm_stream_head: stream_head.clone(),
             nonce: Base64UrlString::new(NONCE.to_owned()).expect("fixture nonce"),
-            expires_at: now + SignedDuration::from_secs(300),
+            expires_at: now + SignedDuration::from_secs(60),
             signature: placeholder_signature(
                 DetachedSignatureContext::RealmAuthorityCurrentAssertion,
                 at,

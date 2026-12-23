@@ -139,6 +139,7 @@ async fn grant_session(slug: &str, configure: impl FnOnce(&mut AppConfig)) -> Gr
         "status": "active",
         "proof_required": false,
         "one_time_use_consumed": false,
+        "evaluated_at": arkret_canonical::Timestamp::now(),
         "grant": {
             "id": arkret_identifiers::SessionGrantId::new(format!("ak:session_grant:{}", uuid::Uuid::now_v7())).unwrap(),
             "issuer_id": state.service_core_id(),

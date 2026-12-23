@@ -195,7 +195,12 @@ async fn source(
         .map(|c| c.expires_at)
         .min();
     let deadline = at
-        .checked_add(jiff::SignedDuration::from_secs(30))
+        .checked_add(jiff::SignedDuration::from_millis(
+            arkret_wire::ProtocolTimeToleranceScenario::EndpointAttestation
+                .rule()
+                .max_lifetime_ms
+                .expect("endpoint liveness lifetime"),
+        ))
         .ok_or_else(|| unavailable("deadline overflows"))?;
     let expires_at = deadline
         .min(

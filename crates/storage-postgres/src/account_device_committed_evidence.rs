@@ -63,13 +63,19 @@ pub(crate) async fn prepare_core(
         .iter()
         .map(|c| c.expires_at)
         .min();
-    let expires_at = (at + jiff::SignedDuration::from_secs(30))
-        .min(
-            payload
-                .expires_at
-                .unwrap_or(arkret_canonical::Timestamp::MAX),
-        )
-        .min(min_chain_cert_expires_at.unwrap_or(arkret_canonical::Timestamp::MAX));
+    let expires_at = (at
+        + jiff::SignedDuration::from_millis(
+            arkret_wire::ProtocolTimeToleranceScenario::EndpointAttestation
+                .rule()
+                .max_lifetime_ms
+                .expect("endpoint liveness lifetime"),
+        ))
+    .min(
+        payload
+            .expires_at
+            .unwrap_or(arkret_canonical::Timestamp::MAX),
+    )
+    .min(min_chain_cert_expires_at.unwrap_or(arkret_canonical::Timestamp::MAX));
     if expires_at <= at {
         return Err(rejected("source authorization liveness window elapsed"));
     }
@@ -114,14 +120,15 @@ pub(crate) fn validate(
         .producer_proof
         .as_ref()
         .ok_or_else(|| rejected("producer proof absent"))?;
+    // Historical roots retain the original authorization cut. The first
+    // admission check also enforces live expiry before the evidence is retained.
     if attestation
         .owner_transfer_acceptance_intent_digest
         .is_some()
         || attestation.endpoint_bundle_id != fact.endpoint_bundle_id
         || attestation.device_authorize_event_id != fact.key.authorization_ref.event_id
-        || attestation.attested_at > commit.committed_at
-        || commit.committed_at >= attestation.expires_at
-        || attestation.expires_at - attestation.attested_at > jiff::SignedDuration::from_secs(30)
+        || !arkret_wire::ProtocolTimeToleranceScenario::EndpointAttestation
+            .accepts_lifetime(attestation.attested_at, attestation.expires_at)
     {
         return Err(rejected(
             "regular root does not cover the original Commit and signer source",
@@ -163,7 +170,12 @@ pub(crate) async fn retain(
         || source.authorized_device_generation != projection.authorized_device_generation
         || source.not_before != projection.authorization_window.not_before
         || !expires_consistent
-        || commit.committed_at < projection.authorization_window.not_before
+        || (commit.committed_at < projection.authorization_window.not_before
+            && (!entry.bundle.capability_certificates.is_empty()
+                || !arkret_wire::ProtocolTimeToleranceScenario::DeviceWindow.accepts_at(
+                    projection.authorization_window.not_before,
+                    commit.committed_at,
+                )))
         || projection
             .authorization_window
             .expires_at
@@ -254,6 +266,14 @@ pub(crate) async fn retain_from_guard(
     {
         if selector.authorization_ref != fact.key.authorization_ref {
             return Err(rejected("root admission guard source differs"));
+        }
+        let proof = &evidence.endpoint_liveness_attestation;
+        if !arkret_wire::ProtocolTimeToleranceScenario::EndpointAttestation.accepts_window(
+            proof.attested_at,
+            proof.expires_at,
+            commit.committed_at,
+        ) {
+            return Err(rejected("device liveness does not cover first admission"));
         }
         validate(event, commit, Some(fact), Some(evidence))?;
         retain(conn, commit, fact, evidence).await?;

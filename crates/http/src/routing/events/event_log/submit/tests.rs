@@ -113,6 +113,7 @@ mod applet_formal_admission_tests {
             endpoint: coland_services::identity::SessionEndpointState::ServiceSynthetic,
             audience: "ak:did_core:web:ps.example".to_owned(),
             session_public_key: None,
+            issuer_clock: None,
             session_grant: None,
             expires_at: now + jiff::SignedDuration::from_mins(5),
             created_at: now,

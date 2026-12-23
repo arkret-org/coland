@@ -574,7 +574,11 @@ pub(crate) async fn original_facts(
             &source.claim_issuer_resolution,
         )
         .is_err()
-            || commit.committed_at >= claim.expires_at
+            || !arkret_wire::ProtocolTimeToleranceScenario::MlsClaimReplay.accepts_window(
+                claim.claimed_at,
+                claim.expires_at,
+                commit.committed_at,
+            )
             || claim.intended_scope != request.effective_scope
             || claim.actor_id != parsed.actor_id
             || claim.requester_actor_id != sender_actor

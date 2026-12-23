@@ -1096,6 +1096,17 @@ async fn handle_rtc_token_with_original(
         ));
     }
     validate_media_cut(&body, consent_cut.as_ref())?;
+    let release = now();
+    if !arkret_wire::ProtocolTimeToleranceScenario::MediaToken
+        .accepts_window(issued_at, expires_at, release)
+        || matches!(&body.join_context,arkret_models_collaboration::call_invitation::CallMediaJoinContext::Voluntary(intent)
+            if !arkret_wire::ProtocolTimeToleranceScenario::CallVoluntary.accepts_window(intent.created_at,intent.expires_at,release))
+    {
+        return Err(crate::app_error!(
+            FailedPrecondition,
+            "media token or intent expired before release"
+        ));
+    }
     json_ok(outcome)
 }
 
@@ -1159,10 +1170,11 @@ async fn validate_token_join_context(
         }
         CallMediaJoinContext::Voluntary(intent) => {
             let now = arkret_canonical::Timestamp::now();
-            if intent.created_at > now
-                || intent.expires_at <= now
-                || intent.expires_at > intent.created_at + SignedDuration::from_secs(60)
-                || !valid_nonce(&intent.nonce)
+            if !arkret_wire::ProtocolTimeToleranceScenario::CallVoluntary.accepts_window(
+                intent.created_at,
+                intent.expires_at,
+                now,
+            ) || !valid_nonce(&intent.nonce)
             {
                 return Err(invalid("voluntary join intent is stale"));
             }
@@ -1892,6 +1904,8 @@ async fn arkret_rtc_token(
             "device authorization changed before credential delivery",
         ));
     }
+    arkret_signatures::media::validate_token_ttl(now(), outcome.expires_at)
+        .map_err(|error| crate::app_error!(FailedPrecondition, error.to_string()))?;
     json_ok(outcome)
 }
 

@@ -1008,6 +1008,28 @@ pub(super) async fn recovery_session_create(
         .with_wire_code("duplicate_conflict"));
     }
 
+    if let Some(proof) = &payload.recovery_proof {
+        let cut = arkret_canonical::Timestamp::now();
+        if !arkret_wire::ProtocolTimeToleranceScenario::InlineRecovery.accepts_window(
+            proof.created_at,
+            proof.expires_at,
+            cut,
+        ) || session
+            .session_grant
+            .as_ref()
+            .is_none_or(|grant| proof.expires_at > grant.expires_at)
+            || payload.expected_recovery_policy_ref.is_none()
+        {
+            return Err(recovery_proof_authority_error(
+                "invalid inline recovery window or policy binding".to_string(),
+            ));
+        }
+        // This handler only verifies the challenge-based transcript. Never
+        // silently downgrade an unverified inline proof to that other flow.
+        return Err(recovery_proof_authority_error(
+            "inline recovery signature verification is unavailable".to_string(),
+        ));
+    }
     let account_id = payload.account_id;
     if account_id.principal_id.as_str() != principal {
         return Err(crate::app_error!(

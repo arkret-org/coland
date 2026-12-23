@@ -1454,6 +1454,8 @@ pub struct SessionIdentityState {
     /// preserves the credential class and closed bootstrap binding through
     /// authorization; local/dev sessions deliberately carry `None`.
     pub session_grant: Option<SessionGrantAuthorizationState>,
+    /// Kept only in the authenticated request/stream; never serialized.
+    pub issuer_clock: Option<coland_storage::session_budget::IssuerClock>,
     pub expires_at: Timestamp,
     pub created_at: Timestamp,
     pub revoked_at: Option<Timestamp>,

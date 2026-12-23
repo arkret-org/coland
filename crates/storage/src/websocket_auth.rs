@@ -29,6 +29,9 @@ pub struct WebsocketAuthChallengeRecord {
 /// One replay-ledger key `(cnf.jkt, jti, context)`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WebsocketAuthReplayRecord {
+    /// Local owner-only evidence. Never persisted or reconstructed from UTC.
+    pub challenge_started: std::time::Instant,
+    pub proof_iat: i64,
     pub cnf_jkt: String,
     pub jti: String,
     pub proof_context: String,

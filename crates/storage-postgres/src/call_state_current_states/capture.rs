@@ -382,6 +382,11 @@ pub(super) async fn start_in_scope(
     commit: &StreamCommit,
     payload: &CallRecordingStartPayload,
 ) -> PersistenceResult<()> {
+    if !arkret_wire::ProtocolTimeToleranceScenario::CaptureEvent
+        .accepts_at(event.created_at, commit.committed_at)
+    {
+        return Err(conflict("capture Start is too far ahead of commit"));
+    }
     retention(
         &payload.capture_metadata.retention,
         &payload.capture_metadata.retention,
@@ -449,6 +454,12 @@ pub(super) async fn scoped_transitions(
     payload: &CallStatePayload,
     current: Option<&coland_storage::CallCurrentCut>,
 ) -> PersistenceResult<()> {
+    if (payload.recording_transition.is_some() || payload.transcript_transition.is_some())
+        && !arkret_wire::ProtocolTimeToleranceScenario::CaptureEvent
+            .accepts_at(event.created_at, commit.committed_at)
+    {
+        return Err(conflict("capture transition is too far ahead of commit"));
+    }
     if payload
         .recording_transition
         .as_ref()
@@ -931,8 +942,10 @@ async fn validate_recording_artifact(
         || artifact.recording_start_event_id != start.event_id
         || artifact.produced_by != opening.capture_producer
         || opening.capture_metadata.key_ref.as_ref() != Some(&artifact.encryption.key_ref)
-        || artifact.created_at < start.created_at
-        || artifact.created_at > commit.committed_at
+        || !arkret_wire::ProtocolTimeToleranceScenario::CaptureEvent
+            .accepts_at(start.created_at, artifact.created_at)
+        || !arkret_wire::ProtocolTimeToleranceScenario::CaptureEvent
+            .accepts_at(artifact.created_at, commit.committed_at)
     {
         return Err(conflict(
             "Recording artifact differs from original capture or current media policy",
@@ -981,8 +994,10 @@ async fn validate_transcript_artifact(
         || artifact.transcript_start_event_id != start.event_id
         || artifact.produced_by != opening.capture_producer
         || opening.capture_metadata.key_ref.as_ref() != Some(&artifact.encryption.key_ref)
-        || artifact.created_at < start.created_at
-        || artifact.created_at > commit.committed_at
+        || !arkret_wire::ProtocolTimeToleranceScenario::CaptureEvent
+            .accepts_at(start.created_at, artifact.created_at)
+        || !arkret_wire::ProtocolTimeToleranceScenario::CaptureEvent
+            .accepts_at(artifact.created_at, commit.committed_at)
     {
         return Err(conflict(
             "Transcript artifact differs from original capture or assigned media policy",

@@ -238,7 +238,8 @@ pub(super) async fn verify_key_backup_unlock_proof(
     let now = arkret_canonical::Timestamp::now();
     if typed.service_id != state.service_core_id()
         || typed.audience.as_str() != unlock_audience(state)?
-        || typed.issued_at > now
+        || !arkret_wire::ProtocolTimeToleranceScenario::ServerChallenge
+            .accepts_at(typed.issued_at, now)
     {
         return Err(AppError::capability_denied(
             "unlock service, audience or issuance mismatch",

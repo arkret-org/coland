@@ -131,18 +131,20 @@ impl SignalRelayStore for PgSignalRelayStore {
             // Serialize the bounded insertion only. Normal delivery reads do not take this lock.
             sql_query("LOCK TABLE signal_invitation IN SHARE ROW EXCLUSIVE MODE")
                 .execute(&mut *conn).await?;
-            sql_query("DELETE FROM signal_invitation WHERE expires_at <= clock_timestamp()")
+            let now = arkret_canonical::Timestamp::now();
+            if !request.envelope.is_fresh_at(now) {return Ok(false);}
+            sql_query("DELETE FROM signal_invitation WHERE expires_at <= $1").bind::<Timestamptz,_>(now)
                 .execute(&mut *conn).await?;
             sql_query("INSERT INTO signal_invitation (holder,envelope_digest,invitation_digest,expires_at,request)
-                       SELECT $1,$2,$3,$4,$5 WHERE $4 > clock_timestamp()
+                       SELECT $1,$2,$3,$4,$5 WHERE $4 > $6
                        AND (SELECT count(*) FROM signal_invitation) < 4096
                        ON CONFLICT DO NOTHING")
                 .bind::<Text,_>(&holder).bind::<Text,_>(&signal).bind::<Text,_>(digest)
-                .bind::<Timestamptz,_>(expires).bind::<Jsonb,_>(&payload)
+                .bind::<Timestamptz,_>(expires).bind::<Jsonb,_>(&payload).bind::<Timestamptz,_>(now)
                 .execute(&mut *conn).await?;
             let row = sql_query("SELECT request FROM signal_invitation
-                WHERE holder=$1 AND envelope_digest=$2 AND expires_at > clock_timestamp()")
-                .bind::<Text,_>(holder).bind::<Text,_>(signal)
+                WHERE holder=$1 AND envelope_digest=$2 AND expires_at > $3")
+                .bind::<Text,_>(holder).bind::<Text,_>(signal).bind::<Timestamptz,_>(now)
                 .get_result::<LiveInvitation>(&mut *conn).await.optional()?;
             Ok(row.is_some_and(|row| row.request == payload))
         }).await.map_err(PgTransactionError::into_persistence)
@@ -160,8 +162,8 @@ impl SignalRelayStore for PgSignalRelayStore {
             InvitationLookup::Signal(id) => ("envelope_digest", id),
             InvitationLookup::Answer(id) => ("invitation_digest", id),
         };
-        sql_query(format!("SELECT request FROM signal_invitation WHERE holder=$1 AND {column}=$2 AND expires_at > clock_timestamp()"))
-            .bind::<Text,_>(holder.to_string()).bind::<Text,_>(digest)
+        sql_query(format!("SELECT request FROM signal_invitation WHERE holder=$1 AND {column}=$2 AND expires_at > $3"))
+            .bind::<Text,_>(holder.to_string()).bind::<Text,_>(digest).bind::<Timestamptz,_>(arkret_canonical::Timestamp::now())
             .get_result::<LiveInvitation>(&mut *conn).await.optional().map_err(PersistenceError::database)?
             .map(|row| serde_json::from_value(row.request).map_err(|e| PersistenceError::SchemaViolation(e.to_string()))).transpose()
     }
@@ -190,6 +192,7 @@ impl SignalRelayStore for PgSignalRelayStore {
             .bind::<Text,_>(&record.realm_id).execute(&mut *conn).await?;
         sql_query("SELECT next_position FROM signal_relay_position WHERE realm_id=$1 FOR UPDATE")
             .bind::<Text,_>(&record.realm_id).get_result::<SignalRelayPositionRow>(&mut *conn).await?;
+        if !record.envelope.is_fresh_at(arkret_canonical::Timestamp::now()) {return Ok(false);}
         let seen=sql_query("SELECT 1::bigint AS present FROM signal_relay WHERE realm_id=$1 AND envelope_digest=$2 LIMIT 1")
             .bind::<Text,_>(&record.realm_id).bind::<Text,_>(&record.envelope_digest)
             .get_result::<SignalRelayExistsRow>(&mut *conn).await.optional()?;
@@ -240,10 +243,11 @@ impl SignalRelayStore for PgSignalRelayStore {
         let mut conn = crate::pg_db(&self.pool);
         let rows = sql_query(format!(
             "SELECT {SIGNAL_RELAY_COLUMNS} FROM signal_relay \
-             WHERE realm_id = $1 AND expires_at > NOW() \
+             WHERE realm_id = $1 AND expires_at > $2 \
              ORDER BY position ASC"
         ))
         .bind::<Text, _>(realm_id)
+        .bind::<Timestamptz, _>(arkret_canonical::Timestamp::now())
         .load::<SignalRelayRow>(&mut conn)
         .await
         .map_err(PersistenceError::database)?;
@@ -252,11 +256,14 @@ impl SignalRelayStore for PgSignalRelayStore {
 
     async fn prune_expired(&self) -> PersistenceResult<usize> {
         let mut conn = crate::pg_db(&self.pool);
-        sql_query("DELETE FROM signal_invitation WHERE expires_at <= NOW()")
+        let now = arkret_canonical::Timestamp::now();
+        sql_query("DELETE FROM signal_invitation WHERE expires_at <= $1")
+            .bind::<Timestamptz, _>(now)
             .execute(&mut conn)
             .await
             .map_err(PersistenceError::database)?;
-        sql_query("DELETE FROM signal_relay WHERE expires_at <= NOW()")
+        sql_query("DELETE FROM signal_relay WHERE expires_at <= $1")
+            .bind::<Timestamptz, _>(now)
             .execute(&mut conn)
             .await
             .map_err(PersistenceError::database)

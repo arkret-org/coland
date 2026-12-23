@@ -677,8 +677,7 @@ async fn activate_join(
         PersistenceError::SchemaViolation("post-join allocation requires a target Account".into())
     })?;
     if source.event.event_id != commit.event_ref
-        || receipt.receipt.issued_at > commit.committed_at
-        || commit.committed_at >= r.expires_at
+        || receipt.validate_live_at(commit.committed_at).is_err()
         || r.governance_generation != commit.governance_generation
     {
         return Err(PersistenceError::Conflict(

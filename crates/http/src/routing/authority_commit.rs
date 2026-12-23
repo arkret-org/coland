@@ -2095,7 +2095,13 @@ async fn peer_scan_stream(req: &mut Request, depot: &mut Depot, res: &mut Respon
                 request_nonce: query.request_nonce.clone(),
                 destination_station_id: destination.clone(),
                 evaluated_at,
-                expires_at: evaluated_at + jiff::SignedDuration::from_secs(60),
+                expires_at: evaluated_at
+                    + jiff::SignedDuration::from_millis(
+                        arkret_wire::ProtocolTimeToleranceScenario::ProjectHeadFreshness
+                            .rule()
+                            .max_lifetime_ms
+                            .expect("project lease lifetime"),
+                    ),
                 heads,
             };
             let method = match arkret_wire::DidUrl::new(

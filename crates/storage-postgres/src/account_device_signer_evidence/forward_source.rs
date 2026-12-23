@@ -133,13 +133,19 @@ pub(crate) async fn prepare_context_in_connection(
         .iter()
         .map(|c| c.expires_at)
         .min();
-    let expires_at = (attested_at + jiff::SignedDuration::from_secs(30))
-        .min(
-            payload
-                .expires_at
-                .unwrap_or(arkret_canonical::Timestamp::MAX),
-        )
-        .min(min_chain_cert_expires_at.unwrap_or(arkret_canonical::Timestamp::MAX));
+    let expires_at = (attested_at
+        + jiff::SignedDuration::from_millis(
+            arkret_wire::ProtocolTimeToleranceScenario::EndpointAttestation
+                .rule()
+                .max_lifetime_ms
+                .expect("endpoint liveness lifetime"),
+        ))
+    .min(
+        payload
+            .expires_at
+            .unwrap_or(arkret_canonical::Timestamp::MAX),
+    )
+    .min(min_chain_cert_expires_at.unwrap_or(arkret_canonical::Timestamp::MAX));
     if expires_at <= attested_at || expires_at <= arkret_canonical::Timestamp::now() {
         return Err(denied("forward source deadline elapsed").into());
     }
@@ -188,7 +194,8 @@ impl PreparedForwardDeviceSource {
                 == event_authorization.revision.commit_id
                 && event_authorization.authorization_ref.stream_position
                     != event_authorization.revision.stream_position)
-            || event_authorization.accepted_at > self.attested_at
+            || !arkret_wire::ProtocolTimeToleranceScenario::ContentFact
+                .accepts_at(event_authorization.accepted_at, self.attested_at)
         {
             return Err(PersistenceError::SchemaViolation(
                 "forward device event_authorization does not bind an exact covering original authorization source".into(),

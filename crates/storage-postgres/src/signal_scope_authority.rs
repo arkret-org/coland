@@ -791,10 +791,11 @@ async fn declared_commit(
     let Some(row) = row else { return Ok(None) };
     let commit: StreamCommit = serde_json::from_value(row.commit_json).map_err(unavailable)?;
     commit.validate_shape().map_err(unavailable)?;
-    Ok(
-        (commit.commit_id == *id && commit.stream_ref == *stream && commit.committed_at <= sent_at)
-            .then_some(commit),
-    )
+    Ok((commit.commit_id == *id
+        && commit.stream_ref == *stream
+        && arkret_wire::ProtocolTimeToleranceScenario::SignalCommit
+            .accepts_at(commit.committed_at, sent_at))
+    .then_some(commit))
 }
 
 const PRODUCT_ACTIONS: [&str; 3] = [

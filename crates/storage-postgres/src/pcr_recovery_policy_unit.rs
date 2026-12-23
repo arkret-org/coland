@@ -163,7 +163,7 @@ async fn consume_approval(
     });
     let inserted = sql_query("INSERT INTO event_approval_private_audit \
         (approval_context,approver_did,nonce,event_id,event_digest,realm_id,accepted_commit_id,evidence,accepted_basis,accepted_at) \
-        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 WHERE clock_timestamp() >= $11 AND clock_timestamp() < $12 \
+        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 WHERE $13 >= $11 AND $13 < $12 \
         ON CONFLICT (approval_context,approver_did,nonce) DO NOTHING")
         .bind::<Text, _>(APPROVAL_CONTEXT)
         .bind::<Text, _>(core.session_grant_ref.issuer_id.as_str())
@@ -177,6 +177,7 @@ async fn consume_approval(
         .bind::<Timestamptz, _>(commit.committed_at)
         .bind::<Timestamptz, _>(core.issued_at)
         .bind::<Timestamptz, _>(core.expires_at)
+        .bind::<Timestamptz, _>(arkret_canonical::Timestamp::now())
         .execute(conn).await?;
     if inserted == 0 {
         return Err(rejected(
@@ -400,7 +401,11 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
             )
         })?;
         let core = &approval.approval.core;
-        if commit.committed_at < core.issued_at || commit.committed_at >= core.expires_at {
+        if !arkret_wire::ProtocolTimeToleranceScenario::ScheduledAuthorization.accepts_window(
+            core.issued_at,
+            core.expires_at,
+            commit.committed_at,
+        ) {
             return Err(rejected(
                 ConflictCode::FailedPrecondition,
                 "recovery policy republication one-time approval is not current",

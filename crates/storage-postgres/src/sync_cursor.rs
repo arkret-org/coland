@@ -329,14 +329,20 @@ impl SyncCursorStore for PgSyncCursorStore {
         range: std::ops::Range<i64>,
     ) -> PersistenceResult<Vec<serde_json::Value>> {
         let mut conn = crate::pg_db(&self.pool);
-        sql_query("SELECT payload FROM sync_frozen_list_rows
-                   WHERE snapshot_id=$1 AND expires_at_ms=$2 AND expires_at_ms>extract(epoch FROM statement_timestamp())*1000
-                     AND ordinal >= $3 AND ordinal < $4 ORDER BY ordinal")
-            .bind::<Text,_>(snapshot).bind::<BigInt,_>(expiry)
-            .bind::<BigInt,_>(range.start).bind::<BigInt,_>(range.end)
-            .load::<crate::JsonPayloadRow>(&mut conn).await
-            .map(|rows| rows.into_iter().map(|row| row.payload).collect())
-            .map_err(PersistenceError::database)
+        sql_query(
+            "SELECT payload FROM sync_frozen_list_rows
+                   WHERE snapshot_id=$1 AND expires_at_ms=$2 AND expires_at_ms>$5
+                     AND ordinal >= $3 AND ordinal < $4 ORDER BY ordinal",
+        )
+        .bind::<Text, _>(snapshot)
+        .bind::<BigInt, _>(expiry)
+        .bind::<BigInt, _>(range.start)
+        .bind::<BigInt, _>(range.end)
+        .bind::<BigInt, _>(arkret_canonical::Timestamp::now().as_millisecond())
+        .load::<crate::JsonPayloadRow>(&mut conn)
+        .await
+        .map(|rows| rows.into_iter().map(|row| row.payload).collect())
+        .map_err(PersistenceError::database)
     }
 
     async fn upsert(&self, record: &SyncCursorRecord) -> PersistenceResult<()> {

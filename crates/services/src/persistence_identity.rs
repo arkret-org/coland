@@ -1132,6 +1132,7 @@ fn application_session_identity(
         },
         audience: session.audience,
         session_public_key: session.session_public_key,
+        issuer_clock: None,
         session_grant: None,
         expires_at: session.expires_at,
         created_at: session.created_at,

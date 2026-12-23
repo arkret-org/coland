@@ -176,9 +176,11 @@ pub(crate) async fn stage(
     .await?
     .ok_or_else(|| refused("current group unavailable"))?;
     let at = arkret_canonical::Timestamp::now();
-    if at < r.issued_at
-        || at >= r.expires_at
-        || group.epoch != r.previous_epoch
+    if !arkret_wire::ProtocolTimeToleranceScenario::MlsReservation.accepts_window(
+        r.issued_at,
+        r.expires_at,
+        at,
+    ) || group.epoch != r.previous_epoch
         || group.current_mls_commit_event_ref != r.base_group_state_ref
         || group.current_key_access_revision != r.key_access_revision
         || group.cipher_suite != r.cipher_suite
@@ -225,7 +227,7 @@ pub(crate) async fn stage(
         .validate()
         .map_err(PersistenceError::wire_validation)?;
     admission_receipt
-        .validate_linkage()
+        .validate_live_at(arkret_canonical::Timestamp::now())
         .map_err(PersistenceError::wire_validation)?;
     if &admission_receipt.reservation != r
         || &admission_receipt.commitment != command.commitment.as_ref()
@@ -336,7 +338,7 @@ impl crate::PgAuthorityCommitStore {
                     || proof.mls_group_id!=reservation.effective_scope.canonical_mls_group_id().map_err(PersistenceError::database)?
                     || proof.requester_actor_id!=reservation.committer.actor_id
                     || proof.leaf_allocation_digest.is_some()
-                    || proof.claimed_at<receipt.receipt.issued_at || proof.claimed_at>=reservation.expires_at {
+                    || !arkret_wire::ProtocolTimeToleranceScenario::MlsJoinReceipt.accepts_window(receipt.receipt.issued_at,reservation.expires_at,proof.claimed_at) {
                     return Err(refused("claim differs from reservation"));
                 }
                 let value=json!(proof);
@@ -484,7 +486,7 @@ impl crate::PgAuthorityCommitStore {
                 || claim.endpoint != r.target.endpoint || claim.authorization_event_ref != r.target.authorization_event_ref
                 || claim.requester_actor_id != r.committer.actor_id || claim.intended_scope != r.effective_scope
                 || terminal.realm_id != r.realm_id || governor.generation < r.governance_generation
-                || terminal.created_at < claim.claimed_at || terminal.winning_terminal_commit_id == terminal.join_commit_id
+                || !arkret_wire::ProtocolTimeToleranceScenario::MlsClaim.accepts_at(claim.claimed_at,terminal.created_at) || terminal.winning_terminal_commit_id == terminal.join_commit_id
             {
                 return Err(refused("terminal receipt and admitted one-use claim differ"));
             }
@@ -497,6 +499,9 @@ impl crate::PgAuthorityCommitStore {
                 } else {
                     Err(refused("reservation closed with a different terminal receipt"))
                 };
+            }
+            if !terminal.is_timely_at(arkret_canonical::Timestamp::now()){
+                return Err(refused("terminal receipt exceeds the clock tolerance"));
             }
             sql_query(
                 "UPDATE mls_join_receipt_journals SET claim_terminal_receipt=$3

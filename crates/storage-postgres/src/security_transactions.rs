@@ -839,11 +839,12 @@ impl SecurityTransactionStore for PgSecurityTransactionStore {
         let rows = sql_query(
             "SELECT id FROM security_transactions WHERE kind='security_rotation' AND canonical_request IS NOT NULL \
              AND terminal_outcome IS NULL AND jsonb_array_length(accepted_steps) < 4 \
-             AND (jsonb_array_length(accepted_steps)=0 OR COALESCE((SELECT MAX(deadline) FROM security_rotation_continuations w WHERE w.transaction_id='ak:transaction:'||security_transactions.id::text),expires_at)>clock_timestamp()) \
+             AND (jsonb_array_length(accepted_steps)=0 OR COALESCE((SELECT MAX(deadline) FROM security_rotation_continuations w WHERE w.transaction_id='ak:transaction:'||security_transactions.id::text),expires_at)>$2) \
              AND account_private_state_allowed(principal_id,station_id) \
              ORDER BY created_at, id LIMIT $1",
         )
         .bind::<sql_types::BigInt, _>(i64::from(limit))
+        .bind::<Timestamptz,_>(arkret_canonical::Timestamp::now())
         .load::<AwaitingRow>(&mut conn)
         .await
         .map_err(PersistenceError::database)?;

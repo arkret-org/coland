@@ -83,13 +83,14 @@ async fn welcome_capacity_used(
              AND c->'claim_attestation'->'actor_id'=$1 AND c->'claim_attestation'->'endpoint'=$2
              AND c->'claim_attestation'->>'authorization_event_id'=$3
              AND ($4 IS NULL OR c->>'claim_id'<>$4)
-             AND ((c->'claim_attestation'->>'expires_at')::timestamptz>clock_timestamp()
+             AND ((c->'claim_attestation'->>'expires_at')::timestamptz>$5
                OR EXISTS(SELECT 1 FROM mls_recipient_claim_winners r WHERE r.claim_id=c->>'claim_id'))
              AND NOT EXISTS(SELECT 1 FROM mls_welcome_deliveries w WHERE w.keypackage_claim_ref=c->>'claim_id'))
         )::bigint AS count")
         .bind::<Jsonb,_>(serde_json::to_value(actor).map_err(PersistenceError::database)?)
         .bind::<Jsonb,_>(serde_json::to_value(endpoint).map_err(PersistenceError::database)?)
         .bind::<Text,_>(authorization).bind::<Nullable<Text>,_>(excluding_claim)
+        .bind::<Timestamptz,_>(arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()))
         .get_result::<OutstandingCountRow>(conn).await.map_err(PersistenceError::database)?;
     Ok(count.count)
 }

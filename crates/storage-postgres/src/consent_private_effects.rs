@@ -67,7 +67,7 @@ pub(crate) async fn prepare(
         crate::consent_current::records_in_connection(conn,holder,&cut.realm_id).await?;
         let effects=crate::consent_private_commands::effects(conn,holder).await?;
         let now=arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-        let request=ConsentPrivateEffectsPublishRequestBody{holder_account_id:holder.clone(),realm_id:cut.realm_id,governance_generation:cut.generation,nonce,effective_stream_head:cut.head,evaluated_at:now,expires_at:now+jiff::SignedDuration::from_secs(30),effects};
+        let request=ConsentPrivateEffectsPublishRequestBody{holder_account_id:holder.clone(),realm_id:cut.realm_id,governance_generation:cut.generation,nonce,effective_stream_head:cut.head,evaluated_at:now,expires_at:now+jiff::SignedDuration::from_millis(arkret_wire::ProtocolTimeToleranceScenario::ConsentPublish.rule().max_lifetime_ms.expect("publication lifetime")),effects};
         request.validate_for_authority(issuer,&holder.station_id,&request.realm_id,issuer,cut.generation,now).map_err(|e|PersistenceError::SchemaViolation(e.to_string()))?;
         Ok(Some(PrivateEffectsPublication{sequence:u64::try_from(job.sequence).map_err(PersistenceError::database)?,request}))
     }).await.map_err(PgTransactionError::into_persistence)

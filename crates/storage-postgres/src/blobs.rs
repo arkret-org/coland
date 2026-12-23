@@ -28,9 +28,10 @@ fn resumable_quota_owner(actor: &arkret_wire::ActorId) -> String {
 async fn completion(
     conn: &mut diesel_async::AsyncPgConnection,
     id: &str,
+    cut: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<Completion>> {
-    sql_query("SELECT actor_id, outcome FROM resumable_blob_completions WHERE upload_id=$1 AND expires_at > clock_timestamp()")
-        .bind::<Text,_>(id).get_result(conn).await.optional().map_err(PersistenceError::database)
+    sql_query("SELECT actor_id, outcome FROM resumable_blob_completions WHERE upload_id=$1 AND expires_at > $2")
+        .bind::<Text,_>(id).bind::<diesel::sql_types::Timestamptz,_>(cut).get_result(conn).await.optional().map_err(PersistenceError::database)
 }
 
 pub struct PgBlobStore {
@@ -164,6 +165,7 @@ pub(crate) async fn retain_creation(
 }
 
 async fn check_available_quota(
+    cut: arkret_canonical::Timestamp,
     conn: &mut diesel_async::AsyncPgConnection,
     actor: &str,
     realm: Option<&str>,
@@ -179,13 +181,13 @@ async fn check_available_quota(
         realm_bytes: i64,
     }
     let usage = sql_query("SELECT
-                    (COALESCE(SUM(GREATEST(size_bytes,0)) FILTER (WHERE uploaded_by=$1 OR payload->'confirmed_uploaders' ? $1),0) + (SELECT COALESCE(sum(reserved_bytes),0) FROM resumable_blob_reservations WHERE actor_id=$1 AND expires_at>clock_timestamp()))::bigint AS actor_bytes,
+                    (COALESCE(SUM(GREATEST(size_bytes,0)) FILTER (WHERE uploaded_by=$1 OR payload->'confirmed_uploaders' ? $1),0) + (SELECT COALESCE(sum(reserved_bytes),0) FROM resumable_blob_reservations WHERE actor_id=$1 AND expires_at>$3))::bigint AS actor_bytes,
                     (COALESCE(SUM(GREATEST(size_bytes,0)) FILTER (WHERE realm_id=$2 AND storage_backend<>'capture'),0)
-                     + (SELECT COALESCE(sum(reserved_bytes),0) FROM resumable_blob_reservations WHERE realm_id=$2 AND expires_at>clock_timestamp())
+                     + (SELECT COALESCE(sum(reserved_bytes),0) FROM resumable_blob_reservations WHERE realm_id=$2 AND expires_at>$3)
                      + COALESCE((SELECT SUM(charged_bytes) FROM capture_blob_commits WHERE artifact#>>'{scope_ref,realm_id}'=$2),0)
-                     + COALESCE((SELECT SUM(reserved_bytes) FROM capture_blob_attempts WHERE scope_ref->>'realm_id'=$2 AND expires_at>clock_timestamp()),0))::bigint AS realm_bytes FROM blobs")
+                     + COALESCE((SELECT SUM(reserved_bytes) FROM capture_blob_attempts WHERE scope_ref->>'realm_id'=$2 AND expires_at>$3),0))::bigint AS realm_bytes FROM blobs")
                     .bind::<Text,_>(actor)
-                    .bind::<Nullable<Text>,_>(realm)
+                    .bind::<Nullable<Text>,_>(realm).bind::<diesel::sql_types::Timestamptz,_>(cut)
                     .get_result::<Usage>(conn).await.map_err(PersistenceError::database)?;
     if (usage.actor_bytes as u64).saturating_add(bytes) > account_limit
         || (realm.is_some() && (usage.realm_bytes as u64).saturating_add(bytes) > scope_limit)
@@ -267,6 +269,7 @@ async fn charge_blob_upload(
             && !confirmed_uploader(conn, reference, actor).await?
         {
             check_available_quota(
+                arkret_canonical::Timestamp::now(),
                 conn,
                 &blob.uploaded_by,
                 None,
@@ -291,6 +294,7 @@ async fn charge_blob_upload(
         return Ok(existing);
     } else {
         check_available_quota(
+            arkret_canonical::Timestamp::now(),
             conn,
             &blob.uploaded_by,
             blob.realm_id(),
@@ -349,7 +353,7 @@ impl BlobStore for PgBlobStore {
     ) -> PersistenceResult<Option<BlobUploadResponseBody>> {
         let mut conn = pg_conn(&self.pool).await?;
         let actor = actor.to_string();
-        completion(&mut conn, upload_id)
+        completion(&mut conn, upload_id, arkret_canonical::Timestamp::now())
             .await?
             .filter(|record| record.actor_id == actor)
             .map(|record| {
@@ -367,12 +371,12 @@ impl BlobStore for PgBlobStore {
         let mut conn = pg_conn(&self.pool).await?;
         let rows=sql_query("UPDATE blob_creation_keys SET intent=$3
             WHERE key_hash=$1 AND intent IN ('tus',$3) AND (
-                EXISTS(SELECT 1 FROM resumable_blob_reservations WHERE upload_id=$1 AND actor_id=$2 AND expires_at>clock_timestamp()) OR
-                EXISTS(SELECT 1 FROM resumable_blob_completions WHERE upload_id=$1 AND actor_id=$4 AND expires_at>clock_timestamp()))")
+                EXISTS(SELECT 1 FROM resumable_blob_reservations WHERE upload_id=$1 AND actor_id=$2 AND expires_at>$5) OR
+                EXISTS(SELECT 1 FROM resumable_blob_completions WHERE upload_id=$1 AND actor_id=$4 AND expires_at>$5))")
             .bind::<Text,_>(id)
             .bind::<Text,_>(resumable_quota_owner(actor))
             .bind::<Text,_>(identity)
-            .bind::<Text,_>(actor.to_string())
+            .bind::<Text,_>(actor.to_string()).bind::<diesel::sql_types::Timestamptz,_>(arkret_canonical::Timestamp::now())
             .execute(&mut *conn).await.map_err(PersistenceError::database)?;
         if rows != 1 {
             return Err(PersistenceError::Conflict("upload unavailable".into()));
@@ -399,15 +403,16 @@ impl BlobStore for PgBlobStore {
                 AND EXISTS(SELECT 1 FROM blob_creation_keys WHERE key_hash=$1 AND intent='tus') RETURNING upload_id)
                 DELETE FROM blob_creation_keys WHERE key_hash IN (SELECT upload_id FROM abandoned)")
                 .bind::<Text,_>(id).bind::<Text,_>(actor).execute(conn).await?;
-            sql_query("DELETE FROM resumable_blob_reservations WHERE expires_at <= clock_timestamp()").execute(conn).await?;
+            let cut = arkret_canonical::Timestamp::now();
+            sql_query("DELETE FROM resumable_blob_reservations WHERE expires_at <= $1").bind::<diesel::sql_types::Timestamptz,_>(cut).execute(conn).await?;
             bind_creation(conn,Some((id,"tus"))).await?;
-            check_available_quota(conn, actor, realm, bytes as u64, account_limit, scope_limit).await?;
+            check_available_quota(cut,conn, actor, realm, bytes as u64, account_limit, scope_limit).await?;
             let reserved = sql_query("INSERT INTO resumable_blob_reservations(upload_id,actor_id,realm_id,reserved_bytes,expires_at)
-                SELECT $1,$2,$3,$4,$5 WHERE $5::timestamptz > clock_timestamp()
+                SELECT $1,$2,$3,$4,$5 WHERE $5::timestamptz > $6
                 AND (SELECT count(*) FROM resumable_blob_reservations WHERE actor_id=$2) < 64
                 AND ($3::text IS NULL OR (SELECT count(*) FROM resumable_blob_reservations WHERE realm_id=$3) < 256)")
                 .bind::<Text,_>(id).bind::<Text,_>(actor).bind::<Nullable<Text>,_>(realm)
-                .bind::<BigInt,_>(bytes).bind::<Timestamptz,_>(expires).execute(conn).await?;
+                .bind::<BigInt,_>(bytes).bind::<Timestamptz,_>(expires).bind::<diesel::sql_types::Timestamptz,_>(cut).execute(conn).await?;
             if reserved != 1 {
                 return Err(PersistenceError::Conflict("blob_quota_exceeded: upload reservation unavailable".into()).into());
             }
@@ -455,7 +460,8 @@ impl BlobStore for PgBlobStore {
             sql_query("LOCK TABLE blobs IN SHARE ROW EXCLUSIVE MODE")
                 .execute(conn)
                 .await?;
-            if let Some(existing) = completion(conn, upload_id).await? {
+            let cut = arkret_canonical::Timestamp::now();
+            if let Some(existing) = completion(conn, upload_id, cut).await? {
                 if existing.actor_id != creator.to_string()
                     || existing.outcome
                         != serde_json::to_value(&outcome).map_err(PersistenceError::database)?
@@ -474,12 +480,13 @@ impl BlobStore for PgBlobStore {
             let consumed = sql_query(
                 "DELETE FROM resumable_blob_reservations WHERE upload_id=$1
                 AND actor_id=$2 AND realm_id IS NOT DISTINCT FROM $3 AND reserved_bytes=$4
-                AND expires_at>clock_timestamp()",
+                AND expires_at>$5",
             )
             .bind::<Text, _>(upload_id)
             .bind::<Text, _>(&blob.uploaded_by)
             .bind::<Nullable<Text>, _>(blob.realm_id())
             .bind::<BigInt, _>(blob.size_bytes)
+            .bind::<diesel::sql_types::Timestamptz, _>(cut)
             .execute(conn)
             .await?;
             if consumed != 1 {
@@ -505,12 +512,13 @@ impl BlobStore for PgBlobStore {
             let encoded = serde_json::to_value(&outcome).map_err(PersistenceError::database)?;
             let stored = sql_query(
                 "INSERT INTO resumable_blob_completions (upload_id,actor_id,outcome,expires_at)
-                SELECT $1,$2,$3,$4 WHERE $4>clock_timestamp()",
+                SELECT $1,$2,$3,$4 WHERE $4>$5",
             )
             .bind::<Text, _>(upload_id)
             .bind::<Text, _>(creator.to_string())
             .bind::<Jsonb, _>(encoded)
             .bind::<Timestamptz, _>(expires_at)
+            .bind::<diesel::sql_types::Timestamptz, _>(cut)
             .execute(conn)
             .await?;
             if stored != 1 {

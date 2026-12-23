@@ -1483,7 +1483,13 @@ impl AuthorityCommitApplication {
             .await?
             .ok_or_else(|| ServiceError::Internal("Realm stream head is missing".to_owned()))?;
         let issued_at = arkret_canonical::normalize_timestamp_canonical(issued_at);
-        let expires_at = issued_at + jiff::SignedDuration::from_secs(60);
+        let expires_at = issued_at
+            + jiff::SignedDuration::from_millis(
+                arkret_wire::ProtocolTimeToleranceScenario::RealmCurrentAssertion
+                    .rule()
+                    .max_lifetime_ms
+                    .expect("registered assertion lifetime"),
+            );
         let mut current_assertion = RealmAuthorityCurrentAssertion {
             realm_id: request.realm_id.clone(),
             current_generation: authority.generation,

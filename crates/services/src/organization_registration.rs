@@ -2479,7 +2479,7 @@ mod tests {
         );
         let profile = vec![OrganizationRegistrationScope::OrganizationProfileManage];
         for case in [
-            "before_creation",
+            "past_skew_exceeded",
             "at_expiry",
             "expired_challenge",
             "beneficiary",
@@ -2499,7 +2499,7 @@ mod tests {
                 .await
                 .unwrap();
             let created_at = match case {
-                "before_creation" => challenge.created_at - SignedDuration::from_millis(1),
+                "past_skew_exceeded" => challenge.created_at - SignedDuration::from_millis(60_001),
                 "at_expiry" => challenge.expires_at,
                 _ => challenge.created_at,
             };
@@ -2618,7 +2618,7 @@ mod tests {
             .unwrap()
             .unwrap();
         for case in [
-            "before_creation",
+            "past_skew_exceeded",
             "at_expiry",
             "expired_challenge",
             "beneficiary",
@@ -2647,7 +2647,7 @@ mod tests {
                 .await
                 .unwrap();
             let created_at = match case {
-                "before_creation" => challenge.created_at - SignedDuration::from_millis(1),
+                "past_skew_exceeded" => challenge.created_at - SignedDuration::from_millis(60_001),
                 "at_expiry" => challenge.expires_at,
                 "last_instant" => challenge.expires_at - SignedDuration::from_millis(1),
                 _ => challenge.created_at,

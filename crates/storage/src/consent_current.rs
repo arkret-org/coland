@@ -138,6 +138,7 @@ pub trait ConsentCurrentStore: Send + Sync {
         _receiver: &arkret_wire::DidCoreId,
         _authority: &crate::CurrentRealmAuthority,
         _known_head: &arkret_wire::CommitStreamHead,
+        _read_started: Option<std::time::Instant>,
     ) -> PersistenceResult<PrivateEffectsProjection>;
     /// A hosting projection can only reject rollback; it never authorizes effects.
     async fn observe_private_cut(

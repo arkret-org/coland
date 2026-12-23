@@ -254,6 +254,8 @@ pub(crate) async fn bound_native_key_scope(
         || event.actor_id != ActorId::account(agent.clone())
         || event.executed_by != Some(ActorId::account(controller.clone()))
         || key.verification_method != *method
+        || !arkret_wire::ProtocolTimeToleranceScenario::AgentAuthorization
+            .accepts_at(key.issued_at, at)
         || key.expires_at.is_some_and(|expiry| at >= expiry)
     {
         return Err(unavailable("current accepted Agent source changed"));
@@ -775,6 +777,8 @@ async fn read_at_cut(
             .map(|track| Some(track.to_string()))
             .collect()
     };
+    use coland_storage::AgentIssuanceBudgetResult as Budget;
+    let mut budget_result = Budget::NotApplicable;
     let mut granted_scope = Vec::new();
     let mut approvable_scope = BTreeSet::new();
     'action: for action in &request.requested_scope {
@@ -823,6 +827,7 @@ async fn read_at_cut(
             }
         }
         let mut action_refs = BTreeSet::new();
+        let mut action_budget = Budget::NotApplicable;
         let mut action_requires_approval = false;
         let profile_write = direct_write
             && crate::direct_conversation_admission::participant_session_action(action);
@@ -949,17 +954,27 @@ async fn read_at_cut(
                 }
                 _ => continue 'action,
             };
-            let Some(chosen) = satisfied.iter().find(|path| {
+            let alternatives = satisfied.iter().filter(|path| {
                 evidence_grants.is_empty() || evidence_grants.contains(&path.grant.id)
+            });
+            let scope_budget =
+                Budget::alternatives(alternatives.clone().map(|p| p.session_recompute_at));
+            let Some(chosen) = alternatives.min_by_key(|path| {
+                (
+                    path.session_recompute_at.is_some(),
+                    std::cmp::Reverse(path.session_recompute_at),
+                )
             }) else {
                 continue 'action;
             };
+            action_budget = action_budget.intersect(scope_budget);
             action_refs.insert(chosen.grant.id.clone());
         }
         if action_requires_approval {
             approvable_scope.insert(action.clone());
             continue 'action;
         }
+        budget_result = budget_result.intersect(action_budget);
         grant_refs.extend(action_refs);
         granted_scope.push(action.clone());
     }
@@ -1004,6 +1019,7 @@ async fn read_at_cut(
         return Ok(empty(request));
     }
     Ok(AgentSessionAuthorityView {
+        budget_result,
         binding: request.clone(),
         granted_scope,
         approval_required: false,
@@ -1027,6 +1043,7 @@ async fn read_at_cut(
 
 fn empty(request: &AgentSessionAuthorityRequest) -> AgentSessionAuthorityView {
     AgentSessionAuthorityView {
+        budget_result: coland_storage::AgentIssuanceBudgetResult::MissingEvidence,
         binding: request.clone(),
         granted_scope: Vec::new(),
         approval_required: false,

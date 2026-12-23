@@ -450,6 +450,7 @@ mod tests {
             },
             audience: account.station_id.as_str().to_owned(),
             session_public_key: None,
+            issuer_clock: None,
             session_grant: None,
             expires_at: now + jiff::SignedDuration::from_hours(1),
             created_at: now,
@@ -473,6 +474,7 @@ mod tests {
             },
             audience: account.station_id.as_str().to_owned(),
             session_public_key: None,
+            issuer_clock: None,
             session_grant: Some({
                 let mut grant =
                     crate::routing::identity::auth_grant_dpop::tests::test_introspection_grant();

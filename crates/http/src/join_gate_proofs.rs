@@ -52,7 +52,11 @@ pub(crate) async fn verify(
         arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&policy).map_err(|_| failed())?)
             .map_err(|_| failed())?;
     let mut satisfied_gates = std::collections::BTreeSet::new();
+    let cut = arkret_canonical::Timestamp::now();
     for proof in proofs {
+        if !arkret_wire::ProtocolTimeToleranceScenario::JoinGate.accepts_at(proof.created_at, cut) {
+            return Err(failed());
+        }
         let gate = gates
             .iter()
             .find(|g| g["gate_id"].as_str() == Some(&proof.gate_id))

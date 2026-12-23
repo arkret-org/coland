@@ -364,10 +364,12 @@ pub(super) async fn check_private_current_device(
             }
         };
         let now = arkret_canonical::Timestamp::now();
-        if request.requested_at < issued_at
-            || request.requested_at >= expires_at
-            || now < issued_at
-            || now >= expires_at
+        if !arkret_wire::ProtocolTimeToleranceScenario::AcceptedDevicePossession.accepts_window(
+            issued_at,
+            expires_at,
+            request.requested_at,
+        ) || !arkret_wire::ProtocolTimeToleranceScenario::AcceptedDevicePossession
+            .accepts_window(issued_at, expires_at, now)
         {
             return Err(schema_violation(
                 "accepted-device possession proof is outside its validity window",
@@ -525,6 +527,20 @@ pub(super) async fn check_private_current_device(
             (None, None)
         };
 
+    // The durable Station receipt retains its own deadline. A delegated
+    // response may expire sooner, never later than any authorizing certificate.
+    let expires_at = min_chain_cert_expires_at.map_or(linearization.expires_at, |cap| {
+        cap.min(linearization.expires_at)
+    });
+    if !arkret_wire::ProtocolTimeToleranceScenario::PrivateCurrentDevice.accepts_window(
+        linearization.linearized_at,
+        expires_at,
+        Timestamp::now(),
+    ) {
+        return Err(AppError::capability_denied(
+            "current-device response expired before delivery",
+        ));
+    }
     let outcome = CurrentDeviceCheckOutcome {
         account_id: request.account_id.clone(),
         device_id: request.device_id.clone(),
@@ -536,7 +552,7 @@ pub(super) async fn check_private_current_device(
         decision,
         linearization_seq: linearization.linearization_seq,
         linearized_at: linearization.linearized_at,
-        expires_at: linearization.expires_at,
+        expires_at,
         accepted_commit_id,
         delegation_depth,
         min_chain_cert_expires_at,

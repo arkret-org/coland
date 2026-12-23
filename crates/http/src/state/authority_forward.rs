@@ -1182,7 +1182,13 @@ pub(crate) async fn fresh_producer_agent_evidence(
             .map_err(|_| temporarily_unavailable("Agent state issuer method is unavailable"))?,
         state_digest: state_digest.clone(),
         issued_at,
-        expires_at: issued_at + jiff::SignedDuration::from_secs(300),
+        expires_at: issued_at
+            + jiff::SignedDuration::from_millis(
+                arkret_wire::ProtocolTimeToleranceScenario::AgentAuthority
+                    .rule()
+                    .max_lifetime_ms
+                    .expect("registered Agent evidence lifetime"),
+            ),
         proof: AgentAttestationProof {
             signature: arkret_wire::NonEmptyString::new("A".repeat(86))
                 .map_err(temporarily_unavailable)?,

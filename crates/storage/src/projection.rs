@@ -708,12 +708,34 @@ impl ActorRealmAuthorization {
         approvals: &[crate::VerifiedGrantApproval],
         layer: AuthorizationLayer,
     ) -> PersistenceResult<crate::GrantEvaluation<'a>> {
+        // Object delivery and direct reads can start with no temporal facts.
+        // Restore only the authenticated reader for this exact poll. Never
+        // transplant its observation into a forward or an issuer preflight.
+        use crate::session_budget::{ReadBudget, SessionBudgetAdmission};
+        let reader = if facts.issuance_budget.is_none()
+            && facts.session_anchor_at.is_none()
+            && facts.issuer_time.is_none()
+            && facts.sessionless_operation.is_none()
+            && !SessionBudgetAdmission::in_event_scope()
+        {
+            ReadBudget::for_actor(&self.actor)
+        } else {
+            None
+        };
         let anchored;
-        let facts = if self.source_cut.accepted_at.is_empty() && facts.grant_accepted_at.is_empty()
+        let facts = if reader.is_none()
+            && self.source_cut.accepted_at.is_empty()
+            && facts.grant_accepted_at.is_empty()
         {
             facts
         } else {
             anchored = crate::OperationFacts {
+                session_anchor_at: facts.session_anchor_at.or(reader),
+                issuer_time: if reader.is_some() {
+                    ReadBudget::issuer_time(&self.actor, self.evaluated_at)
+                } else {
+                    facts.issuer_time
+                },
                 grant_accepted_at: self.source_cut.accepted_at.clone(),
                 ..facts.clone()
             };

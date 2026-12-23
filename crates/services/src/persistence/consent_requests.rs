@@ -71,9 +71,32 @@ impl ConsentRequests<'_> {
         authority: &coland_storage::CurrentRealmAuthority,
         known_head: &arkret_wire::CommitStreamHead,
     ) -> PersistenceResult<coland_storage::PrivateEffectsProjection> {
+        self.project_verified_consent_effects(
+            request, source, receiver, authority, known_head, None,
+        )
+        .await
+    }
+
+    /// Only an independently authenticated, nonce-bound proxy read has a local request start.
+    pub async fn project_verified_consent_effects(
+        &self,
+        request: &arkret_models_collaboration::consent_private::ConsentPrivateEffectsPublishRequestBody,
+        source: &arkret_wire::DidCoreId,
+        receiver: &arkret_wire::DidCoreId,
+        authority: &coland_storage::CurrentRealmAuthority,
+        known_head: &arkret_wire::CommitStreamHead,
+        read_started: Option<std::time::Instant>,
+    ) -> PersistenceResult<coland_storage::PrivateEffectsProjection> {
         self.persistence
             .consent_current()
-            .project_effect_publication(request, source, receiver, authority, known_head)
+            .project_effect_publication(
+                request,
+                source,
+                receiver,
+                authority,
+                known_head,
+                read_started,
+            )
             .await
     }
 

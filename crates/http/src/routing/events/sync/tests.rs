@@ -919,6 +919,7 @@ pub(crate) fn roster_session(state: &AppState, actor: &str) -> SessionIdentitySt
         },
         audience: state.service_id().clone(),
         session_public_key: None,
+        issuer_clock: None,
         session_grant: None,
         expires_at: arkret_canonical::normalize_timestamp_canonical(
             arkret_canonical::Timestamp::now(),

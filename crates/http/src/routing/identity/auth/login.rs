@@ -200,6 +200,7 @@ pub(super) async fn dev_login(
         audience: state.service_id().clone(),
         // dev-login does not carry a ak.session.grant signing key; bearer-only.
         session_public_key: None,
+        issuer_clock: None,
         session_grant: None,
         expires_at,
         created_at: now(),

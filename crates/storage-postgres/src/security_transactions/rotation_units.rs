@@ -575,7 +575,8 @@ pub(super) async fn require_first_approval(
     let approval = create_approval(record)?;
     let rotation = record.rotation()?;
     let now = arkret_canonical::Timestamp::now();
-    if approval.issued_at > now
+    if !arkret_wire::ProtocolTimeToleranceScenario::SecurityRotation
+        .accepts_at(approval.issued_at, now)
         || approval.expires_at <= now
         || rotation.expires_at <= now
         || approval.transaction_id != rotation.transaction_id
@@ -692,7 +693,8 @@ pub(super) async fn commit_rotation_continuation_in_connection(
     })?;
     if deadline <= now
         || approval.expires_at <= now
-        || approval.issued_at > now
+        || !arkret_wire::ProtocolTimeToleranceScenario::SecurityRotation
+            .accepts_at(approval.issued_at, now)
         || approval.issuer_id != original.issuer_id
         || approval.device_generation != original.device_generation
     {

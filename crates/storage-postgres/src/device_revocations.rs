@@ -339,7 +339,8 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
             .get_result::<SequenceRow>(&mut *conn)
             .await?
             .linearization_seq;
-            let expires_at = request.requested_at + jiff::SignedDuration::from_secs(30);
+            let linearized_at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+            let expires_at = linearized_at + jiff::SignedDuration::from_secs(30);
             let status_json = serde_json::to_value(&status).map_err(PersistenceError::database)?;
             sql_query(
                 "INSERT INTO device_revocation_gate_receipts \
@@ -355,7 +356,7 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
             .bind::<Jsonb, _>(&request_json)
             .bind::<Jsonb, _>(&status_json)
             .bind::<BigInt, _>(sequence)
-            .bind::<Timestamptz, _>(request.requested_at)
+            .bind::<Timestamptz, _>(linearized_at)
             .bind::<Timestamptz, _>(expires_at)
             .execute(&mut *conn)
             .await?;
@@ -365,7 +366,7 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
                 linearization_seq: u64::try_from(sequence).map_err(|_| {
                     PersistenceError::Internal("negative gate sequence".to_owned())
                 })?,
-                linearized_at: expires_at - jiff::SignedDuration::from_secs(30),
+                linearized_at,
                 expires_at,
             })
         })

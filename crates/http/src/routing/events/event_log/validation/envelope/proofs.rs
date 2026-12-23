@@ -478,6 +478,7 @@ mod tests {
             },
             audience: state.service_id().clone(),
             session_public_key: None,
+            issuer_clock: None,
             session_grant: None,
             expires_at: created_at + jiff::SignedDuration::from_mins(1),
             created_at,

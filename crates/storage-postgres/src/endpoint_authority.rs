@@ -484,6 +484,7 @@ struct Grant {
     subject: EndpointSubject,
     path: Vec<EndpointCapabilityCert>,
     valid_from: Timestamp,
+    approval_issued_at: Timestamp,
     valid_until: Option<Timestamp>,
     suspended_at: Option<Timestamp>,
 }
@@ -497,8 +498,15 @@ impl Grant {
     }
 
     fn active(&self, at: Timestamp) -> bool {
-        self.valid_from <= at
-            && self.valid_until.is_none_or(|end| end > at)
+        (if self.path.is_empty() {
+            arkret_wire::ProtocolTimeToleranceScenario::GenerationCert
+                .accepts_at(self.valid_from, at)
+        } else {
+            self.path.last().is_some_and(|cert| {
+                cert.not_before == self.valid_from
+                    && cert.effective_at(at, Some(self.approval_issued_at))
+            })
+        }) && self.valid_until.is_none_or(|end| end > at)
             && self.suspended_at.is_none_or(|end| end > at)
     }
 }
@@ -730,6 +738,13 @@ struct AcceptedVerifier<'a> {
     ledger: &'a Ledger,
 }
 impl EndpointAuthorityVerifier for AcceptedVerifier<'_> {
+    fn approval_issued_at(&self, cert: &EndpointCapabilityCert) -> Option<Timestamp> {
+        self.ledger
+            .grants
+            .iter()
+            .find(|grant| grant.path.last() == Some(cert))
+            .map(|grant| grant.approval_issued_at)
+    }
     fn verify_control_history(
         &self,
         account: &AccountId,
@@ -938,7 +953,7 @@ pub(crate) async fn authorize_device(
                 return Err(invalid("device window differs"));
             }
             validate_frozen_approval(conn, &cert, at, reconfirmation).await?;
-            ledger.delegation(cert, at)?
+            ledger.delegation(cert, at, event.created_at)?
         }
         _ => return Err(invalid("wrong certificate branch")),
     };
@@ -948,6 +963,7 @@ pub(crate) async fn authorize_device(
         subject,
         path,
         valid_from: p.not_before,
+        approval_issued_at: event.created_at,
         valid_until: p.expires_at,
         suspended_at: None,
     };
@@ -960,6 +976,7 @@ impl Ledger {
         &self,
         cert: EndpointCapabilityCert,
         at: Timestamp,
+        approval_issued_at: Timestamp,
     ) -> PersistenceResult<Vec<EndpointCapabilityCert>> {
         let issuer = self
             .grants
@@ -971,8 +988,14 @@ impl Ledger {
                     && g.active(cert.not_before)
             })
             .ok_or_else(|| invalid("unknown or inactive issuer"))?;
-        cert.validate_first_acceptance(at, issuer.path.len(), issuer.valid_until, None)
-            .map_err(invalid)?;
+        cert.validate_approved_acceptance(
+            at,
+            issuer.path.len(),
+            issuer.valid_until,
+            None,
+            Some(approval_issued_at),
+        )
+        .map_err(invalid)?;
         self.verified_entry(issuer, at)?;
         let mut path = issuer.path.clone();
         path.push(cert);
@@ -1096,7 +1119,12 @@ pub(crate) async fn policy(
         || core.cooldown_ms != value.cooldown_ms.unwrap_or(0)
         || core.not_before != value.not_before.unwrap_or(value.issued_at)
         || core.expires_at != value.expires_at
-        || core.not_before > at
+        || (if value.not_before.is_none() {
+            !arkret_wire::ProtocolTimeToleranceScenario::RecoveryKey.accepts_at(core.not_before, at)
+        } else {
+            !arkret_wire::ProtocolTimeToleranceScenario::ScheduledAuthorization
+                .accepts_at(core.not_before, at)
+        })
     {
         return Err(invalid("policy projection differs"));
     }
@@ -1112,9 +1140,8 @@ pub(crate) async fn policy(
                 .republication_device_approval
                 .as_ref()
                 .ok_or_else(|| invalid("missing independent republication approval"))?;
-            let signed_age = at.duration_since(cert.policy.not_before);
-            if signed_age < jiff::SignedDuration::ZERO
-                || signed_age > jiff::SignedDuration::from_secs(60)
+            if !arkret_wire::ProtocolTimeToleranceScenario::PolicyRepublication
+                .accepts_at(cert.policy.not_before, at)
             {
                 return Err(invalid(
                     "republication approval outside the acceptance clock window",
@@ -1259,7 +1286,7 @@ pub(crate) async fn agent(
                 .find(|g| g.subject.signing_key() == subject.signing_key())
                 .is_some_and(|g| g.generation < generation);
             validate_frozen_approval(conn, &cert, at, survivor).await?;
-            let path = ledger.delegation(cert, at)?;
+            let path = ledger.delegation(cert, at, p.issued_at)?;
             let mut renewal = false;
             for g in &mut ledger.grants {
                 let superseded = p
@@ -1291,6 +1318,7 @@ pub(crate) async fn agent(
                     subject,
                     path,
                     valid_from: p.issued_at,
+                    approval_issued_at: p.issued_at,
                     valid_until: p.expires_at,
                     suspended_at: None,
                 },
@@ -1822,7 +1850,7 @@ const FREEZE_EXCHANGE: &str = "
     THEN endpoint_reconfirmations.candidate_pop_signature ELSE NULL END
     WHERE (endpoint_reconfirmations.candidate=EXCLUDED.candidate
     AND endpoint_reconfirmations.candidate_digest=EXCLUDED.candidate_digest)
-    OR (endpoint_reconfirmations.candidate->>'candidate_issued_at')::timestamptz + interval '900 seconds' <= $6";
+    OR (endpoint_reconfirmations.candidate->>'candidate_issued_at')::timestamptz <= $6";
 
 const LOAD_EXCHANGE: &str = "
     SELECT candidate, candidate_digest, candidate_pop_signature FROM endpoint_reconfirmations
@@ -1897,8 +1925,7 @@ async fn exchange(
             }
             candidate_pop_signing_input(candidate).map_err(invalid)?;
             if candidate.device_generation != generation
-                || candidate.candidate_issued_at > at + jiff::SignedDuration::from_secs(60)
-                || at - candidate.candidate_issued_at >= jiff::SignedDuration::from_secs(900)
+                || !arkret_wire::ProtocolTimeToleranceScenario::CandidateExchange.accepts_at(candidate.candidate_issued_at,at)
             {
                 return Err(invalid("stale or future candidate or rejected generation").into());
             }
@@ -1910,7 +1937,7 @@ async fn exchange(
                 .bind::<Text, _>(&subject_digest)
                 .bind::<Jsonb, _>(original)
                 .bind::<Text, _>(digest.as_str())
-                .bind::<Timestamptz, _>(at)
+                .bind::<Timestamptz, _>(at + jiff::SignedDuration::from_millis(arkret_wire::ProtocolTimeToleranceScenario::CandidateExchange.rule().min_delta_ms.expect("candidate exchange lower bound")))
                 .execute(conn)
                 .await?;
             if written != 1 {
@@ -1929,7 +1956,8 @@ async fn exchange(
             .ok_or_else(|| invalid("no pending reconfirmation"))?;
         let candidate: WireCandidate = serde_json::from_value(row.candidate).map_err(invalid)?;
         let digest = candidate_pop_digest(&candidate).map_err(invalid)?;
-        if candidate.account_id != *account
+        if !arkret_wire::ProtocolTimeToleranceScenario::CandidateExchange.accepts_at(candidate.candidate_issued_at,at)
+            || candidate.account_id != *account
             || candidate.device_generation != generation
             || candidate.endpoint_subject != *subject
             || digest.as_str() != row.candidate_digest

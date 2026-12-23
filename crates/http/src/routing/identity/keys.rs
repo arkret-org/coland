@@ -202,13 +202,19 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
         .iter()
         .map(|cert| cert.expires_at)
         .min();
-    let expires_at = (attested_at + jiff::SignedDuration::from_secs(30))
-        .min(
-            authorization
-                .expires_at
-                .unwrap_or(arkret_canonical::Timestamp::MAX),
-        )
-        .min(min_chain_cert_expires_at.unwrap_or(arkret_canonical::Timestamp::MAX));
+    let expires_at = (attested_at
+        + jiff::SignedDuration::from_millis(
+            arkret_wire::ProtocolTimeToleranceScenario::EndpointAttestation
+                .rule()
+                .max_lifetime_ms
+                .expect("endpoint liveness lifetime"),
+        ))
+    .min(
+        authorization
+            .expires_at
+            .unwrap_or(arkret_canonical::Timestamp::MAX),
+    )
+    .min(min_chain_cert_expires_at.unwrap_or(arkret_canonical::Timestamp::MAX));
     if expires_at <= attested_at {
         return Ok(None);
     }
@@ -1294,7 +1300,13 @@ mod tests {
             arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x33; 32]);
         let attested_at =
             arkret_canonical::Timestamp::from_utc_calendar(2026, 9, 25, 10, 0, 0).unwrap();
-        let expires_at = attested_at + jiff::SignedDuration::from_secs(30);
+        let expires_at = attested_at
+            + jiff::SignedDuration::from_millis(
+                arkret_wire::ProtocolTimeToleranceScenario::EndpointAttestation
+                    .rule()
+                    .max_lifetime_ms
+                    .expect("endpoint liveness lifetime"),
+            );
 
         let attestation = arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
             bundle_id.clone(),

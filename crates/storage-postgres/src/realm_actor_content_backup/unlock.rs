@@ -342,7 +342,8 @@ async fn consume_in_connection(
         .validate_at(arkret_canonical::Timestamp::now())
         .map_err(unavailable)?;
     if challenge.expires_at <= arkret_canonical::Timestamp::now()
-        || challenge.issued_at > arkret_canonical::Timestamp::now()
+        || !arkret_wire::ProtocolTimeToleranceScenario::ServerChallenge
+            .accepts_at(challenge.issued_at, arkret_canonical::Timestamp::now())
         || expiry(reader) <= arkret_canonical::Timestamp::now()
     {
         return Err(unavailable("native unlock challenge or transport expired"));

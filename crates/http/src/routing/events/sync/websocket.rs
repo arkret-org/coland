@@ -60,17 +60,32 @@ fn opaque() -> String {
     arkret_canonical::base64url_encode(rand::random::<[u8; 32]>())
 }
 
+struct PendingChallenge {
+    record: WebSocketChallengeRecord,
+    started: std::time::Instant,
+}
+impl std::ops::Deref for PendingChallenge {
+    type Target = WebSocketChallengeRecord;
+    fn deref(&self) -> &Self::Target {
+        &self.record
+    }
+}
+impl PendingChallenge {
+    fn elapsed(&self) -> std::time::Duration {
+        std::time::Instant::now()
+            .checked_duration_since(self.started)
+            .unwrap_or(std::time::Duration::MAX)
+    }
+}
+
 async fn prepare_challenge(
     state: &AppState,
     connection_id: &str,
     origin: &str,
     base_url: &str,
-) -> Result<WebSocketChallengeRecord, WebSocketCloseCode> {
-    // JWT NumericDate is an integer second. Use its precision for the
-    // challenge lower bound so an immediate proof is representable.
-    let issued_at =
-        arkret_canonical::Timestamp::from_parts(arkret_canonical::Timestamp::now().as_second(), 0)
-            .ok_or(WebSocketCloseCode::InternalError)?;
+) -> Result<PendingChallenge, WebSocketCloseCode> {
+    let started = std::time::Instant::now();
+    let issued_at = arkret_canonical::Timestamp::now();
     let record = WebSocketChallengeRecord {
         connection_id: connection_id.to_owned(),
         nonce: opaque(),
@@ -78,7 +93,10 @@ async fn prepare_challenge(
             .map_err(|_| WebSocketCloseCode::PolicyViolation)?,
         canonical_base_url: base_url.to_owned(),
         issued_at,
-        expires_at: issued_at + jiff::SignedDuration::from_secs(5),
+        expires_at: issued_at
+            + jiff::SignedDuration::from_millis(
+                arkret_wire::websocket_binding::WEBSOCKET_AUTHENTICATION_DEADLINE_MS as i64,
+            ),
         consumed: false,
     };
     record
@@ -95,11 +113,15 @@ async fn prepare_challenge(
             issued_at: record.issued_at,
             expires_at: record.expires_at,
             consumed: false,
-            retain_until: record.expires_at + jiff::SignedDuration::from_secs(300),
+            retain_until: record.expires_at
+                + jiff::SignedDuration::from_secs(
+                    arkret_wire::websocket_binding::WEBSOCKET_REPLAY_LEDGER_RETENTION_SECONDS
+                        as i64,
+                ),
         })
         .await
         .map_err(|_| WebSocketCloseCode::InternalError)?;
-    Ok(record)
+    Ok(PendingChallenge { record, started })
 }
 
 // Enforce the production holder-key admission before any session or replay
@@ -127,7 +149,7 @@ fn verify_formal_socket_proof(
 async fn authenticate(
     state: &AppState,
     origin: &str,
-    challenge: &WebSocketChallengeRecord,
+    challenge: &PendingChallenge,
     frame: &WebSocketClientFrame,
 ) -> Result<Credential, WebSocketCloseCode> {
     let WebSocketClientFrame::Authenticate {
@@ -138,9 +160,7 @@ async fn authenticate(
     else {
         return Err(WebSocketCloseCode::ProtocolError);
     };
-    if connection_id != &challenge.connection_id
-        || arkret_canonical::Timestamp::now() > challenge.expires_at
-    {
+    if connection_id != &challenge.connection_id || !challenge.is_open_after(challenge.elapsed()) {
         return Err(WebSocketCloseCode::PolicyViolation);
     }
     let protected = dpop_proof
@@ -164,6 +184,7 @@ async fn authenticate(
         session_grant,
         socket_origin: origin,
         challenge,
+        challenge_elapsed: challenge.elapsed(),
         grant_cnf_jkt: &claimed_jkt,
         replay_ledger_hit: false,
         now: arkret_canonical::Timestamp::now(),
@@ -176,6 +197,8 @@ async fn authenticate(
         .map_err(|_| WebSocketCloseCode::InternalError)?
         .ok_or(WebSocketCloseCode::PolicyViolation)?;
     if stored.consumed
+        || stored.issued_at != challenge.issued_at
+        || stored.expires_at != challenge.expires_at
         || stored.canonical_origin != challenge.canonical_origin
         || stored.canonical_base_url != challenge.canonical_base_url
     {
@@ -195,6 +218,7 @@ async fn authenticate(
         session_grant,
         socket_origin: origin,
         challenge,
+        challenge_elapsed: challenge.elapsed(),
         grant_cnf_jkt: jkt,
         replay_ledger_hit: false,
         now: arkret_canonical::Timestamp::now(),
@@ -207,12 +231,17 @@ async fn authenticate(
             connection_id,
             &challenge.nonce,
             &coland_services::sync::WebsocketReplayState {
+                challenge_started: challenge.started,
+                proof_iat: verified.proof.claims.iat,
                 cnf_jkt: key.cnf_jkt,
                 jti: key.jti,
                 proof_context: key.context,
                 consumed_at: arkret_canonical::Timestamp::now(),
                 retain_until: arkret_canonical::Timestamp::now()
-                    + jiff::SignedDuration::from_secs(300),
+                    + jiff::SignedDuration::from_secs(
+                        arkret_wire::websocket_binding::WEBSOCKET_REPLAY_LEDGER_RETENTION_SECONDS
+                            as i64,
+                    ),
             },
         )
         .await
@@ -1336,7 +1365,7 @@ async fn connection_inner(
                 return WebSocketCloseCode::GoingAway;
             }
             _=maintenance.tick()=>{
-                if challenge.as_ref().is_some_and(|c|arkret_canonical::Timestamp::now()>c.expires_at) {return WebSocketCloseCode::PolicyViolation;}
+                if challenge.as_ref().is_some_and(|c|!c.is_open_after(c.elapsed())) {return WebSocketCloseCode::PolicyViolation;}
                 if credential.as_ref().is_some_and(|c|arkret_canonical::Timestamp::now()>=c.session.expires_at) {return WebSocketCloseCode::PolicyViolation;}
                 if let Some(current)=credential.as_ref() {
                     if lease_renewed.elapsed()>=Duration::from_secs(10) {
@@ -1723,6 +1752,7 @@ mod tests {
                 session_grant: kat["session_grant"].as_str().unwrap(),
                 socket_origin: kat["origin"].as_str().unwrap(),
                 challenge: &challenge,
+                challenge_elapsed: std::time::Duration::ZERO,
                 grant_cnf_jkt: jkt,
                 replay_ledger_hit: false,
                 now: issued_at,
@@ -1737,6 +1767,7 @@ mod tests {
                 session_grant: kat["session_grant"].as_str().unwrap(),
                 socket_origin: kat["origin"].as_str().unwrap(),
                 challenge: &challenge,
+                challenge_elapsed: std::time::Duration::ZERO,
                 grant_cnf_jkt: jkt,
                 replay_ledger_hit: false,
                 now: issued_at,

@@ -51,6 +51,7 @@ pub(super) async fn read_agent_session_authority(
             .map_err(|e| AppError::internal(e.to_string()))?,
         Err(e) if e.conflict_code() == Some(coland_storage::ConflictCode::CapabilityDenied) => {
             coland_storage::AgentSessionAuthorityView {
+                budget_result: coland_storage::AgentIssuanceBudgetResult::MissingEvidence,
                 binding: request.clone(),
                 granted_scope: vec![],
                 approval_required: false,

@@ -107,7 +107,7 @@ impl InviteLocatorStore for PgInviteLocatorStore {
                        NULLIF(record_payload->'display_hint','null'::jsonb) AS display_hint
                    FROM invite_locators l
                    WHERE subject_id=$1 AND recipient_id=$2 AND revoked_at IS NULL
-                     AND date_trunc('milliseconds', expires_at)>statement_timestamp()
+                     AND date_trunc('milliseconds', expires_at)>$6
                      AND (consumed_at IS NULL OR one_time_use)
                      AND NOT EXISTS (SELECT 1 FROM invite_locator_bindings b
                                      WHERE b.one_time_locator=l.locator_id)
@@ -121,6 +121,7 @@ impl InviteLocatorStore for PgInviteLocatorStore {
                 .bind::<Nullable<Timestamptz>, _>(after.map(|(t, _)| t))
                 .bind::<Nullable<Text>, _>(after.map(|(_, id)| id))
                 .bind::<BigInt, _>(i64::from(limit.min(64)) + 1)
+                .bind::<Timestamptz, _>(arkret_canonical::Timestamp::now())
                 .load::<Metadata>(conn)
                 .await?;
                 Ok(rows)
@@ -158,18 +159,18 @@ impl InviteLocatorStore for PgInviteLocatorStore {
         let mut conn = pg_conn(&self.pool).await?;
         let record = issue.proposed;
         let owner = locator_account(&record.subject_id, &record.recipient_id)?;
-        let now = record.issued_at;
         conn.transaction::<_,PgTransactionError,_>(async move |conn|{
             crate::pcr_private_authority::require_active_account_owner(conn,&owner).await?;
             sql_query("SELECT pg_advisory_xact_lock(hashtext($1))").bind::<Text,_>(&record.subject_id).execute(&mut *conn).await?;
+            let now = arkret_canonical::Timestamp::now().max(record.issued_at);
             let held=sql_query("SELECT request_hash,locator_id FROM invite_locator_issues WHERE key_digest=$1")
                 .bind::<Text,_>(issue.key_digest).get_result::<PriorIssue>(&mut *conn).await.optional()?;
             if let Some(prior)=held{
                 if prior.request_hash!=issue.request_hash{return Ok(IssuedLocator::Conflict)}
                 let row=sql_query("SELECT subject_id,recipient_id,record_payload,one_time_use,revoked_at,consumed_at
                     FROM invite_locators WHERE locator_id=$1 AND subject_id=$2 AND recipient_id=$3
-                    AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>clock_timestamp() FOR UPDATE")
-                    .bind::<Text,_>(&prior.locator_id).bind::<Text,_>(&record.subject_id).bind::<Text,_>(&record.recipient_id)
+                    AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>$4 FOR UPDATE")
+                    .bind::<Text,_>(&prior.locator_id).bind::<Text,_>(&record.subject_id).bind::<Text,_>(&record.recipient_id).bind::<diesel::sql_types::Timestamptz,_>(now)
                     .get_result::<LocatorRow>(&mut *conn).await.optional()?;
                 let Some(held)=row.map(decode).transpose()? else{return Ok(IssuedLocator::Unavailable)};
                 #[derive(QueryableByName)]
@@ -180,8 +181,8 @@ impl InviteLocatorStore for PgInviteLocatorStore {
             }
             let mut issued=record.clone();
             if let Some((previous,rotate))=issue.replacement {
-                let original=sql_query("SELECT subject_id,recipient_id,record_payload,one_time_use,revoked_at,consumed_at FROM invite_locators WHERE locator_id=$1 AND subject_id=$2 AND recipient_id=$3 AND expires_at>clock_timestamp() AND revoked_at IS NULL AND consumed_at IS NULL FOR UPDATE")
-                    .bind::<Text,_>(previous).bind::<Text,_>(&record.subject_id).bind::<Text,_>(&record.recipient_id)
+                let original=sql_query("SELECT subject_id,recipient_id,record_payload,one_time_use,revoked_at,consumed_at FROM invite_locators WHERE locator_id=$1 AND subject_id=$2 AND recipient_id=$3 AND expires_at>$4 AND revoked_at IS NULL AND consumed_at IS NULL FOR UPDATE")
+                    .bind::<Text,_>(previous).bind::<Text,_>(&record.subject_id).bind::<Text,_>(&record.recipient_id).bind::<diesel::sql_types::Timestamptz,_>(now)
                     .get_result::<LocatorRow>(&mut *conn).await.optional()?;
                 let Some(original)=original.map(decode).transpose()? else{return Ok(IssuedLocator::Unavailable)};
                 issued=rotate.apply_to(&original);
@@ -189,8 +190,8 @@ impl InviteLocatorStore for PgInviteLocatorStore {
                 sql_query("UPDATE invite_locators SET revoked_at=$2 WHERE locator_id=$1")
                     .bind::<Text,_>(previous).bind::<Timestamptz,_>(now).execute(&mut *conn).await?;
             }else{
-                let count=sql_query("SELECT count(*) AS count FROM invite_locators WHERE subject_id=$1 AND recipient_id=$2 AND expires_at>clock_timestamp() AND revoked_at IS NULL AND consumed_at IS NULL")
-                    .bind::<Text,_>(&record.subject_id).bind::<Text,_>(&record.recipient_id).get_result::<CountResult>(&mut *conn).await?;
+                let count=sql_query("SELECT count(*) AS count FROM invite_locators WHERE subject_id=$1 AND recipient_id=$2 AND expires_at>$3 AND revoked_at IS NULL AND consumed_at IS NULL")
+                    .bind::<Text,_>(&record.subject_id).bind::<Text,_>(&record.recipient_id).bind::<diesel::sql_types::Timestamptz,_>(now).get_result::<CountResult>(&mut *conn).await?;
                 if count.count>=issue.active_limit as i64{return Ok(IssuedLocator::ActiveLimitReached)}
             }
             sql_query("INSERT INTO invite_locators(locator_id,token_digest,subject_id,recipient_id,issued_at,expires_at,one_time_use,record_payload) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
@@ -293,7 +294,7 @@ impl InviteLocatorStore for PgInviteLocatorStore {
             if used.count>=MAX_ISSUANCES_PER_LOCATOR{return Ok(false)}
             let changed=sql_query("INSERT INTO invite_locator_issuances(reference_hash,locator_id,principal_id,station_id,expires_at)
               SELECT $1,locator_id,subject_id,recipient_id,expires_at FROM invite_locators
-              WHERE locator_id=$2 AND expires_at>GREATEST($3,clock_timestamp())
+              WHERE locator_id=$2 AND expires_at>$3
               ON CONFLICT(reference_hash) DO UPDATE SET reference_hash=EXCLUDED.reference_hash
               WHERE invite_locator_issuances.locator_id=EXCLUDED.locator_id")
                 .bind::<Text,_>(&index).bind::<Text,_>(&original.locator_id).bind::<Timestamptz,_>(now)
@@ -327,7 +328,7 @@ impl InviteLocatorStore for PgInviteLocatorStore {
                 AND i.principal_id=l.subject_id AND i.station_id=l.recipient_id
                 AND i.expires_at=l.expires_at AND l.revoked_at IS NULL
                 AND (NOT l.one_time_use OR l.consumed_at IS NOT NULL)
-                AND l.issued_at<=$4 AND LEAST(i.expires_at,$5)>GREATEST($4,clock_timestamp())
+                AND l.issued_at<=$4 AND LEAST(i.expires_at,$5)>$4
               FOR UPDATE OF l")
                 .bind::<Text,_>(&index).bind::<Text,_>(holder.principal_id.as_str()).bind::<Text,_>(holder.station_id.as_str())
                 .bind::<Timestamptz,_>(now).bind::<Timestamptz,_>(invite_expires)
@@ -336,9 +337,7 @@ impl InviteLocatorStore for PgInviteLocatorStore {
             let deadline=record.expires_at.min(invite_expires);
             // The first SELECT may have waited on a competing revocation or
             // binding. Re-evaluate time and key ownership on a fresh snapshot.
-            let live=sql_query("SELECT count(*) AS count WHERE $1>clock_timestamp()")
-                .bind::<Timestamptz,_>(deadline).get_result::<CountResult>(&mut *conn).await?;
-            if live.count!=1 {return Ok(None)}
+            if deadline <= arkret_canonical::Timestamp::now().max(now) {return Ok(None)}
             let prior=sql_query("SELECT count(*) AS count FROM invite_locator_attempts WHERE key_digest=$1 AND (intent_digest<>$2 OR request_digest<>$3)")
                 .bind::<Text,_>(attempt.key_digest.as_str()).bind::<Text,_>(intent.as_str()).bind::<Text,_>(attempt.request_digest.as_str())
                 .get_result::<CountResult>(&mut *conn).await?;

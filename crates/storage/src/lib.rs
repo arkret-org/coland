@@ -8,7 +8,7 @@
 //! `coland-storage-postgres`.
 
 pub use arkret_deployment_contracts::agent_session_authority::{
-    AgentSessionAuthorityRequest, AgentSessionAuthorityView,
+    AgentIssuanceBudgetResult, AgentSessionAuthorityRequest, AgentSessionAuthorityView,
 };
 pub(crate) use arkret_event_draft::ProjectedEventOperation;
 pub(crate) use async_trait::async_trait;

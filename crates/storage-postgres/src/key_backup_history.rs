@@ -187,12 +187,47 @@ pub(crate) async fn qualify(
     {
         return Err(denied("original coordinates"));
     }
-    let coverage = sql_query("SELECT coverage AS payload FROM content_originals WHERE event_id=$1 AND commit_id=$2 FOR SHARE")
+    let coverage = sql_query("SELECT jsonb_build_object('coverage',coverage,'backup_source',backup_source) AS payload FROM content_originals WHERE event_id=$1 AND commit_id=$2 FOR SHARE")
         .bind::<Text,_>(history.source.event_id.as_str()).bind::<Text,_>(history.source.commit_id.as_str())
         .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| denied("retained coverage unavailable"))?;
+    // A forwarded source was required only for a foreign human original.
+    // Verify it at the retained Commit, independently of today's read grant.
+    if !coverage.payload["backup_source"].is_null() {
+        let bound: coland_storage::BoundContentBackupSource =
+            serde_json::from_value(coverage.payload["backup_source"].clone()).map_err(denied)?;
+        let attestation = &bound.source.attestation;
+        if !arkret_wire::ProtocolTimeToleranceScenario::ContentBackupReplay.accepts_window(
+            attestation.attested_at,
+            attestation.expires_at,
+            original.commit.committed_at,
+        ) {
+            return Err(denied(
+                "original backup source did not cover the retained Commit",
+            ));
+        }
+        bound
+            .source
+            .validate_submission_binding(
+                &original.event,
+                &attestation.producer,
+                &attestation.destination_service_id,
+                &original
+                    .event
+                    .event_content_protections_digest()
+                    .map_err(denied)?,
+                &bound.service_resolutions,
+            )
+            .map_err(denied)?;
+        arkret_identity::content_backup_source::verify_content_backup_source_signature(
+            &bound.source,
+            &bound.service_resolutions,
+        )
+        .map_err(denied)?;
+    }
     let coverage: crate::content_dependencies::StoredContentCoverage =
-        serde_json::from_value(coverage.payload).map_err(PersistenceError::database)?;
+        serde_json::from_value(coverage.payload["coverage"].clone())
+            .map_err(PersistenceError::database)?;
     let carriers = original.event.event_content_envelopes().map_err(denied)?;
     if coverage.source != history.source
         || history.root_refs.iter().any(|root| {
@@ -330,9 +365,9 @@ pub(crate) async fn verify_proof(
         || challenge.service_id != proof.service_id
         || proof.service_id != reader.account_id.station_id
         || challenge.content_history != proof.content_history
-        || proof.issued_at < challenge.issued_at
-        || proof.issued_at >= challenge.expires_at
-        || proof.issued_at > arkret_canonical::Timestamp::now()
+        || proof.issued_at != challenge.issued_at
+        || !arkret_wire::ProtocolTimeToleranceScenario::ServerChallenge
+            .accepts_at(challenge.issued_at, arkret_canonical::Timestamp::now())
         || proof.expires_at != challenge.expires_at
     {
         return Err(denied("proof differs from exact server challenge"));

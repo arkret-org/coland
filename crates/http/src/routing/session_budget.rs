@@ -25,6 +25,7 @@ pub(crate) fn reader(session: &SessionIdentityState) -> coland_storage::session_
                 g.account_id.clone(),
                 g.session_anchor_at,
             )
+            .with_clock(session.issuer_clock.clone())
         })
         .unwrap_or_default()
 }

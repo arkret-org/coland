@@ -113,7 +113,7 @@ pub(super) async fn require_source(
     cut.require_open_lifecycle(start)?;
     cut.require_governed_member(&start.kind)?;
     let (target, mut facts) = cut.event_operation(start);
-    cut.complete_event_facts_in_connection(conn, start, &mut facts)
+    cut.complete_event_facts_in_connection(conn, start, &mut facts, now)
         .await?;
     let current = cut
         .bounded_actor_authorization_in_connection(conn, now)

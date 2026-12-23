@@ -14,7 +14,7 @@ static START: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::n
 
 /// The lease belongs to one uninterrupted clock basis. A rollback invalidates
 /// every previously observed item, even after wall time catches up again.
-fn clock_basis() -> uuid::Uuid {
+pub(crate) fn clock_basis() -> uuid::Uuid {
     use std::sync::Mutex;
     use std::time::SystemTime;
     static BASIS: LazyLock<Mutex<(SystemTime, uuid::Uuid)>> =
@@ -93,6 +93,13 @@ pub(crate) async fn observe(
             ..
         } = head
             && *governance_generation == authority.generation
+            && deadline_ms > ticks()
+            && basis == clock_basis()
+            && arkret_wire::ProtocolTimeToleranceScenario::ProjectHeadFreshness.accepts_window(
+                response.evaluated_at,
+                response.expires_at,
+                arkret_canonical::Timestamp::now(),
+            )
             && !crate::realm_management_archive::is_frozen(conn, realm).await?
         {
             let result=sql_query("INSERT INTO project_head_observations AS p
@@ -131,6 +138,10 @@ pub(crate) async fn require_current(
     let stream = StreamRef::Realm {
         realm_id: realm.clone(),
     };
+    let now = arkret_canonical::Timestamp::now();
+    let skew = arkret_wire::ProtocolTimeToleranceScenario::ProjectHeadFreshness
+        .rule()
+        .tolerance_ms();
     let current=sql_query("SELECT EXISTS(SELECT 1 FROM realm_authorities a
          WHERE a.realm_id=$1 AND (a.service_id=$2 OR EXISTS(
            SELECT 1 FROM project_head_observations h
@@ -140,11 +151,11 @@ pub(crate) async fn require_current(
            JOIN stream_commits c ON c.realm_id=r.realm_id AND c.commit_id=h.commit_id AND c.stream_ref=$3
               AND c.stream_position=h.stream_position
            WHERE h.realm_id=a.realm_id AND h.generation=a.generation AND h.process_id=$5 AND h.deadline_ms>$6
-             AND h.evaluated_at<=clock_timestamp() AND h.expires_at>clock_timestamp()
+             AND h.evaluated_at<=$7 AND h.expires_at>$8
              AND NOT EXISTS(SELECT 1 FROM stream_commits n WHERE n.stream_key=$4 AND n.stream_position>h.stream_position)))) AS present")
        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(home.as_str()).bind::<Jsonb,_>(serde_json::json!(stream))
        .bind::<Text,_>(crate::authority_commit::stream_key(&stream)?).bind::<Uuid,_>(clock_basis())
-       .bind::<BigInt,_>(ticks()).get_result::<crate::query_rows::ExistsRow>(conn).await.map_err(PersistenceError::database)?.present;
+       .bind::<BigInt,_>(ticks()).bind::<Timestamptz,_>(now + jiff::SignedDuration::from_millis(skew)).bind::<Timestamptz,_>(now).get_result::<crate::query_rows::ExistsRow>(conn).await.map_err(PersistenceError::database)?.present;
     if !current
         || crate::realm_management_archive::is_frozen(conn, realm).await?
         || !crate::realm_authorization_cut::project_collaboration_open(conn, realm).await?

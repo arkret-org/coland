@@ -84,11 +84,13 @@ async fn admission(conn: &mut AsyncPgConnection, i: &CaptureIntent<'_>) -> Persi
     if accepted.event != start || accepted.commit.stream_ref != stream {
         return Err(denied());
     }
+    let now = Timestamp::now();
     if start.event_id != *start_id
         || start.scope_ref != *scope
         || opening.capture_kind != kind
-        || created < start.created_at
-        || created > arkret_canonical::Timestamp::now()
+        || !arkret_wire::ProtocolTimeToleranceScenario::CaptureEvent
+            .accepts_at(start.created_at, created)
+        || !arkret_wire::ProtocolTimeToleranceScenario::CaptureEvent.accepts_at(created, now)
     {
         return Err(denied());
     }
@@ -116,15 +118,11 @@ async fn admission(conn: &mut AsyncPgConnection, i: &CaptureIntent<'_>) -> Persi
         conn,
         &start,
         grant.ok_or_else(denied)?,
-        arkret_canonical::Timestamp::now(),
+        now,
     ))
     .await
     .map_err(|_| denied())?;
-    retention(
-        &opening.capture_metadata.retention,
-        retained,
-        arkret_canonical::Timestamp::now(),
-    )?;
+    retention(&opening.capture_metadata.retention, retained, now)?;
     let state = axis(conn, &stream, &selector(kind, false, call, segment))
         .await?
         .ok_or_else(denied)?;
@@ -221,8 +219,8 @@ async fn lock_budget(
     if mismatch {
         return Err(duplicate());
     }
-    sql_query("UPDATE capture_blob_attempts SET attempt_id=NULL,reserved_bytes=0 WHERE start_event_id=$1 AND expires_at<=clock_timestamp() AND attempt_id IS NOT NULL")
-        .bind::<Text,_>(start.as_str()).execute(conn).await.map_err(PersistenceError::database)?;
+    sql_query("UPDATE capture_blob_attempts SET attempt_id=NULL,reserved_bytes=0 WHERE start_event_id=$1 AND expires_at<=$2 AND attempt_id IS NOT NULL")
+        .bind::<Text,_>(start.as_str()).bind::<Timestamptz,_>(Timestamp::now()).execute(conn).await.map_err(PersistenceError::database)?;
     Ok(digest)
 }
 
@@ -235,9 +233,9 @@ async fn check_quota(conn: &mut AsyncPgConnection, i: &CaptureIntent<'_>) -> Per
     let used=sql_query("SELECT (
         COALESCE((SELECT SUM(size_bytes) FROM blobs WHERE realm_id=($1::jsonb->>'realm_id') AND storage_backend<>'capture'),0)
         + COALESCE((SELECT SUM(charged_bytes) FROM capture_blob_commits WHERE artifact->'scope_ref'=$1),0)
-        + (SELECT COALESCE(sum(reserved_bytes),0) FROM resumable_blob_reservations WHERE realm_id=($1::jsonb->>'realm_id') AND expires_at>clock_timestamp())
-        + COALESCE((SELECT SUM(reserved_bytes) FROM capture_blob_attempts WHERE scope_ref=$1 AND start_event_id<>$2 AND expires_at>clock_timestamp()),0))::bigint AS used")
-        .bind::<Jsonb,_>(json!(scope)).bind::<Text,_>(start.as_str()).get_result::<Count>(conn).await.map_err(PersistenceError::database)?.used;
+        + (SELECT COALESCE(sum(reserved_bytes),0) FROM resumable_blob_reservations WHERE realm_id=($1::jsonb->>'realm_id') AND expires_at>$3)
+        + COALESCE((SELECT SUM(reserved_bytes) FROM capture_blob_attempts WHERE scope_ref=$1 AND start_event_id<>$2 AND expires_at>$3),0))::bigint AS used")
+        .bind::<Jsonb,_>(json!(scope)).bind::<Text,_>(start.as_str()).bind::<Timestamptz,_>(Timestamp::now()).get_result::<Count>(conn).await.map_err(PersistenceError::database)?.used;
     if used.checked_add(size as i64).is_none_or(|n| n > i.quota) {
         return Err(quota());
     }
@@ -271,11 +269,11 @@ async fn reserve(
     check_quota(conn, i).await?;
     let id = Uuid::new_v4();
     let n=sql_query("INSERT INTO capture_blob_attempts(source_service_id,idempotency_key,start_event_id,scope_ref,intent_hash,attempt_id,expires_at,reserved_bytes)
-        SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE clock_timestamp()<$7
+        SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE $9<$7
         ON CONFLICT(source_service_id,idempotency_key) DO UPDATE SET attempt_id=$6,expires_at=$7,reserved_bytes=$8
         WHERE capture_blob_attempts.intent_hash=$5 AND capture_blob_attempts.attempt_id IS NULL")
         .bind::<Text,_>(i.source.as_str()).bind::<Text,_>(i.key).bind::<Text,_>(start.as_str()).bind::<Jsonb,_>(json!(scope))
-        .bind::<Text,_>(digest).bind::<SqlUuid,_>(id).bind::<Timestamptz,_>(cut.deadline).bind::<BigInt,_>(i.artifact.commitment().1 as i64)
+        .bind::<Text,_>(digest).bind::<SqlUuid,_>(id).bind::<Timestamptz,_>(cut.deadline).bind::<BigInt,_>(i.artifact.commitment().1 as i64).bind::<Timestamptz,_>(Timestamp::now())
         .execute(conn).await.map_err(PersistenceError::database)?;
     if n != 1 {
         return Err(duplicate());
@@ -291,12 +289,12 @@ async fn check_replay(
     let ok=sql_query("SELECT EXISTS(SELECT 1 FROM capture_blob_commits u JOIN blobs b ON b.id=u.blob_ref
         WHERE u.start_event_id=$1 AND u.source_service_id=$2 AND u.idempotency_key=$3 AND u.artifact=$4
         AND u.stopped_state_commit_id=$5 AND u.governor_did=$6 AND u.governance_generation=$7
-        AND NOT b.redacted AND b.capture_bytes IS NOT NULL AND clock_timestamp()<$8
+        AND NOT b.redacted AND b.capture_bytes IS NOT NULL AND $9<$8
         AND octet_length(b.capture_bytes)=u.size_bytes
         AND u.blob_ref='ak:blob:sha256:' || encode(sha256(b.capture_bytes),'hex')) AS present")
         .bind::<Text,_>(coordinates(i).0.as_str()).bind::<Text,_>(i.source.as_str()).bind::<Text,_>(i.key)
         .bind::<Jsonb,_>(json!(i.artifact)).bind::<Text,_>(i.stop.as_str()).bind::<Text,_>(i.governor_did)
-        .bind::<BigInt,_>(cut.generation).bind::<Timestamptz,_>(cut.deadline)
+        .bind::<BigInt,_>(cut.generation).bind::<Timestamptz,_>(cut.deadline).bind::<Timestamptz,_>(Timestamp::now())
         .get_result::<crate::query_rows::ExistsRow>(conn).await.map_err(PersistenceError::database)?.present;
     if !ok {
         return Err(duplicate());
@@ -324,9 +322,9 @@ async fn finish(
         return check_replay(conn, i, cut).await;
     };
     let n=sql_query("UPDATE capture_blob_attempts SET attempt_id=NULL,reserved_bytes=0 WHERE source_service_id=$1 AND idempotency_key=$2
-        AND attempt_id=$3 AND intent_hash=$4 AND expires_at>clock_timestamp() AND reserved_bytes=$5")
+        AND attempt_id=$3 AND intent_hash=$4 AND expires_at>$6 AND reserved_bytes=$5")
         .bind::<Text,_>(i.source.as_str()).bind::<Text,_>(i.key).bind::<SqlUuid,_>(id)
-        .bind::<Text,_>(digest).bind::<BigInt,_>(size as i64).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        .bind::<Text,_>(digest).bind::<BigInt,_>(size as i64).bind::<Timestamptz,_>(Timestamp::now()).execute(&mut *conn).await.map_err(PersistenceError::database)?;
     if n != 1 {
         return Err(duplicate());
     }
@@ -359,11 +357,11 @@ async fn finish(
         return Err(conflict("Capture Blob classification mismatch"));
     }
     let n=sql_query("INSERT INTO capture_blob_commits(artifact,stopped_state_commit_id,start_event_id,source_service_id,governor_did,governance_generation,idempotency_key,blob_ref,size_bytes,charged_bytes,committed_at)
-        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$9,t FROM (SELECT clock_timestamp() t) clock WHERE t<$10 ON CONFLICT DO NOTHING")
+        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$11 WHERE $11<$10 ON CONFLICT DO NOTHING")
         .bind::<Jsonb,_>(json!(i.artifact)).bind::<Text,_>(i.stop.as_str()).bind::<Text,_>(start.as_str())
         .bind::<Text,_>(i.source.as_str()).bind::<Text,_>(i.governor_did).bind::<BigInt,_>(cut.generation)
         .bind::<Text,_>(i.key).bind::<Text,_>(reference.as_str()).bind::<BigInt,_>(size as i64)
-        .bind::<Timestamptz,_>(cut.deadline).execute(conn).await.map_err(PersistenceError::database)?;
+        .bind::<Timestamptz,_>(cut.deadline).bind::<Timestamptz,_>(Timestamp::now()).execute(conn).await.map_err(PersistenceError::database)?;
     if n != 1 {
         return Err(conflict("Capture commit expired or superseded"));
     }
@@ -858,7 +856,9 @@ pub(crate) async fn recording_lease(
         .await?;
         let policy = &opening.capture_metadata.retention;
         retention(policy, policy, arkret_canonical::Timestamp::now())?;
-        let mut until = accepted.commit.committed_at + jiff::SignedDuration::from_secs(30);
+        let start_rule = arkret_wire::ProtocolTimeToleranceScenario::CaptureStart;
+        let max_lifetime = start_rule.rule().max_lifetime_ms.expect("capture delivery lifetime");
+        let mut until = accepted.commit.committed_at + jiff::SignedDuration::from_millis(max_lifetime);
         if let Some(bound) = policy.retention_expires_at {
             until = until.min(bound);
         }
@@ -872,11 +872,11 @@ pub(crate) async fn recording_lease(
             if let Some(ms) = constraint.max_duration_ms {
                 until = until.min(
                     accepted.commit.committed_at
-                        + jiff::SignedDuration::from_millis(ms.min(30_000) as i64),
+                        + jiff::SignedDuration::from_millis(ms.min(max_lifetime as u64) as i64),
                 );
             }
         }
-        if arkret_canonical::Timestamp::now() >= until {
+        if !start_rule.accepts_window(accepted.commit.committed_at,until,Timestamp::now()) {
             return Err(denied().into());
         }
         let room = coland_storage::livekit_room_name(realm.as_str(), call.as_str(), focus);

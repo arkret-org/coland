@@ -386,6 +386,7 @@ mod logout_introspection_tests {
     ) -> crate::wire::SessionGrantValidationResponseBody {
         crate::wire::SessionGrantValidationResponseBody {
             active,
+            evaluated_at: active.then(crate::wire::now),
             status,
             proof_required: false,
             one_time_use_consumed: false,

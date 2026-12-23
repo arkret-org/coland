@@ -1010,7 +1010,18 @@ async fn unproved_parent_session_budget_cannot_authorize_an_unbounded_child() {
     use coland_storage::session_budget::SessionBudgetAdmission;
     let start = child.authority_commit.commit.committed_at;
     let source = |request: &EventCommitRequest| {
-        SessionBudgetAdmission::bound(&request.authority_commit.event, Some(start))
+        SessionBudgetAdmission::bound(&request.authority_commit.event, Some(start)).with_clock(
+            coland_storage::session_budget::IssuerClock::observe(
+                coland_storage::session_budget::IssuerClockBounds {
+                    sync_error_ms: Some(0),
+                    sample: None,
+                },
+                start,
+                std::time::Instant::now(),
+                std::time::Duration::from_secs(120),
+                arkret_canonical::Timestamp::MAX,
+            ),
+        )
     };
     let mut bounded = child.authority_commit.event.payload["grant"].clone();
     bounded["constraints"].as_array_mut().unwrap().push(serde_json::json!({
@@ -1089,7 +1100,18 @@ async fn issuer_session_budget_is_bound_to_one_message_and_its_durable_outcome()
         },
     ));
     let source = |request: &EventCommitRequest| {
-        SessionBudgetAdmission::bound(&request.authority_commit.event, Some(start))
+        SessionBudgetAdmission::bound(&request.authority_commit.event, Some(start)).with_clock(
+            coland_storage::session_budget::IssuerClock::observe(
+                coland_storage::session_budget::IssuerClockBounds {
+                    sync_error_ms: Some(0),
+                    sample: None,
+                },
+                start,
+                std::time::Instant::now(),
+                std::time::Duration::from_secs(120),
+                arkret_canonical::Timestamp::MAX,
+            ),
+        )
     };
     assert_refused(&pool, &uow, first.clone(), ConflictCode::CapabilityDenied).await;
     let binding = source(&first);

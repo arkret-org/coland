@@ -376,7 +376,7 @@ async fn verify_join_admission(
         return Ok(());
     }
     let now = arkret_canonical::Timestamp::now();
-    if now < receipt.receipt.issued_at || now >= reservation.expires_at {
+    if receipt.validate_live_at(now).is_err() {
         return Err(ServiceError::protocol(
             arkret_wire::ErrorCode::FailedPrecondition,
             "membership admission is outside the reserved window",

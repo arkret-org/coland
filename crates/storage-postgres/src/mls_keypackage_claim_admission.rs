@@ -519,10 +519,11 @@ pub(crate) async fn prepare_source(
     let at = arkret_canonical::Timestamp::now();
     if request.service_binding.source_id != source.authority.governance_service_id
         || at >= deadline
-        || at >= request.expires_at
-        || *signed_at > at + jiff::SignedDuration::from_secs(60)
-        || request.expires_at <= *signed_at
-        || request.expires_at - *signed_at > jiff::SignedDuration::from_mins(5)
+        || !arkret_wire::ProtocolTimeToleranceScenario::ClaimRequest.accepts_window(
+            *signed_at,
+            request.expires_at,
+            at,
+        )
     {
         return Err(denied(
             "fresh outbound claim has no current issuing tenure and time window",
@@ -669,20 +670,15 @@ fn require_reservation_window(
     admission: &coland_storage::MlsKeyPackageClaimAdmission,
 ) -> PersistenceResult<()> {
     let request = &admission.request;
-    let window = request
-        .mls_join_admission_receipt
-        .as_ref()
-        .map(|receipt| (receipt.receipt.issued_at, receipt.reservation.expires_at))
-        .or_else(|| {
-            request
-                .leaf_allocation
-                .as_ref()
-                .map(|grant| (grant.issued_at, grant.expires_at))
-        });
     let at = arkret_canonical::Timestamp::now();
-    match (admission.post_join.is_some(), window) {
-        (false, None) => Ok(()),
-        (true, Some((start, end))) if start <= at && at < end => Ok(()),
+    match (
+        admission.post_join.is_some(),
+        request.mls_join_admission_receipt.as_ref(),
+        request.leaf_allocation.as_ref(),
+    ) {
+        (false, None, None) => Ok(()),
+        (true, Some(receipt), None) if receipt.validate_live_at(at).is_ok() => Ok(()),
+        (true, None, Some(grant)) if grant.is_live_at(at) => Ok(()),
         _ => Err(denied(
             "allocation requires a current verified authorization",
         )),
@@ -965,9 +961,11 @@ pub(crate) async fn require_admission(
                     source.authority.native_did, source.authority.device_id
                 )
             || signature.kid.as_str() != verification_method.as_str()
-            || *signed_at > at + jiff::SignedDuration::from_secs(60)
-            || request.expires_at <= *signed_at
-            || request.expires_at - *signed_at > jiff::SignedDuration::from_mins(5)
+            || !arkret_wire::ProtocolTimeToleranceScenario::ClaimRequest.accepts_window(
+                *signed_at,
+                request.expires_at,
+                at,
+            )
             || at >= *deadline
         {
             return Err(denied(
@@ -1028,6 +1026,7 @@ pub(crate) async fn require_admission(
         member(conn, scope, &target).await?;
     }
     let final_at = arkret_canonical::Timestamp::now();
+    require_reservation_window(admission)?;
     if final_at >= request.expires_at
         || admission
             .requester
@@ -1041,6 +1040,30 @@ pub(crate) async fn require_admission(
     }
 
     Ok(())
+}
+
+fn package_window_contains(
+    not_before: i64,
+    not_after: i64,
+    cut: arkret_canonical::Timestamp,
+) -> bool {
+    let Some(start) = arkret_canonical::Timestamp::from_parts(not_before, 0) else {
+        return false;
+    };
+    let Some(end) = arkret_canonical::Timestamp::from_parts(not_after, 0) else {
+        return false;
+    };
+    arkret_wire::ProtocolTimeToleranceScenario::MlsKeyPackage.accepts_window(start, end, cut)
+}
+
+#[test]
+fn rfc_package_window_does_not_borrow_claim_skew() {
+    let stamp = |ms| arkret_canonical::Timestamp::from_millisecond(ms).unwrap();
+    assert!(!package_window_contains(1, 2, stamp(999)));
+    assert!(package_window_contains(1, 2, stamp(1000)));
+    assert!(package_window_contains(1, 2, stamp(1999)));
+    assert!(!package_window_contains(1, 2, stamp(2000)));
+    assert!(!package_window_contains(i64::MIN, 2, stamp(1000)));
 }
 
 /// Existing native publication is eligible for new material only at its real
@@ -1095,8 +1118,7 @@ pub(crate) async fn require_target(
     let at = arkret_canonical::Timestamp::now();
     if at >= deadline
         || at >= guard.authority.expires_at
-        || at.as_second() < row.lifetime_not_before
-        || at.as_second() >= row.lifetime_not_after
+        || !package_window_contains(row.lifetime_not_before, row.lifetime_not_after, at)
     {
         return Err(denied("native claim window expired"));
     }
@@ -1192,8 +1214,7 @@ pub(crate) fn finalize_claim_ledger(
         .min(outcome.claim_receipt.expires_at)
         .min(admission.request.expires_at);
     if now >= deadline
-        || now.as_second() < row.lifetime_not_before
-        || now.as_second() >= row.lifetime_not_after
+        || !package_window_contains(row.lifetime_not_before, row.lifetime_not_after, now)
     {
         return Err(denied("claim expired before allocation"));
     }
@@ -1432,7 +1453,11 @@ pub(crate) async fn require_stored_outcome(
                     lifecycle.claim_state,
                     coland_storage::PersistedKeyPackageClaimState::Available
                 ) && !row.last_resort)
-                    || arkret_canonical::Timestamp::now().as_second() < row.lifetime_not_before
+                    || !package_window_contains(
+                        row.lifetime_not_before,
+                        row.lifetime_not_after,
+                        arkret_canonical::Timestamp::now(),
+                    )
                 {
                     return Err(denied(
                         "original native package is not available for delivery",

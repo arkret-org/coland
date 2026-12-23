@@ -1072,13 +1072,19 @@ async fn audience_deadline(
     let project = crate::sidecar_authority_cut::source_project(conn, &current.realm_id).await?;
     let row = sql_query("SELECT LEAST($1,
         (SELECT min(key_deadline) FROM sidecar_admission_generations WHERE sidecar_id=$2 AND key_deadline>$3),
-        (SELECT h.expires_at FROM project_head_observations h JOIN realm_authorities a USING(realm_id)
-          WHERE h.realm_id=$4 AND a.service_id<>$5)) AS until")
+        (SELECT CASE WHEN h.process_id=$6 AND h.deadline_ms>$7 AND h.generation=a.generation AND h.expires_at>$8
+             THEN LEAST(h.expires_at,$8::timestamptz + (h.deadline_ms-$7)*interval '1 millisecond')
+             ELSE $8::timestamptz END
+          FROM realm_authorities a LEFT JOIN project_head_observations h USING(realm_id)
+          WHERE a.realm_id=$4 AND a.service_id<>$5)) AS until")
         .bind::<diesel::sql_types::Timestamptz,_>(expires_at)
         .bind::<Text,_>(current.realm_id.as_str())
         .bind::<diesel::sql_types::Timestamptz,_>(current.issued_at)
         .bind::<Text,_>(project.as_str())
         .bind::<Text,_>(current.governance_station_id.as_str())
+        .bind::<diesel::sql_types::Uuid,_>(crate::project_head::clock_basis())
+        .bind::<diesel::sql_types::BigInt,_>(crate::project_head::ticks())
+        .bind::<diesel::sql_types::Timestamptz,_>(arkret_canonical::Timestamp::now())
         .get_result::<Deadline>(conn).await.map_err(PersistenceError::database)?;
     let (policies, _) =
         crate::policy_current_states::sidecar_policy_history(conn, &project, reader.controller())

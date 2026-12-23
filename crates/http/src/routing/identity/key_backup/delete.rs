@@ -515,7 +515,7 @@ async fn load_valid_challenge(
 
 /// Verify one leaf `PayloadProof` over `challenge.delete_proof_binding_bytes`:
 /// requires bare 64-byte Ed25519 `signature` (`jws == None`), `created_at`
-/// within `[challenge.issued_at, challenge.expires_at]`, exact `payload_digest`,
+/// within the registered verifier clock tolerance, exact `payload_digest`,
 /// and a valid Ed25519 signature over the JCS binding object.
 fn verify_delete_leaf_proof(
     challenge: &KeysBackupsDeleteChallenge,
@@ -533,10 +533,12 @@ fn verify_delete_leaf_proof(
             "key backup delete proof signature is missing",
         ));
     };
-    if proof.created_at < challenge.issued_at || proof.created_at > challenge.expires_at {
+    if !arkret_wire::ProtocolTimeToleranceScenario::ChallengeProof
+        .accepts_at(proof.created_at, arkret_canonical::Timestamp::now())
+    {
         return Err(crate::app_error!(
             SignatureInvalid,
-            "key backup delete proof was not created inside the challenge window"
+            "key backup delete proof exceeds the verifier clock tolerance"
         ));
     }
     let (expected_digest, binding_bytes) = challenge

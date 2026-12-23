@@ -16,12 +16,6 @@ struct Attempt {
 }
 
 #[derive(QueryableByName)]
-struct Clock {
-    #[diesel(sql_type = Timestamptz)]
-    now: arkret_canonical::Timestamp,
-}
-
-#[derive(QueryableByName)]
 struct Count {
     #[diesel(sql_type = BigInt)]
     count: i64,
@@ -30,10 +24,10 @@ struct Count {
 // Keep the original intent independently from its short-lived budget counter.
 // A still-valid signed intent retains its first decision even if retention
 // metadata is damaged; an expired intent cannot become valid by replay.
-const PRUNE_ATTEMPTS_SQL: &str = "DELETE FROM keypackage_claim_attempts t WHERE expires_at<=clock_timestamp() \
+const PRUNE_ATTEMPTS_SQL: &str = "DELETE FROM keypackage_claim_attempts t WHERE expires_at<=$1 \
      AND NOT EXISTS(SELECT 1 FROM keypackage_claim_sources s \
        WHERE s.source_id=t.source_id AND s.claim_request_token=t.claim_request_token \
-         AND (s.request_body->>'expires_at')::timestamptz>clock_timestamp())";
+         AND (s.request_body->>'expires_at')::timestamptz>$1)";
 
 // The handler has already authenticated both layers. Only the SDK command
 // reaches this boundary; callers cannot choose a reduced identity or digest.
@@ -130,11 +124,9 @@ pub(crate) async fn record_attempt(
             sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
                 .bind::<Text,_>(key).execute(&mut *conn).await.map_err(PersistenceError::database)?;
         }
-        // Evaluate after acquiring all writer locks. Process clocks, startup
-        // hydration and key rotation cannot reset a shared identity's budget.
-        let now = sql_query("SELECT clock_timestamp() AS now").get_result::<Clock>(&mut *conn).await.map_err(PersistenceError::database)?.now;
-        if body.expires_at <= now || signed_at > now + jiff::SignedDuration::from_secs(60)
-            || body.expires_at <= signed_at || body.expires_at - signed_at > jiff::SignedDuration::from_secs(300) {
+        // The signed request and its durable budget use the same cut after all writer locks.
+        let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+        if !arkret_wire::ProtocolTimeToleranceScenario::ClaimRequest.accepts_window(signed_at,body.expires_at,now) {
             return Ok(PeerKeyPackageClaimRateDecision::Unavailable);
         }
         // Every authenticated branch leaves an exact pre-allocation intent,
@@ -149,7 +141,7 @@ pub(crate) async fn record_attempt(
         let original=sql_query("SELECT request_digest,NULL::text AS rejection_reason FROM keypackage_claim_sources WHERE source_id=$1 AND claim_request_token=$2")
             .bind::<Text,_>(source).bind::<Text,_>(identity).get_result::<Attempt>(&mut *conn).await?;
         if original.request_digest != digest { return Ok(PeerKeyPackageClaimRateDecision::DuplicateConflict); }
-        sql_query(PRUNE_ATTEMPTS_SQL)
+        sql_query(PRUNE_ATTEMPTS_SQL).bind::<Timestamptz,_>(now)
             .execute(&mut *conn).await.map_err(PersistenceError::database)?;
         if let Some(existing) = sql_query("SELECT request_digest,rejection_reason FROM keypackage_claim_attempts WHERE source_id=$1 AND claim_request_token=$2")
             .bind::<Text,_>(source).bind::<Text,_>(identity).get_result::<Attempt>(&mut *conn).await.optional().map_err(PersistenceError::database)? {
@@ -176,6 +168,9 @@ pub(crate) async fn record_attempt(
 pub(crate) async fn prune(pool: &PgPool) -> PersistenceResult<usize> {
     let mut conn = crate::pg_db(pool);
     sql_query(PRUNE_ATTEMPTS_SQL)
+        .bind::<Timestamptz, _>(arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now(),
+        ))
         .execute(&mut conn)
         .await
         .map_err(PersistenceError::database)

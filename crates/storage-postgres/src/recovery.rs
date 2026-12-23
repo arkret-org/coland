@@ -682,10 +682,24 @@ pub(crate) async fn lock_recovery_session_authority(
         arkret_canonical::Timestamp::now(),
     )
     .await?;
-    let locked = sql_query("SELECT to_jsonb(s) AS payload FROM recovery_sessions s WHERE id=$1 AND state='verified' AND expires_at>clock_timestamp() FOR UPDATE")
-        .bind::<sql_types::Uuid,_>(id).get_result::<crate::JsonPayloadRow>(&mut *conn)
+    #[derive(diesel::QueryableByName)]
+    struct LockedSession {
+        #[diesel(sql_type = sql_types::Jsonb)]
+        payload: Value,
+        #[diesel(sql_type = sql_types::Timestamptz)]
+        expires_at: arkret_canonical::Timestamp,
+    }
+    let locked = sql_query("SELECT to_jsonb(s) AS payload, expires_at FROM recovery_sessions s WHERE id=$1 AND state='verified' FOR UPDATE")
+        .bind::<sql_types::Uuid,_>(id).get_result::<LockedSession>(&mut *conn)
         .await.optional().map_err(PersistenceError::database)?
-        .ok_or_else(|| PersistenceError::Conflict("recovery session no longer verified or current".to_owned()))?.payload;
+        .ok_or_else(|| PersistenceError::Conflict("recovery session no longer verified or current".to_owned()))?;
+    if arkret_canonical::Timestamp::now() >= locked.expires_at {
+        return Err(PersistenceError::Conflict(
+            "recovery session expired while waiting for lock".into(),
+        )
+        .into());
+    }
+    let locked = locked.payload;
     if locked["principal_id"] != before["principal_id"]
         || locked["station_id"] != before["station_id"]
         || locked["policy_payload"] != before["policy_payload"]

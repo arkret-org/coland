@@ -120,12 +120,16 @@ async fn authenticate(state: &AppState, req: &Request) -> Result<Signed, Failure
     )
     .map_err(|_| AUTH)?;
     let digest = header(req, "content-digest")?;
+    let received = arkret_canonical::Timestamp::now();
+    let created = arkret_canonical::Timestamp::from_parts(input.created, 0).ok_or(AUTH)?;
+    if !arkret_wire::ProtocolTimeToleranceScenario::MediaInteraction.accepts_at(
+        created,
+        arkret_canonical::Timestamp::from_parts(received.as_second(), 0).ok_or(AUTH)?,
+    ) {
+        return Err(AUTH);
+    }
     policy
-        .validate(
-            &input,
-            Some(digest),
-            arkret_canonical::Timestamp::now().as_second(),
-        )
+        .validate(&input, Some(digest), received.as_second())
         .map_err(|_| AUTH)?;
     let parts = sdk::SignedRequestParts {
         method: req.method().to_string(),

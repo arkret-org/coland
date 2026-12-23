@@ -54,8 +54,8 @@ pub(super) async fn authorize_allocation(
         .ok_or_else(peer_claim_failed)?;
     let at = now();
     if accepted.commit.committed_at > issued_at
-        || issued_at > at
-        || at >= expires_at
+        || !arkret_wire::ProtocolTimeToleranceScenario::MlsReservation
+            .accepts_window(issued_at, expires_at, at)
         || !device_signing::device_authorization_is_effective_at(&authorization, issued_at)
         || !device_signing::device_authorization_is_effective_at(&authorization, at)
     {

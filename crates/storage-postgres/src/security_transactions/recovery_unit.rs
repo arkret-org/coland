@@ -117,11 +117,12 @@ pub(super) async fn commit_recovery_unit_in_connection(
     }
     crate::producer_signer_keys::retain_recovery_unit_in_connection(conn, &write).await?;
     super::content_recovery_preparation::retain_in_connection(conn, &write).await?;
-    let affected = super::sql_query("UPDATE recovery_sessions SET state='completed',transaction_id=$2,updated_at=$3 WHERE id=$1 AND state='verified' AND transaction_id IS NULL AND expires_at>clock_timestamp() AND $4>clock_timestamp()")
+    let affected = super::sql_query("UPDATE recovery_sessions SET state='completed',transaction_id=$2,updated_at=$3 WHERE id=$1 AND state='verified' AND transaction_id IS NULL AND expires_at>$5 AND $4>$5")
         .bind::<super::sql_types::Uuid,_>(super::ids::typed_uuid_part_expect_internal(write.verified_session.recovery_session_id.as_str()))
         .bind::<super::sql_types::Uuid,_>(super::ids::typed_uuid_part_expect_internal(&transaction_id))
         .bind::<super::Timestamptz,_>(write.queued_at)
         .bind::<super::Timestamptz,_>(write.transaction.recovery()?.recovery_receipt.expires_at)
+        .bind::<super::Timestamptz,_>(arkret_canonical::Timestamp::now())
         .execute(conn).await.map_err(PersistenceError::database)?;
     if affected != 1 {
         return Err(PersistenceError::Conflict(

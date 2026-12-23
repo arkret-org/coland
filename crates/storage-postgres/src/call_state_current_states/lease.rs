@@ -147,9 +147,15 @@ impl Leg<'_> {
         else {
             return Ok(None);
         };
-        let mut until = self
-            .expires
-            .min(self.issued_at + jiff::SignedDuration::from_secs(60));
+        let mut until = self.expires.min(
+            self.issued_at
+                + jiff::SignedDuration::from_millis(
+                    arkret_wire::ProtocolTimeToleranceScenario::CallMediaLease
+                        .rule()
+                        .max_lifetime_ms
+                        .expect("media lease lifetime"),
+                ),
+        );
         if let Some(v) = json!(original.event.payload)
             .get("expires_at")
             .filter(|v| !v.is_null())
@@ -209,19 +215,30 @@ impl Leg<'_> {
                     } else if account != owner {
                         return Ok(None);
                     }
-                    let window=sql_query("SELECT to_jsonb(CASE WHEN a.service_id=$2 THEN $3::timestamptz ELSE LEAST(h.expires_at,h.evaluated_at+interval '60 seconds',$4::timestamptz+(h.deadline_ms-$5)*interval '1 millisecond') END) AS payload
-        FROM realm_authorities a LEFT JOIN project_head_observations h ON h.realm_id=a.realm_id AND h.generation=a.generation
-        WHERE a.realm_id=$1 AND (a.service_id=$2 OR h.evaluated_at<=$4)")
-        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(self.issuer).bind::<Timestamptz,_>(until)
-        .bind::<Timestamptz,_>(self.issued_at).bind::<BigInt,_>(crate::project_head::ticks())
-        .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+                    #[derive(diesel::QueryableByName)]
+                    struct ProjectDeadline {
+                        #[diesel(sql_type = Timestamptz)]
+                        valid_until: Timestamp,
+                    }
+                    let window = sql_query(
+                        "SELECT CASE WHEN a.service_id=$2 THEN $3::timestamptz
+                         ELSE LEAST(h.expires_at,$4::timestamptz+(h.deadline_ms-$5)*interval '1 millisecond') END AS valid_until
+                         FROM realm_authorities a LEFT JOIN project_head_observations h
+                           ON h.realm_id=a.realm_id AND h.generation=a.generation
+                         WHERE a.realm_id=$1 AND (a.service_id=$2 OR
+                           (h.process_id=$6 AND h.deadline_ms>$5 AND h.expires_at>$4))"
+                    )
+                    .bind::<Text,_>(realm.as_str())
+                    .bind::<Text,_>(self.issuer)
+                    .bind::<Timestamptz,_>(until)
+                    .bind::<Timestamptz,_>(self.issued_at)
+                    .bind::<BigInt,_>(crate::project_head::ticks())
+                    .bind::<diesel::sql_types::Uuid,_>(crate::project_head::clock_basis())
+                    .get_result::<ProjectDeadline>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
                     let Some(window) = window else {
                         return Ok(None);
                     };
-                    until = until.min(
-                        serde_json::from_value(window.payload)
-                            .map_err(PersistenceError::database)?,
-                    );
+                    until = until.min(window.valid_until);
                     realm
                 } else {
                     let Some(cut) =

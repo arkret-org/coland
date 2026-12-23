@@ -225,15 +225,17 @@ impl PersistenceHandle {
             .await
     }
 
-    /// Atomically claim a DPoP `jti` replay key in PostgreSQL until `expires_at`.
+    /// Recheck the proof timestamp and atomically reserve its replay key through at least
+    /// `expires_at`.
     pub async fn record_dpop_jti_replay(
         &self,
         replay_key: &str,
+        proof_iat: arkret_canonical::Timestamp,
         expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         self.persistence
             .sessions()
-            .record_dpop_jti_replay(replay_key, expires_at)
+            .record_dpop_jti_replay(replay_key, proof_iat, expires_at)
             .await
     }
 

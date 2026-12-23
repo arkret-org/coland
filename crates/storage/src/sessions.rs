@@ -19,6 +19,7 @@ pub trait SessionStore: Send + Sync {
     async fn record_dpop_jti_replay(
         &self,
         replay_key: &str,
+        proof_iat: arkret_canonical::Timestamp,
         expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool>;
     async fn snapshot_all(&self) -> PersistenceResult<Vec<SessionRecord>>;

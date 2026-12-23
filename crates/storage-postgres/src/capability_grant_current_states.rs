@@ -1485,6 +1485,7 @@ async fn materialize_capability_grant_inner(
         )).await?;
         let context = arkret_policy::grant_authority::GrantAdmissionContext {
             session_anchor_at: None,
+            issuer_time: None,
             accepting_commit: commit,
             current_root: &owned_root,
             max_lifetime_ms: max_authority_lifetime_in_connection(conn, &event_realm_id).await?,
@@ -1567,6 +1568,10 @@ async fn materialize_capability_grant_inner(
     let session = coland_storage::session_budget::SessionBudgetAdmission::for_event(event);
     let context = arkret_policy::grant_authority::GrantAdmissionContext {
         session_anchor_at: session,
+        issuer_time: coland_storage::session_budget::SessionBudgetAdmission::issuer_time(
+            event,
+            commit.committed_at,
+        ),
         accepting_commit: commit,
         current_root: &current_root,
         max_lifetime_ms,

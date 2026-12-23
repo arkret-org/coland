@@ -241,6 +241,20 @@ pub(in super::super) async fn verify_retained(
     let Response::Retired(retired) = &response else {
         return Err(unavailable("unexpected retained pending observation"));
     };
+    let delivery = &retired.delivery_attestation;
+    if !arkret_wire::ProtocolTimeToleranceScenario::ContentDeliveryReplay.accepts_window(
+        delivery.attested_at,
+        delivery.expires_at,
+        r.accepted_at,
+    ) || !arkret_wire::ProtocolTimeToleranceScenario::ContentCleanupReplay.accepts_window(
+        source.attestation.attested_at,
+        source.attestation.expires_at,
+        r.accepted_at,
+    ) {
+        return Err(unavailable(
+            "retained cleanup or delivery did not cover its original acceptance",
+        ));
+    }
     let digest = arkret_crypto::content_history::recovery_inventory_digest(inventory)
         .map_err(unavailable)?;
     if source.attestation.replacement != inventory.replacement

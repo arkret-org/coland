@@ -72,10 +72,8 @@ impl WebsocketAuthStore for PgWebsocketAuthStore {
         &self,
         lease: &WebsocketConnectionLease,
     ) -> PersistenceResult<bool> {
-        if lease.expires_at <= arkret_canonical::Timestamp::now()
-            || lease.expires_at
-                > arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(31)
-        {
+        let now = arkret_canonical::Timestamp::now();
+        if lease.expires_at <= now || lease.expires_at > now + jiff::SignedDuration::from_secs(30) {
             return Err(PersistenceError::SchemaViolation(
                 "socket lease must expire within thirty seconds".to_owned(),
             ));
@@ -86,18 +84,22 @@ impl WebsocketAuthStore for PgWebsocketAuthStore {
             // No pool connection is held for the lifetime of a physical socket.
             sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
                 .bind::<Text,_>(&lease.device_binding).execute(&mut *conn).await?;
-            sql_query("DELETE FROM websocket_connection_leases WHERE device_binding=$1 AND expires_at<=clock_timestamp()")
-                .bind::<Text,_>(&lease.device_binding).execute(&mut *conn).await?;
+            // Use the lease owner's clock after contention, independently
+            // of database time and of proof/challenge freshness.
+            let cut=arkret_canonical::Timestamp::now();
+            if cut<now || cut>=lease.expires_at {return Ok(false)}
+            sql_query("DELETE FROM websocket_connection_leases WHERE device_binding=$1 AND expires_at<=$2")
+                .bind::<Text,_>(&lease.device_binding).bind::<Timestamptz,_>(cut).execute(&mut *conn).await?;
             let allowed = sql_query(
                 "SELECT NOT EXISTS(SELECT 1 FROM websocket_connection_leases WHERE connection_id=$1 AND device_binding<>$3) \
-                 AND (SELECT count(*) FROM websocket_connection_leases WHERE session_binding=$2 AND connection_id<>$1 AND expires_at>clock_timestamp())<2 \
-                 AND (SELECT count(*) FROM websocket_connection_leases WHERE device_binding=$3 AND connection_id<>$1 AND expires_at>clock_timestamp())<4 AS present",
+                 AND (SELECT count(*) FROM websocket_connection_leases WHERE session_binding=$2 AND connection_id<>$1 AND expires_at>$4)<2 \
+                 AND (SELECT count(*) FROM websocket_connection_leases WHERE device_binding=$3 AND connection_id<>$1 AND expires_at>$4)<4 AS present",
             ).bind::<Text,_>(&lease.connection_id).bind::<Text,_>(&lease.session_binding).bind::<Text,_>(&lease.device_binding)
-                .get_result::<ExistsRow>(&mut *conn).await?.present;
+                .bind::<Timestamptz,_>(cut).get_result::<ExistsRow>(&mut *conn).await?.present;
             if !allowed { return Ok(false); }
             let written = sql_query(
                 "INSERT INTO websocket_connection_leases(connection_id,session_binding,device_binding,expires_at) \
-                 SELECT $1,$2,$3,$4 WHERE $4>clock_timestamp() \
+                 VALUES ($1,$2,$3,$4) \
                  ON CONFLICT(connection_id) DO UPDATE SET session_binding=EXCLUDED.session_binding,expires_at=EXCLUDED.expires_at \
                  WHERE websocket_connection_leases.device_binding=EXCLUDED.device_binding",
             ).bind::<Text,_>(&lease.connection_id).bind::<Text,_>(&lease.session_binding).bind::<Text,_>(&lease.device_binding)
@@ -217,13 +219,34 @@ impl WebsocketAuthStore for PgWebsocketAuthStore {
             let consumed = sql_query(
                 "UPDATE websocket_auth_challenges SET consumed = true \
                  WHERE connection_id = $1 AND nonce = $2 AND consumed = false \
-                 AND expires_at > clock_timestamp()",
+                 RETURNING *",
             )
             .bind::<Text, _>(&connection_id)
             .bind::<Text, _>(&nonce)
-            .execute(&mut *conn)
-            .await?;
-            if consumed == 0 {
+            .get_result::<WebsocketChallengeRow>(&mut *conn)
+            .await
+            .optional()?;
+            // Both unique-key and challenge-row waits have ended. Fail closed
+            // before commit if either independent window was crossed.
+            let open = consumed.is_some_and(|row| {
+                let elapsed =
+                    std::time::Instant::now().checked_duration_since(replay.challenge_started);
+                let lifetime = row.expires_at - row.issued_at;
+                lifetime > jiff::SignedDuration::ZERO
+                    && lifetime
+                        <= jiff::SignedDuration::from_millis(
+                            arkret_wire::websocket_binding::WEBSOCKET_AUTHENTICATION_DEADLINE_MS
+                                as i64,
+                        )
+                    && elapsed.is_some_and(|d| d.as_nanos() < lifetime.as_nanos() as u128)
+                    && arkret_canonical::Timestamp::from_parts(replay.proof_iat, 0).is_some_and(
+                        |iat| {
+                            arkret_wire::ProtocolTimeToleranceScenario::Dpop
+                                .accepts_at(iat, arkret_canonical::Timestamp::now())
+                        },
+                    )
+            });
+            if !open {
                 // Roll the ledger insert back with the transaction: the proof
                 // was never actually accepted.
                 return Err(PgTransactionError::Storage(PersistenceError::Conflict(

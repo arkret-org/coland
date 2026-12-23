@@ -220,6 +220,9 @@ and rollout-only switches that should be managed deliberately.
 | `COLAND_ICE_TTL_SECONDS` | `300` | Lifetime of an issued ICE config / TURN credential before refresh (60–86400 seconds). |
 | `COLAND_ICE_RELAY_ONLY` | `false` | Require connected devices to use this Station’s TURN relays for both peer and SFU connections. |
 | `COLAND_ICE_REFRESH_LEAD_SECONDS` | TTL / 4, capped at 1800 | Lead time (10–1800 seconds, strictly below TTL) before TTL at which clients should refresh the ICE config. |
+| `COLAND_ISSUER_RATE_ERROR_PPM` | unset | Guaranteed upper bound on relative clock rate error, in parts per million (0 to 999999). Set together with the sample error to use authenticated session introspection as a time source. |
+| `COLAND_ISSUER_SAMPLE_ERROR_MS` | unset | Positive millisecond bound on issuer timestamp uncertainty, including precision. Coland measures request duration separately. |
+| `COLAND_ISSUER_SYNC_ERROR_MS` | unset | Independently guaranteed maximum absolute difference between Coland and issuer clocks in milliseconds. Use zero only for a shared clock. With both sources configured their intervals must overlap. A conflict or no trusted source leaves issuer-time-dependent session authorization indeterminate. |
 | `COLAND_INTERNAL_AUTHORITY_SHARED_SECRET_FILE` | unset | Path to a non-empty UTF-8 file containing the per-edge internal authority secret; surrounding whitespace is trimmed. It replaces the direct secret value, not the channel's URL or trust-domain bindings. Setting both forms, even to the same secret, fails startup. |
 | `COLAND_KEY_BACKUP_DAILY_DOWNLOAD_LIMIT` | spec default | Per-principal daily key-backup download limit. |
 | `COLAND_STATION_SIGNING_KEY` | unset | Base64 (standard or url-safe-no-pad) 32-byte Station signing seed. Required outside development mode unless a durable `COLAND_KEYSTORE_BACKEND` is configured; an ephemeral signing key breaks the authority signature chain across restarts. |

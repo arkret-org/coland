@@ -164,9 +164,8 @@ pub(crate) async fn websocket_session(
     state: &AppState,
     grant_secret: &str,
 ) -> Result<SessionRecord, (StatusCode, &'static str, &'static str)> {
-    let grant =
-        super::super::auth_grant_dpop::introspect_session_grant_cached(state, grant_secret, true)
-            .await?;
+    let (grant, issuer_clock) =
+        super::super::auth_grant_dpop::introspect_with_clock(state, grant_secret, true).await?;
     if grant.audience_id.as_str() != state.service_id() || grant.expires_at <= now() {
         return Err((
             StatusCode::UNAUTHORIZED,
@@ -181,6 +180,7 @@ pub(crate) async fn websocket_session(
         grant,
         endpoint,
     );
+    session.issuer_clock = issuer_clock;
     if is_recovery_session_grant(&session) {
         return Err((
             StatusCode::UNAUTHORIZED,
@@ -229,12 +229,9 @@ async fn revalidate_session(
     }
     let mut current = if let Some(context) = original.session_grant.as_ref() {
         let grant_secret = grant_secret.ok_or(rejected)?;
-        let grant = super::super::auth_grant_dpop::introspect_session_grant_cached(
-            state,
-            grant_secret,
-            force_fresh,
-        )
-        .await?;
+        let (grant, issuer_clock) =
+            super::super::auth_grant_dpop::introspect_with_clock(state, grant_secret, force_fresh)
+                .await?;
         if grant.metadata != context.metadata
             || grant.audience_id.as_str() != original.audience
             || grant.expires_at != original.expires_at
@@ -243,12 +240,14 @@ async fn revalidate_session(
             return Err(rejected);
         }
         let endpoint = super::super::auth_grant_dpop::grant_session_binding(&grant)?;
-        super::super::auth_grant_dpop::session_from_verified_grant(
+        let mut current = super::super::auth_grant_dpop::session_from_verified_grant(
             state,
             grant_secret,
             grant,
             endpoint,
-        )
+        );
+        current.issuer_clock = issuer_clock;
+        current
     } else {
         state
             .sessions()
@@ -275,6 +274,9 @@ async fn revalidate_session(
     bind_session_account(state, &mut current).await?;
     if current.account_pk != original.account_pk {
         return Err(rejected);
+    }
+    if let (Some(previous), Some(fresh)) = (&original.issuer_clock, &current.issuer_clock) {
+        previous.refresh(fresh);
     }
     Ok(())
 }

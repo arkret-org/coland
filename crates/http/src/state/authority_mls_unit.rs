@@ -327,6 +327,11 @@ async fn admit_mls_event_inner(
                         )
                 );
                 if !endpoint_matches
+                    || !arkret_wire::ProtocolTimeToleranceScenario::ContentRecovery.accepts_window(
+                        source.attestation.attested_at,
+                        source.attestation.expires_at,
+                        arkret_canonical::Timestamp::now(),
+                    )
                     || !welcomes.is_empty()
                     || !matches!(event.scope_ref, ScopeRef::Realm { .. })
                 {
@@ -1121,7 +1126,7 @@ async fn verify_welcomes(
                         == Some(&proof.mls_group_id)
                     && grant.committer.actor_id == event.actor_id
                     && grant.committer.verification_method.as_str() == producer_method.as_str()
-                    && grant.issued_at <= proof.claimed_at
+                    && grant.is_live_at(proof.claimed_at)
                     && proof.expires_at <= grant.expires_at => {}
             _ => {
                 return Err(failed_precondition(
@@ -1129,7 +1134,8 @@ async fn verify_welcomes(
                 ));
             }
         }
-        if proof.claim_id != welcome.keypackage_claim_ref
+        if !proof.is_live_at(arkret_canonical::Timestamp::now())
+            || proof.claim_id != welcome.keypackage_claim_ref
             || proof.actor_id != welcome.recipient_actor_id
             || proof.endpoint != welcome.recipient_endpoint
             || proof.requester_actor_id != event.actor_id

@@ -322,13 +322,11 @@ async fn refresh_project_batch(
         &key,
     )
     .map_err(temporary)?;
-    // Charge the whole round trip against the remaining remote lease.
-    // A replay cannot extend it: the nonce exists only in this exchange.
-    let deadline =
-        start + std::time::Duration::try_from(response.expires_at - now).map_err(temporary)?;
-    if std::time::Instant::now() >= deadline {
-        return Err("project head lease expired in flight".into());
-    }
+    let received = std::time::Instant::now();
+    let deadline = received
+        + response
+            .remaining_at(crate::wire::now(), received.duration_since(start))
+            .ok_or("project head lease expired in flight")?;
     state
         .authority_commits()
         .observe_project_heads(governor, &response, deadline)
@@ -372,7 +370,12 @@ pub fn spawn_pending_anchor_sweeper(state: AppState) -> Option<tokio::task::Join
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut drain = state.subscribe_connection_drain();
         let mut tasks = tokio::task::JoinSet::new();
-        let mut refresh = tokio::time::interval(std::time::Duration::from_secs(30));
+        let budget = arkret_wire::ProtocolTimeToleranceScenario::ProjectHeadFreshness
+            .rule()
+            .max_elapsed_ms
+            .expect("project request budget");
+        let mut refresh =
+            tokio::time::interval(std::time::Duration::from_millis(budget as u64 / 2));
         refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let budget = Arc::new(tokio::sync::Semaphore::new(1));
         loop {
@@ -1198,6 +1201,7 @@ pub(crate) async fn foreign_content_ceiling(
         }
     }
     let mut view = coland_storage::AgentSessionAuthorityView {
+        budget_result: coland_storage::AgentIssuanceBudgetResult::NotApplicable,
         binding: issue.clone(),
         granted_scope: home.service_operations.clone(),
         approval_required: false,

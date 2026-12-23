@@ -540,7 +540,8 @@ impl AuthorityProtocolPort for AppState {
         let admission = coland_storage::session_budget::SessionBudgetAdmission::bound(
             &request.event,
             crate::routing::session_budget::anchor(session),
-        );
+        )
+        .with_clock(session.issuer_clock.clone());
         admission
             .scope(self.submit_self_event_in_session(session, request))
             .await
@@ -554,7 +555,8 @@ impl AuthorityProtocolPort for AppState {
         let admission = coland_storage::session_budget::SessionBudgetAdmission::bound(
             &request.commit_event,
             crate::routing::session_budget::anchor(session),
-        );
+        )
+        .with_clock(session.issuer_clock.clone());
         admission
             .scope(self.submit_self_mls_in_session(session, request))
             .await

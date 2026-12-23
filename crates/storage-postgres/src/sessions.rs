@@ -130,11 +130,14 @@ impl SessionStore for PgSessionStore {
 
     async fn cleanup_expired(&self) -> PersistenceResult<usize> {
         let mut conn = crate::pg_db(&self.pool);
-        let expired_sessions = sql_query("DELETE FROM sessions WHERE expires_at <= NOW()")
+        let cut = arkret_canonical::Timestamp::now();
+        let expired_sessions = sql_query("DELETE FROM sessions WHERE expires_at <= $1")
+            .bind::<Timestamptz, _>(cut)
             .execute(&mut conn)
             .await
             .map_err(PersistenceError::database)?;
-        let _ = sql_query("DELETE FROM dpop_jti_replays WHERE expires_at <= NOW()")
+        let _ = sql_query("DELETE FROM dpop_jti_replays WHERE expires_at <= $1")
+            .bind::<Timestamptz, _>(cut)
             .execute(&mut conn)
             .await
             .map_err(PersistenceError::database)?;
@@ -144,41 +147,62 @@ impl SessionStore for PgSessionStore {
     async fn record_dpop_jti_replay(
         &self,
         replay_key: &str,
+        proof_iat: arkret_canonical::Timestamp,
         expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
-        let mut conn = crate::pg_db(&self.pool);
+        let mut conn = pg_conn(&self.pool)
+            .await
+            .map_err(PersistenceError::database)?;
         #[derive(QueryableByName)]
         struct Claim {
             #[diesel(sql_type = diesel::sql_types::Bool)]
             accepted: bool,
         }
-        // The unique index arbitrates both first use and replacement of an
-        // expired key. Only the winner does bounded housekeeping, excluding
-        // its own key and skipping rows currently claimed by other workers.
-        let claim = sql_query(
-            "WITH claimed AS (
+        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            // Serialize even the first claim (no row to lock yet). A proof may
+            // have aged out while waiting for a connection or another claimant.
+            sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind::<Text, _>(replay_key)
+                .execute(&mut *conn)
+                .await?;
+            let cut = arkret_canonical::Timestamp::now();
+            let scenario = arkret_wire::ProtocolTimeToleranceScenario::Dpop;
+            if !scenario.accepts_at(proof_iat, cut) || expires_at <= cut {
+                return Ok(false);
+            }
+            let Some(floor) = scenario.rule().replay_floor_ms else {
+                return Ok(false);
+            };
+            // The verifier's bound covers the last acceptable whole second.
+            // Preserve that bound and the full retention floor after lock waits.
+            let expires_at = expires_at.max(cut + jiff::SignedDuration::from_millis(floor));
+            let claim = sql_query(
+                "WITH claimed AS (
                  INSERT INTO dpop_jti_replays (replay_key, expires_at)
-                 SELECT $1, $2 WHERE $2 > clock_timestamp()
+                 SELECT $1, $2 WHERE $2 > $3
                  ON CONFLICT (replay_key) DO UPDATE SET expires_at=EXCLUDED.expires_at
-                 WHERE dpop_jti_replays.expires_at <= statement_timestamp()
-                   AND EXCLUDED.expires_at > clock_timestamp()
+                 WHERE dpop_jti_replays.expires_at <= $3
+                   AND EXCLUDED.expires_at > $3
                  RETURNING replay_key
              ), cleanup AS (
                  DELETE FROM dpop_jti_replays WHERE replay_key IN (
                      SELECT replay_key FROM dpop_jti_replays
-                     WHERE expires_at <= statement_timestamp() AND replay_key <> $1
+                     WHERE expires_at <= $3 AND replay_key <> $1
                        AND EXISTS (SELECT 1 FROM claimed)
                      ORDER BY expires_at LIMIT 32 FOR UPDATE SKIP LOCKED
                  )
              )
              SELECT EXISTS (SELECT 1 FROM claimed) AS accepted",
-        )
-        .bind::<Text, _>(replay_key)
-        .bind::<Timestamptz, _>(expires_at)
-        .get_result::<Claim>(&mut conn)
+            )
+            .bind::<Text, _>(replay_key)
+            .bind::<Timestamptz, _>(expires_at)
+            .bind::<Timestamptz, _>(cut)
+            .get_result::<Claim>(&mut *conn)
+            .await?;
+            Ok(claim.accepted)
+        })
         .await
-        .map_err(PersistenceError::database)?;
-        Ok(claim.accepted)
+        .map_err(PgTransactionError::into_persistence)
     }
 
     async fn snapshot_all(&self) -> PersistenceResult<Vec<SessionRecord>> {

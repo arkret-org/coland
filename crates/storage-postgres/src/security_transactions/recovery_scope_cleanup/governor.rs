@@ -163,8 +163,11 @@ pub(in super::super) async fn reconcile(
         };
         if let Ok(Response::Retired(retired)) = &result {
             let delivery = &retired.delivery_attestation;
-            if delivery.expires_at <= arkret_canonical::Timestamp::now()
-                || &delivery.governance_station_id != governor.service
+            if !arkret_wire::ProtocolTimeToleranceScenario::ContentDelivery.accepts_window(
+                delivery.attested_at,
+                delivery.expires_at,
+                arkret_canonical::Timestamp::now(),
+            ) || &delivery.governance_station_id != governor.service
                 || delivery.governance_generation != governor.generation
             {
                 return Err(unavailable("original delivery is no longer current"));

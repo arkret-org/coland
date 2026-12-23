@@ -285,9 +285,11 @@ fn verify_historical_proofs(facts: &MlsRosterAuthorityFacts) -> bool {
             commit_event,
             recovery_source,
             producer_signer_fact,
+            covering_commit,
             ..
         } = record
             && (record.validate_shape().is_err()
+                || !arkret_wire::ProtocolTimeToleranceScenario::ContentRecoveryReplay.accepts_window(recovery_source.attestation.attested_at,recovery_source.attestation.expires_at,covering_commit.committed_at)
                 || arkret_identity::content_scope_cleanup::verify_mls_recovery_source(recovery_source).is_err()
                 || arkret_identity::account_device_signer_evidence::verify_historical_producer_event_signature(
                     commit_event, producer_signer_fact, commit_event.event_id.digest_suite_code().digest_suite()
@@ -538,7 +540,8 @@ fn sign_page_with_cache(
             || cursor.caller_actor_id != request.caller_actor_id
             || cursor.page_index == 0
             || cursor.next_record_offset == 0
-            || cursor.issued_at > now
+            || !arkret_wire::ProtocolTimeToleranceScenario::CursorIssue
+                .accepts_at(cursor.issued_at, now)
         {
             return Ok(MlsRosterAuthorityApplicationRead::CursorInvalid);
         }

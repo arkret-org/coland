@@ -141,18 +141,47 @@ pub(crate) async fn project(
     receiver: &DidCoreId,
     authority: &CurrentRealmAuthority,
     known_head: &CommitStreamHead,
+    read_started: Option<std::time::Instant>,
 ) -> PersistenceResult<PrivateEffectsProjection> {
-    let now = arkret_canonical::Timestamp::now();
-    request
-        .validate_for_authority(
-            source,
-            receiver,
-            &authority.realm_id,
-            &authority.service_id,
-            authority.generation,
-            now,
-        )
-        .map_err(unavailable)?;
+    use arkret_wire::ProtocolTimeToleranceScenario as Time;
+    // Signed proxy reads retain the request clock while sharing the publication projection.
+    let check_release = |now| {
+        if let Some(start) = read_started {
+            if receiver != &request.holder_account_id.station_id
+                || source != &authority.service_id
+                || request.realm_id != authority.realm_id
+                || request.governance_generation != authority.generation
+                || Time::ConsentSignedRead
+                    .remaining(
+                        request.evaluated_at,
+                        request.expires_at,
+                        now,
+                        start.elapsed(),
+                    )
+                    .is_none()
+            {
+                return Err(unavailable(
+                    "private read expired or changed authority before projection",
+                ));
+            }
+            request
+                .effects
+                .validate_holder(&request.holder_account_id)
+                .map_err(unavailable)
+        } else {
+            request
+                .validate_for_authority(
+                    source,
+                    receiver,
+                    &authority.realm_id,
+                    &authority.service_id,
+                    authority.generation,
+                    now,
+                )
+                .map_err(unavailable)
+        }
+    };
+    check_release(arkret_canonical::Timestamp::now())?;
     if known_head.stream_ref != request.effective_stream_head.stream_ref
         || known_head.stream_position != request.effective_stream_head.stream_position
         || known_head.commit_id != request.effective_stream_head.commit_id
@@ -183,6 +212,8 @@ pub(crate) async fn project(
         }
         let existing=sql_query("SELECT realm_id,governance_generation,head_stream_position,head_commit_id,cell_revisions FROM consent_private_proxy_cuts WHERE holder_account_id=$1 FOR UPDATE")
             .bind::<Jsonb,_>(&holder).get_result::<Cut>(&mut *conn).await.optional()?;
+        let now = arkret_canonical::Timestamp::now();
+        check_release(now)?;
         let mut cells=existing.as_ref().map_or_else(||json!({}),|row|row.cell_revisions.clone());
         if let Some(existing)=existing
             && (existing.realm_id!=request.realm_id.as_str() || existing.governance_generation>generation || existing.head_stream_position>position || (existing.head_stream_position==position && existing.head_commit_id!=request.effective_stream_head.commit_id.as_str())) {return Err(unavailable("known authority cut rejects rollback or fork").into());}
@@ -233,6 +264,7 @@ pub(crate) async fn project(
         sql_query("DELETE FROM consent_private_effect_fences WHERE holder_account_id=$1 AND expires_at<$2").bind::<Jsonb,_>(&holder).bind::<Timestamptz,_>(now).execute(&mut *conn).await?;
         sql_query("INSERT INTO consent_private_effect_fences(holder_account_id,governance_generation,nonce,expires_at,request_digest,outcome) VALUES($1,$2,$3,$4,$5,$6)")
             .bind::<Jsonb,_>(&holder).bind::<BigInt,_>(generation).bind::<Text,_>(&request.nonce).bind::<Timestamptz,_>(request.expires_at).bind::<Text,_>(&digest).bind::<Jsonb,_>(serde_json::to_value(&outcome).map_err(PersistenceError::database)?).execute(&mut *conn).await?;
+        check_release(arkret_canonical::Timestamp::now())?;
         Ok(PrivateEffectsProjection{outcome,updates})
     }).await.map_err(PgTransactionError::into_persistence)
 }

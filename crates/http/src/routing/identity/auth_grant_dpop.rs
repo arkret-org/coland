@@ -53,6 +53,7 @@ use coland_services::identity::{
     AgentSessionState as AgentSessionRecord, SessionEndpointState,
     SessionIdentityState as SessionRecord,
 };
+use coland_storage::session_budget::IssuerClock;
 use jiff::SignedDuration;
 use parking_lot::Mutex;
 use salvo::http::StatusCode;
@@ -115,7 +116,7 @@ async fn require_introspection_metadata_context(
         ));
     }
     let now = crate::wire::now();
-    if grant.not_before > now {
+    if !arkret_wire::ProtocolTimeToleranceScenario::SessionGrant.accepts_at(grant.not_before, now) {
         return Err(unauthenticated("session grant is not active yet"));
     }
     if grant.expires_at <= now {
@@ -142,6 +143,7 @@ fn configured_service_audience(state: &AppState) -> Result<DidCoreId, AuthError>
 
 #[derive(Clone)]
 struct CachedIntrospection {
+    issuer_clock: Option<IssuerClock>,
     grant: SessionGrantValidationMetadata,
     inserted_at: Instant,
 }
@@ -154,6 +156,7 @@ struct IntrospectionCacheSlot {
 
 #[derive(Clone)]
 struct IntrospectionReadLease {
+    issuer_clock: Option<IssuerClock>,
     identity: Arc<()>,
     started_at: Instant,
 }
@@ -207,7 +210,7 @@ fn introspection_cache_key(grant_secret: &str, audience: &str, authority_context
 /// answers never collide with the previous one's in the cache.
 pub(crate) fn introspection_authority_context(state: &AppState) -> String {
     format!(
-        "url={}\nprivate_networks={}\nauthority_url={}\nissuer={}\nauthority_domain={}\nauthority_key={}\nchannel_credential_digest={}",
+        "url={}\nprivate_networks={}\nauthority_url={}\nissuer={}\nauthority_domain={}\nauthority_key={}\nissuer_clock={:?}\nchannel_credential_digest={}",
         state
             .config()
             .session_grant_introspection_url
@@ -231,6 +234,7 @@ pub(crate) fn introspection_authority_context(state: &AppState) -> String {
             .account_authority_public_key_multibase
             .as_deref()
             .unwrap_or_default(),
+        state.config().issuer_clock_bounds,
         state
             .config()
             .internal_authority_channel
@@ -266,6 +270,12 @@ fn cache_lookup_locked(
     prune_introspection_cache_locked(cache, now);
     let entry = cache.get_mut(key)?;
     let cached = entry.cached.as_ref()?;
+    if cached.grant.expires_at <= crate::wire::now()
+        || cached.issuer_clock.as_ref().is_some_and(|c| !c.valid())
+    {
+        entry.cached = None;
+        return None;
+    }
     if !now
         .checked_duration_since(cached.inserted_at)
         .is_some_and(|age| age < INTROSPECTION_CACHE_TTL)
@@ -278,6 +288,7 @@ fn cache_lookup_locked(
         IntrospectionReadLease {
             identity: Arc::clone(&entry.identity),
             started_at: cached.inserted_at,
+            issuer_clock: cached.issuer_clock.clone(),
         },
     ))
 }
@@ -317,6 +328,7 @@ fn begin_introspection_read_locked(
     entry.cached = None;
     IntrospectionReadLease {
         identity: Arc::clone(&entry.identity),
+        issuer_clock: None,
         started_at: now,
     }
 }
@@ -356,6 +368,7 @@ fn publish_introspection_locked(
         entry.cached = Some(CachedIntrospection {
             grant,
             inserted_at: lease.started_at,
+            issuer_clock: lease.issuer_clock.clone(),
         });
     }
     entry.last_used_at = now;
@@ -442,6 +455,17 @@ pub(crate) fn invalidate_cached_grant(state: &AppState, grant_secret: &str) {
 /// Returns the active grant's full metadata (subject / device_id / audience /
 /// scopes / expiry / session_public_key / cnf_jkt). An inactive / unknown grant
 /// is an `unauthenticated` error, not `Ok(None)`.
+pub(super) async fn introspect_with_clock(
+    state: &AppState,
+    grant_secret: &str,
+    force_fresh: bool,
+) -> Result<(SessionGrantValidationMetadata, Option<IssuerClock>), AuthError> {
+    introspect_with_lease(state, grant_secret, force_fresh)
+        .await
+        .map(|(grant, lease)| (grant, lease.issuer_clock.map(|clock| clock.detached())))
+}
+
+#[cfg(test)]
 pub(crate) async fn introspect_session_grant_cached(
     state: &AppState,
     grant_secret: &str,
@@ -489,19 +513,33 @@ async fn introspect_with_lease(
         }
         return Ok((grant, lease));
     }
-    let lease = begin_introspection_read_locked(
+    let mut lease = begin_introspection_read_locked(
         &mut INTROSPECTION_CACHE.lock(),
         &key,
         Instant::now(),
         INTROSPECTION_CACHE_MAX_ENTRIES,
     );
-    let Some(grant) = introspect_session_grant_remote(state, grant_secret).await? else {
+    let Some((grant, evaluated_at)) = introspect_session_grant_remote(state, grant_secret).await?
+    else {
         // A typed, authenticated inactive observation retires every earlier
         // read of this exact key, regardless of response arrival order. There
         // is no tombstone: a later read creates a distinct Arc identity.
         INTROSPECTION_CACHE.lock().remove(&key);
         return Err(unauthenticated("session grant is not active"));
     };
+    let bounds = state.config().issuer_clock_bounds;
+    if bounds.sample.is_some() || bounds.sync_error_ms.is_some() {
+        lease.issuer_clock = Some(
+            IssuerClock::observe(
+                bounds,
+                evaluated_at,
+                lease.started_at,
+                INTROSPECTION_CACHE_TTL,
+                grant.expires_at,
+            )
+            .unwrap_or_default(),
+        );
+    }
     if !publish_introspection_locked(
         &mut INTROSPECTION_CACHE.lock(),
         &key,
@@ -610,7 +648,7 @@ fn memoized_grant(
 async fn introspect_session_grant_remote(
     state: &AppState,
     grant_secret: &str,
-) -> Result<Option<SessionGrantValidationMetadata>, AuthError> {
+) -> Result<Option<(SessionGrantValidationMetadata, Timestamp)>, AuthError> {
     let presented = canonical_session_grant(grant_secret)?;
     let audience = configured_service_audience(state)?;
     let expected_issuer = crate::routing::events::peer::trusted_account_authority_id(state)
@@ -662,7 +700,12 @@ async fn introspect_session_grant_remote(
             crate::wire::now(),
         )
         .map_err(|_| unauthenticated("exact credential result does not bind this request"))?;
-    Ok(Some(grant))
+    Ok(Some((
+        grant,
+        outcome
+            .evaluated_at
+            .ok_or_else(retired_introspection_read)?,
+    )))
 }
 
 /// Shared by ordinary admission and logout. Verify exact response bytes and
@@ -802,7 +845,10 @@ pub(super) async fn authenticated_introspection(
         &authority_key,
     )
     .map_err(|_| unavailable())?;
-    serde_json::from_slice(&bytes).map_err(|_| unavailable())
+    let outcome: SessionGrantValidationResponseBody =
+        serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+    outcome.validate_for(request).map_err(|_| unavailable())?;
+    Ok(outcome)
 }
 
 fn require_successful_introspection(
@@ -941,6 +987,7 @@ pub(crate) fn session_record_from_introspected_grant_for_logout(
         endpoint,
         audience: state.service_id().clone(),
         session_public_key: Some(grant.session_public_key.as_str().to_owned()),
+        issuer_clock: None,
         session_grant: Some(grant.clone()),
         expires_at: grant.expires_at,
         created_at: crate::wire::now(),
@@ -969,7 +1016,7 @@ pub(crate) fn verify_grant_dpop_proof_at_base(
     grant_secret: &str,
     cnf_jkt: Option<&str>,
     public_base_url: &str,
-) -> Result<(String, Timestamp), AuthError> {
+) -> Result<(String, Timestamp, Timestamp), AuthError> {
     let dpop = crate::util::single_auth_header(req, "dpop")
         .ok_or_else(|| unauthenticated("missing DPoP proof"))?;
     let cnf_jkt = cnf_jkt.filter(|jkt| !jkt.is_empty()).ok_or_else(|| {
@@ -1000,11 +1047,15 @@ pub(crate) fn verify_grant_dpop_proof_at_base(
         ));
     }
 
-    let iat = arkret_canonical::Timestamp::from_parts(verified.claims.iat, 0)
-        .expect("SDK verifier accepts only representable DPoP timestamps");
-    let jti_expiry = now.max(iat) + SignedDuration::from_secs(DPOP_REPLAY_RETENTION_SECONDS);
+    let jti_expiry = verified
+        .claims
+        .replay_until(now)
+        .ok_or_else(|| unauthenticated("DPoP replay window overflow"))?
+        .max(now + SignedDuration::from_secs(DPOP_REPLAY_RETENTION_SECONDS));
     let replay_key = dpop_replay_key(cnf_jkt, &verified.claims.jti)?;
-    Ok((replay_key, jti_expiry))
+    let proof_iat = Timestamp::from_parts(verified.claims.iat, 0)
+        .ok_or_else(|| unauthenticated("DPoP proof timestamp out of range"))?;
+    Ok((replay_key, proof_iat, jti_expiry))
 }
 
 pub(crate) async fn verify_grant_dpop_request_at_base(
@@ -1014,11 +1065,11 @@ pub(crate) async fn verify_grant_dpop_request_at_base(
     cnf_jkt: Option<&str>,
     public_base_url: &str,
 ) -> Result<(), AuthError> {
-    let (replay_key, jti_expiry) =
+    let (replay_key, proof_iat, jti_expiry) =
         verify_grant_dpop_proof_at_base(req, grant_secret, cnf_jkt, public_base_url)?;
     match state
         .persistence()
-        .record_dpop_jti_replay(&replay_key, jti_expiry)
+        .record_dpop_jti_replay(&replay_key, proof_iat, jti_expiry)
         .await
     {
         Ok(true) => Ok(()),
@@ -1083,12 +1134,9 @@ pub(crate) async fn grant_dpop_session(
             "session grant has expired",
         ));
     }
-    Ok(session_from_verified_grant(
-        state,
-        grant_secret,
-        grant,
-        endpoint,
-    ))
+    let mut session = session_from_verified_grant(state, grant_secret, grant, endpoint);
+    session.issuer_clock = lease.issuer_clock.map(|clock| clock.detached());
+    Ok(session)
 }
 
 /// Native, non-transferable authentication material constructed only by the
@@ -1150,6 +1198,7 @@ pub(crate) fn session_from_verified_grant(
         endpoint,
         audience: state.service_id().clone(),
         session_public_key: Some(grant.session_public_key.as_str().to_owned()),
+        issuer_clock: None,
         session_grant: Some(grant_context),
         expires_at: grant.expires_at,
         created_at: crate::wire::now(),
@@ -1402,7 +1451,7 @@ pub(crate) mod tests {
         let expiry = now + SignedDuration::from_secs(DPOP_REPLAY_RETENTION_SECONDS);
         assert!(
             sessions
-                .record_dpop_jti_replay(&replay_key, expiry)
+                .record_dpop_jti_replay(&replay_key, now, expiry)
                 .await
                 .unwrap()
         );
@@ -1412,7 +1461,7 @@ pub(crate) mod tests {
         assert_eq!(replay_key, cross_route_replay_key);
         assert!(
             !sessions
-                .record_dpop_jti_replay(&cross_route_replay_key, expiry)
+                .record_dpop_jti_replay(&cross_route_replay_key, now, expiry)
                 .await
                 .unwrap()
         );
@@ -1420,13 +1469,20 @@ pub(crate) mod tests {
         let expired_key = dpop_replay_key("test-jkt", "test-jti-expired-002").unwrap();
         assert!(
             !sessions
-                .record_dpop_jti_replay(&expired_key, now - SignedDuration::from_secs(1))
+                .record_dpop_jti_replay(&expired_key, now, now - SignedDuration::from_secs(1))
+                .await
+                .unwrap()
+        );
+        // Retention remains valid even though the proof itself expired while queued.
+        assert!(
+            !sessions
+                .record_dpop_jti_replay(&expired_key, now - SignedDuration::from_secs(31), expiry)
                 .await
                 .unwrap()
         );
         assert!(
             sessions
-                .record_dpop_jti_replay(&expired_key, expiry)
+                .record_dpop_jti_replay(&expired_key, now, expiry)
                 .await
                 .unwrap()
         );
@@ -1569,24 +1625,39 @@ pub(crate) mod tests {
             .pool,
         };
         let key = dpop_replay_key("holder", "same-id").unwrap();
-        let expiry = crate::wire::now() + SignedDuration::from_secs(DPOP_REPLAY_RETENTION_SECONDS);
+        let now = crate::wire::now();
+        let expiry = now + SignedDuration::from_secs(DPOP_REPLAY_RETENTION_SECONDS);
         for expired in [false, true] {
             if expired {
                 let mut conn = first.pool.get().await.unwrap();
-                assert_eq!(diesel::sql_query("UPDATE dpop_jti_replays SET expires_at=statement_timestamp() WHERE replay_key=$1")
-                    .bind::<diesel::sql_types::Text,_>(&key).execute(&mut *conn).await.unwrap(), 1);
+                assert_eq!(
+                    diesel::sql_query(
+                        "UPDATE dpop_jti_replays SET expires_at=$2 WHERE replay_key=$1"
+                    )
+                    .bind::<diesel::sql_types::Text, _>(&key)
+                    .bind::<diesel::sql_types::Timestamptz, _>(crate::wire::now())
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap(),
+                    1
+                );
             }
             let (a, b) = tokio::join!(
-                first.record_dpop_jti_replay(&key, expiry),
-                second.record_dpop_jti_replay(&key, expiry),
+                first.record_dpop_jti_replay(&key, now, expiry),
+                second.record_dpop_jti_replay(&key, now, expiry),
             );
             assert_ne!(a.unwrap(), b.unwrap());
-            assert!(!second.record_dpop_jti_replay(&key, expiry).await.unwrap());
+            assert!(
+                !second
+                    .record_dpop_jti_replay(&key, now, expiry)
+                    .await
+                    .unwrap()
+            );
         }
         let independent = dpop_replay_key("another-holder", "same-id").unwrap();
         assert!(
             first
-                .record_dpop_jti_replay(&independent, expiry)
+                .record_dpop_jti_replay(&independent, now, expiry)
                 .await
                 .unwrap()
         );
@@ -1709,6 +1780,7 @@ pub(crate) mod tests {
             credential_key: introspection_cache_key_for(&state, "token-a"),
             taken_fresh: false,
             lease: IntrospectionReadLease {
+                issuer_clock: None,
                 identity: Arc::new(()),
                 started_at: Instant::now(),
             },
@@ -1726,6 +1798,7 @@ pub(crate) mod tests {
             credential_key: introspection_cache_key_for(&state, "token-a"),
             taken_fresh: true,
             lease: IntrospectionReadLease {
+                issuer_clock: None,
                 identity: Arc::new(()),
                 started_at: Instant::now(),
             },
@@ -1742,6 +1815,7 @@ pub(crate) mod tests {
         let grant = test_introspection_grant();
         let outcome = SessionGrantValidationResponseBody {
             active: true,
+            evaluated_at: Some(grant.not_before),
             status: SessionGrantAdminIntrospectionStatus::Active,
             proof_required: false,
             one_time_use_consumed: false,
@@ -1830,11 +1904,40 @@ pub(crate) mod tests {
     fn active_outcome(grant: SessionGrantValidationMetadata) -> SessionGrantValidationResponseBody {
         SessionGrantValidationResponseBody {
             active: true,
+            evaluated_at: Some(grant.not_before),
             status: SessionGrantAdminIntrospectionStatus::Active,
             proof_required: false,
             one_time_use_consumed: false,
             grant: Some(grant),
         }
+    }
+
+    #[tokio::test]
+    async fn immediate_grant_admits_ahead_issuer_but_missing_sample_never_enters_the_cache() {
+        let mut grant = test_introspection_grant();
+        grant.metadata.not_before = crate::wire::now() + SignedDuration::from_millis(525);
+        let secret = SessionGrantSecret::from_bytes(
+            sha2::Sha256::digest(uuid::Uuid::now_v7().as_bytes()).into(),
+        );
+        let (url, _, slot, task) =
+            spawn_counting_introspection_mock(active_outcome(grant), secret.clone()).await;
+        let state = state_for_introspection(&url);
+        let (_, clock) = introspect_with_clock(&state, secret.as_str(), true)
+            .await
+            .unwrap();
+        assert!(
+            clock.is_none(),
+            "the admission window cannot certify a relative clock bound"
+        );
+        slot.lock().evaluated_at = None;
+        assert!(
+            introspect_with_clock(&state, secret.as_str(), true)
+                .await
+                .is_err()
+        );
+        assert!(cache_lookup(&introspection_cache_key_for(&state, secret.as_str())).is_none());
+        invalidate_introspection_http_client(&url, true);
+        task.abort();
     }
 
     #[tokio::test]
@@ -1854,6 +1957,7 @@ pub(crate) mod tests {
         revoked.revoked_at = Some(crate::wire::now());
         *slot.lock() = SessionGrantValidationResponseBody {
             active: false,
+            evaluated_at: None,
             status: SessionGrantAdminIntrospectionStatus::Revoked,
             proof_required: false,
             one_time_use_consumed: false,
@@ -2043,6 +2147,7 @@ pub(crate) mod tests {
                 .send(GatedIntrospectionReply::Outcome(Box::new(
                     SessionGrantValidationResponseBody {
                         active: false,
+                        evaluated_at: None,
                         status,
                         proof_required: false,
                         one_time_use_consumed: false,

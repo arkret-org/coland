@@ -224,10 +224,10 @@ pub(crate) async fn admit(
               JOIN invite_locator_issuances i USING(reference_hash)
               JOIN invite_locators l USING(locator_id)
               WHERE b.intent_digest=$1 AND b.reference_hash=$2 AND i.principal_id=$3 AND i.station_id=$4
-                AND b.valid_until>clock_timestamp() AND l.revoked_at IS NULL) AS notified")
+                AND b.valid_until>$5 AND l.revoked_at IS NULL) AS notified")
               .bind::<Text,_>(intent.as_str()).bind::<Text,_>(&index)
               .bind::<Text,_>(holder.principal_id.as_str()).bind::<Text,_>(holder.station_id.as_str())
-              .get_result::<Decision>(&mut *conn).await?;
+              .bind::<diesel::sql_types::Timestamptz,_>(at).get_result::<Decision>(&mut *conn).await?;
             if !bound.notified {
                 return Ok(deferred(at, None));
             }
@@ -235,16 +235,17 @@ pub(crate) async fn admit(
         let notify = decision.action == InviteReceiveAction::Notify;
         let fresh = sql_query(
             "INSERT INTO invite_delivery_decisions(intent_digest,expires_at,notified)
-            SELECT $1,$2,$3 WHERE $2>clock_timestamp() ON CONFLICT DO NOTHING",
+            SELECT $1,$2,$3 WHERE $2>$4 ON CONFLICT DO NOTHING",
         )
         .bind::<Text, _>(intent.as_str())
         .bind::<diesel::sql_types::Timestamptz, _>(expires)
         .bind::<diesel::sql_types::Bool, _>(notify)
+        .bind::<diesel::sql_types::Timestamptz, _>(at)
         .execute(&mut *conn)
         .await?;
         if fresh == 0 {
-            let original=sql_query("SELECT notified FROM invite_delivery_decisions WHERE intent_digest=$1 AND expires_at>clock_timestamp()")
-                .bind::<Text,_>(intent.as_str()).get_result::<Decision>(&mut *conn).await.optional()?;
+            let original=sql_query("SELECT notified FROM invite_delivery_decisions WHERE intent_digest=$1 AND expires_at>$2")
+                .bind::<Text,_>(intent.as_str()).bind::<diesel::sql_types::Timestamptz,_>(at).get_result::<Decision>(&mut *conn).await.optional()?;
             return Ok(if notify && original.is_some_and(|held| held.notified) {
                 InviteDeliveryResponseBody {
                     status: InviteDeliveryOutcomeStatus::Duplicate,

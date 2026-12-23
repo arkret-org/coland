@@ -43,9 +43,10 @@ pub(crate) fn approval_deadline(
     // The shared signature verifier owns the independent future-only guard.
     // Timeout has only an upper age boundary, with no additional lower bound.
     timeout.is_none_or(|age| {
-        approved_at
-            .checked_add(age)
-            .is_some_and(|deadline| committed_at <= deadline)
+        approved_at.checked_add(age).is_some_and(|deadline| {
+            arkret_wire::ProtocolTimeToleranceScenario::ApprovalTimeout
+                .accepts_at(committed_at, deadline)
+        })
     })
 }
 

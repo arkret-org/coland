@@ -625,7 +625,7 @@ async fn business_basis_source(
     cut.require_open_lifecycle(event)?;
     cut.require_governed_member(&event.kind)?;
     let (target, mut facts) = cut.event_operation(event);
-    cut.complete_event_facts_in_connection(conn, event, &mut facts)
+    cut.complete_event_facts_in_connection(conn, event, &mut facts, at)
         .await?;
     source.ensure_event(event, at)?;
     facts.sessionless_operation = Some((source.actor().clone(), action, target.clone()));

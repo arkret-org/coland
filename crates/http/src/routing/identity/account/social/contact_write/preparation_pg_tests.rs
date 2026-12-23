@@ -19,6 +19,7 @@ async fn session(fixture: &coland_test_support::agent_origin::OriginFixture) -> 
         },
         audience: account.station_id.to_string(),
         session_public_key: None,
+        issuer_clock: None,
         session_grant: Some(
             crate::routing::identity::auth_grant_dpop::tests::founding_device_grant(
                 &fixture.controller.history.account,

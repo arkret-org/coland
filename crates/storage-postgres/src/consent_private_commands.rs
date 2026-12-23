@@ -139,11 +139,11 @@ pub(crate) async fn execute(
     quota: &NewSourceQuotaConstraints,
     prepared: Option<&coland_storage::PreparedPrivateInviteDelivery>,
 ) -> Result<ConsentPrivateProxyResponseBody, PgTransactionError> {
-    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    request.validate_at(source, now).map_err(invalid)?;
     let cut =
         crate::pcr_private_authority::lock_holder(conn, &request.holder_account_id, Some(acceptor))
             .await?;
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    request.validate_at(source, now).map_err(invalid)?;
     cut.governance_for(&request.holder_account_id, &cut.realm_id)?
         .require_transferable()
         .map_err(crate::pcr_private_authority::refused)?;
@@ -227,9 +227,23 @@ pub(crate) async fn execute(
         governance_generation: cut.generation,
         effective_stream_head: cut.head,
         evaluated_at: now,
-        expires_at: request.expires_at,
+        expires_at: if request.command.is_read_only() {
+            request.expires_at
+        } else {
+            request.expires_at.min(
+                now + jiff::SignedDuration::from_millis(
+                    arkret_wire::ProtocolTimeToleranceScenario::ConsentProxyWrite
+                        .rule()
+                        .max_lifetime_ms
+                        .expect("proxy write lifetime"),
+                ),
+            )
+        },
         response_body: outcome,
     };
+    outcome
+        .validate_for_request(request, arkret_canonical::Timestamp::now())
+        .map_err(invalid)?;
     if request.command.writes_private_state() {
         sql_query("INSERT INTO consent_private_proxy_fences(holder_account_id,realm_id,governance_generation,nonce,expires_at,request_digest,outcome) VALUES($1,$2,$3,$4,$5,$6,$7)")
             .bind::<Jsonb,_>(&holder).bind::<Text,_>(outcome.realm_id.as_str()).bind::<BigInt,_>(generation)

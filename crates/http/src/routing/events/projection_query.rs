@@ -500,6 +500,7 @@ mod relation_actor_endpoint_tests {
             },
             audience: state.service_id().clone(),
             session_public_key: None,
+            issuer_clock: None,
             session_grant: None,
             expires_at: now + jiff::SignedDuration::from_hours(1),
             created_at: now,

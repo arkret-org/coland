@@ -943,7 +943,8 @@ async fn freeze_add_claims(
             || claim.keypackage_ref.as_str()
                 != arkret_canonical::sha256_digest(&leaf.key_package_bytes)
             || claim.intended_scope != event.scope_ref
-            || commit.committed_at >= claim.expires_at
+            || !claim.covers_commit(commit.committed_at)
+            || !claim.is_live_at(arkret_canonical::Timestamp::now())
         {
             return Err(failed_precondition(
                 "Add claim differs from the accepted proposal or admission cut",

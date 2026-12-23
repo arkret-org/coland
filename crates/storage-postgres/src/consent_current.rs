@@ -468,9 +468,16 @@ impl ConsentCurrentStore for PgConsentCurrentStore {
         receiver: &arkret_wire::DidCoreId,
         authority: &coland_storage::CurrentRealmAuthority,
         known_head: &arkret_wire::CommitStreamHead,
+        read_started: Option<std::time::Instant>,
     ) -> PersistenceResult<coland_storage::PrivateEffectsProjection> {
         crate::consent_private_effects_projection::project(
-            &self.pool, request, source, receiver, authority, known_head,
+            &self.pool,
+            request,
+            source,
+            receiver,
+            authority,
+            known_head,
+            read_started,
         )
         .await
     }

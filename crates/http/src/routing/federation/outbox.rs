@@ -562,6 +562,36 @@ pub(crate) async fn signed_peer_request_to_target(
     idempotency_key: Option<&str>,
     max_response_bytes: usize,
 ) -> Result<PeerSubmitResponse, String> {
+    Ok(signed_peer_exchange_to_target(
+        state,
+        peer_id,
+        peer_target,
+        path,
+        body,
+        idempotency_key,
+        max_response_bytes,
+    )
+    .await?
+    .0)
+}
+
+/// Retain the exact outbound Signature and response fields for bound response checks.
+pub(in crate::routing) async fn signed_peer_exchange_to_target(
+    state: &AppState,
+    peer_id: &str,
+    peer_target: &ResolvedFederationPeerTarget,
+    path: &str,
+    body: &[u8],
+    idempotency_key: Option<&str>,
+    max_response_bytes: usize,
+) -> Result<
+    (
+        PeerSubmitResponse,
+        Option<reqwest::header::HeaderValue>,
+        reqwest::header::HeaderMap,
+    ),
+    String,
+> {
     let target = format!("{}{path}", peer_target.base_url);
     let (parsed_url, client) = crate::security::validate_http_url_for_egress_with_pinned_client(
         &target,
@@ -598,6 +628,7 @@ pub(crate) async fn signed_peer_request_to_target(
         );
     }
     let headers = rfc9421_sign(state, headers, "POST", &parsed_url);
+    let request_signature = headers.get("signature").cloned();
     let mut response = client
         .post(parsed_url)
         .headers(headers)
@@ -613,10 +644,14 @@ pub(crate) async fn signed_peer_request_to_target(
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok(PeerSubmitResponse {
-        status,
-        body: bytes,
-    })
+    Ok((
+        PeerSubmitResponse {
+            status,
+            body: bytes,
+        },
+        request_signature,
+        std::mem::take(response.headers_mut()),
+    ))
 }
 
 pub(crate) fn insert_header_if_valid(

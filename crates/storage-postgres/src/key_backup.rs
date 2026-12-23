@@ -637,18 +637,29 @@ impl KeyBackupStore for PgKeyBackupStore {
                 _id: String,
             }
             sql_query(
+                "SELECT authority_id FROM key_backup_unlock_authorities
+                 WHERE authority_id=$1 AND account_id=$2 AND kind='recovery_session' FOR SHARE",
+            )
+            .bind::<Text, _>(session_id)
+            .bind::<Text, _>(&owner)
+            .get_result::<RecoveryAuthority>(&mut *conn)
+            .await?;
+            // Compare all signed deadlines at one application cut after the row lock.
+            let cut =
+                arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+            sql_query(
                 "SELECT authority_id FROM key_backup_unlock_authorities a
-                WHERE a.authority_id=$1 AND a.account_id=$2 AND a.kind='recovery_session'
-                  AND a.expires_at>clock_timestamp() AND NOT EXISTS (
+                 WHERE a.authority_id=$1 AND a.account_id=$2 AND a.kind='recovery_session'
+                   AND a.expires_at>$4 AND NOT EXISTS (
                     SELECT 1 FROM key_backup_unlock_entries e LEFT JOIN key_backups b
                       ON e.backup_id='ak:backup:' || b.id::text AND b.actor_id=$3
                     WHERE e.authority_id=a.authority_id AND (b.id IS NULL
-                        OR (b.payload->>'expires_at')::timestamptz <= clock_timestamp()))
-                FOR SHARE OF a",
+                        OR (b.payload->>'expires_at')::timestamptz <= $4))",
             )
             .bind::<Text, _>(session_id)
             .bind::<Text, _>(owner)
             .bind::<Text, _>(&query.actor_id)
+            .bind::<diesel::sql_types::Timestamptz, _>(cut)
             .get_result::<RecoveryAuthority>(conn)
             .await?;
             let active_series =

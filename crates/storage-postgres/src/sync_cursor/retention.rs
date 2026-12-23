@@ -69,8 +69,8 @@ pub(super) async fn freeze_on_connection(
             .get_result::<AccountWatermarksRow>(&mut *conn).await?;
     // One global protection bucket per minute coalesces concurrent initial
     // reads. It grants no access authority and contains no account data.
-    sql_query("INSERT INTO account_sync_snapshot_reservations(bucket,summary_floor,global_floor,expires_at_ms) VALUES(floor(extract(epoch FROM clock_timestamp())/60)::bigint,$1,$2,(extract(epoch FROM clock_timestamp())*1000)::bigint+3660000) ON CONFLICT(bucket) DO UPDATE SET summary_floor=LEAST(account_sync_snapshot_reservations.summary_floor,EXCLUDED.summary_floor),global_floor=LEAST(account_sync_snapshot_reservations.global_floor,EXCLUDED.global_floor),expires_at_ms=GREATEST(account_sync_snapshot_reservations.expires_at_ms,EXCLUDED.expires_at_ms)")
-            .bind::<BigInt,_>(cut.summary_revision).bind::<BigInt,_>(cut.global_revision).execute(&mut *conn).await?;
+    sql_query("INSERT INTO account_sync_snapshot_reservations(bucket,summary_floor,global_floor,expires_at_ms) VALUES($3::bigint/60000,$1,$2,$3::bigint+3660000) ON CONFLICT(bucket) DO UPDATE SET summary_floor=LEAST(account_sync_snapshot_reservations.summary_floor,EXCLUDED.summary_floor),global_floor=LEAST(account_sync_snapshot_reservations.global_floor,EXCLUDED.global_floor),expires_at_ms=GREATEST(account_sync_snapshot_reservations.expires_at_ms,EXCLUDED.expires_at_ms)")
+            .bind::<BigInt,_>(cut.summary_revision).bind::<BigInt,_>(cut.global_revision).bind::<BigInt,_>(arkret_canonical::Timestamp::now().as_millisecond()).execute(&mut *conn).await?;
     Ok((cut.summary_revision, cut.global_revision))
 }
 

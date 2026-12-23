@@ -225,6 +225,7 @@ async fn authenticated_context(
         },
         audience: account.station_id.to_string(),
         session_public_key: None,
+        issuer_clock: None,
         session_grant: Some({
             let mut grant =
                 crate::routing::identity::auth_grant_dpop::tests::test_introspection_grant();

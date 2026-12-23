@@ -185,7 +185,7 @@ async fn require_open(
     let position = i64::try_from(commit.stream_position).map_err(PersistenceError::database)?;
     let start = i64::try_from(poll_source.stream_position).map_err(PersistenceError::database)?;
     let candidate = diesel::sql_query(
-        "SELECT GREATEST(clock_timestamp(), COALESCE((SELECT committed_at FROM stream_commits
+        "SELECT GREATEST($6, COALESCE((SELECT committed_at FROM stream_commits
          WHERE realm_id=$1 AND stream_ref=$2 AND stream_position<$3 ORDER BY stream_position DESC LIMIT 1),
          '-infinity'::timestamptz)) AS candidate
          , EXISTS (SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk
@@ -194,15 +194,15 @@ async fn require_open(
            AND e.state='committed' AND e.kind='ak.poll.close' AND e.envelope#>>'{payload,poll_message_id}'=$5
            AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(m.value->'assertions') q
              WHERE q#>>'{value,decision}'='quarantine'
-             AND COALESCE((q#>>'{value,effective_at}')::timestamptz,'-infinity')<=clock_timestamp()
-             AND COALESCE((q#>>'{value,expires_at}')::timestamptz,'infinity')>clock_timestamp()
+             AND COALESCE((q#>>'{value,effective_at}')::timestamptz,'-infinity')<=$6
+             AND COALESCE((q#>>'{value,expires_at}')::timestamptz,'infinity')>$6
              AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(m.value->'assertions') l
                 WHERE (l#>>'{value,decision_event_id}')||':0'=q->>'tag_id'
-                  AND COALESCE((l#>>'{value,effective_at}')::timestamptz,'-infinity')<=clock_timestamp())
+                  AND COALESCE((l#>>'{value,effective_at}')::timestamptz,'-infinity')<=$6)
            )) AS manual_closed",
     )
     .bind::<Text,_>(commit.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(stream)
-    .bind::<BigInt,_>(position).bind::<BigInt,_>(start).bind::<Text,_>(poll_ref.as_str())
+    .bind::<BigInt,_>(position).bind::<BigInt,_>(start).bind::<Text,_>(poll_ref.as_str()).bind::<diesel::sql_types::Timestamptz,_>(arkret_canonical::Timestamp::now())
     .get_result::<PollCut>(conn).await.map_err(PersistenceError::database)?;
     let now = candidate.candidate.as_millisecond();
     let monotonic = now.max(PROCESS_MONOTONIC_UTC_MS.fetch_max(now, Ordering::Relaxed));

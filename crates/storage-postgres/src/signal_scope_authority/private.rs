@@ -63,7 +63,8 @@ async fn product(
             .event
             .as_agent_key_authorize()
             .map_err(unavailable)?;
-        if original.commit.committed_at > query.sent_at
+        if !arkret_wire::ProtocolTimeToleranceScenario::SignalCommit
+            .accepts_at(original.commit.committed_at, query.sent_at)
             || original.event.actor_id != *query.sender
             || original.event.executed_by != Some(ActorId::account(owner.clone()))
             || key.agent_key_scope != *scope
@@ -82,13 +83,13 @@ async fn product(
             deadline: Option<Timestamp>,
         }
         let window=sql_query("SELECT a.service_id=$2 AS local,
-            CASE WHEN h.evaluated_at<=$3 AND h.expires_at>$4 THEN LEAST(h.expires_at,h.evaluated_at+interval '60 seconds',
+            CASE WHEN h.evaluated_at<=$3 AND h.expires_at>$4 AND h.process_id=$6 AND h.deadline_ms>$5 THEN LEAST(h.expires_at,
                   $4::timestamptz + (h.deadline_ms-$5) * interval '1 millisecond') END AS deadline
             FROM realm_authorities a LEFT JOIN project_head_observations h ON h.realm_id=a.realm_id AND h.generation=a.generation
             WHERE a.realm_id=$1")
             .bind::<Text,_>(cut.source_realm_id.as_str()).bind::<Text,_>(owner.station_id.as_str())
-            .bind::<diesel::sql_types::Timestamptz,_>(query.sent_at).bind::<diesel::sql_types::Timestamptz,_>(query.at)
-            .bind::<diesel::sql_types::BigInt,_>(crate::project_head::ticks())
+            .bind::<diesel::sql_types::Timestamptz,_>(query.sent_at + jiff::SignedDuration::from_millis(arkret_wire::ProtocolTimeToleranceScenario::ProjectHeadFreshness.rule().tolerance_ms())).bind::<diesel::sql_types::Timestamptz,_>(query.at)
+            .bind::<diesel::sql_types::BigInt,_>(crate::project_head::ticks()).bind::<diesel::sql_types::Uuid,_>(crate::project_head::clock_basis())
             .get_result::<Window>(&mut *conn).await.map_err(PersistenceError::database)?;
         if !window.local && window.deadline.is_none_or(|deadline| deadline <= query.at) {
             return Ok(None);

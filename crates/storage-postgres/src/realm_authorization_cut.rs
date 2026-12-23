@@ -1206,6 +1206,7 @@ impl RealmAuthorizationCut {
                         "revision_unavailable: evaluated path is absent from its original source cut".into(),
                     ))?,
                     reservations: path.reservations,
+                    session_recompute_at: path.session_recompute_at,
                 })).collect::<PersistenceResult<Vec<_>>>()?;
                 if paths.is_empty() {
                     GrantEvaluation::Unsatisfied
@@ -2177,6 +2178,8 @@ impl RealmAuthorizationCut {
         let (content_target, mut facts) = self.event_operation(event);
         facts.session_anchor_at =
             coland_storage::session_budget::ReadBudget::for_actor(&self.actor);
+        facts.issuer_time =
+            coland_storage::session_budget::ReadBudget::issuer_time(&self.actor, at);
         facts.write_fields = None;
         // A patch Event's author/time is not the target object's creator/time.
         // Until that accepted target is resolved, preserve unknown facts.
@@ -2668,6 +2671,7 @@ impl RealmAuthorizationCut {
         let target = WireResourceSelector::realm(self.realm_id.clone());
         let facts = OperationFacts {
             session_anchor_at: coland_storage::session_budget::ReadBudget::for_actor(&self.actor),
+            issuer_time: coland_storage::session_budget::ReadBudget::issuer_time(&self.actor, at),
             realm_controller: self
                 .root
                 .as_ref()
@@ -2882,7 +2886,7 @@ impl RealmAuthorizationCut {
         }
         if event.kind == EventKind::RelationReplace {
             let (_, mut facts) = self.event_operation(event);
-            self.complete_event_facts_in_connection(conn, event, &mut facts)
+            self.complete_event_facts_in_connection(conn, event, &mut facts, at)
                 .await?;
             for (action, target) in self.replacement_targets(event)? {
                 let actions = [action.as_str(), CapabilityActionId::REALM_OWNER];
@@ -2913,7 +2917,7 @@ impl RealmAuthorizationCut {
         let owner =
             self.actor_is_root_controller() && actions.contains(&CapabilityActionId::REALM_OWNER);
         let (target, mut facts) = self.event_operation(event);
-        Box::pin(self.complete_event_facts_in_connection(conn, event, &mut facts)).await?;
+        Box::pin(self.complete_event_facts_in_connection(conn, event, &mut facts, at)).await?;
         let target = self.current_event_target(event, target, &facts)?;
         match self
             .admit_actions_in_connection(conn, &actions, &target, &facts, owner, event, at)
@@ -3224,7 +3228,7 @@ impl RealmAuthorizationCut {
             return Ok(Vec::new());
         }
         let (target, mut facts) = self.event_operation(event);
-        self.complete_event_facts_in_connection(conn, event, &mut facts)
+        self.complete_event_facts_in_connection(conn, event, &mut facts, commit.committed_at)
             .await?;
         Box::pin(self.require_action_with_approvals(
             conn,
@@ -3260,7 +3264,7 @@ impl RealmAuthorizationCut {
             _ => return Err(capability_denied("unknown private governance action")),
         };
         let (_, mut facts) = self.event_operation(event);
-        self.complete_event_facts_in_connection(conn, event, &mut facts)
+        self.complete_event_facts_in_connection(conn, event, &mut facts, commit.committed_at)
             .await?;
         let approved = self
             .require_selected_action_with_approvals(
@@ -3378,7 +3382,7 @@ impl RealmAuthorizationCut {
         if event.kind == EventKind::RelationReplace {
             self.require_governed_member(&event.kind)?;
             let (_, mut facts) = self.event_operation(event);
-            self.complete_event_facts_in_connection(conn, event, &mut facts)
+            self.complete_event_facts_in_connection(conn, event, &mut facts, commit.committed_at)
                 .await?;
             let mut accepted = Vec::new();
             for (action, target) in self.replacement_targets(event)? {
@@ -3405,8 +3409,13 @@ impl RealmAuthorizationCut {
             if payload.reaction_actor_id.is_some() {
                 self.require_governed_member(&event.kind)?;
                 let (target, mut facts) = self.event_operation(event);
-                self.complete_event_facts_in_connection(conn, event, &mut facts)
-                    .await?;
+                self.complete_event_facts_in_connection(
+                    conn,
+                    event,
+                    &mut facts,
+                    commit.committed_at,
+                )
+                .await?;
                 let target = self.current_event_target(event, target, &facts)?;
                 return self
                     .require_selected_action_with_approvals(
@@ -3469,7 +3478,12 @@ impl RealmAuthorizationCut {
                 .ok_or_else(|| capability_denied("Exact authority action is unregistered"))?;
             let (target, mut facts) = self.event_operation(event);
             crate::boxed_future(|| {
-                self.complete_event_facts_in_connection(conn, event, &mut facts)
+                self.complete_event_facts_in_connection(
+                    conn,
+                    event,
+                    &mut facts,
+                    commit.committed_at,
+                )
             })
             .await?;
             return crate::boxed_future(|| {
@@ -3498,8 +3512,10 @@ impl RealmAuthorizationCut {
             })
             .ok_or_else(|| capability_denied("Event has no unconditional registered action"))?;
         let (target, mut facts) = self.event_operation(event);
-        crate::boxed_future(|| self.complete_event_facts_in_connection(conn, event, &mut facts))
-            .await?;
+        crate::boxed_future(|| {
+            self.complete_event_facts_in_connection(conn, event, &mut facts, commit.committed_at)
+        })
+        .await?;
         let target = self.current_event_target(event, target, &facts)?;
         if !self.needs_grant_approval_preparation(&actions, &target, prepared) {
             crate::boxed_future(|| {
@@ -3563,7 +3579,7 @@ impl RealmAuthorizationCut {
             actions.push(CapabilityActionId::REALM_OWNER);
         }
         let (target, mut facts) = self.event_operation(event);
-        self.complete_event_facts_in_connection(conn, event, &mut facts)
+        self.complete_event_facts_in_connection(conn, event, &mut facts, commit.committed_at)
             .await?;
         self.require_selected_action_with_approvals(
             conn, event, commit, prepared, action, &target, &facts, &actions,
@@ -3937,7 +3953,7 @@ impl RealmAuthorizationCut {
             target_owner: Some(target.author.clone()),
             ..OperationFacts::default()
         };
-        self.complete_event_facts_in_connection(conn, event, &mut facts)
+        self.complete_event_facts_in_connection(conn, event, &mut facts, commit.committed_at)
             .await?;
         let actions = Self::unconditional_actions(kind);
         let (admission, accepted, dependencies) = crate::boxed_future(|| {
@@ -4035,6 +4051,7 @@ impl RealmAuthorizationCut {
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
         facts: &mut OperationFacts,
+        at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
         let event_realm_id = event
             .require_realm_id()
@@ -4047,6 +4064,8 @@ impl RealmAuthorizationCut {
         }
         facts.session_anchor_at =
             coland_storage::session_budget::SessionBudgetAdmission::for_event(event);
+        facts.issuer_time =
+            coland_storage::session_budget::SessionBudgetAdmission::issuer_time(event, at);
         if event.kind == EventKind::StrandUpdate
             && self.grants.values().any(|grant| grant.constraints.iter().any(|rule|
                 rule.condition.as_ref().is_some_and(|condition| condition.kind
@@ -4190,7 +4209,7 @@ impl RealmAuthorizationCut {
             };
         }
         let (target, mut facts) = self.event_operation(event);
-        self.complete_event_facts_in_connection(conn, event, &mut facts)
+        self.complete_event_facts_in_connection(conn, event, &mut facts, commit.committed_at)
             .await?;
         let target = self.current_event_target(event, target, &facts)?;
         let mut approved = Vec::new();
@@ -4311,7 +4330,7 @@ impl RealmAuthorizationCut {
     ) -> PersistenceResult<()> {
         self.require_open_lifecycle(event)?;
         let (target, mut facts) = self.event_operation(event);
-        self.complete_event_facts_in_connection(conn, event, &mut facts)
+        self.complete_event_facts_in_connection(conn, event, &mut facts, commit.committed_at)
             .await?;
         let accepted = if event.executed_by.is_none() {
             let action = crate::applet_device_admission::action(event)?;

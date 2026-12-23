@@ -2028,6 +2028,7 @@ async fn owned_consumer_http_for_endpoint_with_storage(
     grant.validate().unwrap();
     let delivery_session_scope = (grant.scopes.clone(), grant.scope_details.clone().unwrap());
     let outcome = SessionGrantValidationResponseBody {
+        evaluated_at: Some(grant.not_before),
         active: true,
         status: arkret_models_identity::admin_grant::SessionGrantAdminIntrospectionStatus::Active,
         proof_required: false,

@@ -155,7 +155,7 @@ pub(crate) async fn submit_applet_signal(
     envelope: &SignalEnvelope,
 ) -> Result<(), AppError> {
     envelope.validate_structural().map_err(structural_error)?;
-    if envelope.expires_at <= arkret_canonical::Timestamp::now() {
+    if !envelope.is_fresh_at(arkret_canonical::Timestamp::now()) {
         return Err(signal_invalid("signal envelope is already expired"));
     }
     let actor = &envelope.sender_actor_id;
@@ -328,7 +328,7 @@ pub(crate) async fn admit_signal(
     if let Some(realm) = envelope.scope_ref.realm_id() {
         require_signal_content_mapping(state, session, realm).await?;
     }
-    if envelope.expires_at <= arkret_canonical::Timestamp::now() {
+    if !envelope.is_fresh_at(arkret_canonical::Timestamp::now()) {
         return Err(signal_invalid("signal envelope is already expired"));
     }
 
@@ -1004,7 +1004,7 @@ fn validate_signal_outer<'a>(
     {
         return Err(signal_proof_invalid("invalid Ed25519 signature encoding"));
     }
-    if envelope.expires_at <= arkret_canonical::Timestamp::now() {
+    if !envelope.is_fresh_at(arkret_canonical::Timestamp::now()) {
         return Err(signal_invalid("signal envelope is already expired"));
     }
     let sender_actor = &envelope.sender_actor_id;
@@ -1478,7 +1478,7 @@ pub(crate) async fn admitted_signal_frame(
             ));
         }
         let key = key?;
-        if envelope.expires_at <= arkret_canonical::Timestamp::now() {
+        if !envelope.is_fresh_at(arkret_canonical::Timestamp::now()) {
             return Err(signal_invalid("Signal expired before emission"));
         }
         let call_invitation = if let Some(device) = session.human_device_id() {

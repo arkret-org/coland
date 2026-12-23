@@ -432,7 +432,10 @@ pub fn handle_claim_evidence_valid(
         return false;
     }
     if handle_claim.status != HandleClaimStatus::Verified
-        || now < handle_claim.evaluated_at
+        || !arkret_wire::ProtocolTimeToleranceScenario::HandleStatus
+            .accepts_at(handle_claim.evaluated_at, now)
+        || !arkret_wire::ProtocolTimeToleranceScenario::HandleClaim
+            .accepts_at(handle_claim.claim.issued_at, now)
         || now >= handle_claim.cache_expires_at
         || resolved_by.is_some_and(|resolver| resolver != &handle_claim.verifier_id)
     {

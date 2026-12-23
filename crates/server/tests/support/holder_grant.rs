@@ -95,6 +95,7 @@ pub async fn configure_grant(
         "status": "active",
         "proof_required": false,
         "one_time_use_consumed": false,
+        "evaluated_at": arkret_canonical::Timestamp::now(),
         "grant": {
             "id": arkret_identifiers::SessionGrantId::new(format!("ak:session_grant:{}", uuid::Uuid::now_v7())).unwrap(),
             "issuer_id": fixture.history.account.station_id,

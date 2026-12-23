@@ -25,10 +25,11 @@ fn require_window(
     };
     let now = arkret_canonical::Timestamp::now();
     if now >= transport_expires_at
-        || now >= request.expires_at
-        || signed_at > now + jiff::SignedDuration::from_secs(60)
-        || request.expires_at <= signed_at
-        || request.expires_at - signed_at > jiff::SignedDuration::from_secs(300)
+        || !arkret_wire::ProtocolTimeToleranceScenario::ClaimRequest.accepts_window(
+            signed_at,
+            request.expires_at,
+            now,
+        )
     {
         return Err(denied("request or transport window ended"));
     }

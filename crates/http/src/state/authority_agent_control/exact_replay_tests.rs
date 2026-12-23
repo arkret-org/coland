@@ -147,6 +147,7 @@ impl Fixture {
             },
             audience: controller.station_id.to_string(),
             session_public_key: None,
+            issuer_clock: None,
             session_grant: None,
             expires_at: at + SignedDuration::from_hours(1),
             created_at: at,

@@ -367,9 +367,15 @@ pub(crate) async fn prepare(
         .await?;
         let attested_at =
             arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-        let expires_at = (attested_at + jiff::SignedDuration::from_secs(300))
-            .min(producer.expires_at)
-            .min(roots.source_valid_until);
+        let expires_at = (attested_at
+            + jiff::SignedDuration::from_millis(
+                arkret_wire::ProtocolTimeToleranceScenario::ContentBackup
+                    .rule()
+                    .max_lifetime_ms
+                    .expect("backup source lifetime"),
+            ))
+        .min(producer.expires_at)
+        .min(roots.source_valid_until);
         let proof = event
             .producer_proof
             .as_ref()

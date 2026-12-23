@@ -333,6 +333,7 @@ mod gate_tests {
                 },
                 audience: "ak:did_core:web:server.example".into(),
                 session_public_key: None,
+                issuer_clock: None,
                 session_grant: None,
                 expires_at: arkret_canonical::Timestamp::now()
                     + jiff::SignedDuration::from_hours(1),
@@ -370,6 +371,7 @@ mod gate_tests {
                     },
                     audience: "ak:did_core:web:server.example".into(),
                     session_public_key: None,
+                    issuer_clock: None,
                     session_grant: None,
                     expires_at: arkret_canonical::Timestamp::now()
                         + jiff::SignedDuration::from_hours(1),

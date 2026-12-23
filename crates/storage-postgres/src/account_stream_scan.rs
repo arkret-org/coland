@@ -12,8 +12,9 @@
 //!
 //! A member Station serves its own hosted members from the Realm stream it
 //! holds as an anchored replica (`federation.md` §4.1.1): the interval starts
-//! at the member's own join under `since_join`, and a history this Station
-//! does not hold is unproved. A chain node is served as the withheld branch.
+//! at the member's own join under `since_join`. With all-history access the
+//! installed, reader-bound bootstrap floor can prove a suffix without
+//! granting replication rights before the opening join.
 //!
 //! A peer Station's replication right on a stream derives from the members
 //! routed to it (`federation.md` §4.1.1): from each currently joined member's
@@ -692,11 +693,6 @@ pub(crate) async fn replica_realm_floor_in_connection(
     if anchor.anchor_commit_id.is_none() {
         return Ok(Err("the held Realm stream is pending its bootstrap anchor"));
     }
-    if realm_history_access(conn, realm_id).await?.as_deref() != Some("since_join") {
-        return Ok(Err(
-            "the history before this Station's held join is not held here",
-        ));
-    }
     let Some(join) = current_join(conn, realm_id, caller).await? else {
         return Ok(Err("the caller has no held join"));
     };
@@ -705,7 +701,16 @@ pub(crate) async fn replica_realm_floor_in_connection(
             "the caller's join precedes the Realm stream this Station holds",
         ));
     }
-    if let Some(genesis_floor) = held_genesis_floor_in_connection(conn, realm_id).await? {
+    let history = realm_history_access(conn, realm_id).await?;
+    if history.as_deref() == Some("all_history_for_current_members") {
+        if !installed_opening_floor(conn, realm_id, caller, &join).await? {
+            return Ok(Err(
+                "the signed bootstrap floor for this reader is not proved",
+            ));
+        }
+    } else if history.as_deref() != Some("since_join") {
+        return Ok(Err("the held history policy is not proved"));
+    } else if let Some(genesis_floor) = held_genesis_floor_in_connection(conn, realm_id).await? {
         return Ok(join_floor_in_connection(
             conn,
             realm_id,
@@ -724,6 +729,62 @@ pub(crate) async fn replica_realm_floor_in_connection(
     )
     .await?
     .ok_or("the caller's join Commit is not held"))
+}
+
+/// A single-item opening bootstrap certifies the join itself as the lower
+/// bound, including under all-history (federation §4.1.1). The retained
+/// disclosure cut identifies the exact verified snapshot installed with
+/// this anchor. Match its issuance and signed manifest in the same read
+/// transaction. Neither a local gap nor a different reader proves a floor.
+async fn installed_opening_floor(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    caller: &ActorId,
+    join: &JoinRow,
+) -> PersistenceResult<bool> {
+    let Some(reader) = caller.as_account_id() else {
+        return Ok(false);
+    };
+    let stream = StreamRef::Realm {
+        realm_id: realm.clone(),
+    };
+    let proof = sql_query(
+        "SELECT EXISTS (
+            SELECT 1 FROM replica_stream_anchors a
+            JOIN realm_authorities g ON g.realm_id=a.realm_id
+            JOIN realm_state_snapshots s ON s.snapshot_id=a.pin_snapshot_disclosure->>'snapshot_id'
+                AND s.realm_id=g.realm_id AND s.governance_generation=g.generation
+            JOIN realm_state_snapshot_issuances i ON i.snapshot_id=s.snapshot_id AND i.account_id=$7
+            WHERE a.realm_id=$1 AND a.stream_key=$2 AND a.join_commit_id=$3
+              AND a.member_account_id=$4 AND a.pin_snapshot_disclosure->'reader'=$4
+              AND a.pin_snapshot_disclosure->>'realm'=$1
+              AND a.pin_snapshot_disclosure->>'generation'=g.generation::text
+              AND current_device_inventory_station()=$8 AND g.service_id<>$8
+              AND a.anchor_stream_position >= $5 AND a.anchor_commit_id IS NOT NULL
+              AND s.snapshot_json->>'snapshot_id'=s.snapshot_id
+              AND s.snapshot_json->>'realm_id'=$1
+              AND s.snapshot_json->>'snapshot_kind'='full_recovery'
+              AND s.snapshot_json->>'governance_generation'=g.generation::text
+              AND s.snapshot_json#>>'{retention_and_history_floor,history_access}'='all_history_for_current_members'
+              AND s.snapshot_json#>'{retention_and_history_floor,stream_floors}' @>
+                  jsonb_build_array(jsonb_build_object('stream_ref',$6::jsonb,'oldest_position',$5::bigint))
+              AND s.snapshot_json->'visible_stream_heads' @>
+                  jsonb_build_array(jsonb_build_object('stream_ref',$6::jsonb,
+                      'stream_position',a.anchor_stream_position,'commit_id',a.anchor_commit_id))
+        ) AS present",
+    )
+    .bind::<Text,_>(realm.as_str())
+    .bind::<Text,_>(crate::authority_commit::stream_key(&stream)?)
+    .bind::<Text,_>(&join.current_commit_id)
+    .bind::<Jsonb,_>(serde_json::to_value(reader).map_err(PersistenceError::database)?)
+    .bind::<BigInt,_>(join.current_stream_position)
+    .bind::<Jsonb,_>(serde_json::to_value(&stream).map_err(PersistenceError::database)?)
+    .bind::<Text,_>(arkret_canonical::canonical_json_string(reader).map_err(PersistenceError::database)?)
+    .bind::<Text,_>(reader.station_id.as_str())
+    .get_result::<PresentRow>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    Ok(proof.present)
 }
 
 #[derive(QueryableByName)]

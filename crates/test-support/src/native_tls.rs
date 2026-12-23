@@ -15,8 +15,9 @@ fn required_path(variable: &str) -> PathBuf {
         .unwrap_or_else(|error| panic!("invalid {variable}: {error}"))
 }
 
-/// Require production clients and fixture servers to use the same run CA.
-pub fn require_trust_store() {
+/// Return only the canonical runner's roots, also for a unit-test binary
+/// whose local HTTP module owns a separate network policy.
+pub fn run_tls_roots() -> std::sync::Arc<[rustls::pki_types::TrustAnchor<'static>]> {
     let ca = required_path("SSL_CERT_FILE");
     assert_eq!(
         ca,
@@ -33,8 +34,13 @@ pub fn require_trust_store() {
             .expect("valid run CA");
     }
     assert!(!roots.is_empty());
+    roots.roots.into()
+}
+
+/// Require production clients and fixture servers to use the same run CA.
+pub fn require_trust_store() {
     let mut config = coland_http::config::AppConfig::test_default();
-    config.egress_policy.tls_roots = Some(roots.roots.into());
+    config.egress_policy.tls_roots = Some(run_tls_roots());
     coland_http::security::install_network_policy(&config).expect("consistent fixture trust");
 }
 

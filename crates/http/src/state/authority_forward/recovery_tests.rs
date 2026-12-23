@@ -467,6 +467,11 @@ struct RegisteredTlsPeer {
 }
 
 fn registered_tls_peer() -> Arc<RegisteredTlsPeer> {
+    // The unit-test crate and the library linked by test-support each
+    // own a network policy. Bind both clients to the same run-scoped CA.
+    let mut config = crate::config::AppConfig::test_default();
+    config.egress_policy.tls_roots = Some(coland_test_support::native_tls::run_tls_roots());
+    crate::security::install_network_policy(&config).expect("consistent unit-test TLS roots");
     let tls = Arc::new(coland_test_support::native_tls::server_config());
     Arc::new(RegisteredTlsPeer {
         listener: std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
@@ -1531,6 +1536,15 @@ fn seal_service_commit(commit: &mut arkret_wire::StreamCommit, governor: &AppSta
 }
 #[tokio::test]
 async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_signed_bootstrap() {
+    scenario_future(|| opening_join_recovery(false)).await;
+}
+
+#[tokio::test]
+async fn accepted_own_opening_join_all_history_proves_only_the_bound_suffix_result() {
+    scenario_future(|| opening_join_recovery(true)).await;
+}
+
+async fn opening_join_recovery(all_history: bool) {
     let listener = registered_tls_peer();
     let base = format!("https://{}/", listener.listener.local_addr().unwrap());
     let (governor_state, governor_pool, _governor_lease) = station_with_webvh(base.clone());
@@ -1538,6 +1552,25 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
         station_with_webvh("https://forward-recovery-origin.internal/".into());
     let mut governor =
         historical_human::HumanFixture::new(&governor_pool, governor_state.service_did()).await;
+    if all_history {
+        // Select the history policy before admission, then sign each original
+        // using the same real founding device used for the ordinary fixture.
+        governor.unit = historical_human::ordinary_realm::bootstrap_unit_with_history_for_account(
+            "receipt-suffix",
+            "public",
+            "all_history_for_current_members",
+            &governor.pcr.history.account,
+            &governor_state.service_did(),
+        );
+        for tx in &mut governor.unit.transactions {
+            tx.event =
+                coland_storage_postgres::test_fixtures::device_authorization_history::sign_event(
+                    tx.event.clone(),
+                    governor.pcr.history.device_verification_method.clone(),
+                    governor.pcr.history.founding_device_signing_seed,
+                );
+        }
+    }
     // The existing closed bootstrap facet must explicitly authorize the Origin
     // to receive plaintext. Membership/action grants alone grant no such right.
     // Author this before the unit is accepted; never patch accepted state.
@@ -2062,6 +2095,83 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
     );
     assert_eq!(opening_footprint(&origin_pool, realm).await, before_replay);
 
+    if all_history {
+        let account = &human.pcr.history.account;
+        let service = origin.service_core_id();
+        let mut request = StreamScanRequestBody {
+            stream_ref: commit.stream_ref.clone(),
+            direction: StreamScanDirection::After(None),
+            limit: 10,
+        };
+        let coland_storage::AccountStreamScan::Page(page) = store
+            .scan_stream_for_account(&request, account, &service)
+            .await
+            .unwrap()
+        else {
+            panic!("the ordinary Account can read its installed suffix");
+        };
+        page.validate_for_request(&request).unwrap();
+        assert!(matches!(page.committed_events.as_slice(),
+            [arkret_wire::CommittedEventView::Full(full)] if full.event == *event && full.commit == *commit));
+        let floor = page.readable_floor.unwrap();
+        assert_eq!(floor.oldest_position, commit.stream_position);
+        assert_eq!(floor.floor_commit_id, commit.commit_id);
+        assert_eq!(
+            floor.floor_reason,
+            arkret_wire::ReadableFloorReason::MembershipJoin
+        );
+        let coland_storage::AccountRealmStreamList::Listed(streams) = store
+            .list_realm_streams_for_account(realm, account, &service)
+            .await
+            .unwrap()
+        else {
+            panic!("stream discovery must prove the same authorized suffix");
+        };
+        assert!(
+            streams
+                .iter()
+                .any(|stream| stream.head_commit_ref == commit.commit_id
+                    && stream.readable_floor.as_ref() == Some(&floor))
+        );
+        request.direction = StreamScanDirection::Before(Some(commit.stream_position));
+        let coland_storage::AccountStreamScan::Page(page) = store
+            .scan_stream_for_account(&request, account, &service)
+            .await
+            .unwrap()
+        else {
+            panic!("the opening join is the signed lower bound");
+        };
+        page.validate_for_request(&request).unwrap();
+        assert!(page.committed_events.is_empty() && !page.truncated);
+        assert_eq!(page.readable_floor, Some(floor));
+        let mut other = account.clone();
+        other.station_id = governor_state.service_core_id();
+        assert!(!matches!(
+            store
+                .scan_stream_for_account(&request, &other, &service)
+                .await
+                .unwrap(),
+            coland_storage::AccountStreamScan::Page(_)
+        ));
+
+        // A matching local join and anchor without this reader's signed
+        // snapshot reference cannot authorize even a single row.
+        {
+            let mut connection = origin_pool.get().await.unwrap();
+            assert_eq!(diesel::sql_query("UPDATE replica_stream_anchors SET pin_snapshot_disclosure=pin_snapshot_disclosure-'snapshot_id' WHERE realm_id=$1")
+                .bind::<diesel::sql_types::Text,_>(realm.as_str())
+                .execute(&mut *connection).await.unwrap(),1);
+        }
+        request.direction = StreamScanDirection::After(None);
+        assert!(matches!(
+            store
+                .scan_stream_for_account(&request, account, &service)
+                .await
+                .unwrap(),
+            coland_storage::AccountStreamScan::Unproved(_)
+        ));
+        return;
+    }
     // Alice remains joined while Bob joins at the same Station after an
     // unheld Realm successor. OpeningJoin must not skip that gap: recovery
     // reads the authorized continuous prefix and keeps Alice's old anchor.
@@ -3486,7 +3596,22 @@ async fn tcp_opening_bootstrap(
             .producer_signer_fact(&authority_bundle.genesis_event, &authority_bundle.genesis_commit)
             .await
             .unwrap();
-        arkret_models_kernel::governance::realm_join_intake::PeerRealmJoinBootstrapResponseBody {
+        // This fixture fits in one inline page. Send the actual peer first
+        // response so the client must verify its manifest and page digest.
+        let mut pages = snapshot.compact_pages().unwrap();
+        assert_eq!(pages.len(), 1);
+        let manifest = serde_json::from_value(serde_json::to_value(&snapshot).unwrap()).unwrap();
+        let snapshot = arkret_wire::SnapshotFirst {
+            manifest,
+            page: Some(arkret_wire::SnapshotPage {
+                snapshot_id: snapshot.snapshot_id,
+                page_index: 0,
+                entries: pages.pop().unwrap(),
+                next_cursor: None,
+            }),
+            next_cursor: None,
+        };
+        arkret_models_kernel::governance::realm_join_intake::PeerBootstrapFirst {
             request_id: actual.request_id, snapshot, authority_bundle, producer_signer_fact,
         }
     });

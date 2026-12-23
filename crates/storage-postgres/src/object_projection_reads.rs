@@ -891,9 +891,18 @@ pub(crate) async fn visible_strand_in_connection(
     {
         return Ok(None);
     }
-    let row: Option<ValueRow> = diesel::sql_query(
-        "SELECT s.value FROM strand_current_states s JOIN stream_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.strand_id=$2 AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',s.realm_id)",
-    )
+    // A Strand can predate the hosted member's first authorized Commit.
+    // Require the exact live selector, revision, value and Realm source in
+    // that case. The historical restart cache never grants visibility.
+    let source = current_source_sql(
+        "s",
+        "jsonb_build_object('kind','strand','strand_id',s.strand_id)",
+    );
+    let row: Option<ValueRow> = diesel::sql_query(format!(
+        "SELECT s.value FROM strand_current_states s
+         WHERE s.realm_id=$1 AND s.strand_id=$2
+         AND {source}=jsonb_build_object('kind','realm','realm_id',s.realm_id)",
+    ))
     .bind::<Text, _>(realm_id.as_str())
     .bind::<Text, _>(strand_id.as_str())
     .get_result(&mut *conn)
@@ -1209,7 +1218,7 @@ mod tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:watcher.example").unwrap(),
             arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
         ));
-        let strand = Strand::new(id.clone(), realm.clone(), "verified replica", actor);
+        let strand = Strand::new(id.clone(), realm.clone(), "verified replica", actor.clone());
         let value = serde_json::to_value(&strand).unwrap();
         let revision = CurrentRevision {
             commit_id: StreamCommitId::from_digest([7; 32]),
@@ -1339,6 +1348,52 @@ mod tests {
         assert!(
             !live_read.present,
             "historical cache evidence cannot restore a live cut"
+        );
+
+        // A cursor may target a live Strand whose revision is only in the
+        // signed bootstrap. Membership and that precise cut are both required.
+        let visible = async |conn: &mut diesel_async::AsyncPgConnection| {
+            visible_strand_in_connection(conn, &realm, &id, &actor)
+                .await
+                .map_err(PgTransactionError::into_persistence)
+                .unwrap()
+        };
+        crate::replica_authorization::install_verified_head(
+            &mut conn,
+            &head,
+            arkret_canonical::Timestamp::now(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            visible(&mut conn).await.is_none(),
+            "the actor has not joined"
+        );
+        diesel::sql_query("INSERT INTO member_state_current_states(realm_id,member_id,membership,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,'join',$3,0,$4,$5)")
+            .bind::<Text,_>(realm.as_str()).bind::<Text,_>(actor.to_string())
+            .bind::<Text,_>(opening_id.as_str()).bind::<Jsonb,_>(serde_json::json!({"membership":"join"}))
+            .bind::<Timestamptz,_>(arkret_canonical::Timestamp::now()).execute(&mut *conn).await.unwrap();
+        assert_eq!(visible(&mut conn).await.unwrap().tracks, strand.tracks);
+        diesel::sql_query("UPDATE strand_current_states SET value=jsonb_set(value,'{metadata,title}','\"forged\"') WHERE strand_id=$1")
+            .bind::<Text,_>(id.as_str()).execute(&mut *conn).await.unwrap();
+        assert!(
+            visible(&mut conn).await.is_none(),
+            "the signed value differs"
+        );
+        diesel::sql_query("UPDATE strand_current_states SET value=$2 WHERE strand_id=$1")
+            .bind::<Text, _>(id.as_str())
+            .bind::<Jsonb, _>(&value)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        diesel::sql_query("DELETE FROM replica_authorization_cuts WHERE realm_id=$1")
+            .bind::<Text, _>(realm.as_str())
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        assert!(
+            visible(&mut conn).await.is_none(),
+            "the live cut has expired"
         );
 
         diesel::sql_query("UPDATE strand_current_states SET value=jsonb_set(value,'{metadata,title}','\"forged\"') WHERE strand_id=$1")

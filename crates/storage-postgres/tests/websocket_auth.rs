@@ -6,6 +6,10 @@ use coland_storage_postgres::PgWebsocketAuthStore;
 use coland_storage_postgres::test_database::TestDatabase;
 use jiff::SignedDuration;
 
+#[path = "websocket_auth/clock.rs"]
+mod clock;
+mod clock_support;
+
 fn challenge(connection: &str, nonce: &str) -> WebsocketAuthChallengeRecord {
     let issued_at =
         arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());

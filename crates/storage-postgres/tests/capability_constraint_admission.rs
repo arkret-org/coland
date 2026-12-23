@@ -22,6 +22,10 @@ use diesel::sql_types::{BigInt, Text};
 use diesel_async::{RunQueryDsl, SimpleAsyncConnection};
 use ordinary_realm::message_payload;
 
+mod clock_support;
+#[path = "capability_constraint_admission/issuer_clock.rs"]
+mod issuer_clock;
+
 fn local<'a>(
     pool: &'a PgPool,
     label: &'a str,

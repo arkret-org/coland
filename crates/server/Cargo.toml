@@ -19,6 +19,7 @@ openapi = ["coland-http/openapi"]
 # Compile the development-only `/_arkret/_conformance/*` harness into the
 # binary. Off by default; `cotest` enables it for the SUT build.
 conformance-harness = [
+    "arkret-canonical/conformance-clock",
     "coland-http/conformance-harness",
     "coland-storage-postgres/conformance-harness",
     # HTTP enables the test-only storage traits through coland-services.

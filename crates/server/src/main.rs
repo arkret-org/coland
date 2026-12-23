@@ -326,6 +326,27 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
         },
     )?;
 
+    #[cfg(feature = "conformance-harness")]
+    if let Some(raw) = std::env::var_os("COLAND_CONFORMANCE_UTC_OFFSET_MS") {
+        anyhow::ensure!(
+            config.development_mode,
+            "UTC offset requires development mode"
+        );
+        let offset: i64 = raw
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("invalid UTC offset"))?
+            .parse()?;
+        anyhow::ensure!(
+            offset.unsigned_abs() <= 60_000,
+            "clock offset exceeds one minute"
+        );
+        arkret_canonical::Timestamp::set_conformance_offset(jiff::SignedDuration::from_millis(
+            offset,
+        ))
+        .map_err(|_| anyhow::anyhow!("UTC offset already configured"))?;
+        eprintln!("conformance UTC offset installed: {offset}ms");
+    }
+
     // Keep this guard alive for the process lifetime so the non-blocking
     // file appender drains its channel on shutdown. Dropping the guard
     // flushes pending writes; storing it in `_file_guard` defers that drop

@@ -179,7 +179,7 @@ async fn check_available_quota(
         realm_bytes: i64,
     }
     let usage = sql_query("SELECT
-                    (COALESCE(SUM(GREATEST(size_bytes,0)) FILTER (WHERE uploaded_by=$1),0) + (SELECT COALESCE(sum(reserved_bytes),0) FROM resumable_blob_reservations WHERE actor_id=$1 AND expires_at>clock_timestamp()))::bigint AS actor_bytes,
+                    (COALESCE(SUM(GREATEST(size_bytes,0)) FILTER (WHERE uploaded_by=$1 OR payload->'confirmed_uploaders' ? $1),0) + (SELECT COALESCE(sum(reserved_bytes),0) FROM resumable_blob_reservations WHERE actor_id=$1 AND expires_at>clock_timestamp()))::bigint AS actor_bytes,
                     (COALESCE(SUM(GREATEST(size_bytes,0)) FILTER (WHERE realm_id=$2 AND storage_backend<>'capture'),0)
                      + (SELECT COALESCE(sum(reserved_bytes),0) FROM resumable_blob_reservations WHERE realm_id=$2 AND expires_at>clock_timestamp())
                      + COALESCE((SELECT SUM(charged_bytes) FROM capture_blob_commits WHERE artifact#>>'{scope_ref,realm_id}'=$2),0)
@@ -196,10 +196,40 @@ async fn check_available_quota(
     }
     Ok(())
 }
+// Only a complete upload of matching bytes under a validated local session
+// can add another reader. Keep these bindings on the object itself so a
+// deleted BlobRef cannot transfer rights to a newly created record.
+async fn confirmed_uploader(
+    conn: &mut diesel_async::AsyncPgConnection,
+    reference: &arkret_wire::BlobRef,
+    actor: &arkret_wire::ActorId,
+) -> PersistenceResult<bool> {
+    let Some(account) = actor.as_account_id() else {
+        return Ok(false);
+    };
+    let row = sql_query(
+        "SELECT to_jsonb(true) AS payload FROM blobs WHERE id=$1
+        AND realm_id IS NULL AND visibility=$2 AND NOT redacted AND NOT legal_hold
+        AND NULLIF(payload->'scope_ref','null'::jsonb) IS NULL
+        AND NULLIF(payload->'encryption','null'::jsonb) IS NULL
+        AND payload->'confirmed_uploaders'->$3::text=$4",
+    )
+    .bind::<Text, _>(reference.as_str())
+    .bind::<Text, _>(arkret_models_collaboration::objects::blob::BlobVisibility::Public.as_str())
+    .bind::<Text, _>(account.principal_id.as_str())
+    .bind::<Jsonb, _>(serde_json::json!(actor))
+    .get_result::<crate::JsonPayloadRow>(conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?;
+    Ok(row.is_some())
+}
+
 async fn charge_blob_upload(
     conn: &mut diesel_async::AsyncPgConnection,
     reference: &arkret_wire::BlobRef,
     blob: &BlobRecord,
+    uploader: Option<&arkret_wire::ActorId>,
     account_limit: u64,
     scope_limit: u64,
 ) -> PersistenceResult<BlobRecord> {
@@ -225,6 +255,39 @@ async fn charge_blob_upload(
         {
             return Err(PersistenceError::Conflict("failed_precondition: Blob address already has a different immutable classification".into()));
         }
+        if existing.uploaded_by != blob.uploaded_by
+            && existing.scope_ref.is_none()
+            && existing.encryption.is_none()
+            && existing.visibility
+                == arkret_models_collaboration::objects::blob::BlobVisibility::Public
+            && !existing.legal_hold
+            && let Some(actor) = uploader
+            && let Some(account) = actor.as_account_id()
+            && account.principal_id.as_str() == blob.uploaded_by
+            && !confirmed_uploader(conn, reference, actor).await?
+        {
+            check_available_quota(
+                conn,
+                &blob.uploaded_by,
+                None,
+                blob.size_bytes as u64,
+                account_limit,
+                scope_limit,
+            )
+            .await?;
+            let changed=sql_query("UPDATE blobs SET payload=jsonb_set(payload,'{confirmed_uploaders}',
+                COALESCE(payload->'confirmed_uploaders','{}'::jsonb) || jsonb_build_object($2::text,$3::jsonb))
+                WHERE id=$1 AND NOT COALESCE(payload->'confirmed_uploaders' ? $2,false)")
+                .bind::<Text,_>(reference.as_str())
+                .bind::<Text,_>(&blob.uploaded_by)
+                .bind::<Jsonb,_>(serde_json::json!(actor))
+                .execute(conn).await.map_err(PersistenceError::database)?;
+            if changed != 1 {
+                return Err(PersistenceError::Conflict(
+                    "failed_precondition: Blob uploader binding changed".into(),
+                ));
+            }
+        }
         return Ok(existing);
     } else {
         check_available_quota(
@@ -246,22 +309,33 @@ async fn charge_blob_upload(
 }
 #[async_trait]
 impl BlobStore for PgBlobStore {
+    async fn confirmed_blob_uploader(
+        &self,
+        reference: &arkret_wire::BlobRef,
+        actor: &arkret_wire::ActorId,
+    ) -> PersistenceResult<bool> {
+        let mut conn = pg_conn(&self.pool).await?;
+        confirmed_uploader(&mut conn, reference, actor).await
+    }
     async fn commit_blob_upload(
         &self,
         reference: &arkret_wire::BlobRef,
         blob: BlobRecord,
         account_limit: u64,
         scope_limit: u64,
-        creation: Option<(&str, &str)>,
+        creation: Option<(&str, &str, &arkret_wire::ActorId)>,
     ) -> PersistenceResult<BlobRecord> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, crate::PgTransactionError, _>(async move |conn| {
             sql_query("LOCK TABLE blobs IN SHARE ROW EXCLUSIVE MODE")
                 .execute(conn)
                 .await?;
+            let uploader = creation.map(|(_, _, actor)| actor);
+            let creation = creation.map(|(key, intent, _)| (key, intent));
             bind_creation(conn, creation).await?;
             let retained =
-                charge_blob_upload(conn, reference, &blob, account_limit, scope_limit).await?;
+                charge_blob_upload(conn, reference, &blob, uploader, account_limit, scope_limit)
+                    .await?;
             retain_creation(conn, creation, reference, &retained).await?;
             Ok(retained)
         })
@@ -414,9 +488,15 @@ impl BlobStore for PgBlobStore {
                 )
                 .into());
             }
-            let retained =
-                charge_blob_upload(conn, &outcome.blob_ref, &blob, account_limit, scope_limit)
-                    .await?;
+            let retained = charge_blob_upload(
+                conn,
+                &outcome.blob_ref,
+                &blob,
+                Some(creator),
+                account_limit,
+                scope_limit,
+            )
+            .await?;
             let outcome = BlobUploadResponseBody {
                 blob_ref: outcome.blob_ref,
                 size_bytes: retained.size_bytes as u64,
@@ -550,12 +630,16 @@ impl BlobStore for PgBlobStore {
                  size_bytes = EXCLUDED.size_bytes, \
                  storage_backend = EXCLUDED.storage_backend, \
                  storage_key = EXCLUDED.storage_key, \
-                 payload = EXCLUDED.payload, \
+                 payload = blobs.payload, \
                  legal_hold = EXCLUDED.legal_hold, \
                  redacted = blobs.redacted OR EXCLUDED.redacted, \
                  visibility = EXCLUDED.visibility, \
                  created_at = EXCLUDED.created_at \
-                 WHERE blobs.payload = EXCLUDED.payload AND blobs.storage_backend NOT IN ('recovery_inventory','capture')
+                 WHERE blobs.payload - 'confirmed_uploaders' = EXCLUDED.payload AND blobs.storage_backend NOT IN ('recovery_inventory','capture')
+                 AND (NOT (blobs.payload ? 'confirmed_uploaders') OR
+                      (blobs.sha256, blobs.size_bytes, blobs.media_type, blobs.uploaded_by, blobs.visibility, blobs.storage_backend, blobs.storage_key)
+                      IS NOT DISTINCT FROM
+                      (EXCLUDED.sha256, EXCLUDED.size_bytes, EXCLUDED.media_type, EXCLUDED.uploaded_by, EXCLUDED.visibility, EXCLUDED.storage_backend, EXCLUDED.storage_key))
                  AND ((blobs.sha256, blobs.size_bytes, blobs.media_type, blobs.redacted)
                         IS NOT DISTINCT FROM (EXCLUDED.sha256, EXCLUDED.size_bytes, EXCLUDED.media_type, EXCLUDED.redacted)
                      OR NOT EXISTS (SELECT 1 FROM actor_profile_current_states p WHERE p.value->>'avatar_blob_ref'=blobs.id))",
@@ -1034,6 +1118,86 @@ mod tests {
             assert_eq!(retained.uploaded_by, actor.to_string());
             assert!(retained.filename.is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn repeated_public_upload_charges_and_authorizes_only_its_verified_uploader() {
+        let database = TestDatabase::lease().await;
+        let store = PgBlobStore {
+            pool: database.pool(),
+        };
+        let account = |station: &str| {
+            arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+                arkret_wire::DidCoreId::new("ak:did_core:web:second.example").unwrap(),
+                arkret_wire::DidCoreId::new(station).unwrap(),
+            ))
+        };
+        let second = account("ak:did_core:web:home.example");
+        let foreign = account("ak:did_core:web:foreign.example");
+        let (reference, first, _) = upload_fixture(b"x", "ak:did_core:web:first.example");
+        store
+            .commit_blob_upload(&reference, first.clone(), 1, 1, None)
+            .await
+            .unwrap();
+        let (_, duplicate, _) = upload_fixture(b"x", "ak:did_core:web:second.example");
+        let creation = Some(("second", "same-bytes", &second));
+        assert!(
+            !store
+                .confirmed_blob_uploader(&reference, &second)
+                .await
+                .unwrap()
+        );
+        assert!(matches!(
+            store.commit_blob_upload(&reference, duplicate.clone(), 0, 1, creation).await,
+            Err(PersistenceError::Conflict(s)) if s.starts_with("blob_quota_exceeded:")
+        ));
+        assert!(
+            !store
+                .confirmed_blob_uploader(&reference, &second)
+                .await
+                .unwrap()
+        );
+        for _ in 0..2 {
+            let original = store
+                .commit_blob_upload(&reference, duplicate.clone(), 1, 1, creation)
+                .await
+                .unwrap();
+            assert_eq!(original.uploaded_by, first.uploaded_by);
+            assert!(
+                store
+                    .confirmed_blob_uploader(&reference, &second)
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                !store
+                    .confirmed_blob_uploader(&reference, &foreign)
+                    .await
+                    .unwrap()
+            );
+        }
+        let mut protected = first;
+        protected.legal_hold = true;
+        store.put(reference.as_str(), &protected).await.unwrap();
+        assert!(
+            !store
+                .confirmed_blob_uploader(&reference, &second)
+                .await
+                .unwrap()
+        );
+        protected.legal_hold = false;
+        store.put(reference.as_str(), &protected).await.unwrap();
+        assert!(
+            store
+                .confirmed_blob_uploader(&reference, &second)
+                .await
+                .unwrap()
+        );
+        let (next_ref, next, _) = upload_fixture(b"y", "ak:did_core:web:second.example");
+        assert!(matches!(
+            store.commit_blob_upload(&next_ref, next, 1, 1, None).await,
+            Err(PersistenceError::Conflict(s)) if s.starts_with("blob_quota_exceeded:")
+        ));
     }
 
     #[tokio::test]

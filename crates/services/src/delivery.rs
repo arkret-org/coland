@@ -113,13 +113,18 @@ pub use coland_storage::{
 
 #[async_trait]
 pub trait BlobPort: Send + Sync {
+    async fn confirmed_blob_uploader(
+        &self,
+        reference: &arkret_wire::BlobRef,
+        actor: &arkret_wire::ActorId,
+    ) -> ServiceResult<bool>;
     async fn commit_blob_upload(
         &self,
         reference: &arkret_wire::BlobRef,
         blob: BlobState,
         account_limit: u64,
         scope_limit: u64,
-        creation: Option<(&str, &str)>,
+        creation: Option<(&str, &str, &arkret_wire::ActorId)>,
     ) -> ServiceResult<BlobState>;
     async fn confirm_resumable_upload(
         &self,
@@ -580,13 +585,20 @@ impl DeliveryService {
     pub async fn store_blob(&self, blob_ref: &str, blob: BlobState) -> ServiceResult<()> {
         self.blobs.store_blob(blob_ref, blob).await
     }
+    pub async fn confirmed_blob_uploader(
+        &self,
+        reference: &arkret_wire::BlobRef,
+        actor: &arkret_wire::ActorId,
+    ) -> ServiceResult<bool> {
+        self.blobs.confirmed_blob_uploader(reference, actor).await
+    }
     pub async fn commit_blob_upload(
         &self,
         reference: &arkret_wire::BlobRef,
         blob: BlobState,
         account_limit: u64,
         scope_limit: u64,
-        creation: Option<(&str, &str)>,
+        creation: Option<(&str, &str, &arkret_wire::ActorId)>,
     ) -> ServiceResult<BlobState> {
         self.blobs
             .commit_blob_upload(reference, blob, account_limit, scope_limit, creation)
@@ -740,13 +752,20 @@ mod tests {
 
     #[async_trait]
     impl BlobPort for NoBlobs {
+        async fn confirmed_blob_uploader(
+            &self,
+            _reference: &arkret_wire::BlobRef,
+            _actor: &arkret_wire::ActorId,
+        ) -> ServiceResult<bool> {
+            unreachable!("delivery fixture does not use blob storage")
+        }
         async fn commit_blob_upload(
             &self,
             _reference: &arkret_wire::BlobRef,
             _blob: BlobState,
             _account_limit: u64,
             _scope_limit: u64,
-            _creation: Option<(&str, &str)>,
+            _creation: Option<(&str, &str, &arkret_wire::ActorId)>,
         ) -> ServiceResult<BlobState> {
             unreachable!("delivery fixture does not use blob storage")
         }

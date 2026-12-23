@@ -140,13 +140,24 @@ impl crate::delivery::SignalRelayPort for PersistenceSignalRelay {
 
 #[async_trait::async_trait]
 impl crate::delivery::BlobPort for PersistenceBlobs {
+    async fn confirmed_blob_uploader(
+        &self,
+        reference: &arkret_wire::BlobRef,
+        actor: &arkret_wire::ActorId,
+    ) -> crate::ServiceResult<bool> {
+        Ok(self
+            .0
+            .blobs()
+            .confirmed_blob_uploader(reference, actor)
+            .await?)
+    }
     async fn commit_blob_upload(
         &self,
         reference: &arkret_wire::BlobRef,
         blob: crate::delivery::BlobState,
         account_limit: u64,
         scope_limit: u64,
-        creation: Option<(&str, &str)>,
+        creation: Option<(&str, &str, &arkret_wire::ActorId)>,
     ) -> crate::ServiceResult<crate::delivery::BlobState> {
         Ok(self
             .0

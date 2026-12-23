@@ -44,13 +44,18 @@ pub trait BlobStore: Send + Sync {
         content: &[u8],
     ) -> PersistenceResult<()>;
     async fn cancel_capture(&self, attempt: uuid::Uuid) -> PersistenceResult<()>;
+    async fn confirmed_blob_uploader(
+        &self,
+        reference: &arkret_wire::BlobRef,
+        actor: &arkret_wire::ActorId,
+    ) -> PersistenceResult<bool>;
     async fn commit_blob_upload(
         &self,
         reference: &arkret_wire::BlobRef,
         blob: BlobRecord,
         account_limit: u64,
         scope_limit: u64,
-        creation: Option<(&str, &str)>,
+        creation: Option<(&str, &str, &arkret_wire::ActorId)>,
     ) -> PersistenceResult<BlobRecord>;
     async fn confirm_resumable_upload(
         &self,

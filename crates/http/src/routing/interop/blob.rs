@@ -315,6 +315,18 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     } else {
         None
     };
+    let uploader = if let Some(session) = session.as_ref() {
+        match crate::routing::identity::session_actor::validated_session_actor(state, session).await
+        {
+            Ok(actor) => Some(actor),
+            Err(error) => {
+                error.write(req, depot, res).await;
+                return;
+            }
+        }
+    } else {
+        None
+    };
     let actor = native
         .map(|native| native.authority.actor_id.to_string())
         .or_else(|| session.as_ref().map(|session| session.actor.clone()))
@@ -488,7 +500,9 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             record,
             MAX_BLOB_ACCOUNT_BYTES as u64,
             MAX_BLOB_REALM_BYTES as u64,
-            creation,
+            creation
+                .zip(uploader.as_ref())
+                .map(|((key, intent), actor)| (key, intent, actor)),
         )
         .await
     {
@@ -805,13 +819,11 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                             None => true,
                         })
             } else if let Some(session) = session.as_ref() {
-                !blob_visible_to_session(
-                    state,
-                    blob,
-                    session,
-                    query_param(req, "realm_id").as_deref(),
-                )
-                .await
+                let realm = query_param(req, "realm_id");
+                !blob_visible_to_session(state, blob, session, realm.as_deref()).await
+                    && !(presign_payload.is_none()
+                        && realm.is_none()
+                        && confirmed_upload_visible(state, blob, session, &blob_ref).await)
             } else {
                 false
             };
@@ -953,24 +965,27 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             let digest_hex = blob_ref
                 .strip_prefix("ak:blob:sha256:")
                 .unwrap_or(&blob.sha256);
-            let headers = match prepare_blob_headers(req, blob, total_len, digest_hex, &purpose) {
-                Ok(headers) => headers,
-                Err(BlobHeaderPreparationError::InvalidRange(message)) => {
-                    release_delivery_guard(delivery_guard).await;
-                    render_error(res, StatusCode::BAD_REQUEST, "param_invalid", message);
-                    return;
-                }
-                Err(BlobHeaderPreparationError::InvalidMetadata) => {
-                    release_delivery_guard(delivery_guard).await;
-                    render_error(
-                        res,
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "internal_error",
-                        "invalid blob metadata",
-                    );
-                    return;
-                }
-            };
+            let header_blob =
+                blob_for_download_headers(blob, session.as_ref().map(|s| s.actor.as_str()));
+            let headers =
+                match prepare_blob_headers(req, &header_blob, total_len, digest_hex, &purpose) {
+                    Ok(headers) => headers,
+                    Err(BlobHeaderPreparationError::InvalidRange(message)) => {
+                        release_delivery_guard(delivery_guard).await;
+                        render_error(res, StatusCode::BAD_REQUEST, "param_invalid", message);
+                        return;
+                    }
+                    Err(BlobHeaderPreparationError::InvalidMetadata) => {
+                        release_delivery_guard(delivery_guard).await;
+                        render_error(
+                            res,
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "internal_error",
+                            "invalid blob metadata",
+                        );
+                        return;
+                    }
+                };
             if let Some(payload) = presign_payload.as_ref() {
                 let scope_allows_range =
                     payload.access_scope.byte_range.is_none_or(|[first, last]| {
@@ -1732,6 +1747,22 @@ fn query_escape(value: &str) -> String {
         .replace('=', "%3D")
 }
 
+// An independently verified uploader knows the same bytes and MIME type,
+// but not the original uploader's private filename.
+fn blob_for_download_headers<'a>(
+    blob: &'a BlobRecord,
+    actor: Option<&str>,
+) -> std::borrow::Cow<'a, BlobRecord> {
+    let mut headers = std::borrow::Cow::Borrowed(blob);
+    if blob.filename.is_some()
+        && blob.scope_ref.is_none()
+        && actor.is_some_and(|actor| blob.uploaded_by != actor)
+    {
+        headers.to_mut().filename = None;
+    }
+    headers
+}
+
 fn blob_content_disposition(blob: &BlobRecord, purpose: &str) -> String {
     let dangerous_types = ["text/html", "application/javascript", "image/svg+xml"];
     let normalized_media_type = sanitize_media_type(&blob.media_type);
@@ -2170,6 +2201,37 @@ pub(super) fn is_valid_blob_purpose(value: &str) -> bool {
         && value
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'))
+}
+
+// Duplicate uploads authorize an authenticated read only. They never grant
+// a presign capability, Realm membership or access to private metadata.
+async fn confirmed_upload_visible(
+    state: &AppState,
+    blob: &BlobRecord,
+    session: &SessionRecord,
+    reference: &str,
+) -> bool {
+    if blob.scope_ref.is_some()
+        || blob.encryption.is_some()
+        || blob.visibility != BlobVisibility::Public
+        || blob.redacted
+        || blob.legal_hold
+    {
+        return false;
+    }
+    let Ok(actor) =
+        crate::routing::identity::session_actor::validated_session_actor(state, session).await
+    else {
+        return false;
+    };
+    let Ok(reference) = BlobRef::new(reference.to_owned()) else {
+        return false;
+    };
+    state
+        .deliveries()
+        .confirmed_blob_uploader(&reference, &actor)
+        .await
+        .unwrap_or(false)
 }
 
 async fn blob_visible_to_session(
@@ -2695,6 +2757,22 @@ mod tests {
                     .is_some()
             );
         }
+    }
+
+    #[test]
+    fn repeated_upload_hides_the_first_uploader_filename() {
+        let mut blob = blob_record("image/jpeg", Some("private.jpg"));
+        blob.scope_ref = None;
+        blob.visibility = BlobVisibility::Public;
+        let headers = blob_for_download_headers(&blob, Some("ak:did_core:web:other.example"));
+        assert_eq!(
+            blob_content_disposition(&headers, "profile_avatar"),
+            "inline"
+        );
+        assert_eq!(
+            blob_for_download_headers(&blob, Some(&blob.uploaded_by)).filename,
+            blob.filename
+        );
     }
 
     fn blob_record(media_type: &str, filename: Option<&str>) -> BlobRecord {

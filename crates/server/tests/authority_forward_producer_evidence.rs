@@ -1276,6 +1276,10 @@ async fn setup_agent_origin_with_gate() -> (
     SigningKey,
     Event,
 ) {
+    // The fresh-producer gate uses wall time. Start the controller's signed
+    // history just before it so provision (+1s), genesis (+2s), and runtime
+    // authorization (+3s) are already committed when we mint the evidence.
+    let controller_at = now() - SignedDuration::from_secs(10);
     let endpoint: url::Url = format!(
         "https://agent-origin-{}.example/",
         uuid::Uuid::now_v7().simple()
@@ -1298,15 +1302,23 @@ async fn setup_agent_origin_with_gate() -> (
                 provider_endpoint: &"https://identity.example/".parse().unwrap(),
                 registration_key: &registration,
                 also_known_as: &[],
-                version_created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+                version_created_at: controller_at - SignedDuration::from_hours(1),
                 did_key_fragment: Some("station-signing"),
             },
             &[0x52; 32],
             &[("account-authority", aa_public.as_str())],
         )
         .unwrap();
-    let fixture =
-        coland_test_support::agent_origin::OriginFixture::with_service_inception(inception).await;
+    let fixture = coland_test_support::agent_origin::OriginFixture::with_controller_history(
+        inception,
+        DeviceHistoryFixtureOptions {
+            local_id: format!("pcr-{}", uuid::Uuid::now_v7().simple()),
+            created_at: controller_at,
+            founding_not_before: controller_at,
+            ..Default::default()
+        },
+    )
+    .await;
     fixture.stage(&fixture.provision).await;
     fixture.admit_provision().await;
     fixture.stage(&fixture.genesis).await;
@@ -1343,8 +1355,14 @@ async fn setup_agent_origin_with_gate() -> (
     )
     .await
     .unwrap();
-    fixture.authorize().await;
+    let authorization = fixture.authorize().await;
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    let certificate: EndpointCapabilityCert = serde_json::from_value(
+        authorization.event.payload["endpoint_capability_certificate"].clone(),
+    )
+    .unwrap();
+    assert!(certificate.not_before <= authorization.commit.committed_at);
+    assert!(authorization.commit.committed_at <= at && at < certificate.expires_at);
     let event = arkret_wire::test_support::raw_event_for_actor_at(
         EventKind::RealmProfile.as_str(),
         ScopeRef::Realm {

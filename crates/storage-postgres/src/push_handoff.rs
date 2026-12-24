@@ -4087,14 +4087,21 @@ mod tests {
         );
         let registration =
             local_registration(&source.account, &source.founding_device_id, &request);
-        {
-            let mut conn = pool.get().await.unwrap();
-            sql_query("DELETE FROM push_devices WHERE id=$1")
-                .bind::<Text, _>(request.registration_id().as_str())
-                .execute(&mut *conn)
-                .await
-                .unwrap();
+        // The route class is authenticated with the protected payload. Restore
+        // the original row so a local route cannot masquerade as a public one.
+        #[derive(QueryableByName)]
+        struct SavedRoute {
+            #[diesel(sql_type = Jsonb)]
+            original_row: Value,
         }
+        let saved = {
+            let mut conn = pool.get().await.unwrap();
+            sql_query("DELETE FROM push_devices WHERE id=$1 RETURNING to_jsonb(push_devices) AS original_row")
+                .bind::<Text, _>(request.registration_id().as_str())
+                .get_result::<SavedRoute>(&mut *conn)
+                .await
+                .unwrap()
+        };
         assert!(matches!(
             store
                 .commit_verified_active_receipt_and_push_route(
@@ -4112,17 +4119,16 @@ mod tests {
             Err(PersistenceError::Conflict(_))
         ));
 
-        PgPushDeviceStore { pool: pool.clone() }
-            .register(&authorization, serde_json::to_value(&registration).unwrap())
-            .await
-            .unwrap();
         {
             let mut conn = pool.get().await.unwrap();
-            sql_query("UPDATE push_devices SET public_handoff=TRUE WHERE id=$1")
-                .bind::<Text, _>(request.registration_id().as_str())
-                .execute(&mut *conn)
-                .await
-                .unwrap();
+            let restored = sql_query(
+                "INSERT INTO push_devices SELECT * FROM jsonb_populate_record(NULL::push_devices, $1)",
+            )
+            .bind::<Jsonb, _>(&saved.original_row)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+            assert_eq!(restored, 1);
         }
         assert!(matches!(
             store

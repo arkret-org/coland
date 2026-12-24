@@ -168,7 +168,7 @@ pub fn agent_key_authorization(
         .collect();
     let value = serde_json::json!({
         "agent_id": arkret_wire::project_did_to_core_id(agent_did).unwrap(),
-        "key_id": method,
+        "key_id": fragment,
         "verification_method": method,
         "public_key": {
             "kty": "OKP",
@@ -418,13 +418,28 @@ impl OriginFixture {
     pub async fn with_service_inception(
         inception: arkret_signatures::webvh::PreparedInception,
     ) -> Self {
+        Self::with_controller_history(
+            inception,
+            device_history_fixture::DeviceHistoryFixtureOptions {
+                local_id: format!("pcr-{}", uuid::Uuid::now_v7().simple()),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn with_controller_history(
+        inception: arkret_signatures::webvh::PreparedInception,
+        options: device_history_fixture::DeviceHistoryFixtureOptions,
+    ) -> Self {
         let lease = coland_storage_postgres::test_database::TestDatabase::lease().await;
         let pool = lease.pool();
         let station_did = Did::new(inception.did.clone()).unwrap();
         let station = arkret_wire::project_did_to_core_id(&station_did).unwrap();
         let method = DidUrl::new(inception.did_key_id.clone()).unwrap();
         let issuer = SigningKey::from_bytes(&inception.did_key_seed);
-        let controller = pcr_genesis_fixture::PcrGenesisFixture::new(station_did.clone());
+        let controller =
+            pcr_genesis_fixture::PcrGenesisFixture::new_with(station_did.clone(), options);
         let mut conn = pool.get().await.unwrap();
         diesel::sql_query(
             "INSERT INTO device_inventory_station(singleton,station_id) VALUES(TRUE,$1)",

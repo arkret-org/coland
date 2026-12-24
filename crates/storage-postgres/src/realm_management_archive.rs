@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use crate::{PgAuthorityCommitStore, PgTransactionError, pg_conn};
 
 mod owner_transfer;
-mod recovery_scope;
 mod recipient_pages;
+mod recovery_scope;
 
 // Personal Sidecars stay at their controller. Their embedded Realm id alone
 // never makes their private admission records eligible for a project handoff.
@@ -190,9 +190,7 @@ const TABLES: &[(&str, &str)] = &[
 
 fn original_event_column(table: &str) -> Option<&'static str> {
     match table {
-        "stream_commits" | "content_originals" => {
-            Some("event_pk")
-        }
+        "stream_commits" | "content_originals" => Some("event_pk"),
         "mls_welcome_deliveries" => Some("commit_event_pk"),
         "applet_managed_creation_service_sources" => Some("provision_event_pk"),
         "idempotency_keys" => Some("source_event_pk"),
@@ -373,7 +371,7 @@ async fn state(conn: &mut AsyncPgConnection, realm: &RealmId) -> PersistenceResu
         for row in rows {
             let mut value = row.value;
             if *table == "agent_action_request_terminals" {
-                crate::agent_confirmation_admission::validate_archived_decision(realm,&value)?;
+                crate::agent_confirmation_admission::validate_archived_decision(realm, &value)?;
             }
             if *table == "key_backups" {
                 // These SQL generated projections are recomputed from the
@@ -477,8 +475,19 @@ async fn validate_blob_uploads(
             commit: serde_json::from_value(row.value["commit"].clone()).map_err(invalid)?,
         };
         original.validate_shape().map_err(invalid)?;
-        arkret_models_applet::validate_realm_actor_current_writer(&arkret_wire::CurrentSelector::RealmActorState {actor_id: actor.clone()}, &original.event).map_err(invalid)?;
-        let keys = original.event.payload.get("active_endpoint_keys").and_then(Value::as_array).ok_or_else(|| invalid("endpoint roster is absent"))?;
+        arkret_models_applet::validate_realm_actor_current_writer(
+            &arkret_wire::CurrentSelector::RealmActorState {
+                actor_id: actor.clone(),
+            },
+            &original.event,
+        )
+        .map_err(invalid)?;
+        let keys = original
+            .event
+            .payload
+            .get("active_endpoint_keys")
+            .and_then(Value::as_array)
+            .ok_or_else(|| invalid("endpoint roster is absent"))?;
         let actual = CommittedEventRef {
             event_id: original.event.event_id.clone(),
             commit_id: original.commit.commit_id.clone(),
@@ -494,7 +503,9 @@ async fn validate_blob_uploads(
                 != realm
             || !matches!(scope, ScopeRef::Realm { .. })
             || actual != reference
-            || !keys.iter().any(|key|key["device_id"]==binding["device_id"])
+            || !keys
+                .iter()
+                .any(|key| key["device_id"] == binding["device_id"])
             || accepted_at < original.commit.committed_at
             || row.value["blob"]["realm_id"] != json!(realm)
             || row.value["blob"]["uploaded_by"] != json!(actor.to_string())
@@ -605,6 +616,20 @@ pub(crate) async fn verify_import(
 }
 
 impl PgAuthorityCommitStore {
+    /// Closed, empty private inventory for exercising transfer admission gates.
+    #[cfg(feature = "test-support")]
+    pub fn empty_management_archive_for_test(realm: &RealmId) -> Vec<u8> {
+        let tables = TABLES
+            .iter()
+            .map(|(table, _)| ((*table).to_owned(), json!([])))
+            .collect::<serde_json::Map<String, Value>>();
+        arkret_canonical::canonical_json_bytes(&json!({
+            "format":"realm-management-postgres-v1","realm_id":realm,"tables":tables,
+            "owner_transfer_acceptances":[]
+        }))
+        .unwrap()
+    }
+
     /// Only an authenticated operational migration may carry these bytes.
     /// No Applet private key or ordinary Account private state is exported.
     pub async fn export_management_private_state(

@@ -3995,9 +3995,6 @@ async fn account_snapshot_serves_joined_member_floor() {
         CurrentSelector::MemberState {
             actor_id: founder_actor(),
         },
-        CurrentSelector::MessageRevision {
-            message_id: bob_message_id.clone(),
-        },
     ] {
         assert!(bob_rows.contains(&selector), "Bob's cut lacks {selector:?}");
         assert!(
@@ -4005,19 +4002,13 @@ async fn account_snapshot_serves_joined_member_floor() {
             "founder's cut lacks {selector:?}"
         );
     }
-    let founder_message = CurrentSelector::MessageRevision {
-        message_id: founder_message_id,
-    };
-    assert!(!bob_rows.contains(&founder_message));
-    assert!(founder_rows.contains(&founder_message));
-    let mut expected = full.current_state_entries.clone();
-    expected.retain(|entry| {
-        !matches!(entry, arkret_wire::CurrentState::Value { selector, .. } if selector == &founder_message)
-    });
-    assert_eq!(
-        bob_cut.current_state_entries, expected,
-        "only the Message below the floor is omitted"
-    );
+    // Content rows are exact reads, even for a caller with a zero history floor.
+    for message_id in [founder_message_id, bob_message_id] {
+        let selector = CurrentSelector::MessageRevision { message_id };
+        assert!(!bob_rows.contains(&selector));
+        assert!(!founder_rows.contains(&selector));
+    }
+    assert_eq!(bob_cut.current_state_entries, full.current_state_entries);
 
     // The same floor as Bob's stream scan names.
     let scan = page(
@@ -5267,7 +5258,7 @@ fn recipient_claim_source(
             &keypackage_ref,
             arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([7; 32])).unwrap(),
             at,
-            at + jiff::SignedDuration::from_hours(1),
+            at + jiff::SignedDuration::from_mins(4),
             &verification_method,
             &RECIPIENT_SEED,
         ),
@@ -5285,7 +5276,7 @@ fn recipient_claim_source(
         capabilities: vec![arkret_models_crypto::ARKRET_CONTENT_V1.to_owned()],
         device_authorize_event_id: Some(authorization_event_ref.clone()),
         agent_key_authorize_event_id: None,
-        expires_at: at + jiff::SignedDuration::from_hours(1),
+        expires_at: at + jiff::SignedDuration::from_mins(4),
         revocation_status: None,
         last_resort: None,
     };
@@ -5299,7 +5290,7 @@ fn recipient_claim_source(
         "target_account_id": delivery.recipient_actor_id.as_account_id().unwrap(),
         "target_device_ids": [record.device_id.as_ref().unwrap()],
         "required_capabilities": [arkret_models_crypto::ARKRET_CONTENT_V1],
-        "expires_at": arkret_canonical::format_timestamp_canonical(at + jiff::SignedDuration::from_hours(1)),
+        "expires_at": arkret_canonical::format_timestamp_canonical(at + jiff::SignedDuration::from_mins(4)),
     }))
     .unwrap();
     let mut receipt = PeerKeyPackageClaimReceipt {
@@ -5313,7 +5304,7 @@ fn recipient_claim_source(
         destination_id: station.core.clone(),
         claim_authority_ref: None,
         claimed_at: at,
-        expires_at: at + jiff::SignedDuration::from_hours(1),
+        expires_at: at + jiff::SignedDuration::from_mins(4),
         signature: placeholder(),
     };
     receipt.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(

@@ -4151,10 +4151,14 @@ CREATE TABLE public.direct_conversation_binding_current_states (
     value jsonb NOT NULL,
     updated_at timestamptz NOT NULL,
     CHECK (jsonb_typeof(value) = 'object'),
-    CHECK (value ?& ARRAY['binding_event_id','binding']),
-    CHECK ((value - ARRAY['binding_event_id','binding']) = '{}'::jsonb),
-    CHECK (jsonb_typeof(value->'binding_event_id') = 'string'),
-    CHECK (jsonb_typeof(value->'binding') = 'object')
+    CHECK (value ?& ARRAY['pair_key','unordered_participant_ids','main_strand_id','founding_unit_digest','authorization_basis','initial_exact_pair_group_state_event_id']),
+    CHECK ((value - ARRAY['pair_key','unordered_participant_ids','main_strand_id','founding_unit_digest','authorization_basis','initial_exact_pair_group_state_event_id']) = '{}'::jsonb),
+    CHECK (jsonb_typeof(value->'pair_key') = 'string' AND value->>'pair_key' = pair_key),
+    CHECK (jsonb_array_length(value->'unordered_participant_ids') = 2),
+    CHECK (jsonb_typeof(value->'main_strand_id') = 'string'),
+    CHECK (jsonb_typeof(value->'founding_unit_digest') = 'string'),
+    CHECK (jsonb_typeof(value->'authorization_basis') = 'object'),
+    CHECK (jsonb_typeof(value->'initial_exact_pair_group_state_event_id') = 'string')
 );
 
 -- Durable Realm metadata projection: owner, lifecycle, visibility and the
@@ -5696,7 +5700,9 @@ BEGIN
         WHERE m.realm_id=s.source_realm_id AND m.membership='join'
         AND e.envelope#>'{payload,member_actor_id}'=NEW.actor_id
         AND e.envelope#>'{payload,agent_controller_binding,controller_account_id}'=s.controller_account_id) ORDER BY s.sidecar_id FOR UPDATE OF s
-     LOOP PERFORM public.refresh_sidecar_keys(target,TRUE); END LOOP;
+     -- The BEFORE status trigger already retired this admission. Only
+     -- recompute the deadline here; no key was independently withdrawn.
+     LOOP PERFORM public.refresh_sidecar_keys(target,FALSE); END LOOP;
    END IF;
  ELSIF TG_TABLE_NAME='member_join_dispositions' THEN
    IF TG_OP='UPDATE' AND OLD.resumed_by IS NOT DISTINCT FROM NEW.resumed_by THEN RETURN NEW; END IF;

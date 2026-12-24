@@ -432,7 +432,7 @@ async fn seed_snapshot_families(conn: &mut AsyncPgConnection, first: i64, last: 
          INSERT INTO realm_policy_bundle_current_states(realm_id,current_commit_id,current_stream_position,value,updated_at)
          SELECT {realm},{commit},0,'{{}}'::jsonb,now() FROM generate_series({first},{last}) r;
          INSERT INTO direct_conversation_binding_current_states(realm_id,pair_key,current_commit_id,current_stream_position,value,updated_at)
-         SELECT {realm},'pair-' || r,'capacity-' || r || '-1',1,jsonb_build_object('binding_event_id','event','binding','{{}}'::jsonb),now() FROM generate_series({first},{last}) r;"
+         SELECT {realm},'pair-' || r,'capacity-' || r || '-1',1,jsonb_build_object('pair_key','pair-' || r,'unordered_participant_ids','[{{}},{{}}]'::jsonb,'main_strand_id','strand','founding_unit_digest','digest','authorization_basis','{{}}'::jsonb,'initial_exact_pair_group_state_event_id','event'),now() FROM generate_series({first},{last}) r;"
     )).await.unwrap();
 }
 

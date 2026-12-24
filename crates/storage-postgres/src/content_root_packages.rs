@@ -93,11 +93,6 @@ pub(crate) async fn read_in_connection(
     })
 }
 
-pub(crate) struct OriginalRootIndex {
-    pub actor: ActorId,
-    pub roots: Vec<(Hash, ContentRootContext)>,
-}
-
 #[derive(diesel::QueryableByName)]
 struct RootSubjectRow {
     #[diesel(sql_type = Text)]
@@ -125,48 +120,6 @@ pub(crate) async fn subject_in_connection(
         })?;
     let actor: ActorId = serde_json::from_str(&row.actor_id).map_err(PersistenceError::database)?;
     Ok(actor)
-}
-
-pub(crate) async fn original_index_in_connection(
-    conn: &mut AsyncPgConnection,
-    id: &BackupId,
-) -> crate::PersistenceResult<OriginalRootIndex> {
-    let row = sql_query("SELECT jsonb_build_object('actor',actor_id,'digest',envelope_digest,'index',content_index,'admission',writer_admission) AS payload FROM key_backup_identities WHERE id=$1 FOR SHARE")
-        .bind::<diesel::sql_types::Uuid,_>(crate::ids::typed_uuid_part_expect_internal(id.as_str()))
-        .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
-        .ok_or_else(|| PersistenceError::Conflict("failed_precondition: original references a missing durable root package first-admission index".into()))?.payload;
-    let invalid = || {
-        PersistenceError::SchemaViolation(
-            "root index differs from its first native admission".into(),
-        )
-    };
-    let actor: ActorId = serde_json::from_str(row["actor"].as_str().ok_or_else(invalid)?)
-        .map_err(PersistenceError::database)?;
-    let admission: crate::key_backup_authority::BackupWriterAdmission =
-        serde_json::from_value(row["admission"].clone()).map_err(PersistenceError::database)?;
-    if !row["digest"]
-        .as_str()
-        .is_some_and(|digest| admission.authenticates_metadata(&actor, digest))
-    {
-        return Err(invalid());
-    }
-    let index: Vec<arkret_models_crypto::SecretStorageContentIndex> =
-        serde_json::from_value(row["index"].clone()).map_err(PersistenceError::database)?;
-    let mut roots = Vec::new();
-    for entry in index {
-        entry.validate().map_err(PersistenceError::database)?;
-        if entry.item_kind != arkret_models_crypto::SecretStorageItemKind::ContentEpochRoot {
-            return Err(invalid());
-        }
-        roots.push((
-            entry.root_ref.ok_or_else(invalid)?.into(),
-            entry.root_context.ok_or_else(invalid)?,
-        ));
-    }
-    if roots.is_empty() {
-        return Err(invalid());
-    }
-    Ok(OriginalRootIndex { actor, roots })
 }
 
 /// Verify the retained signed body and the immutable index together. Historical

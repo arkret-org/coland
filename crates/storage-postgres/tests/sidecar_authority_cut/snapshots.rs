@@ -60,7 +60,7 @@ pub(super) async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_co
     let stream = StreamRef::Realm {
         realm_id: private_realm.clone(),
     };
-    let attach = Box::pin(ordinary_realm::ensure_private(&pool, &create, &source)).await;
+    let ordinary_realm::PrivateUnit { main, genesis, .. } = Box::pin(ordinary_realm::ensure_private_unit(&pool, &create, &source)).await;
     let other = accepted_controller(&pool, did.clone()).await;
     let foreign = other.history.account.clone();
     let join = ordinary_realm::next_request_for_actor(
@@ -149,8 +149,8 @@ pub(super) async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_co
             .iter()
             .any(|h| h.stream_ref == stream)
     );
-    let attach_tx = &attach.authority_commit;
-    let fact = attach_tx
+    let genesis_tx = &genesis.authority_commit;
+    let fact = genesis_tx
         .producer_signer_fact
         .as_ref()
         .unwrap()
@@ -162,20 +162,20 @@ pub(super) async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_co
             device_id: fact.device_id.clone(),
             verification_method: fact.verification_method.clone(),
             committed_event_ref: arkret_models_identity::HistoricalTargetRef {
-                event_id: attach_tx.event.event_id.clone(),
-                commit_id: attach_tx.commit.commit_id.clone(),
+                event_id: genesis_tx.event.event_id.clone(),
+                commit_id: genesis_tx.commit.commit_id.clone(),
                 stream_position: position,
             },
         },
     };
     let (originals, guard) = store
-        .private_sidecar_originals(&reader, &realm, &[], &[selector(0), selector(1)], &station)
+        .private_sidecar_originals(&reader, &realm, &[], &[selector(0), selector(2)], &station)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(originals.len(), 1);
-    assert_eq!(originals[0].0.commit, attach_tx.commit);
-    assert_eq!(originals[0].1.selector(), &selector(1));
+    assert_eq!(originals[0].0.commit, genesis_tx.commit);
+    assert_eq!(originals[0].1.selector(), &selector(2));
     guard.finish().await.unwrap();
     let snapshot = store
         .owner_sidecar_history_material(&reader, &stream, &station)
@@ -194,8 +194,8 @@ pub(super) async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_co
             .visible_stream_heads
             .iter()
             .any(|head| head.stream_ref == stream
-                && head.stream_position == 1
-                && head.commit_id == attach.authority_commit.commit.commit_id)
+                && head.stream_position == 2
+                && head.commit_id == genesis.authority_commit.commit.commit_id)
     );
     assert!(
         snapshot
@@ -245,9 +245,9 @@ pub(super) async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_co
     assert_eq!(private.window.stream_ref, stream);
     assert_eq!(
         private.window.head_commit_ref,
-        attach.authority_commit.commit.commit_id
+        genesis.authority_commit.commit.commit_id
     );
-    assert_eq!(private.window.next_position, 2);
+    assert_eq!(private.window.next_position, 3);
     assert!(private.window.complete);
     assert!(private.additional_windows.is_empty());
     assert_eq!(private.current_stream_heads, snapshot.visible_stream_heads);
@@ -259,14 +259,17 @@ pub(super) async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_co
         private.governance_generation,
         snapshot.governance_generation
     );
-    assert_eq!(private.committed_events.len(), 2);
+    assert_eq!(private.committed_events.len(), 3);
     assert_eq!(
         private.committed_events[0].commit(),
         &create.authority_commit.commit
     );
     assert_eq!(
-        private.committed_events[1].commit(),
-        &attach.authority_commit.commit
+        private.committed_events[1].commit(), &main.authority_commit.commit
+    );
+    assert_eq!(
+        private.committed_events[2].commit(),
+        &genesis.authority_commit.commit
     );
     let public = store
         .freeze_account_realm_window(
@@ -321,7 +324,7 @@ pub(super) async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_co
         ),
         (
             StreamScanDirection::Before(None),
-            &attach.authority_commit.commit,
+            &genesis.authority_commit.commit,
         ),
     ] {
         let request = StreamScanRequestBody {
@@ -358,7 +361,7 @@ pub(super) async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_co
     fixture_future(|| async {
         // The bounded tail depends only on the private definition H accepted.
         let next = ordinary_realm::attach_request(
-            &attach,
+            &genesis,
             &sidecar,
             serde_json::json!({"kind":"strand","strand_id":source}),
             1,
@@ -385,7 +388,7 @@ assert!(frozen.window.limited && frozen.window.complete);
         };
         let detail=frame_for(&frozen,&bounded.window_cursor);
         let publication=frozen.owner_publication.as_ref().unwrap();
-        assert_eq!(publication.streams.as_slice(),&[(frozen.window.clone(),2)]);
+        assert_eq!(publication.streams.as_slice(),&[(frozen.window.clone(),3)]);
         let replaced_cursor = frame_for(&frozen, &format!("ak:cursor:{}", uuid::Uuid::now_v7().as_simple()));
         assert!(store.guard_owner_sidecar_frame(
             publication, &reader, &realm, &station, &replaced_cursor,
@@ -394,18 +397,18 @@ assert!(frozen.window.limited && frozen.window.complete);
         assert!(lease.prepare_handoff().await);
         lease.finish().await.unwrap();
         let from_inception=coland_storage::AccountRealmWindowRequest {
-            max_window_event_count:3, window_cursor:format!("ak:cursor:{}",uuid::Uuid::now_v7().as_simple()), ..bounded.clone()
+            max_window_event_count:4, window_cursor:format!("ak:cursor:{}",uuid::Uuid::now_v7().as_simple()), ..bounded.clone()
         };
         let complete=store.freeze_owner_sidecar_window(&reader,&from_inception,&sign).await.unwrap().unwrap();
         let whole=complete.owner_publication.as_ref().unwrap();
         assert_eq!(whole.streams.as_slice(),&[(complete.window.clone(),0)]);
         assert_eq!(complete.committed_events.iter().map(|view|view.commit()).collect::<Vec<_>>(),
-            vec![&create.authority_commit.commit,&attach.authority_commit.commit,&next.authority_commit.commit]);
+            vec![&create.authority_commit.commit,&main.authority_commit.commit,&genesis.authority_commit.commit,&next.authority_commit.commit]);
         let whole_detail=frame_for(&complete,&from_inception.window_cursor);
         let mut lease=store.guard_owner_sidecar_frame(whole,&reader,&realm,&station,&whole_detail).await.unwrap();
         assert!(lease.prepare_handoff().await);
         lease.finish().await.unwrap();
-        let resumed=arkret_wire::CommitStreamHead{stream_ref:stream.clone(),stream_position:1,commit_id:attach.authority_commit.commit.commit_id.clone()};
+        let resumed=arkret_wire::CommitStreamHead{stream_ref:stream.clone(),stream_position:2,commit_id:genesis.authority_commit.commit.commit_id.clone()};
         let heads=store.owner_sidecar_visible_heads(&reader,&realm,&station,std::slice::from_ref(&resumed)).await.unwrap();
         assert!(heads.iter().any(|head|head.stream_ref==stream && head.commit_id==next.authority_commit.commit.commit_id));
         let continuation = coland_storage::AccountRealmWindowRequest {

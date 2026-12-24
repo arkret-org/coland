@@ -1044,7 +1044,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         .require_realm_id()
         .expect("Realm fixture");
     fixture_future(|| {
-        sidecar_post_tree_preserves_historical_endpoint_and_rejects_paused_self_update(
+        sidecar_post_tree_rejects_superseded_and_paused_endpoints(
             &pool,
             &principal,
             &agent,

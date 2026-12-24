@@ -178,8 +178,9 @@ async fn open_personal_stream(
     seal_commit(state, &mut create.authority_commit.commit);
     let genesis = &create.authority_commit.event.event_id;
     let id = arkret_wire::RealmId::from_event_id(genesis);
+    let group = Box::pin(ordinary_realm::ensure_private(pool, &create, &project.strand_id)).await;
     let attach = ordinary_realm::attach_request(
-        &create,
+        &group,
         &id,
         json!({"kind":"strand","strand_id":project.strand_id}),
         1,
@@ -188,9 +189,8 @@ async fn open_personal_stream(
     );
     let mut attach = ordinary_realm::source_pcr_request(pool, attach).await;
     seal_commit(state, &mut attach.authority_commit.commit);
-    Box::pin(ordinary_realm::submit_ensure(pool, &create, &attach))
+    Box::pin(ordinary_realm::submit_private(pool, &attach))
         .await
-        .unwrap()
         .unwrap();
     attach
 }

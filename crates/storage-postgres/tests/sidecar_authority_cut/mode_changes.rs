@@ -629,7 +629,7 @@ pub(super) async fn agent_publish_policy_scenario<F>(
 /// Real RFC transitions, accepted ownership/key/membership and real PostgreSQL
 /// UOW gates. No fabricated post-tree fact is used as the crypto proof.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_paused_self_update(
+pub(super) async fn sidecar_post_tree_rejects_superseded_and_paused_endpoints(
     pool: &coland_storage_postgres::PgPool,
     principal: &pcr_genesis::PcrGenesisFixture,
     agent: &AccountId,
@@ -761,8 +761,8 @@ pub(super) async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_
         "renewal keeps the same project admission"
     );
     assert!(
-        status.3,
-        "the controller can retain a historical Agent leaf"
+        !status.3,
+        "a superseded Agent endpoint blocks new secrets until removal"
     );
     assert!(
         status.1.is_empty(),
@@ -875,9 +875,7 @@ pub(super) async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_
     };
     let previous_bindings = group.verified_leaf_bindings().unwrap();
     let frozen = group.export_state_record().unwrap();
-    // A true controller SelfUpdate may retain the original, accepted Add
-    // endpoint after native key renewal. That historical source is not a lease
-    // for actual Agent delivery or a new Agent-authored operation.
+    // The original Add remains auditable, but cannot authorize fresh secrets.
     let mut stale = arkret_mls::ArkretMlsGroup::restore_from_state_record(&frozen).unwrap();
     let envelope = stale
         .self_update_commit_with_governance_binding(&binding(&renewed_cut, &before.value))
@@ -905,34 +903,13 @@ pub(super) async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_
         consumed_proposals,
     );
     let request = ordinary_realm::source_pcr_request(pool, request).await;
-    Box::pin(submit_sidecar_mls(pool, &request)).await;
-    let retained = arkret_wire::CommittedEventFullView {
-        event: request.authority_commit.event.clone(),
-        commit: request.authority_commit.commit.clone(),
-    };
-    stale
-        .install_accepted_commit(&retained, &before.value)
-        .unwrap();
-    stale
-        .install_verified_leaf_bindings(previous_bindings.clone())
-        .unwrap();
-    // Keep the actual recipient at the same accepted pre-Remove epoch, so the
-    // final decryption refusal demonstrates removal rather than a missed Update.
-    paused_group
-        .install_accepted_commit(&retained, &before.value)
-        .unwrap();
-    paused_group
-        .install_verified_leaf_bindings(previous_bindings)
-        .unwrap();
-    *group = stale;
-    head = request.authority_commit;
-    let before = groups.current(&scope).await.unwrap().unwrap();
-    assert_eq!(
-        before.value.current_mls_commit_event_ref,
-        head.event.event_id
-    );
-    let previous_bindings = group.verified_leaf_bindings().unwrap();
-    let frozen = group.export_state_record().unwrap();
+    let footprint = counts(pool).await;
+    let error = Box::pin(try_submit_sidecar_mls(pool, &request)).await.unwrap_err();
+    assert!(matches!(error, coland_storage::PersistenceError::Conflict(_)), "{error}");
+    assert_eq!(counts(pool).await, footprint);
+    let unchanged = groups.current(&scope).await.unwrap().unwrap();
+    assert_eq!(unchanged.value, before.value);
+    assert_eq!(unchanged.public_state, before.public_state);
     let mut pause = ordinary_realm::event_for_actor(
         EventKind::AgentPause,
         ScopeRef::Realm {

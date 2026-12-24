@@ -150,16 +150,17 @@ async fn signed_root_index_keeps_exact_items_and_returns_the_winning_deposit() {
         serde_json::to_value(&packet.contents).unwrap()
     );
     let mut conn = fixture.pool.get().await.unwrap();
-    let original =
-        crate::content_root_packages::original_index_in_connection(&mut conn, &packet.backup_id)
-            .await
-            .unwrap();
-    assert_eq!(original.actor, packet.actor_id);
-    assert_eq!(
-        original.roots[0].0,
-        packet.contents[0].root_ref.clone().unwrap()
-    );
     let context = packet.contents[0].root_context.as_ref().unwrap();
+    let original_root: Hash = packet.contents[0].root_ref.clone().unwrap().into();
+    crate::content_root_packages::require_original_binding(
+        &mut conn,
+        std::slice::from_ref(&packet.backup_id),
+        &packet.actor_id,
+        &original_root,
+        context,
+    )
+    .await
+    .unwrap();
     assert!(
         crate::content_root_packages::require_original_binding(
             &mut conn,
@@ -248,7 +249,7 @@ async fn signed_root_index_keeps_exact_items_and_returns_the_winning_deposit() {
     assert_eq!(root.root_context, *context);
     assert_eq!(
         content_history::content_root_ref(&root.root_base64url, &root.root_context).unwrap(),
-        original.roots[0].0
+        original_root
     );
     let winner = store
         .put(
@@ -269,12 +270,12 @@ async fn signed_root_index_keeps_exact_items_and_returns_the_winning_deposit() {
     let retained = crate::content_root_packages::read_in_connection(
         &mut conn,
         &winner.backup_id,
-        &[original.roots[0].0.to_string()],
+        &[original_root.to_string()],
     )
     .await
     .map_err(crate::PgTransactionError::into_persistence)
     .unwrap();
-    assert_eq!(retained.roots, original.roots);
+    assert_eq!(retained.roots, vec![(original_root, context.clone())]);
     retained.require_current_recipient(&mut conn).await.unwrap();
 }
 

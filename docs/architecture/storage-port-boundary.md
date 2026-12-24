@@ -33,7 +33,7 @@ not a temporary indirection around PostgreSQL.
 
 ## Automated guard
 
-`cargo run -p xtask --bin check_layering --locked` rejects direct backend
+`cargo xtask check-layering` rejects direct backend
 dependencies from `coland-storage` and rejects adapter dependencies from the
 HTTP/services/domain layers. This deliberately bans both current PostgreSQL
 libraries and likely future SQLite/SQLx libraries from the port crate; an

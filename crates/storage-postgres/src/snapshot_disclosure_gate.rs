@@ -2320,6 +2320,7 @@ fn disclose_proved_rows(
     )
     .map_err(PersistenceError::database)?;
     let mut genesis = false;
+    let mut direct = false;
     let mut root = false;
     let mut history_access = None;
     let mut own_join = false;
@@ -2533,7 +2534,15 @@ fn disclose_proved_rows(
                 >(value.clone())
                 .map_err(PersistenceError::database)?;
             }
-            CurrentSelector::RealmGenesis => genesis = true,
+            CurrentSelector::RealmGenesis => {
+                genesis = true;
+                if value["purpose"] == "direct_conversation" {
+                    if revision.stream_position != 0 || value["initial_history_access"] != "since_join" {
+                        return Err(rejected("invalid Direct Conversation genesis history"));
+                    }
+                    direct = true;
+                }
+            }
             CurrentSelector::RealmTombstone
             | CurrentSelector::RealmLifecycle => {}
             CurrentSelector::RealmAuthorityRoot => root = true,
@@ -2838,6 +2847,12 @@ fn disclose_proved_rows(
                 return Err(rejected("position List subject is not a List"));
             }
         }
+    }
+    if direct {
+        if history_access.is_some() {
+            return Err(rejected("Direct Conversation history is fixed by genesis"));
+        }
+        history_access = Some(arkret_wire::HistoryAccess::SinceJoin);
     }
     let Some(history_access) = history_access else {
         return Err(rejected("the cut has no Realm history-access current"));

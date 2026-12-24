@@ -1746,7 +1746,15 @@ async fn require_registered_history_access(
         return Ok(());
     }
     let history = match scope {
-        ScopeRef::Realm { realm_id } => sql_query("SELECT value->'history_access' AS value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_settings' FOR SHARE")
+        // Direct's immutable since_join policy is on its Realm Genesis.
+        // No mutable settings Event precedes its fifth founding slot.
+        ScopeRef::Realm { realm_id } => sql_query(
+            "SELECT CASE WHEN state_family='realm_genesis' THEN value->'initial_history_access'
+                ELSE value->'history_access' END AS value
+             FROM realm_bootstrap_current_states WHERE realm_id=$1 AND
+             (state_family='realm_settings' OR (state_family='realm_genesis'
+                AND value->>'purpose'='direct_conversation' AND value->>'initial_history_access'='since_join'))
+             ORDER BY state_family LIMIT 1 FOR SHARE")
             .bind::<Text, _>(realm_id.as_str()).get_result::<HistoryAccessRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?,
         _ => None,
     };

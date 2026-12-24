@@ -114,7 +114,7 @@ const BANNED: &[(&str, &[&str])] = &[
     ),
 ];
 
-fn main() {
+pub fn check() {
     let output = Command::new(env!("CARGO"))
         .args([
             "metadata",

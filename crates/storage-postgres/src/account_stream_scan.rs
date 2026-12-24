@@ -253,8 +253,12 @@ async fn realm_history_access(
     realm_id: &arkret_wire::RealmId,
 ) -> PersistenceResult<Option<String>> {
     Ok(sql_query(
-        "SELECT value->'history_access' AS value FROM realm_bootstrap_current_states \
-         WHERE realm_id=$1 AND state_family='realm_settings'",
+        "SELECT CASE WHEN state_family='realm_genesis' THEN value->'initial_history_access'
+                     ELSE value->'history_access' END AS value
+         FROM realm_bootstrap_current_states WHERE realm_id=$1 AND
+           (state_family='realm_settings' OR (state_family='realm_genesis'
+            AND value->>'purpose'='direct_conversation' AND value->>'initial_history_access'='since_join'))
+         ORDER BY state_family LIMIT 1",
     )
     .bind::<Text, _>(realm_id.as_str())
     .get_result::<ValueRow>(&mut *conn)

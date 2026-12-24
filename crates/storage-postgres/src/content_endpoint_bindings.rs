@@ -495,23 +495,6 @@ pub(crate) async fn current_endpoint_in_connection(
     current_exact_endpoint_in_connection(conn, group, actor, endpoint, authorization).await
 }
 
-pub(crate) async fn native_backup_endpoint_in_connection(
-    conn: &mut AsyncPgConnection,
-    authority: &coland_storage::AppletManagedDeviceAuthority,
-    group: &MlsGroupValue,
-) -> PersistenceResult<ContentEndpoint> {
-    current_exact_endpoint_in_connection(
-        conn,
-        group,
-        authority.actor_id.clone(),
-        EndpointId::Device {
-            device_id: authority.device_id.clone(),
-        },
-        authority.authorization_ref.event_id.clone(),
-    )
-    .await
-}
-
 async fn current_exact_endpoint_in_connection(
     conn: &mut AsyncPgConnection,
     group: &MlsGroupValue,

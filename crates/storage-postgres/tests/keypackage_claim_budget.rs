@@ -242,7 +242,10 @@ async fn realm_requester_retains_exact_original_even_without_an_allocated_packag
     body.requester_actor_id = Some(arkret_wire::ActorId::realm(
         arkret_wire::RealmActorId::new(
             body.intended_scope.require_realm_id().unwrap().clone(),
-            arkret_wire::DidCoreId::new("ak:did_core:webvh:zRealmRequesterFixture").unwrap(),
+            arkret_wire::BotId::from_event_id(&arkret_wire::EventId::from_digest(
+                arkret_canonical::DigestSuite::Sha256,
+                [171; 32],
+            )),
         )
         .unwrap(),
     ));

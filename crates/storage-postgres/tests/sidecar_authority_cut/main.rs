@@ -3632,7 +3632,7 @@ async fn agent_content_session_sidecar_desired_precedes_effective_payload_access
         ))
         .await;
         let home = &ordinary_realm::source_realm(&create);
-        Box::pin(ordinary_realm::ensure_private(&fixture.pool,&create,&source_strand)).await;
+        let genesis = Box::pin(ordinary_realm::ensure_private(&fixture.pool,&create,&source_strand)).await;
         let sidecar = RealmId::from_event_id(&create.authority_commit.event.event_id);
         let cut = read(
             &fixture.pool,
@@ -3669,7 +3669,9 @@ assert_eq!(admitted.desired_agents[0].agent_join_event_ref,agent.join.event.even
             access.1.is_empty(),
             "session issuance does not make a pending endpoint effective"
         );
-        assert!(access.2.is_none());
+        let group = access.2.as_ref().expect("controller Genesis remains installed");
+        assert_eq!(group.current_mls_commit_event_ref, genesis.authority_commit.event.event_id);
+        assert_eq!(group.epoch, 0);
         let evidence = Box::pin(agent._vault.state.qualified_agent_scope_evidence(&agent.endpoint))
             .await
             .unwrap();
@@ -3746,7 +3748,9 @@ assert_ne!(agent.join.event.event_id,rejoin.authority_commit.event.event_id);
             access.1.is_empty(),
             "enrollment alone cannot make an Agent effective"
         );
-        assert!(access.2.is_none());
+        let group = access.2.as_ref().expect("controller Genesis remains installed");
+        assert_eq!(group.current_mls_commit_event_ref, genesis.authority_commit.event.event_id);
+        assert_eq!(group.epoch, 0);
         let agent_store = coland_storage_postgres::PgAgentStore {
             pool: fixture.pool.clone(),
         };
@@ -3849,7 +3853,7 @@ use membership::{
 mod mode_changes;
 use mode_changes::{
     agent_mode_controller_cas_scenario, agent_publish_policy_scenario,
-    sidecar_post_tree_preserves_historical_endpoint_and_rejects_paused_self_update,
+    sidecar_post_tree_rejects_superseded_and_paused_endpoints,
 };
 mod delivery_cases;
 use delivery_cases::{

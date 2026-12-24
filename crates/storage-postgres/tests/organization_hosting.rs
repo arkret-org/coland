@@ -918,6 +918,11 @@ async fn wrong_host_extra_siblings_or_duplicate_status_cannot_install_an_origina
         .is_err(),
         "a real other Service signature cannot replace the G selected by finite root votes"
     );
+    let mut extra = fixture.base.native.write.request.clone();
+    assert_eq!(extra.event_submission, original);
+    extra.event_submission.mls_group_state_material = Some(arkret_wire::MlsGroupStateMaterial::from_bytes(
+        b"unexpected group", b"unexpected tree",
+    ));
     assert!(
         fixture
             .base

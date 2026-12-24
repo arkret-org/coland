@@ -36,9 +36,8 @@ struct AcceptedGroup {
     genesis: serde_json::Value,
 }
 
-/// H checks the actual Actor set and retained historical endpoint origins.
-/// Current-native checks belong to actual producers, selected Add endpoints
-/// and concrete recipients, rather than every retained authorization ref.
+/// H verifies every retained leaf against its original binding and current
+/// endpoint authority before admitting a transition or releasing new secrets.
 pub(crate) async fn tree_authorized_in_connection(
     conn: &mut crate::AsyncPgConnection,
     cut: &crate::sidecar_authority_cut::SidecarParticipantAuthorityCut,

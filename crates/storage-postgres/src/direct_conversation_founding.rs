@@ -984,12 +984,12 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
             crate::unit_of_work::commit_parent_membership_current_states(conn, event, commit)
                 .await?;
             if event.kind == arkret_wire::EventKind::MlsGenesis {
-            Box::pin(crate::mls_group_current_states::install_direct_genesis(conn, transaction)).await?;
-        }
-        if event.kind == arkret_wire::EventKind::StrandCreate {
+                Box::pin(crate::mls_group_current_states::install_direct_genesis(conn, transaction)).await?;
+            }
+            if event.kind == arkret_wire::EventKind::StrandCreate {
                 crate::strand_current_states::commit_direct_conversation_founding_strand_in_connection(
-                    conn, event, commit,
-                 None)
+                    conn, event, commit, None,
+                )
                 .await?;
             }
         }

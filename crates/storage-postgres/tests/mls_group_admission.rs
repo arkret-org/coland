@@ -2365,9 +2365,8 @@ fn signed_claim_batch(
 
     let delivery = &welcome.delivery;
     let at = commit.authority_commit.commit.committed_at;
-    let expires_at = allocation.map_or(at + jiff::SignedDuration::from_hours(1), |grant| {
-        grant.expires_at
-    });
+    let deadline = at + jiff::SignedDuration::from_mins(5);
+    let expires_at = allocation.map_or(deadline, |grant| grant.expires_at.min(deadline));
     let method = arkret_test_kit::service_identity::ServiceIdentityFixture::station(19)
         .verification_method
         .to_string();
@@ -2440,12 +2439,7 @@ fn signed_claim_batch(
                 claim_id: delivery.keypackage_claim_ref.to_string(),
                 keypackage_ref: keypackage.keypackage_ref.to_string(),
                 actor_id: delivery.recipient_actor_id.clone(),
-                principal_id: delivery
-                    .recipient_actor_id
-                    .as_account_id()
-                    .unwrap()
-                    .principal_id
-                    .clone(),
+                principal_id: delivery.recipient_actor_id.signing_principal_id().cloned(),
                 device_id: Some(device_id),
                 agent_id: None,
                 agent_verification_method: None,

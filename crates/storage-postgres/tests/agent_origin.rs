@@ -296,12 +296,7 @@ async fn agent_slug_is_reserved_until_accepted_terminal_lifecycle() {
         .await;
     assert!(store.admit_agent_provision(write.clone()).await.is_err());
     let terminal = f
-        .lifecycle(
-            &resume.commit,
-            EventKind::AgentDeactivate,
-            "deactivate",
-            "active",
-        )
+        .lifecycle(&resume.commit, EventKind::AgentDeactivate, "active")
         .await;
     let accepted = store.admit_agent_provision(write.clone()).await.unwrap();
     assert!(matches!(

@@ -99,7 +99,6 @@ pub(super) async fn recover(
             expires_at: None,
             binding: DeviceAuthorizationBindingKind::PcrRecovery,
             authorized_device_generation: 2,
-            applet_id: None,
         },
     );
     // Bind generation 2 to both the exact predecessor and its latest accepted policy.

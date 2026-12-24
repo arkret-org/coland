@@ -99,12 +99,13 @@ pub fn approve_event(
         .collect::<Vec<_>>();
     votes.sort_by_key(|vote| arkret_canonical::canonical_json_string(&vote.input).unwrap());
     EventAdmissionSubmission {
- device_revoke_approval:None,
+        device_revoke_approval: None,
         request_attestation: None,
         request_descriptor: None,
         recovery_policy_approval: None,
         mls_group_state_material: None,
         mls_join_keypackage_grant: None,
+        authority_locator_hints: None,
         event,
         approval_signatures: (!votes.is_empty()).then_some(votes),
         agent_runtime_key_claim: None,
@@ -118,8 +119,7 @@ pub async fn prepare(
     at: Timestamp,
 ) -> OrganizationPcrGovernanceChangeAdmissionWrite {
     let request =
-        PeerAuthorityForwardEventRequestBody::new(submission, None, None, Vec::new())
-            .unwrap();
+        PeerAuthorityForwardEventRequestBody::new(submission, None, None, Vec::new()).unwrap();
     let (method, seed) = fixture.governor_signer();
     let key = ed25519_dalek::SigningKey::from_bytes(&seed);
     let transaction = application(pool.clone())

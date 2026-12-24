@@ -882,7 +882,7 @@ async fn mls_lifecycle_body() {
     );
     let uploaded: KeyPackagesUploadResponseBody = serde_json::from_slice(&uploaded.bytes).unwrap();
     assert_eq!(uploaded.accepted_count, 2, "{uploaded:?}");
-    assert!(uploaded.rejections.is_empty(), "{uploaded:?}");
+    assert_eq!(uploaded.keypackage_refs.len(), 2);
 
     // Genesis: Alice's epoch-0 group with herself as the only leaf.
     let alice_identity = alice.mls_identity();
@@ -990,6 +990,7 @@ async fn mls_lifecycle_body() {
             "{}",
             String::from_utf8_lossy(&replay.bytes)
         );
+        assert_eq!(replay.json(), serde_json::to_value(&uploaded).unwrap());
         assert_eq!(before, upload_durable_cut(database.url()).await.unwrap());
         assert_eq!(
             cached,

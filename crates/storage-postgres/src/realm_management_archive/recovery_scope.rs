@@ -104,8 +104,8 @@ impl ArchivedIntent {
             || a.inventory_digest != self.inventory_digest
             || a.inventory_entry != self.inventory_entry
             || a.nonce_base64url != self.nonce_base64url
-            || a.predecessor_authorization_event_refs != self.predecessors
-            || a.superseded_endpoints != self.superseded_endpoints
+            || source.predecessor_authorization_event_refs != self.predecessors
+            || source.superseded_endpoints != self.superseded_endpoints
             || a.intent_digest().map_err(invalid)? != self.request_digest
         {
             return Err(invalid("cleanup source differs from stable intent"));

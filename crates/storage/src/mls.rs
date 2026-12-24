@@ -343,11 +343,8 @@ pub type ClaimSigner = dyn Fn(&[u8]) -> [u8; 64] + Send + Sync;
 pub struct KeyPackageDisposalRead<'a> {
     pub reference: &'a arkret_wire::NonEmptyString,
     pub owner: &'a arkret_wire::MlsJoinSigner,
-    pub issuer: &'a arkret_wire::DidCoreId,
-    pub method: &'a arkret_wire::DidUrl,
     pub expires_at: arkret_canonical::Timestamp,
     pub native: Option<&'a crate::AppletManagedDeviceScopeGuard>,
-    pub sign: &'a ClaimSigner,
 }
 
 /// Private evidence for one issuer-side allocation. The response and discovery
@@ -925,10 +922,6 @@ pub trait MlsKeyPackageStore: Send + Sync {
         source_id: &str,
         claim_request_token: &str,
     ) -> PersistenceResult<Option<PeerKeyPackageClaimLedgerRecord>>;
-    async fn advance_mls_admission_clocks(
-        &self,
-        governor: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<()>;
     async fn keypackage_disposal(
         &self,
         request: KeyPackageDisposalRead<'_>,

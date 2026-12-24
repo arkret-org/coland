@@ -10,11 +10,8 @@ pub(crate) async fn read(
     let coland_storage::KeyPackageDisposalRead {
         reference,
         owner,
-        issuer,
-        method,
         expires_at,
         native,
-        sign,
     } = request;
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_,PgTransactionError,_>(async |conn| {
@@ -37,7 +34,7 @@ pub(crate) async fn read(
             authority.require_current(conn).await?;
         }
         let recovery_fenced = crate::content_recovery_fence::locked_active(conn, &owner.actor_id).await?;
-        let package = sql_query("SELECT jsonb_build_object('id',id,'proof',disposal_proof,
+        let package = sql_query("SELECT jsonb_build_object('id',id,'receipt',disposal_receipt,
             'allocated',claimed_at IS NOT NULL OR consumed_at IS NOT NULL OR last_resort_realm_id IS NOT NULL,
             'closed',lifetime_not_after<=extract(epoch FROM clock_timestamp()) OR (NOT last_resort AND claimed_by_mls_group_id IS NOT NULL)) AS payload
             FROM mls_key_packages WHERE keypackage_ref=$1 AND actor_id=$2
@@ -55,12 +52,12 @@ pub(crate) async fn read(
         };
         let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         if at >= expires_at {return Ok(pending);}
-        if !package.payload["proof"].is_null() {
+        if !package.payload["receipt"].is_null() {
             if let Ok(Response::Disposable {
                 disposable: true,
                 keypackage_ref,
                 closed_at,
-            }) = serde_json::from_value::<Response>(package.payload["proof"].clone())
+            }) = serde_json::from_value::<Response>(package.payload["receipt"].clone())
             {
                 if keypackage_ref != expected_ref {
                     return Ok(pending);
@@ -99,13 +96,12 @@ pub(crate) async fn read(
                     crate::mls_claim_closure::entry_state(conn,c.source_station_id.as_str(),c.claim_request_token.as_str(),entry).await?.is_none() {return Ok(pending);}
             }
         }
-        let _ = (issuer, method, sign);
         let response = Response::Disposable {
             disposable: true,
             keypackage_ref: expected_ref,
             closed_at: at,
         };
-        sql_query("UPDATE mls_key_packages SET disposal_proof=$2 WHERE id=$1")
+        sql_query("UPDATE mls_key_packages SET disposal_receipt=$2 WHERE id=$1")
             .bind::<Text, _>(id)
             .bind::<Jsonb, _>(serde_json::json!(&response))
             .execute(conn)

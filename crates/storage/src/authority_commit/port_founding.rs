@@ -33,12 +33,12 @@ pub trait FoundingPort: Send + Sync {
     /// an exact retry of the same idempotency key and unit returns the stored
     /// Commits first; otherwise the pair's unique slot is claimed, the
     /// founding authority is read from this Station's current state, and the
-    /// four Events, their consecutive Commits and current results are written.
+    /// five Events, their consecutive Commits and current results are written.
     /// Every refusal writes nothing.
     async fn admit_self_direct_conversation_founding_unit(
         &self,
         unit: &DirectConversationFoundingCommitUnit,
-        producer_guards: &[SelfProducerCommitGuard; 4],
+        producer_guards: &[SelfProducerCommitGuard; 5],
         queued_at: Timestamp,
     ) -> PersistenceResult<DirectConversationFoundingCommitOutcome>;
 
@@ -52,7 +52,7 @@ pub trait FoundingPort: Send + Sync {
     async fn direct_forward_replay(
         &self,
         origin: &DirectForwardKey,
-    ) -> PersistenceResult<Option<[arkret_wire::StreamCommit; 4]>>;
+    ) -> PersistenceResult<Option<[arkret_wire::StreamCommit; 5]>>;
 
     async fn admit_forwarded_direct_founding(
         &self,

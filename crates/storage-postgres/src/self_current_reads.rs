@@ -516,6 +516,13 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
             conn,
             &request.stream_ref,
             floor.oldest_position,
+            match selector {
+                Selected::SidecarExchangeControls {
+                    strand_id,
+                    control_event_id,
+                } => Some((strand_id.as_str(), control_event_id.as_str())),
+                _ => None,
+            },
         )
         .await?;
         let mut selected = None;
@@ -557,18 +564,24 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                     )
                 }
                 (
-                    Selected::SidecarExchangeControls { strand_id },
+                    Selected::SidecarExchangeControls {
+                        strand_id,
+                        control_event_id,
+                    },
                     CurrentSelector::SidecarExchangeControls {
                         realm_id,
                         strand_id: expected_strand_id,
+                        control_event_id: expected_event_id,
                     },
-                ) if strand_id == &expected_strand_id
+                ) if control_event_id == &expected_event_id
+                    && strand_id == &expected_strand_id
                     && request.stream_ref.realm_id() == Some(&realm_id) =>
                 {
                     (
                         realm_id,
                         Selected::SidecarExchangeControls {
                             strand_id: expected_strand_id,
+                            control_event_id: expected_event_id,
                         },
                         SidecarExactValue::ExchangeControls(
                             serde_json::from_value(value).map_err(PersistenceError::database)?,
@@ -593,6 +606,9 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 effective_stream_head,
                 current_state,
             },
+            None if matches!(selector, Selected::SidecarExchangeControls { .. }) => {
+                return Ok(SelfExactCurrentRead::NotFound);
+            }
             None if floor.oldest_position == 0 && !matches!(selector, Selected::Sidecar {}) => {
                 ExactCurrentStateReadResponseBody::NeverWritten {
                     governance_generation: 0,

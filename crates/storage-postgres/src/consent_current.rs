@@ -616,68 +616,6 @@ impl ConsentCurrentStore for PgConsentCurrentStore {
             .await
             .map_err(PgTransactionError::into_persistence)
     }
-    async fn admit_invite_delivery(
-        &self,
-        write: coland_storage::ConsentDeliveryWrite,
-    ) -> PersistenceResult<Option<coland_storage::AccountDataCasResult>> {
-        if write.record.actor != ActorId::account(write.holder.clone()).to_string()
-            || write.record.account_data_key != arkret_wire::AccountDataKey::ACCOUNT_INVITE_DELIVERY
-            || write.record.tombstone
-        {
-            return Err(PersistenceError::SchemaViolation(
-                "invalid consent-bound delivery target".into(),
-            ));
-        }
-        let cell: arkret_models_kernel::governance::invite_addressing::InviteDelivery =
-            serde_json::from_value(write.record.payload.clone())
-                .map_err(PersistenceError::database)?;
-        cell.validate()
-            .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
-        let mut conn = pg_conn(&self.pool)
-            .await
-            .map_err(PersistenceError::database)?;
-        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            let authority = crate::pcr_private_authority::lock_holder(conn, &write.holder, Some(&write.acceptor_service_id)).await?;
-            let holder = serde_json::to_value(&write.holder).map_err(corrupt)?;
-            // Match the canonical proof, then serialize with replacement on
-            // the same PCR lock. Re-read current AFTER acquiring that lock.
-            let peer = serde_json::to_value(&write.peer).map_err(corrupt)?;
-            let current = sql_query("SELECT r.value,e.envelope,c.commit_json FROM consent_current_states r JOIN stream_commits c ON c.commit_id=r.current_commit_id JOIN canonical_events e ON e.pk=c.event_pk JOIN realm_authorities a ON a.realm_id=r.realm_id JOIN realm_authority_root_current_states root ON root.realm_id=r.realm_id WHERE r.holder_account_id=$1 AND r.realm_id=$2 AND r.peer_id=$3 AND a.service_id=$4 AND root.controller_actor_id=$5 AND EXISTS(SELECT 1 FROM canonical_events original JOIN stream_commits original_commit ON original_commit.event_pk=original.pk WHERE original_commit.realm_id=r.realm_id AND original.envelope->>'event_id'=$6 AND original.state='committed' AND original.envelope->>'kind'='ak.consent.replace' AND original.envelope->'actor_id'=$5 AND original.envelope->'payload'->'peer'->'actor_id'=$3 AND original.envelope->'payload'->'permissions' @> '[{\"consent_scope\":\"invite\"}]'::jsonb)")
-                .bind::<Jsonb,_>(&holder).bind::<Text,_>(authority.realm_id.as_str()).bind::<Jsonb,_>(&peer)
-                .bind::<Text,_>(write.acceptor_service_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(ActorId::account(write.holder.clone())).map_err(corrupt)?)
-                .bind::<Text,_>(write.consent_grant_ref.as_str())
-                .get_result::<Row>(&mut *conn).await.optional()?;
-            let Some(current) = current else { return Ok(None) };
-            let current = record(current)?;
-            if !current.permits(&write.peer, arkret_wire::ConsentScope::Invite, arkret_canonical::Timestamp::now())
-            {
-                return Ok(None);
-            }
-            // The same PCR lock serializes this fresh gate with replacement.
-            // An unrelated scope update must not invalidate a historical source.
-            let current = records_in_connection(conn, &write.holder, &authority.realm_id).await?;
-            if !current.iter().any(|record| {
-                record.permits(
-                    &write.peer,
-                    arkret_wire::ConsentScope::Invite,
-                    arkret_canonical::Timestamp::now(),
-                )
-            }) {
-                return Ok(None);
-            }
-            crate::accounts::compare_account_data_in_transaction(
-                conn,
-                &write.record,
-                write.expected_revision,
-                None,
-            )
-            .await
-            .map(Some)
-            .map_err(PgTransactionError::from)
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
-    }
     async fn list(&self, holder: &AccountId) -> PersistenceResult<Vec<ConsentCurrentRecord>> {
         let mut conn = pg_conn(&self.pool)
             .await

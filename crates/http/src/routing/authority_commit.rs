@@ -340,7 +340,9 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
             arkret_wire::ReasonCode::POLL_CLOSE_NOT_CREATOR => {
                 Some((StatusCode::FORBIDDEN, ErrorCode::CAPABILITY_DENIED, token))
             }
-            arkret_wire::ReasonCode::POLL_ALREADY_CLOSED
+            arkret_wire::ReasonCode::MLS_JOIN_GRANT_REQUIRED
+            | arkret_wire::ReasonCode::MLS_JOIN_GRANT_NOT_APPLICABLE
+            | arkret_wire::ReasonCode::POLL_ALREADY_CLOSED
             | arkret_wire::ReasonCode::POLL_CLOSE_REDACTION_FORBIDDEN
             | arkret_wire::ReasonCode::MEDIA_PLAINTEXT_SERVICE_NOT_AUTHORISED
             | arkret_wire::ReasonCode::MLS_GOVERNANCE_BINDING_STALE => {

@@ -14,11 +14,11 @@ use arkret_models_kernel::authority_commit::{
     AccountDeviceHistoricalSignerFact, AuthorityForwardBranch,
     AuthorityRealmAuthorityHandoffRequestBody, DirectConversationFoundingAcceptanceOutcome,
     DirectConversationFoundingUnitSubmission, HistoricalProducerSignerFact,
-    OrdinaryRealmBootstrapAcceptanceOutcome,
-    OrdinaryRealmBootstrapUnitSubmission, PeerAuthorityForwardEventRequestBody,
-    PeerAuthorityForwardMlsRequestBody, PeerAuthorityForwardResponseBody,
-    PeerCommittedReplicationRequestBody, PeerCommittedReplicationResponseBody,
-    SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
+    OrdinaryRealmBootstrapAcceptanceOutcome, OrdinaryRealmBootstrapUnitSubmission,
+    PeerAuthorityForwardEventRequestBody, PeerAuthorityForwardMlsRequestBody,
+    PeerAuthorityForwardResponseBody, PeerCommittedReplicationRequestBody,
+    PeerCommittedReplicationResponseBody, SelfAuthoritySubmitRequestBody,
+    SelfAuthoritySubmitResponseBody,
 };
 use arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput;
 use arkret_wire::{
@@ -492,7 +492,7 @@ impl AuthorityCommitApplication {
         self.persistence.authority_commit_store()
     }
 
-    /// Sign the four consecutive genesis-stream Commits of a caller-authored
+    /// Sign the five consecutive genesis-stream Commits of a caller-authored
     /// Direct Conversation founding unit without publishing them. The caller
     /// has authenticated the founder's session and verified every producer.
     pub async fn prepare_direct_conversation_founding_unit(
@@ -509,7 +509,7 @@ impl AuthorityCommitApplication {
         })?;
         let mut device_authorization: Option<AccountDeviceHistoricalSignerFact> = None;
         let mut previous_head: Option<CommitStreamHead> = None;
-        let mut transactions = Vec::with_capacity(4);
+        let mut transactions = Vec::with_capacity(5);
         for (index, submitted) in submission.events.iter().enumerate() {
             let fact = match forwarded.map(|admission| &admission.producers[index]) {
                 Some(coland_storage::DirectForwardProducer::Device(source)) => {
@@ -567,16 +567,16 @@ impl AuthorityCommitApplication {
                 recipient_queue_capacity: self.recipient_queue_capacity,
             });
         }
-        let transactions: [AuthorityCommitTransaction; 4] = transactions
+        let transactions: [AuthorityCommitTransaction; 5] = transactions
             .try_into()
-            .map_err(|_| ServiceError::Internal("four founding Commits expected".to_owned()))?;
+            .map_err(|_| ServiceError::Internal("five founding Commits expected".to_owned()))?;
         Ok(coland_storage::DirectConversationFoundingCommitUnit {
             submission,
             transactions,
         })
     }
 
-    /// Read all four origin facts at the same admission time. A single
+    /// Read all five origin facts at the same admission time. A single
     /// attestation can only stand for one Device and one PCR version.
     pub async fn direct_forward_device_fact(
         &self,
@@ -610,8 +610,8 @@ impl AuthorityCommitApplication {
         first.ok_or_else(|| ServiceError::SchemaViolation("empty founding unit".into()))
     }
 
-    /// Prepare the two signed Station Commits before entering the durable unit.
-    /// The caller authenticates the Account Authority relay and validates both
+    /// Prepare the three signed Station Commits before entering the durable unit.
+    /// The caller authenticates the Account Authority relay and validates all three
     /// producer proofs before invoking the matching admission method.
     pub fn prepare_pcr_genesis_unit(
         &self,
@@ -1771,7 +1771,6 @@ pub trait AuthorityProtocolPort: Send + Sync {
         arkret_models_kernel::authority_commit::DirectConversationFoundingAcceptanceOutcome,
     >;
 
-
     /// Dispatch the closed peer carrier.
     ///
     /// `authority_forward` validates inside its branch, because an exact
@@ -1835,7 +1834,6 @@ pub trait AuthorityProtocolPort: Send + Sync {
                             .await?,
                         )
                     }
-
                 };
                 PeerAuthoritySubmitResponseBody::RegisteredAtomicUnit(
                     PeerRegisteredAtomicUnitResponseBody {

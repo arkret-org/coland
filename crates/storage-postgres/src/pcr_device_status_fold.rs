@@ -71,7 +71,6 @@ mod tests {
                 expires_at: None,
                 binding: DeviceAuthorizationBindingKind::RegistrationAnchor,
                 authorized_device_generation: 1,
-                applet_id: None,
             },
         );
         serde_json::from_value(serde_json::to_value(payload).unwrap()).unwrap()

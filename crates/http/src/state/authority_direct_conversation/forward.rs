@@ -1,4 +1,4 @@
-//! Route the exact four originals to the immutable Contact anchor. Only G_0
+//! Route the exact five originals to the immutable Contact anchor. Only G_0
 //! executes admission. A lost acknowledgement reuses the original signed body.
 
 use arkret_models_collaboration::authority_commit::{
@@ -108,7 +108,7 @@ async fn freeze(
         let evidence =
             FoundingUnitDeviceEvidence::from_origin(source, unit).map_err(wire_refusal)?;
         // The first slot was retained when issuing the attestation. Archive
-        // the other three originals under that same pinned authorization.
+        // the other four originals under that same pinned authorization.
         for (slot, item) in unit.events.iter().enumerate().skip(1) {
             let projected = evidence
                 .for_slot(slot, &item.event.event_id)
@@ -225,7 +225,7 @@ pub(super) async fn send(
     };
     let ForwardedAuthorityResponseBody::DirectConversationFounding(result) = response.response_body
     else {
-        return Err(invalid("missing four-Commit founding outcome"));
+        return Err(invalid("missing five-Commit founding outcome"));
     };
     result.validate().map_err(invalid)?;
     for (item, commit) in unit.events.iter().zip(&result.commits) {
@@ -348,7 +348,7 @@ pub(in crate::state) async fn accept(
         authority: authority.clone(),
         producers: producers
             .try_into()
-            .map_err(|_| invalid("expected four independently verified producers"))?,
+            .map_err(|_| invalid("expected five independently verified producers"))?,
     };
     commit(
         state,

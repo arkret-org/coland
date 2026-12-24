@@ -36,16 +36,6 @@ impl MlsAdmission<'_> {
             .await?)
     }
 
-    pub async fn advance_mls_admission_clocks(
-        &self,
-        governor: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<()> {
-        self.persistence
-            .mls_key_packages()
-            .advance_mls_admission_clocks(governor)
-            .await
-    }
-
     pub async fn keypackage_disposal(
         &self,
         request: coland_storage::KeyPackageDisposalRead<'_>,

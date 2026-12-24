@@ -6,6 +6,7 @@ use arkret_models_crypto::{
     ContentRecoveryScopeCleanupResponseBody as PeerResponse,
     ContentRecoveryScopeCleanupSelfResponseBody as SelfResponse, ContentScopeRetirementProof,
 };
+use arkret_models_kernel::content_history::ContentRecoveryScopeCleanupSource as Transfer;
 use arkret_wire::{ErrorCode, ServiceOperationId};
 use coland_storage::{
     RecoveryScopeCleanupAdmission as Admission, RecoveryScopeCleanupDelivery as Delivery,
@@ -40,6 +41,23 @@ fn service_error(error: coland_services::ServiceError) -> AppError {
         ServiceError::NotFound(_) => missing(),
         ServiceError::SchemaViolation(_) => {
             crate::app_error!(SchemaViolation, "invalid recovery scope request")
+        }
+        ServiceError::Conflict(detail) if detail.ends_with("census_page_missing") => {
+            crate::app_error!(FailedPrecondition, "incomplete recovery census")
+                .with_reason_code("census_page_missing")
+        }
+        ServiceError::Conflict(detail) if detail.ends_with("census_staging_capacity_exceeded") => {
+            crate::app_error!(PayloadTooLarge, "recovery census exceeds capacity")
+                .with_reason_code("census_staging_capacity_exceeded")
+        }
+        ServiceError::Conflict(detail) if detail.starts_with("rate_limited: census_retry_") => {
+            let seconds = detail
+                .rsplit('_')
+                .next()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(1);
+            crate::app_error!(RateLimited, "recovery lease occupied")
+                .with_wire_detail("retry_after_ms", seconds * 1000)
         }
         ServiceError::Conflict(detail) => coland_storage::ConflictCode::from_detail(&detail)
             .and_then(|c| ErrorCode::from_wire(c.as_str()))
@@ -209,13 +227,17 @@ impl OriginSigner {
         let expires = (at + jiff::SignedDuration::from_secs(300)).min(self.authority_expires_at);
         let delivery_challenge_base64url =
             arkret_canonical::base64url_encode(rand::random::<[u8; 32]>());
+        let census_commitment = arkret_models_crypto::ContentRecoveryCensusCommitment::from_arrays(
+            &reservation.predecessor_authorization_event_refs,
+            &reservation.superseded_endpoints,
+        )
+        .map_err(|error| unavailable(error.to_string()))?;
         let unsigned = Unsigned {
             replacement: &reservation.replacement,
             inventory_digest: &request.inventory_digest,
             inventory_entry: &reservation.inventory_entry,
             destination_service_id: &self.destination,
-            predecessor_authorization_event_refs: &reservation.predecessor_authorization_event_refs,
-            superseded_endpoints: &reservation.superseded_endpoints,
+            census_commitment: &census_commitment,
             nonce_base64url: &request.nonce_base64url,
             delivery_challenge_base64url: &delivery_challenge_base64url,
             verification_method: &self.method,
@@ -230,15 +252,16 @@ impl OriginSigner {
         )
         .map_err(|error| unavailable(error.to_string()))?;
         Ok(Source {
+            predecessor_authorization_event_refs: reservation
+                .predecessor_authorization_event_refs
+                .clone(),
+            superseded_endpoints: reservation.superseded_endpoints.clone(),
             attestation: Authorization {
                 replacement: reservation.replacement.clone(),
                 inventory_digest: request.inventory_digest.clone(),
                 inventory_entry: reservation.inventory_entry.clone(),
                 destination_service_id: self.destination.clone(),
-                predecessor_authorization_event_refs: reservation
-                    .predecessor_authorization_event_refs
-                    .clone(),
-                superseded_endpoints: reservation.superseded_endpoints.clone(),
+                census_commitment,
                 nonce_base64url: request.nonce_base64url.clone(),
                 delivery_challenge_base64url,
                 verification_method: self.method.clone(),
@@ -315,28 +338,44 @@ pub(super) async fn reconcile(
     let destination = located
         .as_ref()
         .map_or(&home, |v| v.authority.current_service_id());
-    let source = match reserved {
+    let (previously_accepted, staged_prefix) = match &reserved {
+        Admission::Reserved(r) => (r.previously_accepted, r.staged_prefix),
+        _ => (false, None),
+    };
+    if !matches!(reserved, Admission::Reserved(_)) {
+        return Err(match reserved {
+            Admission::FailedPrecondition => failed(),
+            _ => unavailable(),
+        });
+    }
+    let signer = OriginSigner {
+        destination: destination.clone(),
+        method: state
+            .service_verification_method("station-signing")
+            .map_err(|_| unavailable())?,
+        history:
+            crate::routing::system::service_resolution::current_authenticated_service_resolution(
+                state,
+            )
+            .await?,
+        key: state.station_signing_key(),
+        authority_expires_at: match &located {
+            Some(v) => v
+                .authority
+                .current_assertion_expires_at()
+                .ok_or_else(unavailable)?,
+            None => arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(5),
+        },
+    };
+    let issue = |reservation: &coland_storage::RecoveryScopeCleanupReservation| {
+        signer.sign(&request, reservation)
+    };
+    let mut source = match bound
+        .native(state, &session, &request, Some(&issue), None)
+        .await?
+    {
+        Admission::Issued(original) => original,
         Admission::FailedPrecondition => return Err(failed()),
-        Admission::Reserved(_) => {
-            let signer = OriginSigner {
-                destination: destination.clone(),
-                method: state.service_verification_method("station-signing").map_err(|_| unavailable())?,
-                history: crate::routing::system::service_resolution::current_authenticated_service_resolution(state).await?,
-                key: state.station_signing_key(),
-                authority_expires_at: match &located {Some(v)=>v.authority.current_assertion_expires_at().ok_or_else(unavailable)?,None=>arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_mins(5)},
-            };
-            let issue = |reservation: &coland_storage::RecoveryScopeCleanupReservation| {
-                signer.sign(&request, reservation)
-            };
-            match bound
-                .native(state, &session, &request, Some(&issue), None)
-                .await?
-            {
-                Admission::Issued(original) => original,
-                Admission::FailedPrecondition => return Err(failed()),
-                _ => return Err(unavailable()),
-            }
-        }
         _ => return Err(unavailable()),
     };
     arkret_identity::content_scope_cleanup::verify_content_recovery_scope_cleanup_source(
@@ -369,7 +408,7 @@ pub(super) async fn reconcile(
         // routed to the source project's governor.
         let result = match state
             .security_transactions()
-            .reconcile_peer_recovery_scope(&source, &home, &governor)
+            .reconcile_peer_recovery_scope(&Transfer::Inline((*source).clone()), &home, &governor)
             .await
         {
             Ok(result) => Some(result),
@@ -382,6 +421,7 @@ pub(super) async fn reconcile(
             }
         };
         let delivery = Delivery {
+            staged_prefix: None,
             source: &source,
             response: result.as_ref(),
             realm: None,
@@ -428,7 +468,7 @@ pub(super) async fn reconcile(
         };
         match state
             .security_transactions()
-            .reconcile_peer_recovery_scope(&source, &home, &governor)
+            .reconcile_peer_recovery_scope(&Transfer::Inline((*source).clone()), &home, &governor)
             .await
         {
             Ok(result) => Some(result),
@@ -441,31 +481,148 @@ pub(super) async fn reconcile(
             }
         }
     } else {
-        let bytes = arkret_canonical::canonical_json_bytes(&source).map_err(|_| unavailable())?;
-        let peer = crate::routing::federation::outbox::signed_peer_request(
-            state,
-            destination.as_str(),
-            arkret_wire::PATH_PEER_MLS_RECOVERY_SCOPE_CLEANUP,
-            &bytes,
-            2 * 1024 * 1024,
-        )
-        .await
-        .map_err(|_| unavailable())?;
-        if peer.status == 200 {
-            Some(serde_json::from_slice::<PeerResponse>(&peer.body).map_err(|_| unavailable())?)
+        let generation = located
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .authority
+            .current_generation();
+        let mut parts = source
+            .delivery_parts(generation)
+            .map_err(|_| unavailable())?;
+        let mut confirmation = if previously_accepted {
+            Transfer::Finalize(source.finalize())
         } else {
-            let problem =
-                serde_json::from_slice::<arkret_wire::problem_details::Problem>(&peer.body)
+            parts.pop().ok_or_else(unavailable)?
+        };
+        let mut response = None;
+        let mut resume = staged_prefix
+            .filter(|(g, _)| *g == generation)
+            .map_or(0, |(_, n)| n);
+        let mut transmit = !previously_accepted
+            && !parts.is_empty()
+            && resume < parts.len()
+            && (staged_prefix.is_none() || resume > 0);
+        let mut restarted = false;
+        'delivery: loop {
+            if !transmit {
+                let bytes = arkret_canonical::canonical_json_bytes(&confirmation)
                     .map_err(|_| unavailable())?;
-            let code = problem.error_code().ok_or_else(unavailable)?;
-            if code != ErrorCode::FailedPrecondition {
-                return Err(AppError::from_rejection(
-                    code,
-                    "governor refused recovery scope cleanup",
-                ));
+                let peer = crate::routing::federation::outbox::signed_peer_request(
+                    state,
+                    destination.as_str(),
+                    arkret_wire::PATH_PEER_MLS_RECOVERY_SCOPE_CLEANUP,
+                    &bytes,
+                    2 * 1024 * 1024,
+                )
+                .await
+                .map_err(|_| unavailable())?;
+                if peer.status == 200 {
+                    let result = serde_json::from_slice::<PeerResponse>(&peer.body)
+                        .map_err(|_| unavailable())?;
+                    confirmation
+                        .validate_response(&result)
+                        .map_err(|_| unavailable())?;
+                    response = Some(result);
+                    break;
+                }
+                let problem =
+                    serde_json::from_slice::<arkret_wire::problem_details::Problem>(&peer.body)
+                        .map_err(|_| unavailable())?;
+                let code = problem.error_code().ok_or_else(unavailable)?;
+                if code != ErrorCode::FailedPrecondition {
+                    return Err(AppError::from_rejection(
+                        code,
+                        "governor refused recovery scope cleanup",
+                    ));
+                }
+                if !problem
+                    .extensions
+                    .get("reason_code")
+                    .is_some_and(|v| v == "census_page_missing")
+                {
+                    break;
+                }
+                if previously_accepted || restarted || parts.is_empty() {
+                    return Err(unavailable());
+                }
+                resume = 0;
+                restarted = true;
             }
-            None
+            for (index, part) in parts.iter().enumerate().skip(resume) {
+                let bytes =
+                    arkret_canonical::canonical_json_bytes(part).map_err(|_| unavailable())?;
+                let peer = crate::routing::federation::outbox::signed_peer_request(
+                    state,
+                    destination.as_str(),
+                    arkret_wire::PATH_PEER_MLS_RECOVERY_SCOPE_CLEANUP,
+                    &bytes,
+                    2 * 1024 * 1024,
+                )
+                .await
+                .map_err(|_| unavailable())?;
+                if peer.status != 200 {
+                    let problem =
+                        serde_json::from_slice::<arkret_wire::problem_details::Problem>(&peer.body)
+                            .map_err(|_| unavailable())?;
+                    let code = problem.error_code().ok_or_else(unavailable)?;
+                    if code == ErrorCode::FailedPrecondition && resume > 0 && !restarted {
+                        // The governor's lease may have expired before the local checkpoint.
+                        transmit = false;
+                        continue 'delivery;
+                    }
+                    let mut error = AppError::from_rejection(code, "governor refused census page");
+                    if code == ErrorCode::RateLimited
+                        && let Some(ms) = problem.retry_after_ms()
+                    {
+                        error = error.with_wire_detail("retry_after_ms", ms);
+                    }
+                    if code == ErrorCode::PayloadTooLarge
+                        && problem
+                            .extensions
+                            .get("reason_code")
+                            .is_some_and(|v| v == "census_staging_capacity_exceeded")
+                    {
+                        error = error.with_reason_code("census_staging_capacity_exceeded");
+                    }
+                    return Err(error);
+                }
+                let result = serde_json::from_slice::<PeerResponse>(&peer.body)
+                    .map_err(|_| unavailable())?;
+                part.validate_response(&result).map_err(|_| unavailable())?;
+                let checkpoint = Delivery {
+                    staged_prefix: Some((generation, index + 1)),
+                    source: &source,
+                    response: Some(&result),
+                    realm: None,
+                    original_resolution: None,
+                    delivery_resolution: None,
+                };
+                if !matches!(
+                    bound
+                        .native(state, &session, &request, None, Some(&checkpoint))
+                        .await?,
+                    Admission::Reserved(_)
+                ) {
+                    return Err(unavailable());
+                }
+            }
+            // Issue the observation after the final page has been acknowledged.
+            source = match bound
+                .native(state, &session, &request, Some(&issue), None)
+                .await?
+            {
+                Admission::Issued(fresh)
+                    if fresh.attestation.census_commitment
+                        == source.attestation.census_commitment =>
+                {
+                    fresh
+                }
+                _ => return Err(unavailable()),
+            };
+            confirmation = Transfer::Finalize(source.finalize());
+            transmit = false;
         }
+        response
     };
     let current = locate(state, &request.effective_scope).await?;
     if current.authority.current_service_id() != destination {
@@ -510,6 +667,7 @@ pub(super) async fn reconcile(
         (None, None)
     };
     let delivery = Delivery {
+        staged_prefix: None,
         source: &source,
         response: response.as_ref(),
         realm: Some((&current.authority, &current.bundle, &current.keys)),
@@ -529,7 +687,7 @@ pub(super) async fn reconcile(
     }
 }
 
-#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(operation_id="ak.peer.mls.recovery_scope.command.reconcile",request_body=Source,tags("mls.rs")))]
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(operation_id="ak.peer.mls.recovery_scope.command.reconcile",request_body=Transfer,tags("mls.rs")))]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(super) async fn reconcile_peer(
     depot: &mut Depot,
@@ -538,22 +696,32 @@ pub(super) async fn reconcile_peer(
     let state = depot.get_typed::<AppState>().expect("state injected");
     let peer = crate::routing::events::peer::authenticated_peer_context(state, req, true).await?;
     let source = req
-        .parse_json::<Source>()
+        .parse_json::<Transfer>()
         .await
         .map_err(|_| crate::app_error!(SchemaViolation, "invalid recovery cleanup source"))?;
     let local = state.service_core_id();
-    arkret_identity::content_scope_cleanup::verify_content_recovery_scope_cleanup_source(
-        &source,
-        &peer.source_service_id,
-        &local,
-        arkret_canonical::Timestamp::now(),
-    )
-    .map_err(|_| missing())?;
+    if arkret_canonical::canonical_json_bytes(&source)
+        .map_err(|_| unavailable())?
+        .len()
+        > 8 * 1024 * 1024
+    {
+        return Err(crate::app_error!(
+            PayloadTooLarge,
+            "recovery request exceeds 8 MiB"
+        ));
+    }
+    source
+        .validate_shape()
+        .map_err(|_| crate::app_error!(SchemaViolation, "invalid recovery census"))?;
+    let entry = match &source {
+        Transfer::Inline(s) => &s.attestation.inventory_entry,
+        Transfer::Finalize(s) => &s.attestation.inventory_entry,
+        Transfer::Predecessors(p) => &p.intent.inventory_entry,
+        Transfer::Superseded(p) => &p.intent.inventory_entry,
+    };
     let located = resolve_verified_authority_of_service(
         state,
-        source
-            .attestation
-            .inventory_entry
+        entry
             .effective_scope
             .require_realm_id()
             .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,

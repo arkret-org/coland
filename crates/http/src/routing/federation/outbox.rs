@@ -1303,7 +1303,7 @@ impl FederationDispatcher {
                     &lease_token,
                     row.attempts.saturating_add(1),
                     None,
-                    error_code::TRANSPORT_ERROR,
+                    "fanout_authority_unavailable",
                     excerpt(&format!("fanout_authority_unavailable: {error}")),
                     None,
                     now_unix_secs(),

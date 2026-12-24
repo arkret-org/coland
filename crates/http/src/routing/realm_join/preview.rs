@@ -13,12 +13,12 @@ use arkret_models_collaboration::events_payloads::preview::PreviewPolicyPayloadV
 use arkret_models_kernel::events_payloads::realm::RealmProfile;
 use arkret_models_kernel::governance::realm_join_intake::{
     PUBLIC_PREVIEW_DISPLAY_NAME_MAX_CHARS, PeerRealmJoinPreviewRequestBody,
-    PeerRealmJoinPreviewResponseBody, RealmPublicPreview, SelfRealmJoinPreviewRequestBody,
-    SelfRealmJoinPreviewResponseBody,
+    PeerRealmJoinPreviewResponseBody, RealmJoinIntent, RealmPublicPreview,
+    SelfRealmJoinPreviewRequestBody, SelfRealmJoinPreviewResponseBody,
 };
 use arkret_wire::{
-    AccountId, ActorId, Base64UrlString, CurrentSelector, CurrentState, DidCoreId, HistoryAccess,
-    InviteId, JoinRule, RealmId,
+    AccountId, Base64UrlString, CurrentSelector, CurrentState, DidCoreId, HistoryAccess, JoinRule,
+    RealmId,
 };
 use base64::Engine as _;
 use coland_http::error::AppError;
@@ -31,7 +31,7 @@ use crate::state::AppState;
 /// Every peer preview answer, disclosed or not, is held to at least this
 /// duration so that unknown, hidden, non-governed and mismatched targets fall
 /// into one timing bucket with the successful path.
-const PEER_PREVIEW_TIMING_FLOOR: Duration = Duration::from_millis(150);
+pub(super) const PEER_PREVIEW_TIMING_FLOOR: Duration = Duration::from_millis(150);
 
 /// Registered `max_canonical_body_bytes` of the peer preview operation, also
 /// the bound applied to its response.
@@ -41,7 +41,7 @@ const PEER_PREVIEW_PATH: &str = "/_arkret/peer/realm-joins/preview";
 
 /// The single non-enumerating failure for every target the governance
 /// Station does not disclose.
-fn preview_not_found() -> AppError {
+pub(super) fn preview_not_found() -> AppError {
     AppError::not_found("Realm preview not found")
 }
 
@@ -111,6 +111,7 @@ async fn resolve_self_preview(
         }
     })?;
     let peer_request = PeerRealmJoinPreviewRequestBody {
+        intent: None,
         request_id: body.request_id.clone(),
         realm_id: body.target.realm_id.clone(),
         requester_account_id: account_id,
@@ -179,114 +180,88 @@ async fn answer_peer_preview(
 }
 
 /// The governance Station's own answer. Every non-disclosing branch returns
-/// the same `not_found`; only a storage fault surfaces as an internal error.
+/// the same `not_found`. Only eligible intents can see a precondition failure.
 pub(super) async fn governance_preview(
     state: &AppState,
     request: &PeerRealmJoinPreviewRequestBody,
 ) -> Result<RealmPublicPreview, AppError> {
-    let authorities = state.authority_commits();
-    let Some(authority) = authorities
-        .current_authority(&request.realm_id)
+    let cut = state
+        .invite_requests()
+        .realm_join_preview_cut(request, &state.service_core_id(), crate::wire::now())
         .await
-        .map_err(|error| AppError::internal(error.to_string()))?
-    else {
-        return Err(preview_not_found());
-    };
-    if authority.service_id != state.service_core_id() {
-        return Err(preview_not_found());
-    }
-    let link_holder = if request.realm_invite_link_id.is_some() {
-        state
-            .invite_requests()
-            .check_realm_invite_link_preview(request, crate::wire::now())
-            .await
-            .map_err(|error| match error {
-                coland_storage::PersistenceError::NotFound(_)
-                | coland_storage::PersistenceError::Conflict(_) => preview_not_found(),
-                other => AppError::internal(other.to_string()),
-            })?;
-        true
-    } else {
-        false
-    };
-    let invited = match &request.invite_id {
-        Some(invite_id) => {
-            if !invite_binds_requester(
-                state,
-                &request.realm_id,
-                invite_id,
-                &request.requester_account_id,
-            )
-            .await?
-            {
-                return Err(preview_not_found());
-            }
-            true
-        }
-        None => false,
-    };
-    let member = authorities
-        .local_current_member_joined(
-            &request.realm_id,
-            &ActorId::account(request.requester_account_id.clone()),
-            &authority.service_id,
-        )
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    let Some(material) = authorities
-        .realm_state_snapshot_material(&request.realm_id)
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?
-    else {
-        return Err(preview_not_found());
-    };
-    if material.governance_generation != authority.generation {
-        return Err(governance_unavailable(
-            "the governing tenure changed while the preview was read",
-        ));
-    }
-    let Some(policy) = singleton_value(
+        .map_err(|error| match error {
+            coland_storage::PersistenceError::NotFound(_)
+            | coland_storage::PersistenceError::Conflict(_) => preview_not_found(),
+            other => governance_unavailable(other),
+        })?;
+    let material = cut.material;
+    let policy = singleton_value(
         &material.current_state_entries,
         &CurrentSelector::RealmSettings,
     )
     .and_then(|value| value.get("preview_policy"))
-    .and_then(|value| serde_json::from_value::<PreviewPolicyPayloadValue>(value.clone()).ok()) else {
-        return Err(preview_not_found());
-    };
-    disclose(
-        &policy,
+    .and_then(|value| serde_json::from_value::<PreviewPolicyPayloadValue>(value.clone()).ok());
+    let preview = disclose(
+        policy.as_ref(),
         PreviewAudience {
-            invited,
-            member,
-            link_holder,
+            invited: request.invite_id.is_some(),
+            member: cut.membership == "join",
+            link_holder: request.realm_invite_link_id.is_some(),
         },
         &request.realm_id,
         material.governance_generation,
+        cut.mls_activated,
         &material.current_state_entries,
     )
-    .ok_or_else(preview_not_found)
+    .ok_or_else(preview_not_found)?;
+    preflight(
+        request,
+        preview.join_rule.clone(),
+        &cut.membership,
+        cut.cooldown,
+    )?;
+    Ok(preview)
 }
 
-/// One read-only cut joins the directed Invite typed current results with its
-/// accepted create Event. A holder-private delivery or a stale InviteId cannot
-/// turn into a preview entitlement.
-async fn invite_binds_requester(
-    state: &AppState,
-    realm_id: &RealmId,
-    invite_id: &InviteId,
-    requester: &AccountId,
-) -> Result<bool, AppError> {
-    let candidates = state
-        .invite_requests()
-        .open_directed_invites_for_invitee(requester, Some(realm_id))
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    let at = crate::wire::now();
-    Ok(candidates.into_iter().any(|invite| {
-        invite.invite_id == *invite_id
-            && invite.state == arkret_wire::InviteState::Pending
-            && invite.expires_at > at
-    }))
+fn precondition() -> AppError {
+    crate::app_error!(FailedPrecondition, "Realm entry precondition failed")
+}
+
+fn preflight(
+    request: &PeerRealmJoinPreviewRequestBody,
+    rule: JoinRule,
+    membership: &str,
+    cooldown: bool,
+) -> Result<(), AppError> {
+    use JoinRule::*;
+    if membership == "ban"
+        || (request.invite_id.is_none()
+            && request.realm_invite_link_id.is_none()
+            && !matches!(rule, Public | Knock | Restricted | KnockRestricted))
+    {
+        return Err(preview_not_found());
+    }
+    let Some(intent) = &request.intent else {
+        return Ok(());
+    };
+    let required = match intent {
+        RealmJoinIntent::MemberJoin if matches!(rule, Public | Restricted) => "leave",
+        RealmJoinIntent::Knock if matches!(rule, Knock | KnockRestricted) => "leave",
+        RealmJoinIntent::InviteAccept { .. } | RealmJoinIntent::InviteLinkAccept { .. }
+            if rule != Closed =>
+        {
+            if rule == KnockRestricted {
+                "knock"
+            } else {
+                "leave"
+            }
+        }
+        _ => return Err(preview_not_found()),
+    };
+    if cooldown || membership != required {
+        return Err(precondition());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -299,8 +274,7 @@ struct PreviewAudience {
 impl PreviewAudience {
     /// A peer requester is always an authenticated Account; the invited and
     /// member classes are added only from this Station's accepted state.
-    /// Knock applicant, restricted claim and link-token audiences have no
-    /// accepted source on this path and are never assumed.
+    /// Link-token entitlement comes from the verified proof at this cut.
     fn admitted_by(self, audiences: &[String]) -> bool {
         audiences.iter().any(|audience| match audience.as_str() {
             "anonymous" | "authenticated" => true,
@@ -327,18 +301,16 @@ fn singleton_value<'a>(
 /// Build the disclosed preview from one governing cut. The required members
 /// always come from the committed `realm_join_rule` and `realm_history_access`
 /// results; `display_name` is disclosed only when the policy lists `title` and
-/// the committed profile carries a valid one. `None` means nothing may be
-/// disclosed to this audience.
+/// the committed profile carries a valid one. A missing policy still permits
+/// the minimal result. Missing required current values fail closed.
 fn disclose(
-    policy: &PreviewPolicyPayloadValue,
+    policy: Option<&PreviewPolicyPayloadValue>,
     audience: PreviewAudience,
     realm_id: &RealmId,
     governance_generation: u64,
+    mls_activated: bool,
     entries: &[CurrentState],
 ) -> Option<RealmPublicPreview> {
-    if policy.preview_kind == "none" || !audience.admitted_by(&policy.audiences) {
-        return None;
-    }
     let join_rule = singleton_value(entries, &CurrentSelector::RealmSettings)
         .and_then(|value| value.get("join_rule"))
         .and_then(|value| serde_json::from_value::<JoinRule>(value.clone()).ok())?;
@@ -346,9 +318,11 @@ fn disclose(
         .and_then(|value| value.get("history_access"))
         .and_then(|value| serde_json::from_value::<HistoryAccess>(value.clone()).ok())?;
     let display_name = policy
-        .fields
-        .iter()
-        .any(|field| field == "title")
+        .is_some_and(|p| {
+            p.preview_kind != "none"
+                && audience.admitted_by(&p.audiences)
+                && p.fields.iter().any(|field| field == "title")
+        })
         .then(|| singleton_value(entries, &CurrentSelector::RealmProfile))
         .flatten()
         .and_then(|value| serde_json::from_value::<RealmProfile>(value.clone()).ok())
@@ -361,6 +335,7 @@ fn disclose(
         join_rule,
         history_access,
         governance_generation,
+        mls_activated,
         display_name,
     };
     preview.validate().ok()?;
@@ -371,7 +346,7 @@ fn disclose(
 /// authentication. The requester's own bearer or session credential is never
 /// forwarded: the request names the complete requester Account, which the
 /// governance Station binds to this Station's `Source-Service-ID`.
-async fn request_peer_preview(
+pub(super) async fn request_peer_preview(
     state: &AppState,
     governance: &DidCoreId,
     request: &PeerRealmJoinPreviewRequestBody,
@@ -430,6 +405,9 @@ async fn request_peer_preview(
         .map_err(governance_unavailable)?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Err(preview_not_found());
+    }
+    if response.status() == reqwest::StatusCode::CONFLICT && request.intent.is_some() {
+        return Err(precondition());
     }
     if !response.status().is_success() {
         return Err(governance_unavailable(format!(

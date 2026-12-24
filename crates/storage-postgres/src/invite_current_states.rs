@@ -632,7 +632,16 @@ pub(crate) async fn check_accept(
         },
     )?;
     crate::member_state_admission::require_invitation_entry(conn, event).await?;
-    let token = crate::ids::parse_event_id(payload.invite_id.event_id().as_str())
+    require_directed_source(conn, &event_realm_id, &payload.invite_id, at).await
+}
+
+async fn require_directed_source(
+    conn: &mut AsyncPgConnection,
+    event_realm_id: &arkret_wire::RealmId,
+    id: &InviteId,
+    at: arkret_canonical::Timestamp,
+) -> PersistenceResult<arkret_canonical::Timestamp> {
+    let token = crate::ids::parse_event_id(id.event_id().as_str())
         .ok_or_else(|| corrupt("invalid Invite ID"))?;
     let source = diesel::sql_query(
         "SELECT e.envelope FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
@@ -644,6 +653,9 @@ pub(crate) async fn check_accept(
     .await
     .map_err(PersistenceError::database)?;
     let source: arkret_wire::Event = serde_json::from_value(source.envelope).map_err(corrupt)?;
+    RealmAuthorizationCut::read(conn, event_realm_id, &source.actor_id)
+        .await?
+        .require_live_invitation_creator(&source, at)?;
     let create: InviteCreatePayload = typed_payload(&source)?;
     if at >= create.expires_at {
         return Err(PersistenceError::NotFound("invitation not found".into()));
@@ -772,36 +784,75 @@ impl coland_storage::InviteCurrentStateStore for PgInviteCurrentStateStore {
         crate::member_state_admission::join_policy(&mut conn, realm).await
     }
 
-    async fn check_realm_invite_link_preview(
+    async fn realm_join_preview_cut(
         &self,
         request: &arkret_models_kernel::governance::realm_join_intake::PeerRealmJoinPreviewRequestBody,
+        governor: &arkret_wire::DidCoreId,
         at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<()> {
+    ) -> PersistenceResult<coland_storage::RealmJoinPreviewCut> {
+        use arkret_models_kernel::governance::realm_join_intake::RealmJoinIntent;
         use diesel_async::AsyncConnection as _;
-        let id = request
-            .realm_invite_link_id
-            .as_ref()
-            .ok_or_else(|| PersistenceError::NotFound("Realm invite link not found".into()))?;
-        let proof = request
-            .link_proof
-            .as_ref()
-            .ok_or_else(|| PersistenceError::NotFound("Realm invite link not found".into()))?;
+        let realm = &request.realm_id;
+        let account = &request.requester_account_id;
+        let actor = ActorId::account(account.clone());
+        let hidden = || PersistenceError::NotFound("Realm preview not found".into());
         let mut conn = crate::pg_conn(&self.pool).await?;
         conn.transaction::<_, crate::PgTransactionError, _>(async |conn| {
-            crate::realm_invite_links::preview_in_connection(
-                conn,
-                &request.realm_id,
-                id,
-                &request.requester_account_id,
-                &request.request_id,
-                proof,
-                at,
-            )
-            .await?;
-            Ok(())
-        })
-        .await
-        .map_err(crate::PgTransactionError::into_persistence)
+            diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *conn).await?;
+            let facts = diesel::sql_query("SELECT jsonb_build_object(
+                 'membership', COALESCE((SELECT membership FROM member_state_current_states WHERE realm_id=$1 AND member_id=$3),'leave'),
+                 'activated', EXISTS(SELECT 1 FROM canonical_events WHERE realm_id=$1 AND state='committed' AND kind='ak.mls.genesis' AND scope_ref->>'kind'='realm'))
+                 AS value FROM realm_authorities WHERE realm_id=$1 AND service_id=$2")
+                .bind::<Text,_>(realm.as_str()).bind::<Text,_>(governor.as_str()).bind::<Text,_>(actor.to_string())
+                .get_result::<ValueRow>(&mut *conn).await.optional()?.ok_or_else(hidden)?.value;
+            let membership = facts["membership"].as_str().ok_or_else(hidden)?.to_owned();
+            if membership=="ban" {return Err(hidden().into())}
+            if let Some(id) = &request.realm_invite_link_id {
+                crate::realm_invite_links::preview_in_connection(
+                    conn, realm, id, account, &request.request_id,
+                    request.link_proof.as_ref().ok_or_else(hidden)?,
+                    matches!(request.intent, Some(RealmJoinIntent::InviteLinkAccept {..})), at,
+                ).await?;
+            }
+            if let Some(id) = &request.invite_id {
+                if locked_lifecycle(conn, realm.as_str(),id).await? != Some(InviteState::Pending)
+                    || directed_invitee(conn, realm.as_str(),id).await?.as_ref()!=Some(account) {
+                    return Err(hidden().into());
+                }
+                require_directed_source(conn,realm,id,at).await?;
+            }
+            let mut cooldown = false;
+            if let Some(policy) = crate::member_state_admission::join_policy_candidate(conn,realm).await? {
+                for gate in policy["gates"].as_array().ok_or_else(hidden)? {
+                    match gate["kind"].as_str() {
+                        Some("principal_admission") => {
+                            let fields=gate.as_object().ok_or_else(hidden)?;
+                            let did=if fields.contains_key("allowed_did_methods") {
+                                let value=diesel::sql_query("SELECT value->'did' AS value FROM principal_resolution_current_states WHERE principal_id=$1 AND station_id=$2")
+                                  .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str())
+                                  .get_result::<ValueRow>(&mut *conn).await.optional()?.ok_or_else(hidden)?.value;
+                                Some(serde_json::from_value::<arkret_wire::Did>(value).map_err(|_|hidden())?)
+                            } else {None};
+                            if !coland_domain::reducer::principal_admission_gate_allows(fields,&actor.to_string(),coland_domain::reducer::PrincipalAdmissionSubjectClass::Human,did.as_ref()) {
+                                return Err(hidden().into());
+                            }
+                        }
+                        Some("cooldown") if request.intent.is_some() => {
+                            let interval=gate["min_interval_since_leave_ms"].as_i64().filter(|v|*v>=0).ok_or_else(hidden)?;
+                            let threshold=at.checked_sub(jiff::SignedDuration::from_millis(interval)).ok_or_else(hidden)?;
+                            cooldown |= diesel::sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON c.event_pk=e.pk
+                                WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.member.state' AND e.envelope->'actor_id'=$2
+                                AND e.envelope->'payload'->'member_actor_id'=$2 AND e.envelope->'payload'->>'membership'='leave' AND c.committed_at>$3)) AS value")
+                                .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(serde_json::json!(actor)).bind::<Timestamptz,_>(threshold)
+                                .get_result::<ValueRow>(&mut *conn).await?.value==true;
+                        }
+                        _=>{}
+                    }
+                }
+            }
+            let material=crate::authority_commit::realm_state_snapshot_material_in_connection(conn,realm).await?.ok_or_else(hidden)?;
+            Ok(coland_storage::RealmJoinPreviewCut {material,membership,cooldown,mls_activated:facts["activated"]==true})
+        }).await.map_err(crate::PgTransactionError::into_persistence)
     }
 
     async fn invites_in_realm(

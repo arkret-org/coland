@@ -254,7 +254,7 @@ pub(crate) async fn commit_sidecar_main_strand_in_connection(
     .await
 }
 
-/// Only the validated four-Event Direct Conversation founding transaction may
+/// Only the validated five-Event Direct Conversation founding transaction may
 /// write its main Strand without an earlier capability basis. The fourth
 /// Event shares one atomic acceptance cut with the two founding joins.
 pub(crate) async fn commit_direct_conversation_founding_strand_in_connection(

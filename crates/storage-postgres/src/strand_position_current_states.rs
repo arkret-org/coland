@@ -323,7 +323,7 @@ pub(crate) async fn commit_authority_position_in_connection(
             .get("max_active_strand_count")
             .and_then(Value::as_i64)
         {
-            let counts = diesel::sql_query("SELECT COUNT(DISTINCT p.strand_id) FILTER (WHERE s.value->>'state' IN ('active','archived')) AS count, COUNT(*) FILTER (WHERE s.value->>'state' IS NULL OR s.value->>'state' NOT IN ('active','archived','redacted','tombstoned')) AS invalid_count FROM strand_position_current_states p JOIN strand_current_states s ON s.strand_id=p.strand_id AND s.realm_id=p.realm_id WHERE p.realm_id=$1 AND p.board_space_id=$2 AND p.value->>'list_space_id'=$3")
+            let counts = diesel::sql_query("SELECT COUNT(DISTINCT p.strand_id) FILTER (WHERE s.value->>'state' IN ('active','archived')) AS count, COUNT(*) FILTER (WHERE s.value->>'state' IS NULL OR s.value->>'state' NOT IN ('active','archived','redacted','tombstoned')) AS invalid_count FROM strand_position_current_states p LEFT JOIN strand_current_states s ON s.strand_id=p.strand_id AND s.realm_id=p.realm_id WHERE p.realm_id=$1 AND p.board_space_id=$2 AND p.value->>'list_space_id'=$3")
                 .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(board.as_str())
                 .bind::<Text,_>(destination.as_str()).get_result::<CountRow>(&mut *conn).await.map_err(PersistenceError::database)?;
             if counts.invalid_count != 0 {
@@ -351,7 +351,7 @@ pub(crate) async fn commit_authority_position_in_connection(
                             count_after = counts.count + additional,
                             list_policy_commit_id = %list.space_commit_id,
                             list_policy_stream_position = list.space_position,
-                            "Strand move attempts to exceed List WIP limit"
+                            "Strand placement attempts to exceed List WIP limit"
                         )
                     }
                     Some("reject") => {

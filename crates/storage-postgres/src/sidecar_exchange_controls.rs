@@ -1,25 +1,11 @@
 //! Durable exchange controls at one accepted native Sidecar cut.
 
 use arkret_models_collaboration::events_payloads::sidecar::SidecarExchangeControlPayload;
-use arkret_models_collaboration::sidecar::{
-    SidecarExchangeControlAssertion, SidecarExchangeControlsValue,
-};
-use arkret_models_kernel::exact_current_state::CanonicalEventDot;
 use arkret_wire::{Event, EventKind, StreamCommit, StreamRef};
 use coland_storage::{ConflictCode, PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
 use diesel_async::AsyncPgConnection;
-use horme::{OptionalExtension, RunQueryDsl};
-
-#[derive(diesel::QueryableByName)]
-struct Current {
-    #[diesel(sql_type = Jsonb)]
-    value: serde_json::Value,
-    #[diesel(sql_type = Jsonb)]
-    source_stream_ref: serde_json::Value,
-    #[diesel(sql_type = BigInt)]
-    current_stream_position: i64,
-}
+use horme::RunQueryDsl;
 
 fn refused(code: ConflictCode, detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Conflict(format!("{code}: {detail}"))
@@ -61,10 +47,6 @@ pub(crate) async fn commit_in_connection(
             "Sidecar control requires its exact native stream and direct controller".to_owned(),
         ));
     }
-    let context =
-        serde_json::to_value(&payload.strand_context()).map_err(PersistenceError::database)?;
-    let digest = arkret_canonical::canonical_sha256(&payload.strand_context())
-        .map_err(PersistenceError::database)?;
     if authorize {
         let project = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
         let account = event.actor_id.as_account_id().ok_or_else(|| {
@@ -106,57 +88,22 @@ pub(crate) async fn commit_in_connection(
     }
     let source = serde_json::to_value(&stream).map_err(PersistenceError::database)?;
     let position = i64::try_from(commit.stream_position).map_err(PersistenceError::database)?;
-    let previous = diesel::sql_query(
-        "SELECT value,source_stream_ref,current_stream_position \
-         FROM sidecar_exchange_controls_current_states \
-         WHERE sidecar_id=$1 AND context_ref_digest=$2 FOR UPDATE",
-    )
-    .bind::<Text, _>(sidecar_id.as_str())
-    .bind::<Text, _>(&digest)
-    .get_result::<Current>(&mut *conn)
-    .await
-    .optional()
-    .map_err(PersistenceError::database)?;
-    let current = match previous {
-        Some(previous) => {
-            if previous.source_stream_ref != source || previous.current_stream_position >= position
-            {
-                return Err(refused(
-                    ConflictCode::FailedPrecondition,
-                    "Sidecar control does not extend its current stream",
-                ));
-            }
-            serde_json::from_value::<SidecarExchangeControlsValue>(previous.value)
-                .map_err(corrupt)?
-        }
-        None => SidecarExchangeControlsValue::new(Vec::new()).map_err(corrupt)?,
-    };
-    current
-        .validate_for_context(&payload.strand_context())
-        .map_err(corrupt)?;
-    let current = current
-        .with_assertion(SidecarExchangeControlAssertion {
-            tag_id: CanonicalEventDot::new(event.event_id.clone(), 0).map_err(corrupt)?,
-            value: payload.clone(),
-        })
-        .map_err(corrupt)?;
     let changed = diesel::sql_query(
-        "INSERT INTO sidecar_exchange_controls_current_states \
-         (sidecar_id,context_ref_digest,context_ref,current_commit_id,current_stream_position,source_stream_ref,value,updated_at) \
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8) \
-         ON CONFLICT(sidecar_id,context_ref_digest) DO UPDATE SET \
-         current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position, \
-         value=EXCLUDED.value,updated_at=EXCLUDED.updated_at \
-         WHERE sidecar_exchange_controls_current_states.context_ref=EXCLUDED.context_ref \
-           AND sidecar_exchange_controls_current_states.source_stream_ref=EXCLUDED.source_stream_ref",
+        "INSERT INTO sidecar_exchange_controls_current_states AS held
+         (sidecar_id,strand_id,control_event_id,current_commit_id,current_stream_position,source_stream_ref,value,updated_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT(sidecar_id,strand_id,control_event_id) DO UPDATE
+         SET value=held.value WHERE held.current_commit_id=EXCLUDED.current_commit_id
+           AND held.current_stream_position=EXCLUDED.current_stream_position
+           AND held.source_stream_ref=EXCLUDED.source_stream_ref AND held.value=EXCLUDED.value",
     )
     .bind::<Text, _>(sidecar_id.as_str())
-    .bind::<Text, _>(digest)
-    .bind::<Jsonb, _>(context)
+    .bind::<Text, _>(payload.strand_id.as_str())
+    .bind::<Text, _>(event.event_id.as_str())
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<BigInt, _>(position)
     .bind::<Jsonb, _>(source)
-    .bind::<Jsonb, _>(serde_json::to_value(current).map_err(PersistenceError::database)?)
+    .bind::<Jsonb, _>(serde_json::to_value(payload.encrypted_payload).map_err(PersistenceError::database)?)
     .bind::<Timestamptz, _>(commit.committed_at)
     .execute(conn)
     .await

@@ -448,6 +448,7 @@ async fn admit_mls_event_inner(
             recovery_policy_approval: None,
             mls_group_state_material: None,
             mls_join_keypackage_grant: None,
+            authority_locator_hints: None,
             event: event.clone(),
             approval_signatures: native_request
                 .as_ref()
@@ -607,21 +608,38 @@ pub(super) async fn verify_genesis(
     event: &Event,
     genesis_material: Option<&MlsGroupStateMaterial>,
 ) -> ServiceResult<MlsStateInstallation> {
+    verify_genesis_material(state, event, genesis_material, false).await
+}
+
+pub(super) async fn verify_founding_genesis(
+    state: &AppState,
+    event: &Event,
+    genesis_material: Option<&MlsGroupStateMaterial>,
+) -> ServiceResult<MlsStateInstallation> {
+    verify_genesis_material(state, event, genesis_material, true).await
+}
+
+async fn verify_genesis_material(
+    state: &AppState,
+    event: &Event,
+    genesis_material: Option<&MlsGroupStateMaterial>,
+    founding: bool,
+) -> ServiceResult<MlsStateInstallation> {
     let payload: MlsGenesisPayload = payload(event)?;
     payload.validate().map_err(schema)?;
     let authority = &payload.creator_leaf_authority;
     if payload.effective_scope() != &event.scope_ref {
-        return Err(binding_mismatch(
-            "the Genesis binding names another effective scope",
-        ));
+        return Err(binding_mismatch("Genesis scope mismatch"));
     }
+    // The pair slot, not the current MLS epoch, decides exact founding replay.
     // H checks duplicates against the original signed Event before
     // rejecting a second private Genesis under the locked stream head.
-    if state
-        .authority_commits()
-        .sidecar_private_realm_id(&event.scope_ref)
-        .await?
-        .is_none()
+    if !founding
+        && state
+            .authority_commits()
+            .sidecar_private_realm_id(&event.scope_ref)
+            .await?
+            .is_none()
         && state
             .mls_groups()
             .current(&event.scope_ref)
@@ -1768,7 +1786,8 @@ mod tests {
         }));
 
         let mut wrong_binding = event.clone();
-        wrong_binding.payload.get_mut("governance_binding").unwrap()["realm_id"] = serde_json::json!(arkret_wire::RealmId::from_event_id(&event.event_id));
+        wrong_binding.payload.get_mut("governance_binding").unwrap()["realm_id"] =
+            serde_json::json!(arkret_wire::RealmId::from_event_id(&event.event_id));
         let error = verify_commit(&state, &wrong_binding, &material)
             .await
             .unwrap_err();

@@ -419,7 +419,6 @@ mod tests {
                 expires_at: None,
                 binding: DeviceAuthorizationBindingKind::RegistrationAnchor,
                 authorized_device_generation: 1,
-                applet_id: None,
             },
         );
         let early = start - jiff::SignedDuration::from_secs(60);

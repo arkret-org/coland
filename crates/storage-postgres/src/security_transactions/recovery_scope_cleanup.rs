@@ -137,7 +137,26 @@ pub(super) async fn reserve(
         .payload
         .as_i64()
         .ok_or_else(|| unavailable("invalid intent id"))?;
+    let progress=sql_query("SELECT jsonb_build_array(staged_generation,staged_pages,staged_until>clock_timestamp(),
+        EXISTS(SELECT 1 FROM content_recovery_cleanup_challenges c WHERE c.intent_id=i.id AND c.observed_state IS NOT NULL),
+        staged_until-interval '900 seconds')
+        AS payload FROM content_recovery_cleanup_intents i WHERE id=$1")
+        .bind::<BigInt,_>(intent_id).get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?.payload;
+    let last_stage: Option<arkret_canonical::Timestamp> =
+        serde_json::from_value(progress[4].clone()).map_err(unavailable)?;
     let reservation = RecoveryScopeCleanupReservation {
+        previously_accepted: progress[3] == true,
+        staged_prefix: progress[0].as_u64().map(|generation| {
+            (
+                generation,
+                if progress[2] == true {
+                    progress[1].as_u64().unwrap_or(0) as usize
+                } else {
+                    // Probe the durable receipt before resending an expired prefix.
+                    0
+                },
+            )
+        }),
         replacement: replacement.clone(),
         inventory_entry: entry,
         predecessor_authorization_event_refs: predecessors,
@@ -181,8 +200,8 @@ pub(super) async fn reserve(
         .map(|original| {
             let source: coland_storage::RecoveryScopeCleanupSource =
                 serde_json::from_slice(&original.source_bytes).map_err(unavailable)?;
-            if source.attestation.superseded_endpoints != reservation.superseded_endpoints
-                || source.attestation.predecessor_authorization_event_refs
+            if source.superseded_endpoints != reservation.superseded_endpoints
+                || source.predecessor_authorization_event_refs
                     != reservation.predecessor_authorization_event_refs
             {
                 return Err(unavailable(
@@ -202,16 +221,26 @@ pub(super) async fn reserve(
         if source != delivery.source {
             return Err(unavailable("delivery source differs from frozen request"));
         }
-        receipt::accept(
-            conn,
-            intent_id,
-            &original.challenge_base64url,
-            request,
-            &inventory,
-            source,
-            delivery,
-        )
-        .await?
+        if let Some((generation, count)) = delivery.staged_prefix {
+            sql_query("UPDATE content_recovery_cleanup_intents SET staged_generation=$2,staged_pages=$3,
+                staged_until=clock_timestamp()+interval '900 seconds' WHERE id=$1 AND custodian='origin'
+                AND (staged_generation IS NULL OR staged_generation<=$2)")
+                .bind::<BigInt,_>(intent_id).bind::<BigInt,_>(i64::try_from(generation).map_err(unavailable)?)
+                .bind::<BigInt,_>(i64::try_from(count).map_err(unavailable)?)
+                .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+            Admission::Reserved(Box::new(reservation))
+        } else {
+            receipt::accept(
+                conn,
+                intent_id,
+                &original.challenge_base64url,
+                request,
+                &inventory,
+                source,
+                delivery,
+            )
+            .await?
+        }
     } else if existing.as_ref().is_some_and(|original| {
         original.observed_state.as_deref() == Some("failed_precondition")
             && original.accepted_at.is_some_and(|at| {
@@ -229,6 +258,7 @@ pub(super) async fn reserve(
                 .zip(retained_source.as_ref())
                 .filter(|(original, source)| {
                     original.observed_state.is_none()
+                        && last_stage.is_none_or(|at| source.attestation.attested_at >= at)
                         && source.attestation.destination_service_id
                             == candidate.attestation.destination_service_id
                         && source.attestation.expires_at > arkret_canonical::Timestamp::now()
@@ -253,9 +283,9 @@ pub(super) async fn reserve(
             if attestation.replacement != reservation.replacement
                 || attestation.inventory_digest != digest
                 || attestation.inventory_entry != reservation.inventory_entry
-                || attestation.predecessor_authorization_event_refs
+                || source.predecessor_authorization_event_refs
                     != reservation.predecessor_authorization_event_refs
-                || attestation.superseded_endpoints != reservation.superseded_endpoints
+                || source.superseded_endpoints != reservation.superseded_endpoints
                 || attestation.nonce_base64url != request.nonce_base64url
             {
                 return Err(unavailable(

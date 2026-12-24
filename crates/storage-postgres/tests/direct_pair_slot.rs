@@ -7,14 +7,14 @@ async fn pair_slot_fences_opposite_winners_within_the_same_trust_domain() {
     let database = TestDatabase::lease().await;
     let mut connection = database.pool().get().await.unwrap();
     connection.batch_execute(r"BEGIN;
-    INSERT INTO direct_conversation_founding_slots VALUES('a','ak:trust_domain:alpha','same','b','d','r1','s','{}','[0,1,2,3]','[0,1,2,3]','k1',now());
+    INSERT INTO direct_conversation_founding_slots VALUES('a','ak:trust_domain:alpha','same','b','d','r1','s','{}','[0,1,2,3,4]','[0,1,2,3,4]','k1',now());
     DO $checks$ BEGIN
       BEGIN
-      INSERT INTO direct_conversation_founding_slots VALUES('b','ak:trust_domain:alpha','same','a','d','r2','s','{}','[0,1,2,3]','[0,1,2,3]','k2',now());
+      INSERT INTO direct_conversation_founding_slots VALUES('b','ak:trust_domain:alpha','same','a','d','r2','s','{}','[0,1,2,3,4]','[0,1,2,3,4]','k2',now());
       RAISE EXCEPTION 'duplicate founding pair accepted';
       EXCEPTION WHEN unique_violation THEN NULL; END;
     END $checks$;
-    INSERT INTO direct_conversation_founding_slots VALUES('b','ak:trust_domain:beta','same','a','d','r2','s','{}','[0,1,2,3]','[0,1,2,3]','k2',now());
+    INSERT INTO direct_conversation_founding_slots VALUES('b','ak:trust_domain:beta','same','a','d','r2','s','{}','[0,1,2,3,4]','[0,1,2,3,4]','k2',now());
     INSERT INTO direct_forward_admissions VALUES ('H','01930e72-4641-7d77-b065-5bada9f23cad','sha256:'||repeat('0',64),'r1');
     DO $checks$ BEGIN
       BEGIN
@@ -23,7 +23,7 @@ async fn pair_slot_fences_opposite_winners_within_the_same_trust_domain() {
       EXCEPTION WHEN unique_violation THEN NULL; END;
       BEGIN
         INSERT INTO direct_forward_admissions VALUES ('H2','01930e72-4641-7d77-b065-5bada9f23cad','sha256:'||repeat('2',64),'absent');
-        RAISE EXCEPTION 'receipt accepted without a four-commit slot';
+        RAISE EXCEPTION 'receipt accepted without a five-commit slot';
       EXCEPTION WHEN foreign_key_violation THEN NULL; END;
       ASSERT (SELECT count(*)=1 FROM direct_forward_admissions WHERE realm_id='r1');
     END $checks$;

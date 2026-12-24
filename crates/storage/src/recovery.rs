@@ -257,6 +257,8 @@ pub enum RecoveryScopeCleanupReader<'a> {
 /// one-entry Station attestation only after the intent transaction commits.
 #[derive(Debug)]
 pub struct RecoveryScopeCleanupReservation {
+    pub previously_accepted: bool,
+    pub staged_prefix: Option<(u64,usize)>,
     pub replacement: arkret_models_crypto::ContentEndpoint,
     pub inventory_entry: arkret_models_crypto::ContentRecoveryInventoryEntry,
     pub predecessor_authorization_event_refs: Vec<arkret_wire::EventId>,
@@ -265,7 +267,7 @@ pub struct RecoveryScopeCleanupReservation {
 }
 
 pub type RecoveryScopeCleanupSource =
-    arkret_models_kernel::content_history::ContentRecoveryScopeCleanupSource;
+    arkret_models_kernel::content_history::ContentRecoveryScopeCleanupInline;
 
 /// Called under the origin intent lock only when no source was issued for
 /// this challenge. All key history and routing inputs must already be local.
@@ -285,6 +287,8 @@ pub struct RecoveryScopeCleanupGovernor<'a> {
 }
 
 pub struct RecoveryScopeCleanupDelivery<'a> {
+    /// Local delivery checkpoint only. Not a signed business observation.
+    pub staged_prefix: Option<(u64,usize)>,
     pub source: &'a RecoveryScopeCleanupSource,
     pub response: Option<&'a arkret_models_crypto::ContentRecoveryScopeCleanupResponseBody>,
     /// Absent only for private streams governed at their fixed home.
@@ -310,7 +314,7 @@ pub enum RecoveryScopeCleanupAdmission {
 pub trait SecurityTransactionStore: Send + Sync {
     async fn reconcile_peer_recovery_scope(
         &self,
-        source: &crate::RecoveryScopeCleanupSource,
+        source: &arkret_models_kernel::content_history::ContentRecoveryScopeCleanupSource,
         caller: &arkret_wire::DidCoreId,
         governor: &crate::RecoveryScopeCleanupGovernor<'_>,
     ) -> PersistenceResult<arkret_models_crypto::ContentRecoveryScopeCleanupResponseBody>;

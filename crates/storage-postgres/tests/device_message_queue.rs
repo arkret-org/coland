@@ -296,7 +296,6 @@ async fn queue_refuses_device_authorizations_the_station_did_not_accept() {
             expires_at: None,
             binding: DeviceAuthorizationBindingKind::AcceptedDevice,
             authorized_device_generation: 1,
-            applet_id: None,
         },
     );
     let authorize = fixture.history.event(

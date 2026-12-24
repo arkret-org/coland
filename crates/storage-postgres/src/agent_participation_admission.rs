@@ -378,7 +378,7 @@ async fn governance_component_at_cut(
         return Err(unresolved());
     }
     // The source is the accepted profile-fixed genesis, not a guessed default
-    // for a missing ordinary policy bundle. Require the exact four-Commit unit
+    // for a missing ordinary policy bundle. Require the exact five-Commit unit
     // and the genesis current's covering Commit before interpreting omission.
     let row = sql_query(format!(
         "SELECT s.value FROM realm_bootstrap_current_states s \
@@ -386,7 +386,7 @@ async fn governance_component_at_cut(
            AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position \
          JOIN direct_conversation_founding_slots f ON f.realm_id=s.realm_id \
          WHERE s.realm_id=$1 AND s.state_family='realm_genesis' \
-           AND c.stream_position=0 AND jsonb_array_length(f.event_ids)=4 \
+           AND c.stream_position=0 AND jsonb_array_length(f.event_ids)=5 \
            AND f.event_ids->>0=c.commit_json->>'event_id' \
            AND NOT EXISTS ( \
              SELECT 1 FROM jsonb_array_elements_text(f.event_ids) WITH ORDINALITY AS e(id,position) \

@@ -8,7 +8,7 @@ use super::*;
 
 pub fn spawn_mls_claim_maintenance(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        tokio::join!(advance_clocks(&state), maintain_claims(&state));
+        maintain_claims(&state).await;
     })
 }
 
@@ -16,32 +16,6 @@ fn maintenance_interval() -> tokio::time::Interval {
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tick
-}
-
-async fn advance_clocks(state: &AppState) {
-    let mut tick = maintenance_interval();
-    let mut drain = state.subscribe_connection_drain();
-    loop {
-        tokio::select! {
-            _ = tick.tick() => {}
-            changed = drain.changed() => {
-                if changed.is_err() || drain.borrow().is_some() {
-                    break;
-                }
-                continue;
-            }
-        }
-        if state.is_draining() {
-            break;
-        }
-        if let Err(error) = state
-            .mls_admission()
-            .advance_mls_admission_clocks(&state.service_core_id())
-            .await
-        {
-            tracing::warn!(%error, "MLS admission clock maintenance failed");
-        }
-    }
 }
 
 async fn maintain_claims(state: &AppState) {

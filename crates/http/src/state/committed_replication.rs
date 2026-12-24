@@ -46,12 +46,14 @@ fn temporarily_unavailable(detail: impl std::fmt::Display) -> ServiceError {
 
 /// The reason one item was not stored. A local store or read fault is not a
 /// judgement of the item, so it fails the whole request and the source
-/// replays the exact body.
+/// retries the unconfirmed items.
 fn rejection_reason(error: ServiceError) -> ServiceResult<String> {
     match &error {
         ServiceError::SchemaViolation(_) => Ok(ErrorCode::SCHEMA_VIOLATION.to_owned()),
         ServiceError::MlsApprovalShortfall(_) => Err(error),
-        ServiceError::UnsupportedEventKind(_) => Ok(arkret_wire::ReasonCode::UNSUPPORTED_EVENT_KIND.to_owned()),
+        ServiceError::UnsupportedEventKind(_) => {
+            Ok(arkret_wire::ReasonCode::UNSUPPORTED_EVENT_KIND.to_owned())
+        }
         ServiceError::NotFound(_) => Ok(ConflictCode::DependencyMissing.as_str().to_owned()),
         ServiceError::Conflict(detail) => {
             if error.conflict_code() == Some(ConflictCode::TemporarilyUnavailable) {
@@ -471,6 +473,17 @@ async fn prepare_or_replicate_one(
         .await?
     {
         CommittedReplicaRole::OwnLeave
+    } else if let Some(target) = termination_target(state, item)
+        && matches!(
+            arkret_wire::GenesisGovernance::from_genesis(&located.bundle.genesis_event)
+                .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?,
+            arkret_wire::GenesisGovernance::Collaboration
+        )
+    {
+        CommittedReplicaRole::GovernanceTermination {
+            target,
+            seal_only: deferred.is_some(),
+        }
     } else {
         CommittedReplicaRole::HeldStream
     };
@@ -564,8 +577,40 @@ fn needs_reaction_baseline(kind: &arkret_wire::EventKind, error: &ServiceError) 
     ) && error.conflict_code() == Some(ConflictCode::DependencyMissing)
 }
 
-
 /// Judge every item of one `committed_replication` request in order.
+fn termination_target(
+    state: &AppState,
+    item: &CommittedEventSubmission,
+) -> Option<arkret_wire::AccountId> {
+    let event = &item.event_submission.event;
+    if event.kind != arkret_wire::EventKind::MemberState
+        || item.join_grant.is_some()
+        || item.welcomes.is_some()
+        || item.genesis_event_ref.is_some()
+    {
+        return None;
+    }
+    let payload: MembershipPayload =
+        serde_json::from_value(serde_json::to_value(&event.payload).ok()?).ok()?;
+    if !matches!(
+        payload.membership,
+        MembershipPayloadState::Leave | MembershipPayloadState::Ban
+    ) || payload.strand_id.is_some()
+        || payload
+            .realm_id
+            .as_ref()
+            .is_some_and(|id| Some(id) != event.require_realm_id().ok().as_ref())
+        || payload.member_id == event.actor_id
+    {
+        return None;
+    }
+    payload
+        .member_id
+        .as_account_id()
+        .filter(|a| a.station_id == state.service_core_id())
+        .cloned()
+}
+
 pub(super) async fn receive(
     state: &AppState,
     peer: &AuthenticatedPeerContext,
@@ -581,23 +626,59 @@ pub(super) async fn receive(
     .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
     validate_replication_batch_coordinates(&request.replications)?;
     let mut authorities = BTreeMap::new();
+    // Seal before computing receipts. A pending sibling can itself be terminated
+    // later in this batch. No item in this pass may install shared stream rows.
+    for item in &request.replications {
+        if termination_target(state, item).is_none() {
+            continue;
+        }
+        let mut prepared = Vec::new();
+        if prepare_or_replicate_one(
+            state,
+            peer,
+            &mut authorities,
+            item,
+            &request.endpoint_auth_bundles,
+            peer.replay_receipt.as_ref(),
+            Some(&mut prepared),
+        )
+        .await
+        .is_ok()
+            && let Some(replica) = prepared.pop()
+            && matches!(
+                replica.role,
+                CommittedReplicaRole::GovernanceTermination { .. }
+            )
+        {
+            // The regular pass below independently verifies and reports per-item errors.
+            let _ = state
+                .authority_commits()
+                .install_committed_peer_replica(&replica, None)
+                .await;
+        }
+    }
     let mut replication_outcomes = Vec::with_capacity(request.replications.len());
     let mut converge = std::collections::BTreeSet::new();
-    for (index, item) in request.replications.iter().enumerate() {
+    for item in &request.replications {
         let receipt = peer
             .replay_receipt
             .as_ref()
             .map(|base| -> ServiceResult<_> {
                 let mut receipt = base.clone();
-                receipt.idempotency_key = arkret_canonical::sha256_digest(
-                    &arkret_canonical::canonical_json_bytes(&(
-                        base.idempotency_key.as_str(),
-                        index,
-                    ))
-                    .map_err(|error| ServiceError::Internal(error.to_string()))?,
-                )
-                .as_str()
-                .to_owned();
+                let commit = &item.source_commit;
+                receipt.idempotency_key = arkret_canonical::canonical_sha256(&(
+                    &peer.source_service_id,
+                    state.service_core_id(),
+                    &commit.stream_ref,
+                    commit.governance_generation,
+                    commit.stream_position,
+                    &commit.commit_id,
+                ))
+                .map_err(|error| ServiceError::Internal(error.to_string()))?
+                .to_string();
+                receipt.request_hash = arkret_canonical::canonical_sha256(item)
+                    .map_err(|error| ServiceError::Internal(error.to_string()))?
+                    .to_string();
                 Ok(receipt)
             })
             .transpose()?;
@@ -647,7 +728,7 @@ fn validate_replication_batch_coordinates(
     replications: &[CommittedEventSubmission],
 ) -> ServiceResult<()> {
     let mut seen_commit_ids = std::collections::HashSet::with_capacity(replications.len());
-    let mut last_by_stream: BTreeMap<(Vec<u8>, u64), u64> = BTreeMap::new();
+    let mut last_by_stream: BTreeMap<Vec<u8>, u64> = BTreeMap::new();
     for item in replications {
         item.validate()
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
@@ -659,7 +740,7 @@ fn validate_replication_batch_coordinates(
         }
         let stream_key_bytes = arkret_canonical::canonical_json_bytes(&commit.stream_ref)
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-        let key = (stream_key_bytes, commit.governance_generation);
+        let key = stream_key_bytes;
         if let Some(&prev_pos) = last_by_stream.get(&key)
             && commit.stream_position <= prev_pos
         {

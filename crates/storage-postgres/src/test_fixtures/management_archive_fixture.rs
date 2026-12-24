@@ -82,6 +82,8 @@ async fn seed_ordinary_material(
         excluded.extend([
             "service_identity".to_owned(),
             "own_membership_terminal_originals".to_owned(),
+            "recovery_census_leases".to_owned(),
+            "recovery_census_pages".to_owned(),
             "device_inventory_station".to_owned(),
             "account_status_replica_records".to_owned(),
             "account_status_propagations".to_owned(),

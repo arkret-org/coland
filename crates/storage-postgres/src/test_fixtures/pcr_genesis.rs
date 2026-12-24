@@ -1,4 +1,4 @@
-//! PCR genesis fixture backed by the formal two-Event/two-Commit authority unit.
+//! PCR genesis fixture backed by the formal three-Event/three-Commit authority unit.
 //!
 //! This builds signed protocol material and a storage transaction. Tests that
 //! need an *accepted* PCR must admit it and use the durable result; constructing
@@ -324,7 +324,6 @@ impl PcrGenesisFixture {
                 expires_at: None,
                 binding: DeviceAuthorizationBindingKind::AcceptedDevice,
                 authorized_device_generation: 1,
-                applet_id: None,
             },
             self.history.root_seed,
             self.history.founding_device_signing_seed,

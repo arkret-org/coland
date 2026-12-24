@@ -66,7 +66,7 @@ impl AuthorityCommitApplication {
     pub async fn direct_forward_replay(
         &self,
         origin: &coland_storage::DirectForwardKey,
-    ) -> ServiceResult<Option<[arkret_wire::StreamCommit; 4]>> {
+    ) -> ServiceResult<Option<[arkret_wire::StreamCommit; 5]>> {
         Ok(self.store().direct_forward_replay(origin).await?)
     }
 
@@ -86,7 +86,7 @@ impl AuthorityCommitApplication {
     pub async fn admit_self_direct_conversation_founding_unit(
         &self,
         unit: &coland_storage::DirectConversationFoundingCommitUnit,
-        producer_guards: &[SelfProducerCommitGuard; 4],
+        producer_guards: &[SelfProducerCommitGuard; 5],
         queued_at: Timestamp,
     ) -> ServiceResult<coland_storage::DirectConversationFoundingCommitOutcome> {
         Ok(self

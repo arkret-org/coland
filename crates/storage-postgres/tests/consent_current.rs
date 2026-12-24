@@ -536,9 +536,7 @@ async fn consent_replacement_preserves_quarantine_until_invite_closes_for_exact_
 }
 
 #[tokio::test]
-async fn consent_current_guards_invite_delivery_cas_and_rejects_a_pre_revoke_proof() {
-    use arkret_models_kernel::governance::invite_addressing::InviteDelivery;
-    use coland_storage::{AccountDataCasResult, AccountDataRecord, ConsentDeliveryWrite};
+async fn consent_current_distinguishes_historical_invite_proof_from_live_permission() {
     let db = TestDatabase::lease().await;
     let pool = db.pool();
     let f = fixture(&pool).await;
@@ -552,22 +550,6 @@ async fn consent_current_guards_invite_delivery_cas_and_rejects_a_pre_revoke_pro
     );
     let ConsentAdmissionOutcome::Committed(active) = store.admit(grant).await.unwrap() else {
         panic!("grant")
-    };
-    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    let delivery = ConsentDeliveryWrite {
-        holder: f.history.account.clone(),
-        acceptor_service_id: f.history.account.station_id.clone(),
-        peer: peer.clone(),
-        consent_grant_ref: active.event.event_id.clone(),
-        record: AccountDataRecord {
-            actor: ActorId::account(f.history.account.clone()).to_string(),
-            account_data_key: arkret_wire::AccountDataKey::ACCOUNT_INVITE_DELIVERY.to_owned(),
-            revision: 1,
-            payload: serde_json::to_value(InviteDelivery::new(at, vec![])).unwrap(),
-            tombstone: false,
-            updated_at: at,
-        },
-        expected_revision: 0,
     };
     // The introduction keeps its original accepted Event while a later
     // complete replacement still grants Invite to this exact peer.
@@ -585,30 +567,13 @@ async fn consent_current_guards_invite_delivery_cas_and_rejects_a_pre_revoke_pro
     else {
         panic!("preserving replacement")
     };
-    let before = footprint(&pool).await;
-    let mut wrong_peer = delivery.clone();
-    wrong_peer.peer = ActorId::account(arkret_wire::AccountId::new(
+    let wrong_peer = ActorId::account(arkret_wire::AccountId::new(
         f.history.account.principal_id.clone(),
         "ak:did_core:web:other-station.example".parse().unwrap(),
     ));
-    assert!(
-        store
-            .admit_invite_delivery(wrong_peer)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(footprint(&pool).await, before);
-    assert!(matches!(
-        store.admit_invite_delivery(delivery.clone()).await.unwrap(),
-        Some(AccountDataCasResult::Applied(_))
-    ));
-    let before = footprint(&pool).await;
-    assert!(matches!(
-        store.admit_invite_delivery(delivery.clone()).await.unwrap(),
-        Some(AccountDataCasResult::Conflict(_))
-    ));
-    assert_eq!(footprint(&pool).await, before);
+    let at = arkret_canonical::Timestamp::now();
+    assert!(preserved.permits(&peer, arkret_wire::ConsentScope::Invite, at));
+    assert!(!preserved.permits(&wrong_peer, arkret_wire::ConsentScope::Invite, at));
     let revoke = write(
         &f,
         &preserved.commit,
@@ -636,20 +601,6 @@ async fn consent_current_guards_invite_delivery_cas_and_rejects_a_pre_revoke_pro
         arkret_wire::ConsentScope::Invite,
         arkret_canonical::Timestamp::now()
     ));
-    // The caller already read active and prepared its write before Revoke.
-    // Admission must recheck under the shared PCR lock before private CAS.
-    let mut in_flight = delivery;
-    in_flight.expected_revision = 1;
-    in_flight.record.revision = 2;
-    let before = footprint(&pool).await;
-    assert!(
-        store
-            .admit_invite_delivery(in_flight)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(footprint(&pool).await, before);
 }
 
 #[tokio::test]
@@ -1003,7 +954,12 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
         .unwrap();
     handoff.validate_shape().unwrap();
     let refused = store
-        .install_handoff_with_private_state(&handoff, &heads, &snapshot.manifest().unwrap(), &management)
+        .install_handoff_with_private_state(
+            &handoff,
+            &heads,
+            &snapshot.manifest().unwrap(),
+            &management,
+        )
         .await
         .unwrap_err();
     assert!(refused.to_string().contains("Human PCR"), "{refused}");

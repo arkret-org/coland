@@ -201,3 +201,67 @@ async fn witness_or_case() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn unknown_authority_blocks_a_successor_but_dependency_missing_does_not() {
+    heap_future(fanout_order_case).await;
+}
+
+async fn fanout_order_case() {
+    use coland_storage::{FederationOutboxClaim, FederationOutboxStore};
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let store = coland_storage_postgres::PgFederationOutboxStore { pool: pool.clone() };
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let unit = heap_future(|| admit(&pool, "fanout-order", "public")).await;
+    let member = remote_member("ordered-reader");
+    let first = join(
+        &pool,
+        &uow,
+        unit.transactions.last().unwrap(),
+        &member,
+        "join",
+    )
+    .await;
+    let last = join(&pool, &uow, &first.authority_commit, &member, "leave").await;
+    let claim = FederationOutboxClaim {
+        now_unix_secs: 9_000_000_000,
+        limit: 100,
+        lease_owner: "ordering".to_owned(),
+        lease_token: "first".to_owned(),
+        lease_duration_secs: 60,
+    };
+    let leased = store.claim_due(&claim).await.unwrap();
+    assert_eq!(leased.len(), 1);
+    assert_eq!(
+        leased[0].idempotency_key,
+        format!("realm-fanout:{}", first.authority_commit.commit.commit_id)
+    );
+    let mut conn = pool.get().await.unwrap();
+    diesel::sql_query(
+        "UPDATE federation_outbox SET state=leased_from_state,leased_from_state=NULL,
+        lease_token=NULL,lease_owner=NULL,lease_expires_at=NULL,next_attempt_at=9000000100,
+        last_error_code='fanout_authority_unavailable' WHERE id=$1",
+    )
+    .bind::<Text, _>(&leased[0].id)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    drop(conn);
+    assert!(store.claim_due(&claim).await.unwrap().is_empty());
+    let mut conn = pool.get().await.unwrap();
+    diesel::sql_query(
+        "UPDATE federation_outbox SET last_error_code='dependency_missing' WHERE id=$1",
+    )
+    .bind::<Text, _>(&leased[0].id)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    drop(conn);
+    let next = store.claim_due(&claim).await.unwrap();
+    assert_eq!(next.len(), 1);
+    assert_eq!(
+        next[0].idempotency_key,
+        format!("realm-fanout:{}", last.authority_commit.commit.commit_id)
+    );
+}

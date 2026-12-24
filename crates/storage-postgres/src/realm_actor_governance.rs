@@ -120,6 +120,7 @@ async fn commit_inner(
             recovery_policy_approval: None,
             mls_group_state_material: None,
             mls_join_keypackage_grant: None,
+            authority_locator_hints: None,
             event: event.clone(),
             approval_signatures: prepared
                 .map(|p| p.methods.iter().map(|m| m.signature.clone()).collect()),

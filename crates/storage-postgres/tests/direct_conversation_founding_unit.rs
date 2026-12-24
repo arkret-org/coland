@@ -114,7 +114,7 @@ impl Pair {
         ActorId::account(self.peer.clone())
     }
 
-    fn guards(&self) -> [SelfProducerCommitGuard; 4] {
+    fn guards(&self) -> [SelfProducerCommitGuard; 5] {
         std::array::from_fn(|_| self.founder_guard.clone())
     }
 
@@ -555,6 +555,10 @@ fn authored(
     )
     .unwrap();
     event.semantic_refs = semantic_refs;
+    if kind == EventKind::MlsGenesis {
+        event.authorization_ref =
+            Some(arkret_wire::AuthorizationRef::new(BOOTSTRAP_SOURCE).unwrap());
+    }
     if event.actor_id == pair.peer_actor() && pair.peer_guard.is_some() {
         return device_authorization_history::sign_event(
             event,
@@ -608,6 +612,22 @@ async fn founding_unit(
     idempotency_key: arkret_wire::UuidV7,
     at: arkret_canonical::Timestamp,
 ) -> DirectConversationFoundingCommitUnit {
+    Box::pin(founding_unit_with_group(pair, shape, idempotency_key, at))
+        .await
+        .0
+}
+
+async fn founding_unit_with_group(
+    pair: &Pair,
+    shape: &UnitShape,
+    idempotency_key: arkret_wire::UuidV7,
+    at: arkret_canonical::Timestamp,
+) -> (
+    DirectConversationFoundingCommitUnit,
+    arkret_mls::ArkretMlsGroup,
+    arkret_mls::MlsPublicGroupTracker,
+    arkret_wire::ScopeRef,
+) {
     let create = authored(
         EventKind::RealmCreate,
         arkret_wire::ScopeRef::RealmGenesis,
@@ -676,7 +696,81 @@ async fn founding_unit(
         Vec::new(),
         at,
     );
-    let events = [create, founder_join, peer_join, strand];
+    let (founder, device, account, seed) =
+        if shape.author == pair.peer_actor() && pair.peer_guard.is_some() {
+            (
+                pair.peer_actor(),
+                pair.peer_guard.as_ref().unwrap(),
+                &pair.peer,
+                pair.peer_signing_seed,
+            )
+        } else {
+            let SelfProducerCommitGuard::HumanDevice(device) = &pair.founder_guard else {
+                unreachable!()
+            };
+            (
+                pair.founder_actor(),
+                device,
+                &pair.founder,
+                pair.founder_signing_seed,
+            )
+        };
+    let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
+        founder.clone(),
+        arkret_wire::DeviceId::new(device.device_id.clone()).unwrap(),
+        arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(
+            ed25519_dalek::SigningKey::from_bytes(&seed),
+        ),
+    )
+    .unwrap()
+    .with_endpoint_auth_bundle(
+        coland_storage::EndpointAuthorityStore::endpoint_auth_bundle(
+            &coland_storage_postgres::PgPersistenceStore::new(pair.pool.clone()),
+            account,
+            &device.authorization_ref.event_id,
+            at,
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let binding =
+        arkret_models_crypto::MlsGovernanceBindingPayload::realm(realm_id.clone(), None, 0, 0, 0)
+            .unwrap();
+    let encryption_group = identity
+        .create_group_with_governance_binding(&scope, &binding)
+        .unwrap();
+    let (group_info, ratchet_tree) = encryption_group.public_group_state_bytes().unwrap();
+    let tracker = arkret_mls::MlsPublicGroupTracker::from_external(
+        &group_info,
+        &ratchet_tree,
+        encryption_group.group_id().as_str(),
+        0,
+    )
+    .unwrap();
+    let mut genesis_payload = mls_genesis_payload(pair, &realm_id);
+    genesis_payload["group_info_ref"] =
+        serde_json::to_value(arkret_wire::BlobRef::from_bytes(&group_info)).unwrap();
+    genesis_payload["ratchet_tree_ref"] =
+        serde_json::to_value(arkret_wire::BlobRef::from_bytes(&ratchet_tree)).unwrap();
+    genesis_payload["creator_leaf_authority"] = serde_json::json!({
+        "leaf_signature_key_base64url":arkret_canonical::base64url_encode(ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key().as_bytes()),
+        "endpoint":arkret_wire::EndpointId::Device{device_id:arkret_wire::DeviceId::new(device.device_id.clone()).unwrap()},
+        "authorization_event_id":device.authorization_ref.event_id,
+    });
+    let genesis = authored(
+        EventKind::MlsGenesis,
+        scope.clone(),
+        shape.author.clone(),
+        pair,
+        genesis_payload,
+        vec![arkret_wire::SemanticRef::new(
+            create.event_id.as_str(),
+            "direct_conversation_founding_unit",
+        )],
+        at,
+    );
+    let events = [create, founder_join, peer_join, strand, genesis];
     let authority = CurrentRealmAuthority {
         realm_id: realm_id.clone(),
         generation: 0,
@@ -741,15 +835,35 @@ async fn founding_unit(
             recipient_queue_capacity: 0,
         });
     }
-    let transactions: [AuthorityCommitTransaction; 4] = prepared.try_into().unwrap();
-    DirectConversationFoundingCommitUnit {
-        submission: DirectConversationFoundingUnitSubmission {
-            unit_kind: DirectConversationFoundingUnitKind::DirectConversationFounding,
-            idempotency_key,
-            events: events.map(arkret_wire::EventAdmissionSubmission::new),
+    let mut transactions: [AuthorityCommitTransaction; 5] = prepared.try_into().unwrap();
+    transactions[4].mls_state = Some(coland_storage::MlsStateInstallation {
+        recovery_source: None,
+        effective_scope: scope.clone(),
+        base: None,
+        epoch: 0,
+        public_state: tracker.export_state().unwrap(),
+        member_principals: [founder].into_iter().collect(),
+        consumed_proposals: Vec::new(),
+        public_blobs: vec![public_blob(&group_info), public_blob(&ratchet_tree)],
+    });
+    let mut events = events.map(arkret_wire::EventAdmissionSubmission::new);
+    events[4].mls_group_state_material = Some(arkret_wire::MlsGroupStateMaterial::from_bytes(
+        &group_info,
+        &ratchet_tree,
+    ));
+    (
+        DirectConversationFoundingCommitUnit {
+            submission: DirectConversationFoundingUnitSubmission {
+                unit_kind: DirectConversationFoundingUnitKind::DirectConversationFounding,
+                idempotency_key,
+                events,
+            },
+            transactions,
         },
-        transactions,
-    }
+        encryption_group,
+        tracker,
+        scope,
+    )
 }
 
 fn key() -> arkret_wire::UuidV7 {
@@ -935,7 +1049,7 @@ async fn direct_founding_members_read_exact_genesis_and_unmatched_slot_keeps_joi
         ));
         assert_eq!(
             store
-                .member_station_bootstrap_floor(&realm, account, &commits[3].commit_id)
+                .member_station_bootstrap_floor(&realm, account, &commits[4].commit_id)
                 .await
                 .unwrap(),
             None
@@ -950,7 +1064,7 @@ async fn direct_founding_members_read_exact_genesis_and_unmatched_slot_keeps_joi
          WHERE realm_id=$1",
     )
     .bind::<Text, _>(realm.as_str())
-    .bind::<Text, _>(commits[3].commit_id.as_str())
+    .bind::<Text, _>(commits[4].commit_id.as_str())
     .execute(&mut *conn)
     .await
     .unwrap();
@@ -994,7 +1108,7 @@ async fn direct_founding_members_read_exact_genesis_and_unmatched_slot_keeps_joi
         );
     }
     // Matching genesis/join coordinates are still insufficient when any one
-    // of the four slot Commits is not the actual held atomic prefix.
+    // of the five slot Commits is not the actual held atomic prefix.
     let mut incomplete = commits.clone();
     incomplete[3].commit_id = arkret_wire::StreamCommitId::from_digest([99; 32]);
     let mut conn = pool.get().await.unwrap();
@@ -1082,7 +1196,7 @@ async fn direct_participation_inherits_accepted_fixed_baseline_without_a_policy_
 }
 
 #[tokio::test]
-async fn founding_unit_commits_four_consecutive_commits_and_exact_retry_replays_them() {
+async fn founding_unit_commits_five_consecutive_commits_and_exact_retry_replays_them() {
     let (_database, pool) = contract_pool().await;
     let pair = pair(&pool).await;
     let store = pair.store();
@@ -1092,6 +1206,16 @@ async fn founding_unit_commits_four_consecutive_commits_and_exact_retry_replays_
     let unit = founding_unit(&pair, &shape, idempotency_key, at).await;
     let facts = unit.facts().unwrap();
     let realm_id = realm_of(&unit);
+
+    let mut incomplete = unit.clone();
+    incomplete.transactions[4].mls_state = None;
+    assert!(
+        store
+            .admit_self_direct_conversation_founding_unit(&incomplete, &pair.guards(), at)
+            .await
+            .is_err()
+    );
+    assert_eq!(footprint(&pool, &realm_id).await, [0; 5]);
 
     let DirectConversationFoundingCommitOutcome::Committed(commits) = store
         .admit_self_direct_conversation_founding_unit(&unit, &pair.guards(), at)
@@ -1162,7 +1286,7 @@ async fn founding_unit_commits_four_consecutive_commits_and_exact_retry_replays_
             .expect("every founding Event is committed");
         assert_eq!(accepted.commit, *commit);
     }
-    assert_eq!(footprint(&pool, &realm_id).await, [1, 4, 4, 1, 2]);
+    assert_eq!(footprint(&pool, &realm_id).await, [1, 5, 5, 1, 2]);
     assert_eq!(facts.realm_id, realm_id);
     // Both joins belong to the same accepted unit as position zero. The
     // caller scan and snapshot must agree on that original stream-start floor.
@@ -1171,7 +1295,7 @@ async fn founding_unit_commits_four_consecutive_commits_and_exact_retry_replays_
             realm_id: realm_id.clone(),
         },
         direction: arkret_wire::StreamScanDirection::After(None),
-        limit: 4,
+        limit: 5,
     };
     for account in [&pair.founder, &pair.peer] {
         let coland_storage::AccountStreamScan::Page(page) = store
@@ -1189,7 +1313,7 @@ async fn founding_unit_commits_four_consecutive_commits_and_exact_retry_replays_
                 floor_reason: arkret_wire::ReadableFloorReason::StreamStart,
             })
         );
-        assert_eq!(page.committed_events.len(), 4);
+        assert_eq!(page.committed_events.len(), 5);
         for (position, row) in page.committed_events.iter().enumerate() {
             assert_eq!(row.commit(), &commits[position]);
             assert_eq!(
@@ -1261,8 +1385,8 @@ async fn founding_unit_commits_four_consecutive_commits_and_exact_retry_replays_
             "{member} is not a member of the self founding carrier"
         );
     }
-    // An exact retry re-signed later still answers with the original four
-    // byte-identical Commits; the fourth committed_at never moves.
+    // An exact retry re-signed later still answers with the original five
+    // byte-identical Commits; the fifth committed_at never moves.
     let later = at + jiff::SignedDuration::from_secs(5);
     let mut retry = unit.clone();
     for transaction in &mut retry.transactions {
@@ -1281,7 +1405,7 @@ async fn founding_unit_commits_four_consecutive_commits_and_exact_retry_replays_
         serde_json::to_vec(&replayed).unwrap(),
         serde_json::to_vec(&commits).unwrap()
     );
-    assert_eq!(replayed[3].committed_at, at);
+    assert_eq!(replayed[4].committed_at, at);
 
     // The same key with another unit is a duplicate conflict; another key with
     // another unit for the same pair finds the founder's slot closed.
@@ -1309,7 +1433,7 @@ async fn founding_unit_commits_four_consecutive_commits_and_exact_retry_replays_
         ConflictCode::DirectConversationSlotAlreadyCommitted
     );
     assert_eq!(footprint(&pool, &realm_of(&second)).await, [0; 5]);
-    assert_eq!(footprint(&pool, &realm_id).await, [1, 4, 4, 1, 2]);
+    assert_eq!(footprint(&pool, &realm_id).await, [1, 5, 5, 1, 2]);
 }
 
 #[tokio::test]
@@ -1470,7 +1594,7 @@ async fn cross_station_founding_commits_one_exact_peer_delivery_atomically() {
         assert_eq!(item.event_submission, unit.submission.events[index]);
         assert_eq!(item.source_commit, commits[index]);
     }
-    assert_eq!(footprint(&pool, &realm_of(&unit)).await, [1, 4, 4, 1, 2]);
+    assert_eq!(footprint(&pool, &realm_of(&unit)).await, [1, 5, 5, 1, 2]);
 }
 
 #[tokio::test]
@@ -1596,7 +1720,7 @@ async fn peer_founding_missing_contact_dependency_writes_nothing() {
         0,
         "peer materialization invoked founder profile admission"
     );
-    assert_eq!(footprint(&peer_pool, &realm_id).await, [1, 4, 4, 1, 2]);
+    assert_eq!(footprint(&peer_pool, &realm_id).await, [1, 5, 5, 1, 2]);
 
     let peer_genesis = exact_genesis_scan(&peer_store, &realm_id, &pair.peer, &peer_station).await;
     assert!(!request.endpoint_auth_bundles.is_empty());
@@ -1632,13 +1756,13 @@ async fn peer_founding_missing_contact_dependency_writes_nothing() {
         if detail == "test-only founder profile admission spy tripped")
     );
     assert_eq!(profile_spy.hits(), 1);
-    assert_eq!(footprint(&peer_pool, &realm_id).await, [1, 4, 4, 1, 2]);
+    assert_eq!(footprint(&peer_pool, &realm_id).await, [1, 5, 5, 1, 2]);
     let request = arkret_wire::StreamScanRequestBody {
         stream_ref: arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         },
         direction: arkret_wire::StreamScanDirection::After(None),
-        limit: 4,
+        limit: 5,
     };
     let coland_storage::AccountStreamScan::Page(page) = peer_store
         .scan_stream_for_account(&request, &pair.peer, &peer_station)
@@ -1654,7 +1778,7 @@ async fn peer_founding_missing_contact_dependency_writes_nothing() {
         arkret_wire::ReadableFloorReason::StreamStart
     );
     assert_eq!(floor.floor_commit_id, unit.transactions[0].commit.commit_id);
-    assert_eq!(page.committed_events.len(), 4);
+    assert_eq!(page.committed_events.len(), 5);
     for (row, transaction) in page.committed_events.iter().zip(&unit.transactions) {
         assert_eq!(row.commit(), &transaction.commit);
         assert_eq!(row.reducer_input(), Some(&transaction.event));
@@ -1785,7 +1909,7 @@ async fn peer_founding_missing_contact_dependency_writes_nothing() {
     assert_eq!(original.visible_stream_heads.len(), 1);
     assert_eq!(
         original.visible_stream_heads[0].commit_id,
-        unit.transactions[3].commit.commit_id
+        unit.transactions[4].commit.commit_id
     );
     let issued_original = peer_store
         .install_verified_account_snapshot(&pair.peer, &peer_station, &original, &origin_bootstrap)
@@ -2005,7 +2129,7 @@ async fn requester_may_win_the_pair_without_moving_the_anchor_station() {
         .await
         .unwrap()
     else {
-        panic!("first four-event submission must commit")
+        panic!("first five-event submission must commit")
     };
     let DirectConversationFoundingCommitOutcome::Duplicate(replay) = store
         .admit_self_direct_conversation_founding_unit(&winning, &guards, at)
@@ -2475,7 +2599,8 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
     ));
 
     let unit_at = key_commit.committed_at + jiff::SignedDuration::from_millis(1);
-    let unit = founding_unit(&pair, &shape, key(), unit_at).await;
+    let (unit, mut encryption_group, tracker, scope) =
+        Box::pin(founding_unit_with_group(&pair, &shape, key(), unit_at)).await;
     assert!(matches!(
         store
             .admit_self_direct_conversation_founding_unit(&unit, &pair.guards(), unit_at,)
@@ -2483,7 +2608,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
             .unwrap(),
         DirectConversationFoundingCommitOutcome::Committed(_)
     ));
-    assert_eq!(footprint(&pool, &realm_of(&unit)).await, [1, 4, 4, 1, 2]);
+    assert_eq!(footprint(&pool, &realm_of(&unit)).await, [1, 5, 5, 1, 2]);
 
     #[derive(diesel::QueryableByName)]
     struct BasisRow {
@@ -2592,12 +2717,6 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
 
     let founder = pair.founder_actor();
     let facts = unit.facts().unwrap();
-    let (genesis, mut encryption_group, tracker, scope) =
-        boxed_source(|| direct_group_genesis(&pair, &unit, unit_at)).await;
-    PgEventCommitUnitOfWork::new(pool.clone())
-        .commit_event(genesis.clone())
-        .await
-        .unwrap();
     let peer = pair.peer_actor();
     let peer_identity = arkret_mls::ArkretMlsIdentity::new_agent(
         peer.clone(),
@@ -2624,8 +2743,8 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         direct_group_add(
             &pair,
             &unit,
-            &genesis.authority_commit,
-            &genesis.authority_commit.event.event_id,
+            &unit.transactions[4],
+            &unit.transactions[4].event.event_id,
             &scope,
             &mut encryption_group,
             tracker,
@@ -2902,7 +3021,12 @@ async fn assert_direct_handoff_refused(
     assert_eq!(
         refusal_code(
             store
-                .install_handoff_with_private_state(&handoff, &heads, &snapshot.manifest().unwrap(), &management)
+                .install_handoff_with_private_state(
+                    &handoff,
+                    &heads,
+                    &snapshot.manifest().unwrap(),
+                    &management
+                )
                 .await
         ),
         ConflictCode::FailedPrecondition
@@ -2923,7 +3047,7 @@ async fn profile_admission_table_refuses_in_registered_precedence_with_zero_writ
         .await
         .unwrap();
     let realm_id = realm_of(&unit);
-    let head = unit.transactions[3].clone();
+    let head = unit.transactions[4].clone();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     // An unrelated, genuinely accepted Human device reaches the profile
     // admission gate; it has no membership in the founding pair.
@@ -2962,7 +3086,7 @@ async fn profile_admission_table_refuses_in_registered_precedence_with_zero_writ
         );
         let code = refusal_code(result);
         assert_eq!(terminal_persistent_rows(&pool).await, persistent_before);
-        assert_eq!(footprint(&pool, &realm_id).await, [1, 4, 4, 1, 2]);
+        assert_eq!(footprint(&pool, &realm_id).await, [1, 5, 5, 1, 2]);
         assert_eq!(
             store
                 .realm_state_snapshot_material(&realm_id)
@@ -3874,7 +3998,12 @@ async fn assert_direct_governance_fixed(
         .unwrap();
         manifest.validate_handoff(&handoff).unwrap();
         let error = store
-            .install_handoff_with_private_state(&handoff, &heads, &snapshot.manifest().unwrap(), &manifest)
+            .install_handoff_with_private_state(
+                &handoff,
+                &heads,
+                &snapshot.manifest().unwrap(),
+                &manifest,
+            )
             .await
             .unwrap_err();
         direct_transfer_refused(&error);
@@ -4054,7 +4183,13 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
     };
     let store = pair.store();
     let at = now();
-    let unit = founding_unit(&pair, &UnitShape::exact(&pair), key(), at).await;
+    let (unit, mut encryption_group, tracker, scope) = Box::pin(founding_unit_with_group(
+        &pair,
+        &UnitShape::exact(&pair),
+        key(),
+        at,
+    ))
+    .await;
     store
         .admit_self_direct_conversation_founding_unit(&unit, &pair.guards(), at)
         .await
@@ -4090,17 +4225,14 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
             1
         );
 
-        let (genesis, mut encryption_group, tracker, scope) =
-            boxed_source(|| direct_group_genesis(&pair, &unit, at)).await;
-        uow.commit_event(genesis.clone()).await.unwrap();
-        let genesis_ref = genesis.authority_commit.event.event_id.clone();
+        let genesis_ref = unit.transactions[4].event.event_id.clone();
         boxed_source(|| {
-            assert_direct_governance_fixed(&pair, &genesis.authority_commit, &create_ref, false)
+            assert_direct_governance_fixed(&pair, &unit.transactions[4], &create_ref, false)
         })
         .await;
         assert_eq!(group_state(&pool, &realm_id).await, (false, None));
 
-        let head = genesis.authority_commit.clone();
+        let head = unit.transactions[4].clone();
         // The founder's Add makes the roster exactly the pair: the first such
         // Commit is the binding's initial group state.
         let peer_device =
@@ -4178,7 +4310,10 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
     assert_eq!(revision.commit_id, head.commit.commit_id);
     assert_eq!(revision.stream_position, head.commit.stream_position);
     let original_value: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingFacts = serde_json::from_value(value.clone()).unwrap();
-    assert_eq!(original_value.initial_exact_pair_group_state_ref, binding_ref);
+    assert_eq!(
+        original_value.initial_exact_pair_group_state_ref,
+        binding_ref
+    );
     boxed_source(|| async {
     for participant in [&pair.founder, &pair.peer] {
         let snapshot =
@@ -5383,85 +5518,6 @@ fn public_blob(bytes: &[u8]) -> coland_storage::MlsPublicBlob {
         blob_ref: arkret_wire::BlobRef::from_bytes(bytes),
         bytes: bytes.to_vec(),
     }
-}
-
-async fn direct_group_genesis(
-    pair: &Pair,
-    unit: &DirectConversationFoundingCommitUnit,
-    at: arkret_canonical::Timestamp,
-) -> (
-    coland_storage::EventCommitRequest,
-    arkret_mls::ArkretMlsGroup,
-    arkret_mls::MlsPublicGroupTracker,
-    arkret_wire::ScopeRef,
-) {
-    let realm_id = realm_of(unit);
-    let founder = pair.founder_actor();
-    let SelfProducerCommitGuard::HumanDevice(device) = &pair.founder_guard else {
-        unreachable!()
-    };
-    let scope = arkret_wire::ScopeRef::Realm {
-        realm_id: realm_id.clone(),
-    };
-    let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
-        founder.clone(),
-        arkret_wire::DeviceId::new(device.device_id.clone()).unwrap(),
-        arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(
-            ed25519_dalek::SigningKey::from_bytes(&pair.founder_signing_seed),
-        ),
-    )
-    .unwrap()
-    .with_endpoint_auth_bundle(
-        coland_storage::EndpointAuthorityStore::endpoint_auth_bundle(
-            &coland_storage_postgres::PgPersistenceStore::new(pair.pool.clone()),
-            &pair.founder,
-            &device.authorization_ref.event_id,
-            at,
-        )
-        .await
-        .unwrap(),
-    )
-    .unwrap();
-    let binding =
-        arkret_models_crypto::MlsGovernanceBindingPayload::realm(realm_id.clone(), None, 0, 0, 0)
-            .unwrap();
-    let encryption_group = identity
-        .create_group_with_governance_binding(&scope, &binding)
-        .unwrap();
-    let (group_info, ratchet_tree) = encryption_group.public_group_state_bytes().unwrap();
-    let tracker = arkret_mls::MlsPublicGroupTracker::from_external(
-        &group_info,
-        &ratchet_tree,
-        encryption_group.group_id().as_str(),
-        0,
-    )
-    .unwrap();
-    let mut genesis_payload = mls_genesis_payload(pair, &realm_id);
-    genesis_payload["group_info_ref"] =
-        serde_json::to_value(arkret_wire::BlobRef::from_bytes(&group_info)).unwrap();
-    genesis_payload["ratchet_tree_ref"] =
-        serde_json::to_value(arkret_wire::BlobRef::from_bytes(&ratchet_tree)).unwrap();
-    // The root's materialization mask admits the scope's one Genesis.
-    let mut genesis = with_group(
-        boxed_source(|| {
-            sourced_cited(
-                pair,
-                &unit.transactions[3],
-                EventKind::MlsGenesis,
-                founder.clone(),
-                genesis_payload,
-                Cites::Nothing,
-            )
-        })
-        .await,
-        None,
-        0,
-        &[&founder],
-    );
-    let material = genesis.authority_commit.mls_state.as_mut().unwrap();
-    material.public_state = tracker.export_state().unwrap();
-    material.public_blobs = vec![public_blob(&group_info), public_blob(&ratchet_tree)];
-    (genesis, encryption_group, tracker, scope)
 }
 
 #[allow(clippy::too_many_arguments)]

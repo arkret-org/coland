@@ -366,7 +366,7 @@ impl ProjectionState {
     ///
     /// Both Events are authored by the founder: one names the peer and the
     /// final genesis membership slot names the founder. The closed
-    /// four-Event validator has already established those relationships and
+    /// five-Event validator has already established those relationships and
     /// the exact pair. Keep this reducer-side bootstrap bypass scoped to that
     /// caller context and independently require the Direct Conversation Realm
     /// role, registered reason, absent prior membership and derived transition write.
@@ -556,7 +556,7 @@ impl ProjectionState {
     /// Apply a `ak.realm.*` lifecycle event. Stream-F (Wave 1B) rewrite
     /// of the former Realm lifecycle reducer: the function is now
     /// restricted to the canonical Realm lifecycle kinds
-/// (`ak.realm.create`, `ak.realm.profile`, `ak.realm.lifecycle.set`,
+    /// (`ak.realm.create`, `ak.realm.profile`, `ak.realm.lifecycle.set`,
     /// `ak.realm.tombstone`). Space-container lifecycle
     /// (`ak.space.create` / `update` / `parent` / `archive` / `restore`
     /// / `tombstone`) is handled by `apply_space_container_*`
@@ -600,7 +600,7 @@ impl ProjectionState {
         // writes a distinct cell family with its own state model:
         //   ak.realm.create     → ak.component.realm.create.v1  (genesis singleton)
         //   ak.realm.profile    → ak.component.realm.profile.v1 (registered state model, singleton)
-//   ak.realm.lifecycle.set → archive and freeze flags in one revision
+        //   ak.realm.lifecycle.set → archive and freeze flags in one revision
         //   ak.realm.tombstone  → ak.component.realm.tombstone.v1 (terminal singleton)
         let payload_object = operation.payload.get("object").and_then(Value::as_object);
         let realm_id = operation_realm.to_string();

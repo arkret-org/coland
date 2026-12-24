@@ -1055,15 +1055,14 @@ async fn upload_keypackage(
         )
         .await
         .map_err(mls_keypackage_upload::service_error)?;
-    let keypackage_refs = stored
+    let keypackage_refs = records
         .iter()
         .map(|record| record.keypackage_ref.clone())
         .collect();
-    let accepted_count = stored.len() as u32;
+    let accepted_count = records.len() as u32;
     state.projections().retain_mls_key_package_batch(stored);
     json_ok(KeyPackagesUploadResponseBody {
         accepted_count,
-        rejections: Default::default(),
         keypackage_refs,
     })
 }
@@ -1214,13 +1213,25 @@ async fn claim_keypackage_at_destination_with_room(
     };
     let target_principal_id = body
         .unsigned_request()
-        .target_principal_id().map(|id| id.to_string())
-        .or_else(||body.target_actor_id.as_ref()?.as_realm_actor_id().map(|bot|bot.bot_id.to_string()))
+        .target_principal_id()
+        .map(|id| id.to_string())
+        .or_else(|| {
+            body.target_actor_id
+                .as_ref()?
+                .as_realm_actor_id()
+                .map(|bot| bot.bot_id.to_string())
+        })
         .ok_or_else(|| peer_claim_schema_violation("claim target identity is incomplete"))?;
     let requester_id = body
         .unsigned_request()
-        .requester_principal_id(&body.requester_authorization).map(|id|id.to_string())
-        .or_else(||body.requester_actor_id.as_ref()?.as_realm_actor_id().map(|bot|bot.bot_id.to_string()))
+        .requester_principal_id(&body.requester_authorization)
+        .map(|id| id.to_string())
+        .or_else(|| {
+            body.requester_actor_id
+                .as_ref()?
+                .as_realm_actor_id()
+                .map(|bot| bot.bot_id.to_string())
+        })
         .ok_or_else(|| peer_claim_schema_violation("claim requester identity is incomplete"))?;
     let body_value = serde_json::to_value(body)
         .map_err(|error| AppError::internal(format!("KeyPackage claim serialize: {error}")))?;
@@ -2160,8 +2171,14 @@ async fn verify_local_claim_participant_authorization(
         .ok_or_else(|| peer_claim_schema_violation("claim requester identity is incomplete"))?;
     let target_principal_id = body
         .unsigned_request()
-        .target_principal_id().map(|id| id.to_string())
-        .or_else(||body.target_actor_id.as_ref()?.as_realm_actor_id().map(|bot|bot.bot_id.to_string()))
+        .target_principal_id()
+        .map(|id| id.to_string())
+        .or_else(|| {
+            body.target_actor_id
+                .as_ref()?
+                .as_realm_actor_id()
+                .map(|bot| bot.bot_id.to_string())
+        })
         .ok_or_else(|| peer_claim_schema_violation("claim target identity is incomplete"))?;
     let reject = |reason: &'static str| {
         tracing::warn!(
@@ -2385,7 +2402,9 @@ async fn peer_claim_policy_authorized(
                 actor.clone()
             } else {
                 let actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-                    requester_id.clone().ok_or_else(|| peer_claim_schema_violation("claim requester identity is incomplete"))?,
+                    requester_id.clone().ok_or_else(|| {
+                        peer_claim_schema_violation("claim requester identity is incomplete")
+                    })?,
                     source,
                 ));
                 if body
@@ -2838,8 +2857,14 @@ pub(crate) async fn claim_keypackage_session(
         .requester_principal_id(&body.requester_authorization)
         .ok_or_else(|| peer_claim_schema_violation("claim requester identity is incomplete"))?;
     body.unsigned_request()
-        .target_principal_id().map(|id| id.to_string())
-        .or_else(||body.target_actor_id.as_ref()?.as_realm_actor_id().map(|bot|bot.bot_id.to_string()))
+        .target_principal_id()
+        .map(|id| id.to_string())
+        .or_else(|| {
+            body.target_actor_id
+                .as_ref()?
+                .as_realm_actor_id()
+                .map(|bot| bot.bot_id.to_string())
+        })
         .ok_or_else(|| peer_claim_schema_violation("claim target identity is incomplete"))?;
     let session_actor =
         crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
@@ -5141,7 +5166,8 @@ async fn keypackage_claim_record(
     }
     let owner = &record.owner_actor_id;
     let actor_id = if record.agent_key_authorize_event_id.is_some() {
-        let principal_id = arkret_wire::DidCoreId::new(record.actor_id.clone()).map_err(|_| peer_claim_failed())?;
+        let principal_id = arkret_wire::DidCoreId::new(record.actor_id.clone())
+            .map_err(|_| peer_claim_failed())?;
         let controller_account = owner.as_account_id().ok_or_else(peer_claim_failed)?;
         let agent_actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
             principal_id.clone(),
@@ -5163,10 +5189,13 @@ async fn keypackage_claim_record(
         agent_actor
     } else {
         let target_matches = if let Some(bot) = owner.as_realm_actor_id() {
-            request.target_actor_id.as_ref() == Some(owner) && record.actor_id==bot.bot_id.as_str()
-                && request.target_account_id.is_none() && request.target_agent_id.is_none()
+            request.target_actor_id.as_ref() == Some(owner)
+                && record.actor_id == bot.bot_id.as_str()
+                && request.target_account_id.is_none()
+                && request.target_agent_id.is_none()
         } else {
-            request.target_account_id.as_ref() == owner.as_account_id() && owner.require_signing_principal_id()?.as_str()==record.actor_id
+            request.target_account_id.as_ref() == owner.as_account_id()
+                && owner.require_signing_principal_id()?.as_str() == record.actor_id
                 && request.target_actor_id.is_none()
                 && request.target_agent_id.is_none()
         };
@@ -5181,7 +5210,7 @@ async fn keypackage_claim_record(
         .and_then(|binding| binding.agent_key_authorize_event_id.as_ref())
         .is_some()
     {
-        let principal_id=actor_id.require_signing_principal_id()?;
+        let principal_id = actor_id.require_signing_principal_id()?;
         let agent = state
             .agent_principals()
             .agent(principal_id.as_str())
@@ -5287,7 +5316,7 @@ async fn keypackage_claim_record(
         claim_attestation,
         claim_id,
         keypackage_ref: record.keypackage_ref.clone(),
-        principal_id:actor_id.signing_principal_id().cloned(),
+        principal_id: actor_id.signing_principal_id().cloned(),
         actor_id,
         device_id,
         agent_id,

@@ -28,9 +28,7 @@
 
 use std::collections::BTreeSet;
 
-use arkret_models_collaboration::events_payloads::direct_conversation::{
-    DirectConversationBindingFacts,
-};
+use arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingFacts;
 use arkret_models_collaboration::objects::direct_conversation::DirectConversationAuthorizationBasis;
 use arkret_wire::{ActorId, AuthoritySourceId, EventId, EventKind, RealmId, ScopeRef};
 use coland_storage::ConflictCode;
@@ -407,11 +405,10 @@ fn root_reliant(event: &arkret_wire::Event) -> bool {
 
 /// The root phase mask's closed `masked_actions` of the phase after the
 /// founding unit: until the first exact-pair MLS Commit is accepted the Realm is
-/// materializing and the root may carry the scope's unique `ak.mls.genesis`
-/// and the `ak.mls.commit` adding the other participant; once `found`, the
-/// mask is empty. The founding phase's four-Event unit never reaches here.
+/// materializing. Genesis is already installed by founding. The root may
+/// only add the peer; once bound the root mask is empty.
 fn root_masked(kind: &EventKind, bound: bool) -> bool {
-    !bound && matches!(kind, EventKind::MlsGenesis | EventKind::MlsCommit)
+    !bound && matches!(kind, EventKind::MlsCommit)
 }
 
 /// The membership rows of `exact_two_projection`: every member row of the

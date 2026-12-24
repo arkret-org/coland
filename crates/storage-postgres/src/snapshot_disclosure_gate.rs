@@ -1642,7 +1642,7 @@ pub(crate) async fn owner_history_material(
         stream_position: head.stream_position,
         commit_id: head.commit_id.clone(),
     };
-    let mut rows = private_current_rows(conn, stream, sidecar_floor.oldest_position).await?;
+    let mut rows = private_current_rows(conn, stream, sidecar_floor.oldest_position, None).await?;
     let calls = private_call_rows(conn, stream, reader, sidecar_floor.oldest_position).await?;
     crate::call_state_current_states::validate_capture_current_pairs(&calls)?;
     rows.extend(calls);
@@ -1917,6 +1917,7 @@ pub(crate) async fn private_current_rows(
     conn: &mut AsyncPgConnection,
     stream: &StreamRef,
     floor: u64,
+    exact_control: Option<(&str, &str)>,
 ) -> PersistenceResult<Vec<CurrentState>> {
     #[derive(QueryableByName)]
     struct Row {
@@ -1937,7 +1938,7 @@ pub(crate) async fn private_current_rows(
     let rows=sql_query("WITH subjects AS (
         SELECT 'definition' AS kind,'null'::jsonb AS context,value,current_commit_id,current_stream_position FROM sidecar_current_states WHERE sidecar_id=$1
         UNION ALL SELECT 'context',context_ref,value,current_commit_id,current_stream_position FROM sidecar_context_current_states WHERE sidecar_id=$1
-        UNION ALL SELECT 'controls',context_ref,value,current_commit_id,current_stream_position FROM sidecar_exchange_controls_current_states WHERE sidecar_id=$1 AND $3=0
+        UNION ALL SELECT 'controls',jsonb_build_array(strand_id,control_event_id),value,current_commit_id,current_stream_position FROM sidecar_exchange_controls_current_states WHERE sidecar_id=$1 AND current_stream_position >= $3 AND ($4::text IS NULL OR (strand_id=$4 AND control_event_id=$5))
         UNION ALL SELECT 'mls','null'::jsonb,value,current_commit_id,current_stream_position FROM mls_group_current_states WHERE value->'effective_scope'=$2
         )
         SELECT s.kind,s.context,s.value,c.commit_id,c.stream_position FROM subjects s
@@ -1946,6 +1947,8 @@ pub(crate) async fn private_current_rows(
         WHERE c.stream_position >= $3 OR s.kind='mls' OR (s.kind='definition' AND c.stream_position=0) ORDER BY c.stream_position,s.kind")
         .bind::<SqlText,_>(sidecar_id.as_str()).bind::<Jsonb,_>(serde_json::json!(stream))
         .bind::<diesel::sql_types::BigInt,_>(i64::try_from(floor).map_err(PersistenceError::database)?)
+        .bind::<diesel::sql_types::Nullable<SqlText>,_>(exact_control.map(|key| key.0))
+        .bind::<diesel::sql_types::Nullable<SqlText>,_>(exact_control.map(|key| key.1))
         .load::<Row>(conn).await.map_err(PersistenceError::database)?;
     rows.into_iter()
         .map(|row| {
@@ -1959,17 +1962,12 @@ pub(crate) async fn private_current_rows(
                         .map_err(PersistenceError::database)?,
                 },
                 "controls" => {
-                    let context: arkret_models_collaboration::sidecar_operations::SidecarContextRef =
-                        serde_json::from_value(row.context).map_err(PersistenceError::database)?;
-                    let arkret_models_collaboration::sidecar_operations::SidecarContextRef::Strand {
-                        strand_id,
-                    } = context
-                    else {
-                        return Err(rejected("Sidecar exchange controls require a Strand context"));
-                    };
+                    let (strand_id, control_event_id) = serde_json::from_value(row.context)
+                        .map_err(PersistenceError::database)?;
                     CurrentSelector::SidecarExchangeControls {
                         realm_id: sidecar_id.clone(),
                         strand_id,
+                        control_event_id,
                     }
                 }
                 "mls" => CurrentSelector::MlsGroup {
@@ -2275,7 +2273,7 @@ fn disclose_proved_rows(
     }
     material.current_state_entries.retain(|row| match row {
         CurrentState::Value {
-            selector, value, ..
+            selector, value, revision
         } => {
             let source_stream_ref = row_stream(selector);
             source_stream_ref == realm_stream
@@ -2306,7 +2304,7 @@ fn disclose_proved_rows(
                         facts.owned_sidecars.contains(realm_id)
                     }
                     CurrentSelector::SidecarExchangeControls { realm_id, .. } => {
-                        facts.sidecar_floors.contains_key(realm_id)
+                        facts.sidecar_floors.get(realm_id).is_some_and(|floor| revision.stream_position >= floor.oldest_position)
                     }
                     CurrentSelector::Relation { .. } => {
                         serde_json::from_value::<arkret_wire::RelationId>(value["id"].clone())
@@ -2403,7 +2401,7 @@ fn disclose_proved_rows(
             }
             CurrentSelector::SidecarExchangeControls {
                 realm_id,
-                strand_id,
+                strand_id, ..
             } => {
                 if source_stream_ref
                     != &(StreamRef::Realm {
@@ -2412,16 +2410,10 @@ fn disclose_proved_rows(
                 {
                     return Err(rejected("Sidecar control differs from its stream"));
                 }
-                let controls: arkret_models_collaboration::sidecar::SidecarExchangeControlsValue =
-                    serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
-                controls
-                    .validate_for_strand(strand_id)
-                    .map_err(|error| rejected(error.to_string()))?;
-                if controls.assertions().is_empty() {
-                    return Err(rejected(
-                        "Sidecar control current has no accepted assertion",
-                    ));
-                }
+                arkret_models_collaboration::events_payloads::sidecar::SidecarExchangeControlPayload {
+                    strand_id: strand_id.clone(),
+                    encrypted_payload: serde_json::from_value(value.clone()).map_err(PersistenceError::database)?,
+                }.validate().map_err(|error| rejected(error.to_string()))?;
             }
             CurrentSelector::CallState { call_id } => {
                 let current: arkret_models_collaboration::events_payloads::call::CallStateCurrentValue =

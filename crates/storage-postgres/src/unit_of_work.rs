@@ -148,7 +148,6 @@ fn measured_weight(
         } = row;
         match selector {
             S::Pin { .. } | S::MessageReactions { .. } => check_entry_count(value, "entries")?,
-            S::SidecarExchangeControls { .. } => check_entry_count(value, "assertions")?,
             _ => {}
         }
         let compact = row

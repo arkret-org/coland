@@ -21,17 +21,16 @@ struct Row {
     value: Value,
 }
 
-async fn require_current(
+pub(crate) async fn require_current(
     conn: &mut AsyncPgConnection,
     record: &MlsKeyPackageRow,
     guard: &AppletManagedDeviceScopeGuard,
     expires_at: arkret_canonical::Timestamp,
-    publication: Option<&arkret_models_crypto::KeyPackagesUploadRequestBody>,
+    first_publication: bool,
 ) -> PersistenceResult<()> {
     if record.effective_scope.as_ref() != Some(&guard.effective_scope)
         || record.owner_actor_id != guard.authority.actor_id
-        || record.actor_id
-            != crate::mls::actor_index(&guard.authority.actor_id)?
+        || record.actor_id != crate::mls::actor_index(&guard.authority.actor_id)?
         || record.device_id.as_deref() != Some(guard.authority.device_id.as_str())
         || record.device_authorize_event_id.as_deref()
             != Some(guard.authority.authorization_ref.event_id.as_str())
@@ -128,23 +127,11 @@ async fn require_current(
                 .map_err(coland_storage::PersistenceError::wire_validation)?,
         )
         .await?;
-    let mut resources = vec![PolicyResourceSelector {
+    let resources = vec![PolicyResourceSelector {
         kind: PolicyResourceKind::Realm,
         realm_id: scope.realm_id().cloned(),
         resource_ref: scope.realm_id().map(ToString::to_string),
     }];
-    if let Some(strand) = publication.and_then(|body| body.strand_id.as_ref()) {
-        resources.push(PolicyResourceSelector {
-            kind: PolicyResourceKind::Strand,
-            realm_id: Some(
-                scope
-                    .require_realm_id()
-                    .map_err(coland_storage::PersistenceError::wire_validation)?
-                    .clone(),
-            ),
-            resource_ref: Some(strand.to_string()),
-        });
-    }
     let decision = arkret_policy::applet_management::select_applet_management(
         Some(&policies),
         &arkret_policy::applet_management::AppletManagementContext {
@@ -190,8 +177,9 @@ async fn require_current(
         &record.capabilities,
     )
     .map_err(denied)?;
-    if at.as_second() < record.lifetime_not_before
-        || at.as_second() >= record.lifetime_not_after
+    if (first_publication
+        && (at.as_second() < record.lifetime_not_before
+            || at.as_second() >= record.lifetime_not_after))
         || arkret_canonical::Timestamp::now() >= expires_at
         || arkret_canonical::Timestamp::now() >= current.expires_at
     {
@@ -223,9 +211,6 @@ pub(crate) async fn require_native_publication(
         || body.device_id.as_ref().map(|value| value.as_str()) != record.device_id.as_deref()
         || body.agent_verification_method.is_some()
         || body.agent_key_authorize_event_id.is_some()
-        || body
-            .expires_at
-            .is_some_and(|end| arkret_canonical::Timestamp::now() >= end)
     {
         return Err(denied(
             "publication differs from its signed owner or request window",
@@ -256,46 +241,11 @@ pub(crate) async fn require_native_publication(
     }
     // require_current checks both original RFC 9420 signatures, the
     // credential and the active managed Device under the publication lock.
-    require_current(conn, record, guard, expires_at, Some(body)).await?;
-    if body.mls_group_id.is_none() && body.strand_id.is_none() {
-        return Err(denied("publication has no original signed resource target"));
-    }
-    if let Some(group) = &body.mls_group_id
-        && *group
-            != guard
-                .effective_scope
-                .canonical_mls_group_id()
-                .map_err(denied)?
-    {
-        return Err(denied(
-            "signed group differs from the actual publication scope",
-        ));
-    }
-    if let Some(strand) = &body.strand_id {
-        let actual = crate::strand_current_states::locked_active_strand_scope(
-            conn,
-            guard
-                .effective_scope
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?,
-            strand,
-        )
-        .await
-        .map_err(|error| match error {
-            PersistenceError::Conflict(_) => denied("signed Strand is unavailable at this scope"),
-            other => other,
-        })?;
-        if actual != guard.effective_scope {
-            return Err(denied(
-                "signed Strand differs from the actual publication scope",
-            ));
-        }
-    }
+    require_current(conn, record, guard, expires_at, true).await?;
     let at = arkret_canonical::Timestamp::now();
     if at >= expires_at
         || at >= guard.authority.expires_at
         || at.as_second() >= record.lifetime_not_after
-        || body.expires_at.is_some_and(|end| at >= end)
     {
         return Err(denied("original publication request expired"));
     }

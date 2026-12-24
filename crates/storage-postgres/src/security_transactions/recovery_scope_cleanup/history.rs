@@ -24,7 +24,7 @@ pub(super) struct History {
 
 pub(super) struct Participation {
     head_commit: StreamCommit,
-    admissions: Vec<(EventId, ContentEndpoint)>,
+    pub(super) admissions: Vec<(EventId, ContentEndpoint)>,
     records: Value,
 }
 

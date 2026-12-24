@@ -398,7 +398,7 @@ pub enum ConflictCode {
     /// `ak.capability.relinquish` by an actor other than the grant subject.
     GrantRelinquishNotSubject,
     /// A Direct Conversation founding unit is not the closed caller-authored
-    /// four-Event unit (contact-and-direct-conversation.md section 6.1).
+    /// five-Event unit (contact-and-direct-conversation.md section 6.1).
     DirectConversationFoundingUnitInvalid,
     /// The founder's local founding slot is already closed by another unit.
     DirectConversationSlotAlreadyCommitted,

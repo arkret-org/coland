@@ -52,11 +52,11 @@ impl PreparedClaim {
         let mut forged = self.clone();
         let admission = Arc::make_mut(&mut forged.admission);
         let request = &mut admission.request;
-        let account = request.requester_account_id.take().unwrap();
+        request.requester_account_id.take().unwrap();
         request.requester_actor_id = Some(ActorId::realm(
             RealmActorId::new(
                 request.intended_scope.require_realm_id().unwrap().clone(),
-                account.principal_id,
+                arkret_wire::BotId::from_event_id(&EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[171;32])),
             )
             .unwrap(),
         ));
@@ -513,7 +513,7 @@ async fn prepare(pool: &PgPool, fixture: &RootFixture, scope: &ScopeRef) -> Prep
         claim_attestation,
         keypackage_ref: row.keypackage_ref.clone(),
         actor_id: actor,
-        principal_id: account.principal_id.clone(),
+        principal_id: Some(account.principal_id.clone()),
         device_id: Some(device.clone()),
         agent_id: None,
         agent_verification_method: None,

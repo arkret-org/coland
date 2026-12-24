@@ -234,7 +234,6 @@ pub struct CurrentRealmAuthority {
     pub last_handoff_ref: Option<arkret_wire::RealmAuthorityHandoffId>,
 }
 
-
 /// The accepted lifecycle roster of one Realm held by this Station
 /// (`realm-read-operations.schema.json#/$defs/realm_lifecycle_view`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -274,10 +273,6 @@ impl DirectConversationReplicaCut {
                 || self.head == previous.head)
     }
 }
-
-
-
-
 
 pub type RealmStateSnapshotSigner<'a> = &'a (
         dyn Fn(&RealmStateSnapshotMaterial) -> PersistenceResult<RealmStateSnapshot> + Send + Sync
@@ -388,7 +383,6 @@ pub fn signed_snapshot_matches_material(
         && snapshot.current_state_entries == material.current_state_entries
         && snapshot.retention_and_history_floor == material.retention_and_history_floor
 }
-
 
 /// One transaction installed after all Event, authority and MLS checks pass.
 #[derive(Clone, Debug, PartialEq)]
@@ -687,11 +681,11 @@ pub enum DirectForwardProducer {
 pub struct DirectForwardAdmission {
     pub origin: DirectForwardKey,
     pub authority: arkret_models_collaboration::objects::direct_conversation::DirectConversationFoundingAuthorityEvidence,
-    pub producers: [DirectForwardProducer; 4],
+    pub producers: [DirectForwardProducer; 5],
 }
 
-/// The caller-authored four-Event Direct Conversation founding unit with the
-/// four consecutive Commits the founder's current Station prepared for it
+/// The caller-authored five-Event Direct Conversation founding unit with the
+/// five consecutive Commits the founder's current Station prepared for it
 /// (contact-and-direct-conversation.md sections 5.5 and 6.1). Every
 /// coordinate is recomputed from the Event bytes by [`Self::facts`]; nothing
 /// the request asserts beside the Events is trusted.
@@ -699,7 +693,7 @@ pub struct DirectForwardAdmission {
 pub struct DirectConversationFoundingCommitUnit {
     pub submission:
         arkret_models_kernel::authority_commit::DirectConversationFoundingUnitSubmission,
-    pub transactions: [AuthorityCommitTransaction; 4],
+    pub transactions: [AuthorityCommitTransaction; 5],
 }
 
 /// Coordinates derived from the exact unit bytes.
@@ -742,16 +736,64 @@ pub enum DirectConversationAdmissionCut {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DirectConversationFoundingCommitOutcome {
-    Committed([StreamCommit; 4]),
-    Duplicate([StreamCommit; 4]),
+    Committed([StreamCommit; 5]),
+    Duplicate([StreamCommit; 5]),
 }
 
 fn founding_unit_invalid(detail: impl std::fmt::Display) -> arkret_wire::WireError {
     arkret_wire::WireError::Protocol(detail.to_string())
 }
 
+fn validate_founding_device(
+    first: &AuthorityCommitTransaction,
+    transaction: &AuthorityCommitTransaction,
+) -> arkret_wire::Result<()> {
+    let founder = first
+        .producer_signer_fact
+        .as_ref()
+        .and_then(|f| f.as_account_device());
+    let signer = transaction
+        .producer_signer_fact
+        .as_ref()
+        .and_then(|f| f.as_account_device());
+    match (founder, signer) {
+        (Some(a), Some(b))
+            if arkret_models_collaboration::authority_commit::same_founding_device_authority(
+                a, b,
+            ) => {}
+        (None, None) if transaction.mls_state.is_none() => {}
+        _ => {
+            return Err(founding_unit_invalid(
+                "mixed or missing founding Device authority",
+            ));
+        }
+    }
+    if transaction.event.kind == arkret_wire::EventKind::MlsGenesis {
+        let fact = signer.ok_or_else(|| founding_unit_invalid("missing creator authority"))?;
+        let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
+            serde_json::from_value(serde_json::Value::Object(
+                transaction.event.payload.clone().into_iter().collect(),
+            ))
+            .map_err(|_| founding_unit_invalid("invalid Genesis payload"))?;
+        payload.validate()?;
+        if payload.creator_leaf_authority.endpoint
+            != (arkret_wire::EndpointId::Device {
+                device_id: fact.device_id.clone(),
+            })
+            || payload.creator_leaf_authority.authorization_event_ref
+                != fact.key.authorization_ref.event_id
+            || payload.effective_scope() != &transaction.event.scope_ref
+        {
+            return Err(founding_unit_invalid(
+                "Genesis does not bind the founding Device",
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl DirectConversationFoundingCommitUnit {
-    /// Recompute every founding coordinate from the four Events and refuse any
+    /// Recompute every founding coordinate from the five Events and refuse any
     /// unit that is not the closed caller-authored shape of section 6.1 and
     /// the fixed section 6.2 baseline. An error here is always
     /// `direct_conversation_founding_unit_invalid`.
@@ -764,12 +806,24 @@ impl DirectConversationFoundingCommitUnit {
     pub fn submission_facts(
         submission: &arkret_models_kernel::authority_commit::DirectConversationFoundingUnitSubmission,
     ) -> arkret_wire::Result<DirectConversationFoundingFacts> {
+        submission.validate().map_err(founding_unit_invalid)?;
+        Self::verified_event_facts(submission)
+    }
+
+    /// After source replication has stripped the inline MLS material, derive
+    /// routing from original Events before resolving the public blobs.
+    pub fn verified_event_facts(
+        submission: &arkret_models_kernel::authority_commit::DirectConversationFoundingUnitSubmission,
+    ) -> arkret_wire::Result<DirectConversationFoundingFacts> {
         use arkret_models_collaboration::objects::direct_conversation::{
             DirectConversationPairKeyParticipant, direct_conversation_pair_key,
         };
         use arkret_models_kernel::governance::membership_invite::MembershipPayload;
 
-        submission.validate().map_err(founding_unit_invalid)?;
+        arkret_models_kernel::authority_commit::validate_direct_conversation_event_order(
+            &submission.events,
+        )
+        .map_err(founding_unit_invalid)?;
         let events = submission.events.each_ref().map(|item| &item.event);
         let plan =
             arkret_models_collaboration::direct_conversation::DirectConversationFoundingPlan::from_events(
@@ -785,13 +839,14 @@ impl DirectConversationFoundingCommitUnit {
                 .any(|event| event.scope_ref != realm_scope)
         {
             return Err(founding_unit_invalid(
-                "the genesis opens the Realm and the other three Events target its stream",
+                "the genesis opens the Realm and the other four Events target its stream",
             ));
         }
         if submission.events.iter().any(|item| {
             item.approval_signatures.is_some()
                 || item.event.executed_by.is_some()
-                || item.event.authorization_ref.is_some()
+                || (item.event.kind != arkret_wire::EventKind::MlsGenesis
+                    && item.event.authorization_ref.is_some())
                 || item.event.applet_id.is_some()
         }) {
             return Err(founding_unit_invalid(
@@ -802,7 +857,7 @@ impl DirectConversationFoundingCommitUnit {
             .iter()
             .map(|event| event.event_id.as_str())
             .collect::<std::collections::BTreeSet<_>>();
-        if events[1..].iter().any(|event| {
+        if events[1..4].iter().any(|event| {
             event.semantic_refs.iter().any(|reference| {
                 unit_event_ids.contains(reference.id.as_str())
                     || matches!(
@@ -812,7 +867,7 @@ impl DirectConversationFoundingCommitUnit {
             })
         }) {
             return Err(founding_unit_invalid(
-                "only the genesis carries the founding authority ref and no Event names another",
+                "founding joins and Strand cannot refer to a sibling or the founding authority",
             ));
         }
         let genesis = arkret_event_draft::EventPayloadExt::as_realm_create(events[0])
@@ -930,23 +985,30 @@ impl DirectConversationFoundingCommitUnit {
         }
         for (submitted, transaction) in self.submission.events.iter().zip(&self.transactions) {
             transaction.validate()?;
-            match (
-                first
-                    .producer_signer_fact
-                    .as_ref()
-                    .and_then(|fact| fact.as_account_device()),
-                transaction
-                    .producer_signer_fact
-                    .as_ref()
-                    .and_then(|fact| fact.as_account_device()),
-            ) {
-                (Some(a), Some(b)) if arkret_models_collaboration::authority_commit::same_founding_device_authority(a, b) => {}
-                (None, None) => {}
-                _ => return Err(founding_unit_invalid("mixed founding Device authority")),
+            if transaction.event.kind == arkret_wire::EventKind::MlsGenesis
+                && first.producer_signer_fact.is_none()
+                && transaction.producer_signer_fact.is_none()
+            {
+                // An Agent is authenticated through its runtime evidence, never
+                // a fabricated Account Device fact.
+                let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
+                    serde_json::from_value(serde_json::json!(transaction.event.payload))
+                        .map_err(|_| founding_unit_invalid("invalid Agent Genesis"))?;
+                if !matches!(&payload.creator_leaf_authority.endpoint,
+                    arkret_wire::EndpointId::AgentRuntime { verification_method }
+                    if transaction.event.producer_proof.as_ref().is_some_and(|proof| &proof.verification_method == verification_method))
+                {
+                    return Err(founding_unit_invalid(
+                        "Genesis does not bind the founding Agent",
+                    ));
+                }
+            } else {
+                validate_founding_device(first, transaction)?;
             }
             if submitted.event != transaction.event
                 || transaction.expected_authority != *authority
                 || transaction.mls_state.is_some()
+                    != (transaction.event.kind == arkret_wire::EventKind::MlsGenesis)
                 || !transaction.welcomes.is_empty()
             {
                 return Err(founding_unit_invalid(
@@ -968,14 +1030,14 @@ impl DirectConversationFoundingCommitUnit {
                 .any(|transaction| transaction.commit.committed_at != first.commit.committed_at)
         {
             return Err(founding_unit_invalid(
-                "the four founding Commits must open the Realm stream at one instant",
+                "the five founding Commits must open the Realm stream at one instant",
             ));
         }
         Ok(())
     }
 
     #[must_use]
-    pub fn commits(&self) -> [StreamCommit; 4] {
+    pub fn commits(&self) -> [StreamCommit; 5] {
         self.transactions
             .each_ref()
             .map(|transaction| transaction.commit.clone())
@@ -983,7 +1045,7 @@ impl DirectConversationFoundingCommitUnit {
 }
 
 /// Complete PCR genesis admission prepared by the governance Station after
-/// authenticating the Account Authority relay and both producer proofs.
+/// authenticating the Account Authority relay and the three original producer proofs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PcrGenesisCommitUnit {
     pub submission: arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput,
@@ -1105,41 +1167,7 @@ impl OrdinaryRealmBootstrapCommitUnit {
                 }
             }
             transaction.validate()?;
-            let founder = first
-                .producer_signer_fact
-                .as_ref()
-                .and_then(|f| f.as_account_device());
-            let signer = transaction
-                .producer_signer_fact
-                .as_ref()
-                .and_then(|f| f.as_account_device());
-            match (founder, signer) {
-                (Some(a), Some(b)) if arkret_models_collaboration::authority_commit::same_founding_device_authority(a, b) => {}
-                (None, None) if transaction.mls_state.is_none() => {}
-                _ => return Err(founding_unit_invalid("mixed or missing founding Device authority")),
-            }
-            if transaction.event.kind == arkret_wire::EventKind::MlsGenesis {
-                let fact =
-                    signer.ok_or_else(|| founding_unit_invalid("missing creator authority"))?;
-                let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
-                    serde_json::from_value(serde_json::Value::Object(
-                        transaction.event.payload.clone().into_iter().collect(),
-                    ))
-                    .map_err(|_| founding_unit_invalid("invalid Genesis payload"))?;
-                payload.validate()?;
-                if payload.creator_leaf_authority.endpoint
-                    != (arkret_wire::EndpointId::Device {
-                        device_id: fact.device_id.clone(),
-                    })
-                    || payload.creator_leaf_authority.authorization_event_ref
-                        != fact.key.authorization_ref.event_id
-                    || payload.effective_scope() != &transaction.event.scope_ref
-                {
-                    return Err(founding_unit_invalid(
-                        "Genesis does not bind the founding Device",
-                    ));
-                }
-            }
+            validate_founding_device(first, transaction)?;
             if submitted.event != transaction.event
                 || transaction.expected_authority != first.expected_authority
                 || transaction.mls_state.is_some()
@@ -1616,6 +1644,11 @@ pub enum AcceptedDeviceAuthorizationOutcome {
 pub enum CommittedReplicaRole {
     /// Verified ordinary Human leave received on the authenticated peer rail.
     OwnLeave,
+    /// Authenticated governor delivery for a locally hosted member.
+    GovernanceTermination {
+        target: arkret_wire::AccountId,
+        seal_only: bool,
+    },
     /// A hosted member's own verified join (its `ak.member.state{join}` or
     /// its directed `ak.invite.accept`). While no hosted member is joined it
     /// opens the held stream -- or re-opens the stream this Station still

@@ -1,10 +1,10 @@
 //! The self Direct Conversation founding unit.
 //!
 //! `contact-and-direct-conversation.md` sections 5.4 to 6.2: the immutable
-//! governance Station admits the caller-authored four-Event unit in one
+//! governance Station admits the caller-authored five-Event unit in one
 //! transaction. Inside it the Station
 //!
-//! 1. answers an exact retry (same founder, idempotency key and unit digest) with the stored four
+//! 1. answers an exact retry (same founder, idempotency key and unit digest) with the stored five
 //!    Commits before anything else is judged, and refuses the same key with another unit as
 //!    `duplicate_conflict`;
 //! 2. claims the unique `(trust_domain_id, pair_key)` slot, refusing a second unit as
@@ -12,7 +12,7 @@
 //! 3. reads the founding authority from its own current state: the pair's accepted Contact round
 //!    and both directional heads. The initial round determines the governance Station. Either
 //!    consenting participant can author the whole unit.
-//! 4. installs the genesis authority and commits the four Events on four consecutive Realm-stream
+//! 4. installs the genesis authority and commits the five Events on five consecutive Realm-stream
 //!    Commits with their typed current results.
 //!
 //! Any refusal rolls the whole unit back. No founding receipt exists; the
@@ -661,7 +661,7 @@ fn account_station(actor: &ActorId) -> Option<&arkret_wire::DidCoreId> {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Origin<'a> {
-    Local(&'a [SelfProducerCommitGuard; 4]),
+    Local(&'a [SelfProducerCommitGuard; 5]),
     Forwarded(&'a coland_storage::DirectForwardAdmission),
 }
 
@@ -706,7 +706,7 @@ pub(crate) async fn forward_intent(
 pub(crate) async fn forward_replay(
     conn: &mut diesel_async::AsyncPgConnection,
     origin: &coland_storage::DirectForwardKey,
-) -> PersistenceResult<Option<[arkret_wire::StreamCommit; 4]>> {
+) -> PersistenceResult<Option<[arkret_wire::StreamCommit; 5]>> {
     let row=sql_query("SELECT a.request_digest AS founding_unit_digest, s.commits_json
         FROM direct_forward_admissions a JOIN direct_conversation_founding_slots s ON a.realm_id=s.realm_id
         WHERE a.source_station=$1 AND a.idempotency_key=$2::text::uuid")
@@ -738,6 +738,35 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
     profile_admission_spy::trip_if_watched(&facts.realm_id)?;
     unit.validate()
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+    let creator: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
+        serde_json::from_value(serde_json::json!(unit.transactions[4].event.payload))
+            .map_err(PersistenceError::database)?;
+    let creator_ref = &creator.creator_leaf_authority.authorization_event_ref;
+    let consistent = match origin {
+        Origin::Local(guards) => guards.iter().all(|guard| match guard {
+            SelfProducerCommitGuard::Agent {
+                authorization_ref, ..
+            } => &authorization_ref.event_id == creator_ref,
+            _ => unit.transactions[4].producer_signer_fact.is_some(),
+        }),
+        Origin::Forwarded(admission) => admission.producers.iter().all(|producer| match producer {
+            coland_storage::DirectForwardProducer::Agent(agent) => agent
+                .evidence()
+                .agent_authority_state_evidence
+                .state
+                .as_ref()
+                .is_some_and(|state| &state.key_authorization_event.event_id == creator_ref),
+            coland_storage::DirectForwardProducer::Device(_) => {
+                unit.transactions[4].producer_signer_fact.is_some()
+            }
+        }),
+    };
+    if !consistent {
+        return Err(conflict(
+            ConflictCode::DirectConversationFoundingUnitInvalid,
+            "founding Events must use the Genesis endpoint authorization",
+        ));
+    }
     let authority = unit.transactions[0].expected_authority.clone();
     if facts.governance_station_id != authority.service_id {
         return Err(conflict(
@@ -777,7 +806,7 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
     let digest = facts.founding_unit_digest.as_str().to_owned();
     let idempotency_key = unit.submission.idempotency_key.as_uuid().to_string();
     let commits = unit.commits();
-    let committed_at = commits[3].committed_at;
+    let committed_at = commits[4].committed_at;
     let event_ids = unit
         .transactions
         .iter()
@@ -818,7 +847,7 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
                 )
                 .into());
             }
-            let stored: [arkret_wire::StreamCommit; 4] =
+            let stored: [arkret_wire::StreamCommit; 5] =
                 serde_json::from_value(stored.commits_json).map_err(|error| {
                     PersistenceError::Database(format!(
                         "stored Direct Conversation founding Commits are invalid: {error}"
@@ -954,7 +983,10 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
             .await?;
             crate::unit_of_work::commit_parent_membership_current_states(conn, event, commit)
                 .await?;
-            if event.kind == arkret_wire::EventKind::StrandCreate {
+            if event.kind == arkret_wire::EventKind::MlsGenesis {
+            Box::pin(crate::mls_group_current_states::install_direct_genesis(conn, transaction)).await?;
+        }
+        if event.kind == arkret_wire::EventKind::StrandCreate {
                 crate::strand_current_states::commit_direct_conversation_founding_strand_in_connection(
                     conn, event, commit,
                  None)
@@ -1012,7 +1044,7 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
                             committed_events: std::array::from_fn(|index| {
                                 CommittedEventSubmission {
                                     join_grant: None,
-                                    event_submission: unit.submission.events[index].clone(),
+                                    event_submission: arkret_wire::EventAdmissionSubmission::new(unit.transactions[index].event.clone()),
                                     source_commit: commits[index].clone(),
                                     producer_signer_fact: unit.transactions[index].producer_signer_fact.clone(),
                                     genesis_event_ref: None,
@@ -1106,7 +1138,7 @@ fn same_peer_founding_evidence(
     local == source
 }
 
-/// The peer materialization cut. The source has already signed all four
+/// The peer materialization cut. The source has already signed all five
 /// Commits; the peer locks its local Contact evidence and installs exactly
 /// those rows with a complete anchored replica stream in one transaction.
 pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
@@ -1159,7 +1191,7 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
         .await
         .optional()?;
         if let Some(occupied) = occupied {
-            let stored: [arkret_wire::StreamCommit; 4] =
+            let stored: [arkret_wire::StreamCommit; 5] =
                 serde_json::from_value(occupied.commits_json).map_err(PersistenceError::database)?;
             if occupied.founding_unit_digest == digest && stored == commits {
                 for transaction in &unit.transactions {
@@ -1203,7 +1235,7 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
                     return Err(conflict(ConflictCode::FailedPrecondition,"founding proof differs from immutable Contact lineage").into());
                 }
                 let (participants,anchor)=evidence.participants_and_founder().map_err(|e|conflict(ConflictCode::FailedPrecondition,e))?;
-                let at=commits[3].committed_at;
+                let at=commits[4].committed_at;
                 if account_station(&anchor)!=Some(&facts.governance_station_id) ||
                 !participants.contains(&facts.founder_id) || !participants.contains(&facts.peer_id) ||
                 round.current_proofs.len()!=2 || round.current_proofs.iter().any(|proof|
@@ -1249,7 +1281,7 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
                     &facts.founder_id,
                     &facts.peer_id,
                     provision_ref,
-                    commits[3].committed_at,
+                    commits[4].committed_at,
                     ConflictCode::DependencyMissing,
                     true,
                 )
@@ -1262,7 +1294,7 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
         };
         // The replayed founding Events are evaluated by the Direct
         // Conversation admission table, which reads the pair from this slot;
-        // the slot and the four Commits land in the same transaction.
+        // the slot and the five Commits land in the same transaction.
         sql_query(
             "INSERT INTO direct_conversation_founding_slots \
              (founder_id,trust_domain_id,pair_key,peer_id,founding_unit_digest,realm_id,\
@@ -1280,7 +1312,7 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
         .bind::<Jsonb, _>(serde_json::to_value(&event_ids).map_err(PersistenceError::database)?)
         .bind::<Jsonb, _>(serde_json::to_value(&commits).map_err(PersistenceError::database)?)
         .bind::<Text, _>(format!("peer:{digest}"))
-        .bind::<Timestamptz, _>(commits[3].committed_at)
+        .bind::<Timestamptz, _>(commits[4].committed_at)
         .execute(&mut *conn)
         .await?;
         crate::authority_commit::replica::materialize_founding_in_connection(

@@ -1,3 +1,5 @@
+DROP TABLE IF EXISTS recovery_census_pages, recovery_census_leases;
+DROP TABLE IF EXISTS mls_upload_receipts;
 DROP TABLE IF EXISTS blob_creation_keys;
 DROP TABLE IF EXISTS resumable_blob_reservations;
 DROP TABLE IF EXISTS public.tus_staging_volume;

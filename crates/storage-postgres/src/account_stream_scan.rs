@@ -387,13 +387,13 @@ async fn direct_founding_join_in_connection(
     join_commit_id: &str,
     join_position: i64,
 ) -> PersistenceResult<bool> {
-    // Both members of the registered four-Event Direct founding unit joined
+    // Both members of the registered five-Event Direct founding unit joined
     // atomically with genesis. Match the current membership's exact Commit,
     // rather than treating a later rejoin (or merely this Realm's purpose) as
     // founding history access.
     let direct_founding = sql_query(
         "SELECT EXISTS (SELECT 1 FROM direct_conversation_founding_slots f \
-         WHERE f.realm_id=$1 AND jsonb_array_length(f.commits_json)=4 \
+         WHERE f.realm_id=$1 AND jsonb_array_length(f.commits_json)=5 \
          AND f.commits_json->0->>'commit_id'=$3 \
          AND EXISTS (SELECT 1 FROM jsonb_array_elements(f.commits_json) \
              WITH ORDINALITY AS c(value,ordinality) \
@@ -799,10 +799,8 @@ struct PriorJoinRow {
     commit_id: String,
     #[diesel(sql_type = BigInt)]
     stream_position: i64,
-    #[diesel(sql_type = Text)]
-    kind: String,
-    #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
-    membership: Option<String>,
+    #[diesel(sql_type = BigInt)]
+    last_position: i64,
 }
 
 #[derive(QueryableByName)]
@@ -830,8 +828,8 @@ impl PeerInterval {
     }
 }
 
-/// The membership Event that preceded `terminal_position` for `member`, when
-/// it was a join (`ak.member.state{join}` or the member's `ak.invite.accept`).
+/// The last joined interval ends at the first leave or ban after its opening.
+/// Later non-joined transitions neither extend nor erase that interval.
 async fn prior_join(
     conn: &mut AsyncPgConnection,
     realm_id: &arkret_wire::RealmId,
@@ -841,14 +839,20 @@ async fn prior_join(
     let realm_stream = StreamRef::Realm {
         realm_id: realm_id.clone(),
     };
-    Ok(sql_query(
-        "SELECT c.commit_id, c.stream_position, e.kind, \
-                e.envelope->'payload'->>'membership' AS membership \
-         FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk \
-         WHERE c.stream_key=$1 AND c.stream_position < $2 AND e.state='committed' AND ( \
-           (e.kind='ak.member.state' AND e.envelope->'payload'->'member_actor_id'=$3::jsonb) \
-           OR (e.kind IN ('ak.invite.accept','ak.realm_invite_link.accept') AND e.envelope->'actor_id'=$3::jsonb)) \
-         ORDER BY c.stream_position DESC LIMIT 1",
+    sql_query(
+        "WITH opening AS (
+           SELECT c.commit_id,c.stream_position FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
+           WHERE c.stream_key=$1 AND c.stream_position<$2 AND e.state='committed' AND (
+             (e.kind='ak.member.state' AND e.envelope->'payload'->'member_actor_id'=$3::jsonb AND e.envelope->'payload'->>'membership'='join')
+             OR (e.kind IN ('ak.invite.accept','ak.realm_invite_link.accept') AND e.envelope->'actor_id'=$3::jsonb))
+           ORDER BY c.stream_position DESC LIMIT 1)
+         SELECT j.commit_id,j.stream_position,c.stream_position AS last_position FROM opening j
+           JOIN stream_commits c ON c.stream_key=$1 AND c.stream_position>j.stream_position AND c.stream_position<=$2
+           JOIN canonical_events e ON e.pk=c.event_pk
+         WHERE e.state='committed' AND e.kind='ak.member.state' AND e.envelope->'payload'->'member_actor_id'=$3::jsonb
+           AND e.envelope->'payload'->>'membership' IN ('leave','ban')
+           AND member_join_eligible(c.realm_id,$3,j.commit_id)
+         ORDER BY c.stream_position LIMIT 1",
     )
     .bind::<Text, _>(crate::authority_commit::stream_key(&realm_stream)?)
     .bind::<BigInt, _>(terminal_position)
@@ -856,11 +860,7 @@ async fn prior_join(
     .get_result::<PriorJoinRow>(&mut *conn)
     .await
     .optional()
-    .map_err(PersistenceError::database)?
-    .filter(|row| {
-        matches!(arkret_wire::EventKind::from_wire(&row.kind), arkret_wire::EventKind::InviteAccept | arkret_wire::EventKind::RealmInviteLinkAccept)
-            || row.membership.as_deref() == Some("join")
-    }))
+    .map_err(PersistenceError::database)
 }
 
 /// Prove a peer interval from a full governing prefix or a verified held
@@ -957,7 +957,7 @@ async fn peer_intervals(
             }
             // A leave or ban that ended the member's joined state keeps the
             // right through that terminating Commit (`federation.md` §4.1.1).
-            "leave" | "ban" => {
+            "leave" | "ban" | "knock" | "invite" => {
                 let Some(join) =
                     prior_join(conn, realm_id, &row.member_id, row.current_stream_position).await?
                 else {
@@ -974,7 +974,7 @@ async fn peer_intervals(
                 {
                     intervals.push(PeerInterval {
                         floor,
-                        last: Some(u64::try_from(row.current_stream_position).map_err(|_| {
+                        last: Some(u64::try_from(join.last_position).map_err(|_| {
                             PersistenceError::Internal(
                                 "stored membership position is negative".to_owned(),
                             )

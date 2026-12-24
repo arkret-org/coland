@@ -21,3 +21,13 @@ async fn cleanup_result_uses_the_signed_retirement_state_or_the_winning_commit()
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn census_staging_is_isolated_and_released_as_a_unit() {
+    let database = TestDatabase::lease().await;
+    let mut connection = database.pool().get().await.unwrap();
+    connection
+        .batch_execute(include_str!("recovery_scope_cleanup/census.sql"))
+        .await
+        .unwrap();
+}

@@ -1,4 +1,4 @@
-//! Only the authenticated original endpoint can recover its package disposal proof.
+//! Only the authenticated original endpoint can recover its package disposal decision.
 use arkret_wire::{
     EndpointId, KeyPackageDisposalRequestBody, KeyPackageDisposalResponseBody, MlsJoinSigner,
 };
@@ -47,20 +47,13 @@ pub(super) async fn read(req: &mut Request, depot: &mut Depot) -> JsonResult<ser
         };
         (owner,session.expires_at,None)
     };
-    let key = state.station_signing_key();
-    let method = state
-        .service_verification_method("station-signing")
-        .map_err(|error| AppError::internal(error.to_string()))?;
     let result: KeyPackageDisposalResponseBody = state
         .mls_admission()
         .keypackage_disposal(coland_storage::KeyPackageDisposalRead {
             reference: &request.keypackage_ref,
             owner: &owner,
-            issuer: &state.service_core_id(),
-            method: &method,
             expires_at,
             native: native.as_ref(),
-            sign: &move |bytes| key.sign(bytes).to_bytes(),
         })
         .await
         .map_err(|e| AppError::internal(e.to_string()))?;

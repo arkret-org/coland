@@ -107,8 +107,8 @@ pub(super) async fn verified_scope_cleanup(
         if a.replacement != binding.replacement
             || a.inventory_entry != *entry
             || a.inventory_digest != binding.inventory_digest
-            || json!(a.predecessor_authorization_event_refs) != row.payload["refs"]
-            || json!(a.superseded_endpoints) != row.payload["superseded"]
+            || json!(source.predecessor_authorization_event_refs) != row.payload["refs"]
+            || json!(source.superseded_endpoints) != row.payload["superseded"]
             || a.nonce_base64url != row.payload["nonce"]
             // Both custodians key the intent by the client nonce and each
             // observation by the independent delivery challenge.
@@ -117,8 +117,8 @@ pub(super) async fn verified_scope_cleanup(
             return Err(unavailable());
         }
         (
-            a.predecessor_authorization_event_refs.clone(),
-            Some(a.superseded_endpoints.clone()),
+            source.predecessor_authorization_event_refs.clone(),
+            Some(source.superseded_endpoints.clone()),
         )
     } else {
         (Vec::new(), None)

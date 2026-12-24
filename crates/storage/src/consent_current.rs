@@ -78,17 +78,6 @@ pub enum ConsentAdmissionOutcome {
     Duplicate(ConsentCurrentRecord),
 }
 
-/// Internal private-delivery CAS bound to a current Consent at its write cut.
-#[derive(Clone, Debug)]
-pub struct ConsentDeliveryWrite {
-    pub holder: AccountId,
-    pub acceptor_service_id: arkret_wire::DidCoreId,
-    pub peer: arkret_wire::ActorId,
-    pub consent_grant_ref: arkret_wire::EventId,
-    pub record: crate::AccountDataRecord,
-    pub expected_revision: u64,
-}
-
 /// Complete targeted PCR read, serialized with its current writers.
 #[derive(Clone, Debug)]
 pub struct ConsentCurrentCut {
@@ -202,11 +191,6 @@ pub trait ConsentCurrentStore: Send + Sync {
         &self,
         write: ConsentAdmissionWrite<'_>,
     ) -> PersistenceResult<ConsentAdmissionOutcome>;
-    /// `None` refuses a no-longer-valid proof without any private write.
-    async fn admit_invite_delivery(
-        &self,
-        write: ConsentDeliveryWrite,
-    ) -> PersistenceResult<Option<crate::AccountDataCasResult>>;
     async fn list(&self, holder: &AccountId) -> PersistenceResult<Vec<ConsentCurrentRecord>>;
 }
 

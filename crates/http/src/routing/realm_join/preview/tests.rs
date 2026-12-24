@@ -511,7 +511,7 @@ fn request(
         realm_id: realm_id.clone(),
         requester_account_id: requester.clone(),
         invite_id,
-
+        intent: None,
         realm_invite_link_id: None,
         link_proof: None,
     }
@@ -539,7 +539,7 @@ async fn governance_preview_discloses_only_policy_fields_to_an_admitted_audience
     let bob = account("preview-bob", &local);
     let carol = account("preview-carol", &local);
 
-    // Unknown Realm and a governed Realm with no effective preview policy
+    // Unknown Realm and an invite-only Realm without an invitation
     // share one not_found.
     let unknown = RealmId::from_event_id(&arkret_wire::EventId::from_digest(
         arkret_canonical::DigestSuite::Sha256,
@@ -585,6 +585,7 @@ async fn governance_preview_discloses_only_policy_fields_to_an_admitted_audience
             history_access: HistoryAccess::SinceJoin,
             governance_generation: 0,
             display_name: Some("Preview Realm".to_owned()),
+            mls_activated: false,
         }
     );
 
@@ -630,25 +631,7 @@ async fn governance_preview_discloses_only_policy_fields_to_an_admitted_audience
     )
     .await;
 
-    // A non-invited audience with no disclosable field gets the minimal
-    // preview: only the required members, no display name.
-    set_preview_policy(
-        store.as_ref(),
-        &mut realm,
-        Some(serde_json::json!({
-            "preview_kind":"directory_card",
-            "audiences":["authenticated"],
-            "fields":["member_count_bucket"]
-        })),
-    )
-    .await;
-    let minimal = governance_preview(&state, &request(&realm.realm_id, &carol, None))
-        .await
-        .expect("authenticated audience preview");
-    assert_eq!(minimal.display_name, None);
-    assert_eq!(minimal.join_rule, JoinRule::Invite);
-
-    // A current member is admitted by the realm_member audience only.
+    // Display policy does not open an invite-only Realm to uninvited members.
     set_preview_policy(
         store.as_ref(),
         &mut realm,
@@ -661,19 +644,24 @@ async fn governance_preview_discloses_only_policy_fields_to_an_admitted_audience
     .await;
     assert_not_found(&state, &request(&realm.realm_id, &carol, None)).await;
     let founder = realm.founder.clone();
-    assert_eq!(
-        governance_preview(&state, &request(&realm.realm_id, &founder, None))
-            .await
-            .expect("member preview")
-            .display_name
-            .as_deref(),
-        Some("Preview Realm")
-    );
+    assert_not_found(&state, &request(&realm.realm_id, &founder, None)).await;
+    let dave = account("preview-dave", &local);
+    let live = realm
+        .invite(
+            store.as_ref(),
+            &dave,
+            at() + jiff::SignedDuration::from_hours(1),
+        )
+        .await;
+    let minimal = governance_preview(&state, &request(&realm.realm_id, &dave, Some(live.clone())))
+        .await
+        .unwrap();
+    assert!(minimal.display_name.is_none());
 
     // The peer answer binds the requester to the calling Station: the same
     // disclosable request from another Source-Service-ID is not found, and
     // both answers sit in one timing bucket.
-    let peer_request = request(&realm.realm_id, &founder, None);
+    let peer_request = request(&realm.realm_id, &dave, Some(live.clone()));
     let started = std::time::Instant::now();
     let answered = answer_peer_preview(&state, local.as_str(), peer_request.clone())
         .await
@@ -694,7 +682,7 @@ async fn governance_preview_discloses_only_policy_fields_to_an_admitted_audience
     assert_eq!(wrong_source.wire_code(), "not_found");
     assert!(started.elapsed() >= PEER_PREVIEW_TIMING_FLOOR);
 
-    // Mode none is no preview at all.
+    // Mode none still discloses the minimum to an eligible requester.
     set_preview_policy(
         store.as_ref(),
         &mut realm,
@@ -706,6 +694,13 @@ async fn governance_preview_discloses_only_policy_fields_to_an_admitted_audience
     )
     .await;
     assert_not_found(&state, &request(&realm.realm_id, &founder, None)).await;
+
+    assert_eq!(
+        governance_preview(&state, &request(&realm.realm_id, &dave, Some(live)))
+            .await
+            .unwrap(),
+        minimal
+    );
 
     // A Realm governed by another Station is not answered here, even with a
     // permissive policy in this Station's projection.
@@ -815,26 +810,35 @@ fn disclose_requires_the_committed_required_members() {
     );
     assert!(
         disclose(
-            &policy,
+            Some(&policy),
             audience,
             &realm_id,
             3,
+            false,
             std::slice::from_ref(&join_rule)
         )
         .is_none()
     );
     assert!(
         disclose(
-            &policy,
+            Some(&policy),
             audience,
             &realm_id,
             3,
+            false,
             std::slice::from_ref(&history)
         )
         .is_none()
     );
-    let preview = disclose(&policy, audience, &realm_id, 3, &[complete, long_title])
-        .expect("required members are present");
+    let preview = disclose(
+        Some(&policy),
+        audience,
+        &realm_id,
+        3,
+        false,
+        &[complete, long_title],
+    )
+    .expect("required members are present");
     assert_eq!(preview.join_rule, JoinRule::Knock);
     assert_eq!(preview.governance_generation, 3);
     assert_eq!(
@@ -904,4 +908,50 @@ async fn preview_routes_authenticate_before_reading_the_body() {
             "{body}"
         );
     }
+}
+
+#[test]
+fn knock_preflight_checks_visibility_before_membership_and_cooldown() {
+    let realm = RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+        arkret_canonical::DigestSuite::Sha256,
+        [81; 32],
+    ));
+    let station = DidCoreId::new("ak:did_core:web:preview.example").unwrap();
+    let member = account("knocker", &station);
+    let mut r = request(&realm, &member, None);
+    preflight(&r, JoinRule::KnockRestricted, "knock", true).unwrap();
+    r.intent = Some(RealmJoinIntent::Knock);
+    preflight(&r, JoinRule::KnockRestricted, "leave", false).unwrap();
+    for (rule, state, cooldown, expected) in [
+        (JoinRule::KnockRestricted, "ban", true, "not_found"),
+        (JoinRule::Closed, "knock", false, "not_found"),
+        (JoinRule::Knock, "knock", false, "failed_precondition"),
+        (
+            JoinRule::KnockRestricted,
+            "leave",
+            true,
+            "failed_precondition",
+        ),
+    ] {
+        assert_eq!(
+            preflight(&r, rule, state, cooldown)
+                .unwrap_err()
+                .wire_code(),
+            expected
+        );
+    }
+    let invite_id = InviteId::from_event_id(&arkret_wire::EventId::from_digest(
+        arkret_canonical::DigestSuite::Sha256,
+        [82; 32],
+    ));
+    r.invite_id = Some(invite_id.clone());
+    r.intent = Some(RealmJoinIntent::InviteAccept { invite_id });
+    preflight(&r, JoinRule::KnockRestricted, "knock", false).unwrap();
+    assert_eq!(
+        preflight(&r, JoinRule::KnockRestricted, "leave", false)
+            .unwrap_err()
+            .wire_code(),
+        "failed_precondition"
+    );
+    preflight(&r, JoinRule::Invite, "leave", false).unwrap();
 }

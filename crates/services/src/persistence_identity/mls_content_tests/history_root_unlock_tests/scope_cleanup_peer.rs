@@ -108,13 +108,15 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
         let at =
             arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let expires = at + jiff::SignedDuration::from_secs(240);
+        let census_commitment = arkret_models_crypto::ContentRecoveryCensusCommitment::from_arrays(
+            &r.predecessor_authorization_event_refs, &r.superseded_endpoints,
+        ).unwrap();
         let fields = Unsigned {
             replacement: &r.replacement,
             inventory_digest: &request.inventory_digest,
             inventory_entry: &r.inventory_entry,
             destination_service_id: &home,
-            predecessor_authorization_event_refs: &r.predecessor_authorization_event_refs,
-            superseded_endpoints: &r.superseded_endpoints,
+            census_commitment: &census_commitment,
             nonce_base64url: &request.nonce_base64url,
             delivery_challenge_base64url: &delivery_challenge_base64url,
             verification_method: &method,
@@ -128,15 +130,14 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
         )
         .unwrap();
         Ok(Source {
+            predecessor_authorization_event_refs: r.predecessor_authorization_event_refs.clone(),
+            superseded_endpoints: r.superseded_endpoints.clone(),
             attestation: Authorization {
                 replacement: r.replacement.clone(),
                 inventory_digest: request.inventory_digest.clone(),
                 inventory_entry: r.inventory_entry.clone(),
                 destination_service_id: home.clone(),
-                predecessor_authorization_event_refs: r
-                    .predecessor_authorization_event_refs
-                    .clone(),
-                superseded_endpoints: r.superseded_endpoints.clone(),
+                census_commitment,
                 nonce_base64url: request.nonce_base64url.clone(),
                 delivery_challenge_base64url: delivery_challenge_base64url.clone(),
                 verification_method: method.clone(),
@@ -170,8 +171,8 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
         panic!("no retry")
     };
     assert_eq!(first, retry);
-    assert!(!first.attestation.superseded_endpoints.is_empty());
-    assert!(first.attestation.superseded_endpoints.iter().all(|old| {
+    assert!(!first.superseded_endpoints.is_empty());
+    assert!(first.superseded_endpoints.iter().all(|old| {
         old.authorization_event_ref != first.attestation.replacement.authorization_event_ref
     }));
     // Each attempt resolves the current destination through the issuer.
@@ -200,7 +201,7 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
     };
     for source in [&first, &retry] {
         let error = store
-            .reconcile_peer_recovery_scope(source, &home, &governor)
+            .reconcile_peer_recovery_scope(&arkret_models_kernel::content_history::ContentRecoveryScopeCleanupSource::Inline(source.as_ref().clone()), &home, &governor)
             .await
             .unwrap_err();
         assert_eq!(

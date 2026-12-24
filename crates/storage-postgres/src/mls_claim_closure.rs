@@ -17,8 +17,9 @@ pub(crate) async fn entry_state(
         'consume', COALESCE(b.consume_receipt,CASE WHEN l.consume_receipt #>> '{recipient_durable_receipt,claim_id}'=$3
             AND l.consume_receipt->>'request_digest'=l.consume_request_digest THEN l.consume_receipt END),
         'welcome', b.welcome_id, 'digest', b.welcome_digest, 'delivery', w.state,
-        'governance', f.proof, 'winner', rw.commit_event_ref)
+        'governance', f.proof, 'winner', rw.commit_event_ref, 'slot_winner', a.winning_claim_id)
         AS payload FROM peer_keypackage_claims l
+        LEFT JOIN mls_post_join_allocations a ON a.keypackage_id=l.keypackage_id
         LEFT JOIN keypackage_claim_welcome_bindings b ON b.source_id=l.source_id AND b.claim_request_token=l.claim_request_token AND b.claim_id=$3
         LEFT JOIN mls_welcome_deliveries w ON w.welcome_id=b.welcome_id AND w.keypackage_claim_ref=b.claim_id
         LEFT JOIN mls_recipient_claim_winners rw ON rw.source_id=l.source_id AND rw.claim_request_token=l.claim_request_token AND rw.claim_id=$3
@@ -26,6 +27,12 @@ pub(crate) async fn entry_state(
         WHERE l.source_id=$1 AND l.claim_request_token=$2")
         .bind::<Text,_>(source).bind::<Text,_>(request).bind::<Text,_>(&entry.claim_id)
         .get_result::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?.payload;
+    if facts["slot_winner"]
+        .as_str()
+        .is_some_and(|winner| winner != proof.claim_id.as_str())
+    {
+        return Ok(Some(Terminal::ClosedInvalidated));
+    }
     let consumed = if !facts["consume"].is_null() {
         let receipt: arkret_models_crypto::KeyPackageConsumeReceipt =
             serde_json::from_value(facts["consume"].clone()).map_err(PersistenceError::database)?;
@@ -273,12 +280,29 @@ batch.validate_for_request(&intent).map_err(PersistenceError::database)?;
                 return Err(PersistenceError::Conflict("Realm consume original cannot be archived".into()).into());
             }
         }
+        if state==Terminal::UnacceptedExpired {
+            // Serialize sibling closures on their shared physical allocation.
+            // The last negative result must observe the previous ones.
+            sql_query("SELECT a.claim_id FROM mls_leaf_allocations a
+                JOIN peer_keypackage_claims original ON original.source_id=a.source_id
+                    AND original.claim_request_token=a.claim_request_token
+                JOIN peer_keypackage_claims current_claim ON original.keypackage_id=current_claim.keypackage_id
+                WHERE current_claim.source_id=$1 AND current_claim.claim_request_token=$2 FOR UPDATE OF a")
+                .bind::<Text,_>(source).bind::<Text,_>(request).execute(&mut *conn).await?;
+        }
         sql_query("UPDATE peer_keypackage_claims SET state=$4->>'terminal_state', terminal_receipt=$4,outcome=NULL,updated_at=$5
             WHERE source_id=$1 AND claim_request_token=$2 AND request_digest=$3")
             .bind::<Text,_>(source).bind::<Text,_>(request).bind::<Text,_>(digest).bind::<Jsonb,_>(value)
             .bind::<BigInt,_>(at.as_second()).execute(&mut *conn).await?;
         if state==Terminal::UnacceptedExpired {
-            sql_query("DELETE FROM mls_leaf_allocations WHERE source_id=$1 AND claim_request_token=$2")
+            sql_query("DELETE FROM mls_leaf_allocations a USING peer_keypackage_claims current_claim, peer_keypackage_claims original
+                WHERE current_claim.source_id=$1 AND current_claim.claim_request_token=$2
+                AND original.source_id=a.source_id AND original.claim_request_token=a.claim_request_token
+                AND original.keypackage_id=current_claim.keypackage_id
+                AND NOT EXISTS (SELECT 1 FROM peer_keypackage_claims sibling
+                    WHERE sibling.keypackage_id=current_claim.keypackage_id AND sibling.state<>'unaccepted_expired')
+                AND NOT EXISTS (SELECT 1 FROM mls_post_join_allocations slot
+                    WHERE slot.keypackage_id=current_claim.keypackage_id AND slot.winning_claim_id IS NOT NULL)")
                 .bind::<Text,_>(source).bind::<Text,_>(request).execute(conn).await?;
         }
         Ok(())

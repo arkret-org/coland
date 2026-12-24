@@ -366,6 +366,20 @@ impl FederationOutboxStore for PgFederationOutboxStore {
                       AND (state IN ('pending','pending_route')
                            OR (state='leased' AND COALESCE(lease_expires_at,0) <= $1))
                       AND (endpoint <> '/_arkret/peer/account-status' OR id IN (SELECT id FROM due WHERE slot <= 256))
+                      -- Serialize authority checks for each destination and stream.
+                      -- A known-authorized dependency retry waiting for backoff
+                      -- must not prevent a later termination from being sent.
+                      AND (candidate.realm_fanout IS NULL OR NOT EXISTS(
+                        SELECT 1 FROM federation_outbox prior
+                        WHERE prior.peer_id=candidate.peer_id AND prior.realm_fanout IS NOT NULL
+                          AND prior.state IN ('pending','pending_route','leased')
+                          AND prior.payload_json::jsonb #> '{{replications,0,source_commit,stream_ref}}'
+                              = candidate.payload_json::jsonb #> '{{replications,0,source_commit,stream_ref}}'
+                          AND (prior.payload_json::jsonb #>> '{{replications,0,source_commit,stream_position}}')::bigint
+                              < (candidate.payload_json::jsonb #>> '{{replications,0,source_commit,stream_position}}')::bigint
+                          AND (prior.state='leased' OR prior.next_attempt_at <= $1
+                               OR prior.last_error_code='fanout_authority_unavailable')
+                      ))
                     ORDER BY EXISTS(
                         SELECT 1 FROM federation_outbox busy WHERE busy.peer_id=candidate.peer_id
                           AND busy.state='leased' AND busy.lease_expires_at>$1

@@ -194,6 +194,7 @@ pub(crate) async fn preview_in_connection(
     subject: &AccountId,
     request: &RequestId,
     proof: &RealmInviteLinkProof,
+    accepting: bool,
     at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
     lock_realm_authorization_cut(conn, realm).await?;
@@ -207,7 +208,19 @@ pub(crate) async fn preview_in_connection(
         request,
         false,
     )
-    .map_err(|_| unavailable())
+    .map_err(|_| unavailable())?;
+    if accepting {
+        let subject =
+            String::from_utf8(arkret_canonical::canonical_json_bytes(subject).map_err(invalid)?)
+                .map_err(invalid)?;
+        let used = diesel::sql_query("SELECT count(*) AS count FROM realm_invite_link_current_states WHERE realm_id=$1 AND realm_invite_link_id=$2 AND state_kind='realm_invite_link_use' AND subject_account_id=$3")
+            .bind::<Text,_>(realm.as_str()).bind::<Text,_>(link.as_str()).bind::<Text,_>(&subject)
+            .get_result::<CountRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        if used.count != 0 {
+            return Err(unavailable());
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn check_accept(

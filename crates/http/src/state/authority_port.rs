@@ -658,7 +658,7 @@ impl AppState {
     async fn submit_self_event_in_session(
         &self,
         session: &SessionIdentityState,
-        request: EventAdmissionSubmission,
+        mut request: EventAdmissionSubmission,
     ) -> ServiceResult<AuthoritySubmitResponseBody> {
         request
             .validate_initial_admission()
@@ -859,6 +859,9 @@ impl AppState {
             })
             .await;
         }
+        // Locator hints are transport-only and cannot change the exact
+        // forwarding original or its retry identity.
+        let hints = request.authority_locator_hints.take();
         if let Some(original) = crate::boxed_future(|| async {
             let submission =
                 arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
@@ -915,14 +918,46 @@ impl AppState {
             )
             .map_err(|_| denied("Agent session does not authorize this message"))?;
         }
-        if let Some(governance) = Box::pin(remote_governance(
-            self,
-            &event
-                .require_realm_id()
-                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
-        ))
-        .await?
-        {
+        let realm = event
+            .require_realm_id()
+            .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+        let intake = matches!(
+            event.kind,
+            arkret_wire::EventKind::InviteAccept | arkret_wire::EventKind::RealmInviteLinkAccept
+        ) || (event.kind == arkret_wire::EventKind::MemberState
+            && matches!(
+                event
+                    .payload
+                    .get("membership")
+                    .and_then(|value| value.as_str()),
+                Some("join" | "knock")
+            ));
+        let governance = if intake {
+            // Only H follows locator hints. Neither the hint nor an unverified
+            // candidate becomes part of the admission or fanout original.
+            let located = Box::pin(super::authority_locator::verified_governor(
+                self,
+                &realm,
+                hints.as_deref(),
+            ))
+            .await?;
+            if located.service_id == self.service_core_id() {
+                None
+            } else {
+                self.authority_commits()
+                    .record_remote_authority(&located, &self.service_core_id())
+                    .await?;
+                Some(located.service_id)
+            }
+        } else {
+            if hints.is_some() {
+                return Err(ServiceError::SchemaViolation(
+                    "authority locator hints require Realm entry".into(),
+                ));
+            }
+            Box::pin(remote_governance(self, &realm)).await?
+        };
+        if let Some(governance) = governance {
             let outcome = crate::boxed_future(|| {
                 super::authority_forward::forward_self_event_with_session(
                     self,

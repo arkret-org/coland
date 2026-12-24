@@ -65,7 +65,7 @@ pub(super) async fn settle(
     let scope = &a.inventory_entry.effective_scope;
     let genesis = &a.inventory_entry.genesis_event_ref;
     let auth = &a.replacement.authorization_event_ref;
-    let refs: Vec<_> = a
+    let refs: Vec<_> = source
         .predecessor_authorization_event_refs
         .iter()
         .map(|id| id.as_str())
@@ -106,8 +106,8 @@ pub(super) async fn settle(
             || json!(first.attestation.inventory_entry) != held["entry"]
             || json!(first.attestation.inventory_digest) != held["inventory"]
             || json!(first.attestation.nonce_base64url) != held["nonce"]
-            || json!(first.attestation.predecessor_authorization_event_refs) != held["refs"]
-            || json!(first.attestation.superseded_endpoints) != held["superseded"]
+            || json!(first.predecessor_authorization_event_refs) != held["refs"]
+            || json!(first.superseded_endpoints) != held["superseded"]
             || json!(first.attestation.intent_digest().map_err(unavailable)?) != held["intent"]
         {
             return Err(unavailable("changed original predecessor intent"));
@@ -153,7 +153,6 @@ pub(super) async fn settle(
             if saved["prior"] != prior_fact
                 || saved["winner"] != winner
                 || !linked
-                    .attestation
                     .predecessor_authorization_event_refs
                     .iter()
                     .any(|id| id.as_str() == prior)

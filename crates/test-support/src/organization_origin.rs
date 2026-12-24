@@ -520,12 +520,13 @@ producer_device_evidence:None,producer_agent_evidence:None,successor_device_evid
             None
         };
         let mut submission = EventAdmissionSubmission {
- device_revoke_approval:None,
+            device_revoke_approval: None,
             request_attestation: None,
             request_descriptor: None,
             recovery_policy_approval: None,
             mls_group_state_material: None,
             mls_join_keypackage_grant: None,
+            authority_locator_hints: None,
             event: event.clone(),
             approval_signatures: approvals,
             agent_runtime_key_claim: None,

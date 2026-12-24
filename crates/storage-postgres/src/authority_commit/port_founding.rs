@@ -365,7 +365,7 @@ impl FoundingPort for PgAuthorityCommitStore {
     async fn admit_self_direct_conversation_founding_unit(
         &self,
         unit: &coland_storage::DirectConversationFoundingCommitUnit,
-        producer_guards: &[SelfProducerCommitGuard; 4],
+        producer_guards: &[SelfProducerCommitGuard; 5],
         queued_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<coland_storage::DirectConversationFoundingCommitOutcome> {
         crate::direct_conversation_founding::admit_self_direct_conversation_founding_unit(
@@ -388,7 +388,7 @@ impl FoundingPort for PgAuthorityCommitStore {
     async fn direct_forward_replay(
         &self,
         origin: &coland_storage::DirectForwardKey,
-    ) -> PersistenceResult<Option<[arkret_wire::StreamCommit; 4]>> {
+    ) -> PersistenceResult<Option<[arkret_wire::StreamCommit; 5]>> {
         crate::direct_conversation_founding::forward_replay(
             &mut *crate::pg_conn(&self.pool).await?,
             origin,

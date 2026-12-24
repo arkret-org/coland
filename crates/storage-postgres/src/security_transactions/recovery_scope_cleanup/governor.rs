@@ -14,6 +14,8 @@ use horme::{OptionalExtension as _, RunQueryDsl as _};
 use serde_json::json;
 
 mod basis;
+mod census;
+use arkret_models_kernel::content_history::ContentRecoveryScopeCleanupSource as Request;
 mod predecessors;
 
 use super::super::content_recovery_source::original_in_scope;
@@ -61,28 +63,34 @@ struct Observation {
 
 pub(in super::super) async fn reconcile(
     pool: &crate::PgPool,
-    source: &Source,
+    request: &Request,
     caller: &DidCoreId,
     governor: &Governor<'_>,
 ) -> PersistenceResult<Response> {
-    check(source, caller, governor)?;
+    if caller != governor.service {
+        request
+            .validate_shape()
+            .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+    }
+    let (entry, replacement) = match request {
+        Request::Inline(s) => (&s.attestation.inventory_entry, &s.attestation.replacement),
+        Request::Finalize(s) => (&s.attestation.inventory_entry, &s.attestation.replacement),
+        Request::Predecessors(p) => (&p.intent.inventory_entry, &p.intent.replacement),
+        Request::Superseded(p) => (&p.intent.inventory_entry, &p.intent.replacement),
+    };
+    if replacement
+        .actor_id
+        .as_account_id()
+        .is_none_or(|a| &a.station_id != caller)
+        || governor.assertion_expires_at <= arkret_canonical::Timestamp::now()
+    {
+        return Err(PersistenceError::NotFound("recovery source".into()));
+    }
     let mut held = crate::account_content_delivery::DeliveryGuard::begin(pool).await?;
     let conn = held.connection();
-    let auth = &source.attestation;
-    let entry = &auth.inventory_entry;
     let scope = &entry.effective_scope;
-    if caller == governor.service
-        && super::super::recovery_inventory::frozen_endpoints(conn, &auth.replacement, entry)
-            .await?
-            != auth.superseded_endpoints
-    {
-        return Err(PersistenceError::Conflict(
-            "duplicate_conflict: cleanup differs from the local frozen endpoint set".into(),
-        ));
-    }
     if let Some(ref sidecar_id) = crate::sidecar_authority_cut::private_id(conn, scope).await? {
-        let account = auth
-            .replacement
+        let account = replacement
             .actor_id
             .as_account_id()
             .ok_or_else(|| unavailable("missing local replacement"))?;
@@ -124,11 +132,48 @@ pub(in super::super) async fn reconcile(
     let group = crate::mls_group_current_states::locked_group(conn, &key)
         .await?
         .ok_or_else(|| unavailable("governor lacks accepted target group"))?;
-    let basis = basis::verify(conn, auth, &group).await?;
-    let participation =
-        history::participation(conn, entry, &auth.replacement.actor_id, &group).await?;
+    let participation = history::participation(conn, entry, &replacement.actor_id, &group).await?;
+    if participation.admissions.is_empty() {
+        return Err(PersistenceError::NotFound("recovery participation".into()));
+    }
+    let assembled;
+    let source = match request {
+        Request::Inline(s) => s,
+        Request::Finalize(s) => {
+            arkret_identity::content_scope_cleanup::verify_content_recovery_scope_cleanup_finalize(
+                s,
+                caller,
+                governor.service,
+                arkret_canonical::Timestamp::now(),
+            )
+            .map_err(unavailable)?;
+            assembled = census::assemble(conn, s, governor.generation).await?;
+            &assembled
+        }
+        _ => {
+            let outcome = census::stage(conn, request, caller, governor, &key).await;
+            if outcome.is_ok()
+                || matches!(&outcome, Err(PersistenceError::Conflict(s)) if s.contains("census_staging_capacity_exceeded"))
+            {
+                held.commit().await?;
+            }
+            return outcome;
+        }
+    };
     check(source, caller, governor)?;
-    let refs = auth
+    let auth = &source.attestation;
+    if caller == governor.service
+        && super::super::recovery_inventory::frozen_endpoints(conn, &auth.replacement, entry)
+            .await?
+            != source.superseded_endpoints
+    {
+        return Err(PersistenceError::Conflict(
+            "duplicate_conflict: cleanup differs from the local frozen endpoint set".into(),
+        ));
+    }
+    let basis = basis::verify(conn, auth, &group).await?;
+    census::clear(conn, source).await?;
+    let refs = source
         .predecessor_authorization_event_refs
         .iter()
         .map(|id| id.as_str())
@@ -136,7 +181,7 @@ pub(in super::super) async fn reconcile(
     let row=sql_query("SELECT to_jsonb(reserve_content_recovery_cleanup_intent('governor',$1,$2,$3,$4,$5,$6,$7)) AS payload")
         .bind::<Jsonb,_>(json!(auth.replacement)).bind::<Text,_>(auth.inventory_digest.as_str())
         .bind::<Jsonb,_>(json!(entry)).bind::<Text,_>(&auth.nonce_base64url)
-        .bind::<Text,_>(auth.intent_digest().map_err(unavailable)?.as_str()).bind::<Array<Text>,_>(&refs).bind::<Jsonb,_>(json!(auth.superseded_endpoints))
+        .bind::<Text,_>(auth.intent_digest().map_err(unavailable)?.as_str()).bind::<Array<Text>,_>(&refs).bind::<Jsonb,_>(json!(source.superseded_endpoints))
         .get_result::<JsonPayloadRow>(&mut *conn).await.map_err(conflict)?;
     let intent = row
         .payload
@@ -182,7 +227,7 @@ pub(in super::super) async fn reconcile(
     let native = &history::read(
         conn,
         &auth.replacement,
-        Some(&auth.superseded_endpoints),
+        Some(&source.superseded_endpoints),
         &group,
         participation,
     )
@@ -562,7 +607,7 @@ pub(in super::super) async fn require_sendable(
         let native = history::read(
             conn,
             &source.attestation.replacement,
-            Some(&source.attestation.superseded_endpoints),
+            Some(&source.superseded_endpoints),
             &group,
             participation,
         )

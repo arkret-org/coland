@@ -31,20 +31,6 @@ pub(super) async fn resolve(
                 "KeyPackage owner must be the authenticated Account Device",
             ));
         }
-        let scope = &native.metadata.effective_scope;
-        let group = scope
-            .canonical_mls_group_id()
-            .map_err(|error| AppError::param_invalid(error.to_string()))?;
-        if (body.mls_group_id.is_none() && body.strand_id.is_none())
-            || body
-                .mls_group_id
-                .as_ref()
-                .is_some_and(|actual| actual != &group)
-        {
-            return Err(AppError::capability_denied(
-                "native KeyPackage needs a signed target at its exact scope",
-            ));
-        }
         if !body.endpoint_auth_bundles.is_empty() {
             return Err(AppError::param_invalid(
                 "managed endpoints cannot supply user authorization",

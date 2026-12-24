@@ -304,11 +304,24 @@ async fn verify_join_admission(
     submission
         .validate()
         .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+    // A knock can never activate a first-leaf grant. Preserve the supplied
+    // receipt so G rejects it at the locked admission cut with the exact
+    // not-applicable reason, independently of signature or expiry.
+    if submission.event.kind == arkret_wire::EventKind::MemberState
+        && submission
+            .event
+            .payload
+            .get("membership")
+            .and_then(|value| value.as_str())
+            == Some("knock")
+    {
+        return Ok(());
+    }
     let now = arkret_canonical::Timestamp::now();
     if receipt.validate_live_at(now).is_err() {
         return Err(ServiceError::protocol(
             arkret_wire::ErrorCode::FailedPrecondition,
-            "membership admission is outside the reserved window",
+            "membership admission is outside the signed grant window",
         ));
     }
     let method = &submission
@@ -738,7 +751,7 @@ async fn prepare_self_event_unit(
     let native_mls_request = mls
         .as_ref()
         .and_then(|installation| installation.native_request.clone());
-    let mut transaction = match mls {
+    let transaction = match mls {
         Some(mls) if is_mls => {
             state
                 .authority_commits()
@@ -1120,6 +1133,7 @@ pub(crate) async fn submit_applet_event(
         recovery_policy_approval: None,
         mls_group_state_material: None,
         mls_join_keypackage_grant: None,
+        authority_locator_hints: None,
         event,
         approval_signatures: None,
         agent_runtime_key_claim: None,

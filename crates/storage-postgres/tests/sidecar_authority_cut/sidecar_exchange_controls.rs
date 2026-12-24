@@ -1,6 +1,5 @@
 //! Real RFC application carriers through the governing PostgreSQL transaction.
 
-use arkret_models_collaboration::sidecar::SidecarExchangeControlsValue;
 use arkret_models_crypto::EncryptedEnvelope;
 use arkret_wire::{
     ActorId, CurrentSelector, CurrentState, EncryptedPayloadScheme, EventKind, RealmId, ScopeRef,
@@ -331,7 +330,7 @@ pub(super) async fn assert_current(
         .owner_sidecar_history_material(&reader, &stream, &controller.station_id)
         .await
         .unwrap();
-    let row = material.current_state_entries.iter().find(|row| matches!(row, CurrentState::Value {selector:CurrentSelector::SidecarExchangeControls {realm_id,strand_id},..} if realm_id == sidecar && strand_id == target_strand)).unwrap();
+    let row = material.current_state_entries.iter().find(|row| matches!(row, CurrentState::Value {selector:CurrentSelector::SidecarExchangeControls {realm_id,strand_id,control_event_id},..} if control_event_id == &accepted.authority_commit.event.event_id && realm_id == sidecar && strand_id == target_strand)).unwrap();
     let CurrentState::Value {
         revision, value, ..
     } = row;
@@ -344,13 +343,7 @@ pub(super) async fn assert_current(
         revision.stream_position,
         accepted.authority_commit.commit.stream_position
     );
-    let set: SidecarExchangeControlsValue = serde_json::from_value(value.clone()).unwrap();
-    assert_eq!(set.assertions().len(), 1);
-    assert_eq!(
-        set.assertions()[0].tag_id.event_id(),
-        &accepted.authority_commit.event.event_id
-    );
-    assert_eq!(set.assertions()[0].value, payload);
+    assert_eq!(*value, serde_json::to_value(&payload.encrypted_payload).unwrap());
     assert!(
         !serde_json::to_string(row)
             .unwrap()

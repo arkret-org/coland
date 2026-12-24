@@ -259,12 +259,25 @@ pub(crate) async fn install_sidecar_commit(
     binding
         .validate_for_scope(&event.scope_ref)
         .map_err(binding_mismatch)?;
-    let cut = if position.welcomes.is_empty() && installation.member_principals.len()==1
+    let cut = if position.welcomes.is_empty()
+        && installation.member_principals.len() == 1
         && installation.member_principals.contains(&event.actor_id)
-        && payload.recovery_binding().is_none() {
-        crate::sidecar_membership_provenance::owner_only_cut(conn,&sidecar.source_realm_id,&sidecar.id,&sidecar.controller_account_id).await?
+        && payload.recovery_binding().is_none()
+    {
+        crate::sidecar_membership_provenance::owner_only_cut(
+            conn,
+            &sidecar.source_realm_id,
+            &sidecar.id,
+            &sidecar.controller_account_id,
+        )
+        .await?
     } else {
-        crate::sidecar_authority_cut::validate_mls_binding_in_connection(conn,binding,&sidecar.controller_account_id).await?
+        crate::sidecar_authority_cut::validate_mls_binding_in_connection(
+            conn,
+            binding,
+            &sidecar.controller_account_id,
+        )
+        .await?
     };
     let key = scope_key(&event.scope_ref)?;
     let old = locked_group(conn, &key).await?.ok_or_else(fail)?;
@@ -330,8 +343,7 @@ pub(crate) async fn install_sidecar_commit(
         installation,
     )
     .await?;
-    if !authorized && !recovering
-    {
+    if !authorized && !recovering {
         return Err(fail());
     }
     let next = MlsGroupValue {
@@ -370,7 +382,14 @@ pub(crate) async fn install_sidecar_commit(
     {
         return Err(fail());
     }
-    crate::sidecar_membership_provenance::close_removed_agents(conn,&event.scope_ref,&old,installation,&sidecar.controller_account_id).await?;
+    crate::sidecar_membership_provenance::close_removed_agents(
+        conn,
+        &event.scope_ref,
+        &old,
+        installation,
+        &sidecar.controller_account_id,
+    )
+    .await?;
     let event_pk = sql_query("SELECT pk FROM canonical_events WHERE id=$1 AND state='committed'")
         .bind::<diesel::sql_types::Binary, _>(event.event_id.token_bytes().to_vec())
         .get_result::<EventPkRow>(conn)
@@ -603,6 +622,55 @@ async fn qualify_mls_group<'a>(
     Ok(installation)
 }
 
+/// The validated five-slot unit supplies its authority from the founding pair.
+/// It cannot run the ordinary post-founding capability check before the pair exists.
+pub(crate) async fn install_direct_genesis(
+    conn: &mut AsyncPgConnection,
+    transaction: &AuthorityCommitTransaction,
+) -> PersistenceResult<()> {
+    let state = transaction
+        .mls_state
+        .as_ref()
+        .ok_or_else(|| failed_precondition("Direct founding omits verified Genesis state"))?;
+    if transaction.event.kind != EventKind::MlsGenesis
+        || transaction.commit.stream_position != 4
+        || state.epoch != 0
+        || state.base.is_some()
+        || state.recovery_source.is_some()
+        || state.member_principals.len() != 1
+        || !state
+            .member_principals
+            .contains(&transaction.event.actor_id)
+    {
+        return Err(failed_precondition(
+            "Direct founding requires a single founder leaf",
+        ));
+    }
+    Box::pin(install_authorized_mls_group(conn, transaction, state)).await
+}
+
+pub(crate) fn genesis_group_value(
+    event: &arkret_wire::Event,
+    payload: serde_json::Value,
+) -> PersistenceResult<MlsGroupValue> {
+    let payload: MlsGenesisPayload = serde_json::from_value(payload)
+        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+    let binding = &payload.governance_binding;
+    binding
+        .validate_for_scope(&event.scope_ref)
+        .map_err(binding_mismatch)?;
+    Ok(MlsGroupValue {
+        effective_scope: event.scope_ref.clone(),
+        genesis_event_ref: event.event_id.clone(),
+        cipher_suite: payload.cipher_suite.clone(),
+        current_mls_commit_event_ref: event.event_id.clone(),
+        epoch: binding.next_epoch(),
+        current_key_access_revision: binding.key_access_revision(),
+        covered_key_access_revision: binding.key_access_revision(),
+        public_tree_ref: payload.ratchet_tree_ref.clone(),
+    })
+}
+
 async fn install_authorized_mls_group(
     conn: &mut AsyncPgConnection,
     transaction: &AuthorityCommitTransaction,
@@ -632,22 +700,7 @@ async fn install_authorized_mls_group(
                 ));
             }
             require_registered_history_access(conn, &event.scope_ref).await?;
-            let payload: MlsGenesisPayload = serde_json::from_value(payload)
-                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-            let binding = &payload.governance_binding;
-            binding
-                .validate_for_scope(&event.scope_ref)
-                .map_err(binding_mismatch)?;
-            MlsGroupValue {
-                effective_scope: event.scope_ref.clone(),
-                genesis_event_ref: event.event_id.clone(),
-                cipher_suite: payload.cipher_suite.clone(),
-                current_mls_commit_event_ref: event.event_id.clone(),
-                epoch: binding.next_epoch(),
-                current_key_access_revision: binding.key_access_revision(),
-                covered_key_access_revision: binding.key_access_revision(),
-                public_tree_ref: payload.ratchet_tree_ref.clone(),
-            }
+            genesis_group_value(event, payload)?
         }
         _ => {
             let current = current
@@ -748,15 +801,32 @@ async fn install_authorized_mls_group(
                     .governance_binding()
                     .clone()
             };
-            let cut=if event.kind==EventKind::MlsCommit && transaction.welcomes.is_empty()
-                && installation.member_principals.len()==1
-                && installation.member_principals.contains(&arkret_wire::ActorId::account(controller.clone()))
-                && event.actor_id.as_account_id()==Some(&controller)
-                && installation.recovery_source.is_none(){
-                binding.validate_for_scope(&event.scope_ref).map_err(binding_mismatch)?;
-                crate::sidecar_membership_provenance::owner_only_cut(conn,&source_realm,sidecar_id,&controller).await?
-            }else{
-                crate::sidecar_authority_cut::validate_mls_binding_in_connection(conn,&binding,&controller).await?
+            let cut = if event.kind == EventKind::MlsCommit
+                && transaction.welcomes.is_empty()
+                && installation.member_principals.len() == 1
+                && installation
+                    .member_principals
+                    .contains(&arkret_wire::ActorId::account(controller.clone()))
+                && event.actor_id.as_account_id() == Some(&controller)
+                && installation.recovery_source.is_none()
+            {
+                binding
+                    .validate_for_scope(&event.scope_ref)
+                    .map_err(binding_mismatch)?;
+                crate::sidecar_membership_provenance::owner_only_cut(
+                    conn,
+                    &source_realm,
+                    sidecar_id,
+                    &controller,
+                )
+                .await?
+            } else {
+                crate::sidecar_authority_cut::validate_mls_binding_in_connection(
+                    conn,
+                    &binding,
+                    &controller,
+                )
+                .await?
             };
             if !crate::sidecar_mls_readiness::tree_authorized_in_connection(
                 conn,
@@ -1384,6 +1454,8 @@ async fn queue_one_replicated_welcome(
         ));
     }
     let digest = arkret_canonical::canonical_sha256(proof).map_err(PersistenceError::database)?;
+    // Even a superseded recipient with no queue entry consumes this slot.
+    claim_physical_slot(conn, claim, proof.claim_id.as_str()).await?;
     let kept = sql_query("INSERT INTO mls_recipient_claim_winners AS w
         (source_id,claim_request_token,claim_id,claim_digest,commit_event_ref) VALUES($1,$2,$3,$4,$5)
         ON CONFLICT(claim_id) DO UPDATE SET claim_id=EXCLUDED.claim_id
@@ -1486,6 +1558,66 @@ async fn claim_welcome_binding_in_connection(
     )
 }
 
+async fn claim_physical_slot(
+    conn: &mut AsyncPgConnection,
+    claim: &coland_storage::MlsWelcomeClaimLedgerKey,
+    claim_id: &str,
+) -> PersistenceResult<()> {
+    // CAS the shared physical slot before binding a Welcome. A sibling
+    // can neither replace a winner nor masquerade as its exact retry.
+    let slot = sql_query(
+        "SELECT to_jsonb(a.keypackage_id) AS payload
+        FROM mls_post_join_allocations a JOIN peer_keypackage_claims p USING(keypackage_id)
+        WHERE p.source_id=$1 AND p.claim_request_token=$2 FOR UPDATE OF a",
+    )
+    .bind::<Text, _>(&claim.source_id)
+    .bind::<Text, _>(&claim.claim_request_token)
+    .get_result::<crate::JsonPayloadRow>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?;
+    if let Some(slot) = slot {
+        let bound = sql_query(
+            "UPDATE mls_post_join_allocations SET winning_claim_id=$2
+            WHERE keypackage_id=$1 AND (winning_claim_id IS NULL OR winning_claim_id=$2)",
+        )
+        .bind::<Text, _>(
+            slot.payload
+                .as_str()
+                .ok_or_else(|| failed_precondition("invalid physical package slot"))?,
+        )
+        .bind::<Text, _>(claim_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        if bound != 1 {
+            return Err(refused(
+                ConflictCode::DuplicateConflict,
+                "another claim won the physical package slot",
+            ));
+        }
+        // Retain every original for its requester and signed closure, but
+        // never expose a losing sibling as available for another Add.
+        sql_query(
+            "UPDATE peer_keypackage_claims SET state='revoked',
+                updated_at=floor(extract(epoch FROM clock_timestamp()))::bigint
+            WHERE keypackage_id=$1 AND state='claimed' AND key_package_use='single_use'
+              AND (source_id,claim_request_token) <> ($2,$3)",
+        )
+        .bind::<Text, _>(
+            slot.payload
+                .as_str()
+                .ok_or_else(|| failed_precondition("invalid physical package slot"))?,
+        )
+        .bind::<Text, _>(&claim.source_id)
+        .bind::<Text, _>(&claim.claim_request_token)
+        .execute(conn)
+        .await
+        .map_err(PersistenceError::database)?;
+    }
+    Ok(())
+}
+
 /// device-lifecycle.md §9.2.3: record, in the transaction
 /// that queues `welcome`, the one Welcome binding of its claim on that
 /// claim's ledger row. The same delivery replayed leaves the binding as it
@@ -1509,6 +1641,7 @@ pub(crate) async fn bind_claim_welcome_in_connection(
         #[diesel(sql_type = Text)]
         commit_event_ref: String,
     }
+    claim_physical_slot(conn, claim, welcome.keypackage_claim_ref.as_str()).await?;
     let digest = welcome
         .durable_receipt_digest()
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;

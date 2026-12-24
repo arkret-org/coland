@@ -219,7 +219,6 @@ pub struct SecurityTransactionRecord {
 }
 
 impl SecurityTransactionRecord {
-
     pub fn recovery(
         &self,
     ) -> crate::PersistenceResult<&arkret_models_crypto::RecoveryTransactionCompletion> {
@@ -228,7 +227,6 @@ impl SecurityTransactionRecord {
         }
     }
 }
-
 
 /// A revoked cursor authority recorded by `ak.self.account.command.revoke_cursor.v1`.
 ///
@@ -1103,7 +1101,7 @@ pub struct RetentionTombstoneRecord {
 
 /// Durable closure of one founder-local Direct Conversation founding slot.
 ///
-/// The unique key is the first three fields. Acceptance is the four consecutive
+/// The unique key is the first three fields. Acceptance is the five consecutive
 /// StreamCommits named by `event_ids`; the slot keeps no second receipt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirectConversationFoundingSlotRecord {

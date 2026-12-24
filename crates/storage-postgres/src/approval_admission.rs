@@ -215,12 +215,13 @@ fn validate_candidate_with_operation_digest<'a>(
                     .validate_approved_at(commit.committed_at)
                     .map_err(|e| error(crypt_code, e))?;
                 let original = arkret_wire::EventAdmissionSubmission {
- device_revoke_approval:None,
+                    device_revoke_approval: None,
                     request_attestation: None,
                     request_descriptor: None,
                     recovery_policy_approval: None,
                     mls_group_state_material: None,
                     mls_join_keypackage_grant: None,
+                    authority_locator_hints: None,
                     event: event.clone(),
                     approval_signatures: None,
                     agent_runtime_key_claim: None,

@@ -176,8 +176,58 @@ async fn prepare(
         .await
         .map_err(invalid_request)?;
     body.validate().map_err(invalid_request)?;
-    let located =
-        authority::resolve_join_target_authority(state, &body.target, &body.request_id).await?;
+    let started = tokio::time::Instant::now();
+    let outcome = prepare_at_governor(state, account_id, body).await;
+    tokio::time::sleep_until(started + preview::PEER_PREVIEW_TIMING_FLOOR).await;
+    outcome
+}
+
+async fn prepare_at_governor(
+    state: &AppState,
+    account_id: arkret_wire::AccountId,
+    body: SelfRealmJoinPrepareRequestBody,
+) -> JsonResult<SelfRealmJoinPrepareResponseBody> {
+    let revision = || {
+        crate::app_error!(
+            TemporarilyUnavailable,
+            "Realm governance revision unavailable"
+        )
+        .with_rejection_code("revision_unavailable")
+    };
+    let located = authority::resolve_join_target_authority(state, &body.target, &body.request_id)
+        .await
+        .map_err(|e| {
+            if e.code == crate::error::ErrorCode::NotFound {
+                preview::preview_not_found()
+            } else {
+                revision()
+            }
+        })?;
+    let request =
+        arkret_models_kernel::governance::realm_join_intake::PeerRealmJoinPreviewRequestBody {
+            request_id: body.request_id.clone(),
+            realm_id: body.target.realm_id,
+            requester_account_id: account_id,
+            invite_id: body.target.invite_id,
+            realm_invite_link_id: body.target.realm_invite_link_id,
+            link_proof: body.link_proof,
+            intent: Some(body.intent),
+        };
+    let governor = located.authority.current_service_id();
+    let result = if *governor == state.service_core_id() {
+        preview::governance_preview(state, &request).await
+    } else {
+        preview::request_peer_preview(state, governor, &request)
+            .await
+            .map(|answer| answer.preview)
+    };
+    let disclosed = result.map_err(|e| match e.code {
+        crate::error::ErrorCode::NotFound | crate::error::ErrorCode::FailedPrecondition => e,
+        _ => revision(),
+    })?;
+    if disclosed.governance_generation != located.current_authority().generation {
+        return Err(revision());
+    }
     // The verified current authority is the join intake state this Station
     // keeps: the applicant's exact signed Event is then forwarded to that
     // Station and nowhere else (join-policy.md §6).
@@ -192,6 +242,7 @@ async fn prepare(
     let outcome = SelfRealmJoinPrepareResponseBody {
         request_id: body.request_id,
         authority_bundle: bundle,
+        mls_activated: disclosed.mls_activated,
     };
     json_ok(outcome)
 }

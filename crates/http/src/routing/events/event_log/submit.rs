@@ -117,7 +117,7 @@ pub(in crate::routing) struct RealmBootstrapBatchContext {
     /// same public SDK DTO from the accepted PCR resolution projection.
     pub(in crate::routing) identity_anchor_resolution:
         Option<arkret_models_identity::ResolutionCommitment>,
-    /// This batch already passed the closed four-Event Direct Conversation
+    /// This batch already passed the closed five-Event Direct Conversation
     /// founding-plan validator, so its member/Strand follow-ups may be
     /// admitted before the new Realm has a durable membership projection.
     pub(in crate::routing) direct_conversation_founding: bool,

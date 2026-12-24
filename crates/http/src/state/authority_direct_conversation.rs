@@ -1,11 +1,11 @@
 //! Direct Conversation admission on the governing Station.
 //!
 //! `contact-and-direct-conversation.md` sections 5.5 and 8.4. The immutable
-//! governance Station admits the caller-authored four-Event founding unit through
+//! governance Station admits the caller-authored five-Event founding unit through
 //! the self events union; after founding, every write to the Realm is first
 //! judged by the profile admission table at the accepting cut. This module is
-//! the serving side of both: it authenticates the founder's four producers,
-//! signs the four Commits and relays the table's closed refusal as the
+//! the serving side of both: it authenticates the founder's five producers,
+//! signs the five Commits and relays the table's closed refusal as the
 //! `{status="rejected",reason_code}` Event outcome.
 
 use arkret_models_collaboration::authority_commit::DirectConversationFoundingFederationSubmission;
@@ -25,12 +25,12 @@ use coland_storage::{
 
 use super::AppState;
 
-/// Stage the exact four caller-authored Events without making them visible.
+/// Stage the exact five caller-authored Events without making them visible.
 /// The accepted PG unit remains authoritative if this rebuildable cache is
 /// temporarily unable to stage (for example, during an exact retry).
 fn stage_founding_projection(
     state: &AppState,
-    events: &[&Event; 4],
+    events: &[&Event; 5],
 ) -> Option<StagedRealmBootstrap> {
     let operations = events
         .iter()
@@ -60,7 +60,7 @@ fn stage_founding_projection(
     }
 }
 
-/// Reconcile process-local views only after the four-Commit unit is durable.
+/// Reconcile process-local views only after the five-Commit unit is durable.
 /// A failed cache install never changes the authority outcome; confirmed
 /// Events can rebuild both views through the normal hydration path.
 async fn reconcile_founding_projection(
@@ -170,8 +170,8 @@ pub(super) async fn refuse_unadmitted_event(
 
 /// `direct_conversation_founding_unit_submission` on the self events union.
 ///
-/// The Station never re-authors or reorders the four Events; it only verifies
-/// their producers, signs the four consecutive Commits and hands the unit to
+/// The Station never re-authors or reorders the five Events; it only verifies
+/// their producers, signs the five consecutive Commits and hands the unit to
 /// the one transaction that claims the pair's slot and reads the founding
 /// authority at its cut.
 pub(super) async fn submit_self_direct_conversation_founding(
@@ -185,7 +185,7 @@ pub(super) async fn submit_self_direct_conversation_founding(
             ConflictCode::DirectConversationFoundingUnitInvalid.as_str()
         ))
     })?;
-    let mut guards = Vec::with_capacity(4);
+    let mut guards = Vec::with_capacity(5);
     for submitted in &request.events {
         guards.push(
             super::authority_producer_validation::verify_self_event_producer(
@@ -196,9 +196,9 @@ pub(super) async fn submit_self_direct_conversation_founding(
             .await?,
         );
     }
-    let guards: [SelfProducerCommitGuard; 4] = guards
+    let guards: [SelfProducerCommitGuard; 5] = guards
         .try_into()
-        .map_err(|_| ServiceError::internal("four founding producer guards expected"))?;
+        .map_err(|_| ServiceError::internal("five founding producer guards expected"))?;
     let facts =
         DirectConversationFoundingCommitUnit::submission_facts(&request).map_err(|error| {
             ServiceError::Conflict(format!(
@@ -222,7 +222,7 @@ pub(super) async fn submit_self_direct_conversation_founding(
 
 pub(super) mod forward;
 enum Source<'a> {
-    Local(&'a [SelfProducerCommitGuard; 4]),
+    Local(&'a [SelfProducerCommitGuard; 5]),
     Forwarded(&'a coland_storage::DirectForwardAdmission),
 }
 
@@ -250,7 +250,7 @@ async fn commit(
     )
     .map_err(|error| ServiceError::Internal(error.to_string()))?;
     let committed_at = arkret_canonical::Timestamp::now();
-    let unit = state
+    let mut unit = state
         .authority_commits()
         .prepare_direct_conversation_founding_unit(
             request.clone(),
@@ -264,6 +264,14 @@ async fn commit(
             },
         )
         .await?;
+    unit.transactions[4].mls_state = Some(
+        Box::pin(super::authority_mls_unit::verify_founding_genesis(
+            state,
+            &request.events[4].event,
+            request.events[4].mls_group_state_material.as_ref(),
+        ))
+        .await?,
+    );
     let accepted = match source {
         Source::Local(guards) => {
             state
@@ -362,16 +370,17 @@ pub(super) async fn submit_peer_direct_conversation_founding(
             welcomes: Vec::new(),
             recipient_queue_capacity: 0,
         });
-    let unit = DirectConversationFoundingCommitUnit {
+    let mut unit = DirectConversationFoundingCommitUnit {
         submission,
         transactions,
     };
-    let facts = unit.facts().map_err(|error| {
-        ServiceError::Conflict(format!(
-            "{}: {error}",
-            ConflictCode::DirectConversationFoundingUnitInvalid
-        ))
-    })?;
+    let facts = DirectConversationFoundingCommitUnit::verified_event_facts(&unit.submission)
+        .map_err(|error| {
+            ServiceError::Conflict(format!(
+                "{}: {error}",
+                ConflictCode::DirectConversationFoundingUnitInvalid
+            ))
+        })?;
     let local = state.service_core_id();
     let remote = &peer.source_service_id;
     if facts.trust_domain_id.as_str() != state.config().trust_domain.as_str()
@@ -417,7 +426,7 @@ pub(super) async fn submit_peer_direct_conversation_founding(
         let accepted_at = request
             .committed_events
             .last()
-            .expect("validated four-Event unit")
+            .expect("validated five-Event unit")
             .source_commit
             .committed_at;
         if contact_round_evidence.current_proofs.iter().any(|proof| {
@@ -493,6 +502,55 @@ pub(super) async fn submit_peer_direct_conversation_founding(
         )
         .await?;
     }
+    // Committed replication never transports the inline Genesis blobs.
+    // Only after authenticating the entire unit, resolve their exact original
+    // references from the verified source on behalf of the hosted participant.
+    let founding = &unit.transactions[4].event;
+    let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
+        serde_json::from_value(serde_json::json!(founding.payload))
+            .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+    let reader = if facts.founder_id.fixed_route_service_id() == Some(&local) {
+        facts.founder_id.clone()
+    } else {
+        facts.peer_id.clone()
+    };
+    let selector = arkret_models_kernel::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody {
+        effective_scope: founding.scope_ref.clone(),
+        epoch:0,
+        group_state_event_id:founding.event_id.clone(),
+        caller_actor_id:reader,
+        target_commit_event_ref:founding.event_id.clone(),
+        target_epoch:0,
+        group_info_ref:payload.group_info_ref,
+        ratchet_tree_ref:payload.ratchet_tree_ref,
+        max_response_bytes:None,
+    }.as_peer_request();
+    let read = Box::pin(crate::routing::mls::read_peer_group_state_material(
+        state, remote, &selector,
+    ))
+    .await
+    .map_err(|_| {
+        ServiceError::Conflict("dependency_missing: Direct Genesis material unavailable".into())
+    })?;
+    let bytes = read
+        .validate_for_request(&selector)
+        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+    unit.submission.events[4].mls_group_state_material =
+        Some(arkret_wire::MlsGroupStateMaterial::from_bytes(
+            &bytes.group_info_bytes,
+            &bytes.ratchet_tree_bytes,
+        ));
+    unit.submission
+        .validate()
+        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+    unit.transactions[4].mls_state = Some(
+        Box::pin(super::authority_mls_unit::verify_founding_genesis(
+            state,
+            founding,
+            unit.submission.events[4].mls_group_state_material.as_ref(),
+        ))
+        .await?,
+    );
     let staged =
         stage_founding_projection(state, &unit.transactions.each_ref().map(|item| &item.event));
     let status = state

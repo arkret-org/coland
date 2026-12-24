@@ -1723,7 +1723,6 @@ fn accepted_device_event(
             expires_at: None,
             binding: DeviceAuthorizationBindingKind::AcceptedDevice,
             authorized_device_generation: generation,
-            applet_id: None,
         },
     );
     let event = device_history_fixture::sign_event(
@@ -2057,7 +2056,6 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
             expires_at: None,
             binding: DeviceAuthorizationBindingKind::AcceptedDevice,
             authorized_device_generation: 1,
-            applet_id: None,
         },
     );
     arkret_signatures::verify_device_authorize_possession(&payload_b, &account).unwrap();

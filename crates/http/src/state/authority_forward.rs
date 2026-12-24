@@ -517,6 +517,7 @@ pub(crate) async fn admit_forwarded_mls(
     request: PeerAuthorityForwardMlsRequestBody,
     now: Timestamp,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
+    require_cleanup_outer_bound(&request)?;
     let event = &request.mls_submission.commit_event;
     require_native_origin(state, peer, event).await?;
     let mls_stream = event.stream_ref().map_err(wire_refusal)?;
@@ -2018,11 +2019,28 @@ fn forwarded_device(
     }
 }
 
+fn require_cleanup_outer_bound(request: &PeerAuthorityForwardMlsRequestBody) -> ServiceResult<()> {
+    if request.mls_submission.welcomes.is_empty()
+        && request.mls_submission.recovery_source.is_none()
+        && request.mls_add_claim_sources.is_none()
+        && !request.is_original_result_probe()
+        && request.cleanup_outer_bytes().map_err(wire_refusal)?
+            > arkret_models_kernel::authority_commit::MLS_CLEANUP_OUTER_MAX_BYTES
+    {
+        return Err(ServiceError::protocol(
+            ErrorCode::PayloadTooLarge,
+            "MLS exclusion proofs exceed the peer route budget",
+        ));
+    }
+    Ok(())
+}
+
 fn forward_http_body(
     request: &PeerAuthoritySubmitRequestBody,
 ) -> ServiceResult<(Vec<u8>, Option<&arkret_wire::UuidV7>)> {
     match request {
         PeerAuthoritySubmitRequestBody::AuthorityForwardMls(submission) => {
+            require_cleanup_outer_bound(submission)?;
             arkret_canonical::canonical_json_bytes(&submission.http_body())
                 .map(|bytes| (bytes, Some(&submission.mls_submission.idempotency_key)))
         }

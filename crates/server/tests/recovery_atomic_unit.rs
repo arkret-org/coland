@@ -466,7 +466,6 @@ async fn pending_episode_fences_new_pairing_by_the_actual_replacement_device() {
             expires_at: None,
             binding: DeviceAuthorizationBindingKind::AcceptedDevice,
             authorized_device_generation: replacement.authorized_device_generation,
-            applet_id: None,
         },
     );
     let mut event = fixture.pcr.history.raw_event(
@@ -769,7 +768,6 @@ async fn fixture_with_damage(
             expires_at: None,
             binding: DeviceAuthorizationBindingKind::PcrRecovery,
             authorized_device_generation: 2,
-            applet_id: None,
         },
     );
     let original: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =

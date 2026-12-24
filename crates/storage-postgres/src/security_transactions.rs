@@ -205,7 +205,7 @@ async fn insert_one(
 impl SecurityTransactionStore for PgSecurityTransactionStore {
     async fn reconcile_peer_recovery_scope(
         &self,
-        source: &coland_storage::RecoveryScopeCleanupSource,
+        source: &arkret_models_kernel::content_history::ContentRecoveryScopeCleanupSource,
         caller: &arkret_wire::DidCoreId,
         governor: &coland_storage::RecoveryScopeCleanupGovernor<'_>,
     ) -> PersistenceResult<arkret_models_crypto::ContentRecoveryScopeCleanupResponseBody> {

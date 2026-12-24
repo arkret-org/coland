@@ -91,14 +91,15 @@ impl InviteRequests<'_> {
             .await
     }
 
-    pub async fn check_realm_invite_link_preview(
+    pub async fn realm_join_preview_cut(
         &self,
         request: &arkret_models_kernel::governance::realm_join_intake::PeerRealmJoinPreviewRequestBody,
+        governor: &arkret_wire::DidCoreId,
         at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<()> {
+    ) -> PersistenceResult<coland_storage::RealmJoinPreviewCut> {
         self.persistence
             .invite_current_states()
-            .check_realm_invite_link_preview(request, at)
+            .realm_join_preview_cut(request, governor, at)
             .await
     }
 

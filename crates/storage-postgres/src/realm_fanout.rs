@@ -23,7 +23,7 @@
 //! from the accepted joined set, so the member's own Station would never
 //! learn it. Such an Event is additionally owed to the departing member's
 //! Station, frozen with the Event itself as the membership basis, and stays
-//! owed only while that Event is still the member's effective membership
+//! owed until a new joined interval begins or disclosure is withdrawn
 //! (`federation.md` §4.1.1).
 
 use std::collections::BTreeMap;
@@ -262,12 +262,6 @@ async fn accepted_mls_genesis_for_fanout(
 }
 
 #[derive(diesel::QueryableByName)]
-struct MembershipEventRow {
-    #[diesel(sql_type = Text)]
-    event_id: String,
-}
-
-#[derive(diesel::QueryableByName)]
 struct PriorMembershipRow {
     #[diesel(sql_type = Text)]
     kind: String,
@@ -353,8 +347,7 @@ async fn plaintext_message_services(
 /// The departing member's Station owed a membership Event that ended the
 /// member's joined state, with the Event itself as the frozen basis. `None`
 /// when the Event is no such transition, the member is hosted here, the
-/// member was not joined before it, or the Event is no longer the member's
-/// effective membership.
+/// member was not joined before it, or a later join started another interval.
 async fn departing_member_target(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
@@ -385,29 +378,6 @@ async fn departing_member_target(
         return Ok(None);
     }
     let member_key = member.to_string();
-    let current = sql_query(
-        "SELECT e.envelope->>'event_id' AS event_id \
-         FROM member_state_current_states m \
-         JOIN stream_commits c ON c.commit_id=m.current_commit_id \
-         JOIN canonical_events e ON e.pk=c.event_pk \
-         WHERE m.realm_id=$1 AND m.member_id=$2 \
-           AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position \
-           AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=m.realm_id",
-    )
-    .bind::<Text, _>(
-        event
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?
-            .as_str(),
-    )
-    .bind::<Text, _>(&member_key)
-    .get_result::<MembershipEventRow>(&mut *conn)
-    .await
-    .optional()
-    .map_err(PersistenceError::database)?;
-    if current.is_none_or(|row| row.event_id != event.event_id.as_str()) {
-        return Ok(None);
-    }
     let event_token = ids::parse_event_id(event.event_id.as_str())
         .ok_or_else(|| PersistenceError::SchemaViolation("Event id is not canonical".into()))?;
     let prior = sql_query(
@@ -417,7 +387,17 @@ async fn departing_member_target(
          JOIN stream_commits pc ON pc.stream_key=c.stream_key \
            AND pc.stream_position < c.stream_position \
          JOIN canonical_events pe ON pe.pk=pc.event_pk \
-         WHERE e.id=$1 AND pe.state='committed' AND ( \
+         WHERE e.id=$1 AND e.state='committed' AND pe.state='committed'
+           AND EXISTS (SELECT 1 FROM member_state_current_states m
+               WHERE m.realm_id=c.realm_id AND m.member_id=$2 AND m.membership <> 'join'
+                 AND m.current_stream_position>=c.stream_position)
+           AND NOT EXISTS (SELECT 1 FROM stream_commits nc JOIN canonical_events ne ON ne.pk=nc.event_pk
+               WHERE nc.stream_key=c.stream_key AND nc.stream_position>c.stream_position
+                 AND ne.state='committed' AND (
+                   (ne.kind='ak.member.state' AND ne.envelope->'payload'->'member_actor_id'=$2::jsonb
+                     AND ne.envelope->'payload'->>'membership'='join')
+                   OR (ne.kind IN ('ak.invite.accept','ak.realm_invite_link.accept') AND ne.envelope->'actor_id'=$2::jsonb)))
+           AND ( \
            (pe.kind='ak.member.state' AND pe.envelope->'payload'->'member_actor_id'=$2::jsonb) \
            OR (pe.kind IN ('ak.invite.accept','ak.realm_invite_link.accept') AND pe.envelope->'actor_id'=$2::jsonb)) \
          ORDER BY pc.stream_position DESC LIMIT 1",
@@ -801,10 +781,17 @@ pub(crate) async fn plan_realm_fanout_in_connection(
             })
         {
             return Err(PersistenceError::Conflict(
-                "failed_precondition: ordinary encrypted join requires its one-use grant".into(),
+                "mls_join_grant_required: ordinary encrypted join requires its one-use grant"
+                    .into(),
             )
             .into());
         }
+    }
+    if !requires_grant && source.is_some_and(|s| s.mls_join_keypackage_grant.is_some()) {
+        return Err(PersistenceError::Conflict(
+            "mls_join_grant_not_applicable: the current admission cannot use an MLS grant".into(),
+        )
+        .into());
     }
     let winning = match source.filter(|_| requires_grant) {
         Some(submission) => activate_join(conn, submission, commit).await?,

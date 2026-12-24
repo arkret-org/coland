@@ -14,6 +14,15 @@ pub struct InviteCurrent {
     pub created_at: arkret_canonical::Timestamp,
 }
 
+/// Read-only evidence at one governance snapshot. No membership record
+/// leaves the station and only the public projection is serialized.
+pub struct RealmJoinPreviewCut {
+    pub material: crate::RealmStateSnapshotMaterial,
+    pub membership: String,
+    pub cooldown: bool,
+    pub mls_activated: bool,
+}
+
 #[async_trait]
 pub trait InviteCurrentStateStore: Send + Sync {
     async fn join_policy(
@@ -21,11 +30,12 @@ pub trait InviteCurrentStateStore: Send + Sync {
         realm: &arkret_wire::RealmId,
     ) -> PersistenceResult<Option<serde_json::Value>>;
 
-    async fn check_realm_invite_link_preview(
+    async fn realm_join_preview_cut(
         &self,
         request: &arkret_models_kernel::governance::realm_join_intake::PeerRealmJoinPreviewRequestBody,
+        governor: &arkret_wire::DidCoreId,
         at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<()>;
+    ) -> PersistenceResult<RealmJoinPreviewCut>;
 
     async fn invites_in_realm(
         &self,

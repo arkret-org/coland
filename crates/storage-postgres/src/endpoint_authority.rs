@@ -78,7 +78,6 @@ mod tests {
                     expires_at: Some(when + jiff::SignedDuration::from_hours((30) * 24)),
                     binding: DeviceAuthorizationBindingKind::AcceptedDevice,
                     authorized_device_generation: 1,
-                    applet_id: None,
                 },
             )
         };
@@ -144,7 +143,6 @@ mod tests {
                 expires_at: None,
                 binding: DeviceAuthorizationBindingKind::PcrRecovery,
                 authorized_device_generation: 2,
-                applet_id: None,
             },
         );
         let old = &current.bundle.generation_entries[0].certificate;

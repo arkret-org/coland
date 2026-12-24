@@ -43,7 +43,7 @@ pub(crate) async fn read(
     };
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_,PgTransactionError,_>(async |conn|{
-        let Some(tenure)=sql_query("SELECT to_jsonb(generation) AS payload FROM realm_authorities WHERE realm_id=$1 AND service_id=$2 FOR SHARE")
+        let Some(tenure)=sql_query("SELECT to_jsonb(generation) AS payload FROM realm_authorities WHERE realm_id=$1 AND service_id=$2 FOR UPDATE")
             .bind::<Text,_>(original_realm_id.as_str()).bind::<Text,_>(governor.as_str()).get_result::<JsonPayloadRow>(&mut *conn).await.optional()? else {return Ok(pending)};
         if crate::realm_management_archive::is_frozen(conn,&original_realm_id).await? {return Ok(pending)}
         let scope=crate::mls_group_current_states::scope_key(&original.intended_scope)?;
@@ -56,11 +56,12 @@ pub(crate) async fn read(
             .bind::<Text,_>(original_realm_id.as_str()).bind::<BigInt,_>(i64::try_from(generation).map_err(PersistenceError::database)?)
             .get_result::<AdmissionClock>(&mut *conn).await.optional()? else {return Ok(pending)};
         let floor = clock.floor_at;
+        let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()).max(floor);
         let reference=if let Some(winner)=winner {
             if winner.payload["claim"]!=serde_json::json!(original) {return Ok(pending)}
             Some(serde_json::from_value(winner.payload["event"].clone()).map_err(PersistenceError::database)?)
         } else {
-            if floor<original.expires_at || !matches!(original.intended_scope,arkret_wire::ScopeRef::Realm{..}) {return Ok(pending)}
+            if now<original.expires_at || !matches!(original.intended_scope,arkret_wire::ScopeRef::Realm{..}) {return Ok(pending)}
             let account = original.actor_id.as_account_id();
             let realm_recipient = original.actor_id.as_realm_actor_id()
                 .is_some_and(|actor| actor.realm_id == original_realm_id && original.claim_authority_ref.is_some());
@@ -76,9 +77,18 @@ pub(crate) async fn read(
                 .bind::<Text,_>(&scope).bind::<Text,_>(original.mls_group_id.as_str()).bind::<Text,_>(original.actor_id.to_string())
                 .bind::<Nullable<Jsonb>,_>(account.map(|account|serde_json::json!(account))).get_result::<JsonPayloadRow>(&mut *conn).await?;
             if allowed.payload!=true {return Ok(pending)}
+            if now > floor {
+                let updated = sql_query("UPDATE mls_admission_clocks SET floor_at=$3
+                    WHERE realm_id=$1 AND governance_generation=$2 AND floor_at=$4")
+                    .bind::<Text,_>(original_realm_id.as_str())
+                    .bind::<BigInt,_>(i64::try_from(generation).map_err(PersistenceError::database)?)
+                    .bind::<Timestamptz,_>(now)
+                    .bind::<Timestamptz,_>(floor)
+                    .execute(&mut *conn).await?;
+                if updated != 1 { return Ok(pending) }
+            }
             None
         };
-        let now=arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()).max(floor);
         let mut proof=MlsClaimFinalityProof {
             governance_station_id:governor.clone(),governance_generation:generation,
             claim_attestation:original.clone(),checked_at:now,commit_event_ref:reference,
@@ -119,22 +129,6 @@ pub(crate) async fn admission_time(
         .get_result::<AdmissionClock>(conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(||PersistenceError::Conflict("temporarily_unavailable: MLS admission clock is incomplete".into()))?;
     Ok(at.floor_at)
-}
-
-/// A background tick takes the authority lock used by admissions and handoff.
-/// Read requests cannot advance a Realm clock.
-pub(crate) async fn advance(pool: &PgPool, governor: &DidCoreId) -> PersistenceResult<()> {
-    let mut conn = pg_conn(pool).await?;
-    sql_query("WITH ready AS MATERIALIZED (
-        SELECT a.realm_id,a.generation FROM realm_authorities a JOIN mls_admission_clocks f USING(realm_id)
-        WHERE a.service_id=$1 AND a.generation=f.governance_generation AND f.floor_at<clock_timestamp()-interval '10 seconds'
-        AND NOT EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
-            WHERE c.realm_id=a.realm_id AND c.governance_generation=a.generation AND e.kind='ak.realm.governance_station.change')
-        ORDER BY f.floor_at,a.realm_id LIMIT 128 FOR UPDATE OF a SKIP LOCKED)
-        UPDATE mls_admission_clocks f SET floor_at=GREATEST(f.floor_at,date_trunc('milliseconds',clock_timestamp()))
-        FROM ready WHERE f.realm_id=ready.realm_id AND f.governance_generation=ready.generation")
-        .bind::<Text,_>(governor.as_str()).execute(&mut conn).await.map_err(PersistenceError::database)?;
-    Ok(())
 }
 
 /// Runs under the locked old authority after verification of the imported

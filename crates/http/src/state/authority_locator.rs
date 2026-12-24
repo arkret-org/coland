@@ -5,25 +5,29 @@ use super::AppState;
 pub(crate) async fn verified_governor(
     state: &AppState,
     realm: &arkret_wire::RealmId,
+    hints: Option<&[arkret_models_kernel::governance::realm_join_intake::RealmJoinCandidate]>,
 ) -> ServiceResult<coland_storage::CurrentRealmAuthority> {
-    let current = state
-        .authority_commits()
-        .current_authority(realm)
-        .await?
-        .ok_or_else(|| {
-            ServiceError::Conflict("revision_unavailable: Realm authority unavailable".to_owned())
-        })?;
-    if current.service_id == state.service_core_id() {
-        return Ok(current);
-    }
     use arkret_models_kernel::governance::realm_join_intake::{
         AuthorityLocatorSource, RealmJoinCandidate, RealmJoinCandidateServiceKind,
     };
-    let hint = RealmJoinCandidate {
-        service_kind: RealmJoinCandidateServiceKind::Station,
-        service_id: current.service_id.clone(),
-        endpoint_url: None,
-        source: AuthorityLocatorSource::Cache,
+    let current = state.authority_commits().current_authority(realm).await?;
+    let cache;
+    let candidates = if let Some(hints) = hints {
+        hints
+    } else {
+        let authority = current.as_ref().ok_or_else(|| {
+            ServiceError::Conflict("revision_unavailable: Realm authority unavailable".to_owned())
+        })?;
+        if authority.service_id == state.service_core_id() {
+            return Ok(authority.clone());
+        }
+        cache = [RealmJoinCandidate {
+            service_kind: RealmJoinCandidateServiceKind::Station,
+            service_id: authority.service_id.clone(),
+            endpoint_url: None,
+            source: AuthorityLocatorSource::Cache,
+        }];
+        &cache
     };
     let nonce =
         arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(rand::random::<
@@ -31,7 +35,7 @@ pub(crate) async fn verified_governor(
         >()))
         .map_err(ServiceError::internal)?;
     let located =
-        crate::routing::realm_join::resolve_verified_authority(state, realm, &[hint], &nonce)
+        crate::routing::realm_join::resolve_verified_authority(state, realm, candidates, &nonce)
             .await
             .map_err(|error| {
                 ServiceError::Conflict(format!(
@@ -39,8 +43,9 @@ pub(crate) async fn verified_governor(
                 ))
             })?;
     let verified = located.current_authority();
-    if verified.generation < current.generation
-        || (verified.generation == current.generation && verified != current)
+    if let Some(current) = current
+        && (verified.generation < current.generation
+            || (verified.generation == current.generation && verified != current))
     {
         return Err(ServiceError::Conflict(
             "revision_unavailable: governing cut conflicts with observed authority".to_owned(),

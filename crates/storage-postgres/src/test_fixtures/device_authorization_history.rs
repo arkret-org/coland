@@ -95,9 +95,6 @@ pub struct DeviceAuthorizationSpec {
     pub expires_at: Option<Timestamp>,
     pub binding: DeviceAuthorizationBindingKind,
     pub authorized_device_generation: u64,
-    /// Present on exactly `applet_managed_delegation`
-    /// (`device-lifecycle.md` 5.2.3); every other branch forbids it.
-    pub applet_id: Option<AppletId>,
 }
 
 pub fn possession_with(
@@ -234,9 +231,6 @@ pub(super) fn possession_with_authority(
         pairing_challenge_transcript_digest: (spec.binding
             == DeviceAuthorizationBindingKind::AcceptedDevice)
             .then(|| hash("pairing")),
-        applet_id: spec.applet_id,
-        expected_control_commit_id: None,
-        expected_device_commit_id: None,
     };
     let bytes = payload.device_possession_signature_input(account).unwrap();
     payload.device_signature = SignatureMaterial::NonEmptyString(
@@ -396,7 +390,6 @@ impl DeviceHistoryFixture {
                 expires_at: options.founding_expires_at,
                 binding: DeviceAuthorizationBindingKind::RegistrationAnchor,
                 authorized_device_generation: 1,
-                applet_id: None,
             },
             options.root_seed,
             options.founding_device_signing_seed,

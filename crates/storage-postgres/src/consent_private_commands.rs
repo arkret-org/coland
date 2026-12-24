@@ -131,6 +131,20 @@ pub(crate) async fn effects(
     })
 }
 
+/// Bound the entire delivery lock chain, including the holder PCR and
+/// idempotency row. PostgreSQL aborts the transaction on lock timeout.
+async fn bound_delivery_wait(
+    conn: &mut AsyncPgConnection,
+    command: &ConsentPrivateCommand,
+) -> Result<(), PgTransactionError> {
+    if matches!(command, ConsentPrivateCommand::InviteDelivery(_)) {
+        sql_query("SET LOCAL lock_timeout = '2s'")
+            .execute(conn)
+            .await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn execute(
     conn: &mut AsyncPgConnection,
     request: &ConsentPrivateProxyRequestBody,
@@ -139,6 +153,7 @@ pub(crate) async fn execute(
     quota: &NewSourceQuotaConstraints,
     prepared: Option<&coland_storage::PreparedPrivateInviteDelivery>,
 ) -> Result<ConsentPrivateProxyResponseBody, PgTransactionError> {
+    bound_delivery_wait(conn, &request.command).await?;
     let cut =
         crate::pcr_private_authority::lock_holder(conn, &request.holder_account_id, Some(acceptor))
             .await?;
@@ -375,6 +390,7 @@ pub(crate) async fn execute_native(
         &coland_storage::IdempotencyRecord,
     )>,
 ) -> Result<ConsentPrivateCommandResponseBody, PgTransactionError> {
+    bound_delivery_wait(conn, command).await?;
     command
         .validate_context(holder, context, acceptor)
         .map_err(invalid)?;

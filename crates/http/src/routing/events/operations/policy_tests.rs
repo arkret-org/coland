@@ -244,9 +244,6 @@ fn signed_device_authorize_payload(
         ),
         recovery_session_id: None,
         pairing_challenge_transcript_digest: None,
-        applet_id: None,
-        expected_control_commit_id: None,
-        expected_device_commit_id: None,
     };
     let input = payload
         .device_possession_signature_input(&account_id)

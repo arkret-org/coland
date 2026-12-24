@@ -556,7 +556,7 @@ impl GrantSession {
     }
 }
 
-/// The PCR genesis is admitted as a two-Event/two-StreamCommit authority unit;
+/// The PCR genesis is admitted as a three-Event/three-StreamCommit authority unit;
 /// only its authorized founding device signs these actor-private Events.
 /// The resource handlers must preserve the exact retry, revision CAS and
 /// tombstone visibility rules over that accepted producer history.

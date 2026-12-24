@@ -1508,7 +1508,7 @@ CREATE TABLE public.own_membership_terminal_originals (
     stream_key text NOT NULL,
     stream_position bigint NOT NULL CHECK (stream_position BETWEEN 0 AND 9007199254740991),
     member_id text NOT NULL,
-    event_pk bigint NOT NULL UNIQUE REFERENCES public.authority_forward_attempts(event_pk),
+    event_pk bigint UNIQUE REFERENCES public.authority_forward_attempts(event_pk),
     event_json jsonb NOT NULL,
     commit_id text NOT NULL UNIQUE,
     commit_json jsonb NOT NULL,
@@ -1523,7 +1523,17 @@ CREATE FUNCTION own_terminal_covers_commit(source_pk bigint, recipient_actor jso
 RETURNS boolean LANGUAGE sql STABLE AS $$
     SELECT EXISTS (SELECT 1 FROM stream_commits c JOIN own_membership_terminal_originals t
         ON t.stream_key=c.stream_key AND t.stream_position>c.stream_position
-        WHERE c.event_pk=source_pk AND t.event_json->'actor_id'=recipient_actor)
+        WHERE c.event_pk=source_pk AND t.member_id::jsonb=recipient_actor)
+    -- A later verified join proves the recipient's former tenure ended,
+    -- even when its terminal commit has not reached this replica.
+    OR EXISTS (SELECT 1 FROM stream_commits c JOIN stream_commits j
+        ON j.stream_key=c.stream_key AND j.stream_position>c.stream_position
+        JOIN canonical_events e ON e.pk=j.event_pk
+        WHERE c.event_pk=source_pk AND e.state='committed' AND (
+            (e.kind='ak.member.state' AND e.envelope#>>'{payload,membership}'='join'
+                AND e.envelope#>'{payload,member_actor_id}'=recipient_actor)
+            OR (e.kind IN ('ak.invite.accept','ak.realm_invite_link.accept')
+                AND e.envelope->'actor_id'=recipient_actor)))
 $$;
 
 -- Planned old/new double-signed handoffs only. Consecutive generations are a
@@ -2229,6 +2239,10 @@ CREATE INDEX federation_outbox_claim ON public.federation_outbox USING btree (st
 CREATE INDEX federation_outbox_policy_suppressed ON public.federation_outbox USING btree (policy_version) WHERE (state = 'policy_suppressed'::text);
 
 CREATE INDEX federation_outbox_state_peer ON public.federation_outbox USING btree (state, peer_id, created_at);
+CREATE INDEX federation_outbox_pending_stream ON public.federation_outbox
+    (peer_id, (payload_json::jsonb #> '{replications,0,source_commit,stream_ref}'),
+     ((payload_json::jsonb #>> '{replications,0,source_commit,stream_position}')::bigint))
+    WHERE realm_fanout IS NOT NULL AND state IN ('pending','pending_route','leased');
 CREATE INDEX federation_outbox_erasure_receipt ON public.federation_outbox
     ((payload_json::jsonb #>> '{package,receipt,receipt_id}'), peer_id)
     WHERE endpoint = '/_arkret/peer/erasure-receipts';
@@ -2718,7 +2732,7 @@ CREATE TABLE public.mls_key_packages (
     claimed_at bigint,
     claim_expires_at_unix_ms bigint,
     consumed_at bigint,
-    disposal_proof jsonb CHECK(disposal_proof IS NULL OR jsonb_typeof(disposal_proof)='object'),
+    disposal_receipt jsonb CHECK(disposal_receipt IS NULL OR jsonb_typeof(disposal_receipt)='object'),
     created_at bigint NOT NULL,
     CONSTRAINT mls_key_packages_endpoint_binding_check CHECK (
         (device_id IS NOT NULL AND device_authorize_event_id IS NOT NULL
@@ -2816,6 +2830,7 @@ CREATE TABLE public.realm_keypackage_claim_sources (
 CREATE INDEX realm_keypackage_claim_sources_realm_idx ON public.realm_keypackage_claim_sources (governing_realm_id);
 
 CREATE TABLE public.peer_keypackage_claims (
+    allocated_at timestamptz,
     reused_join_id text,
     source_id text NOT NULL,
     claim_request_token text NOT NULL,
@@ -2842,6 +2857,8 @@ CREATE TABLE public.peer_keypackage_claims (
     PRIMARY KEY (source_id, claim_request_token)
 );
 
+CREATE INDEX peer_keypackage_claims_recent_allocations ON public.peer_keypackage_claims (allocated_at, keypackage_id) WHERE allocated_at IS NOT NULL;
+CREATE INDEX peer_keypackage_claims_package_claims ON public.peer_keypackage_claims (keypackage_id) WHERE keypackage_id IS NOT NULL;
 CREATE UNIQUE INDEX peer_keypackage_claims_single_use_keypackage_id_key ON public.peer_keypackage_claims USING btree (keypackage_id) WHERE key_package_use = 'single_use' AND keypackage_id IS NOT NULL AND reused_join_id IS NULL;
 
 CREATE TABLE public.mls_join_winning_grants (
@@ -2896,7 +2913,11 @@ CREATE TABLE public.mls_leaf_allocations (
     FOREIGN KEY (source_id, claim_request_token) REFERENCES public.peer_keypackage_claims
 );
 
+CREATE UNIQUE INDEX peer_keypackage_claims_single_use_claim_id ON public.peer_keypackage_claims
+    ((outcome#>>'{claims,0,claim_id}')) WHERE key_package_use='single_use' AND outcome IS NOT NULL;
+
 CREATE TABLE public.mls_post_join_allocations (
+    winning_claim_id text UNIQUE,
     keypackage_id text NOT NULL UNIQUE,
     UNIQUE (join_commit_id, keypackage_id),
     realm_id text NOT NULL,
@@ -3464,10 +3485,36 @@ CREATE INDEX content_recovery_group_exclusions_by_scope
 -- Recovery §10.1 reserves I even when its first domain observation is a refusal.
 -- The origin's namespace spans every destination. A co-located governor still
 -- owns a separate reservation, acquired only after its native target checks.
+-- Unaccepted transfers are local to this tenure, never part of a Realm handoff.
+CREATE TABLE recovery_census_leases (
+    intent_key TEXT PRIMARY KEY,
+    scope_key TEXT NOT NULL,
+    genesis_id TEXT NOT NULL,
+    generation BIGINT NOT NULL,
+    commitment JSONB NOT NULL,
+    lease_expires_at TIMESTAMPTZ NOT NULL,
+    UNIQUE(scope_key,genesis_id)
+);
+CREATE INDEX recovery_census_expiry ON recovery_census_leases(lease_expires_at);
+CREATE TABLE recovery_census_pages (
+    intent_key TEXT NOT NULL REFERENCES recovery_census_leases ON DELETE CASCADE,
+    superseded BOOLEAN NOT NULL,
+    start_index BIGINT NOT NULL CHECK(start_index>=0),
+    next_start_index BIGINT NOT NULL CHECK(next_start_index>start_index),
+    cumulative_jcs_bytes BIGINT NOT NULL,
+    last_item_jcs_bytes BYTEA NOT NULL,
+    running_sha256_state BYTEA NOT NULL,
+    page_bytes BYTEA NOT NULL,
+    PRIMARY KEY(intent_key,superseded,start_index)
+);
+
 CREATE TABLE content_recovery_cleanup_intents (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     custodian TEXT NOT NULL CHECK(custodian IN ('origin','governor')),
     -- Verified public RFC inventory basis, still available after key rotation or handoff.
+    staged_generation BIGINT,
+    staged_pages BIGINT NOT NULL DEFAULT 0 CHECK(staged_pages>=0),
+    staged_until TIMESTAMPTZ,
     basis_public_state BYTEA CHECK(basis_public_state IS NULL OR (custodian='governor' AND octet_length(basis_public_state)>0)),
     replacement JSONB NOT NULL,
     actor_id JSONB GENERATED ALWAYS AS (replacement->'actor_id') STORED NOT NULL,
@@ -4034,8 +4081,8 @@ CREATE TABLE public.identity_anchor_account_slots (
 
 -- The founder's current Station closes exactly one founding slot per
 -- (founder_id, trust_domain_id, pair_key) in the transaction that commits the
--- caller-authored four-Event unit (contact-and-direct-conversation.md 5.5).
--- The four source Commits are kept byte-exact for an idempotent retry; no
+-- caller-authored five-Event unit (contact-and-direct-conversation.md 5.5).
+-- The five source Commits are kept byte-exact for an idempotent retry; no
 -- founding receipt exists. founder_id and peer_id are canonical ActorId JSON.
 CREATE TABLE public.direct_conversation_founding_slots (
     founder_id text NOT NULL,
@@ -4052,8 +4099,8 @@ CREATE TABLE public.direct_conversation_founding_slots (
     accepted_at timestamptz NOT NULL,
     CONSTRAINT direct_conversation_founding_slots_trust_domain_check CHECK ((trust_domain_id ~ '^ak:trust_domain:[a-z0-9][-a-z0-9._:]{0,127}$')),
     CONSTRAINT direct_conversation_founding_slots_distinct_pair_check CHECK (founder_id <> peer_id),
-    CONSTRAINT direct_conversation_founding_slots_event_ids_check CHECK (jsonb_typeof(event_ids) = 'array' AND jsonb_array_length(event_ids) = 4),
-    CONSTRAINT direct_conversation_founding_slots_commits_check CHECK (jsonb_typeof(commits_json) = 'array' AND jsonb_array_length(commits_json) = 4),
+    CONSTRAINT direct_conversation_founding_slots_event_ids_check CHECK (jsonb_typeof(event_ids) = 'array' AND jsonb_array_length(event_ids) = 5),
+    CONSTRAINT direct_conversation_founding_slots_commits_check CHECK (jsonb_typeof(commits_json) = 'array' AND jsonb_array_length(commits_json) = 5),
     PRIMARY KEY (founder_id, trust_domain_id, pair_key),
     UNIQUE (founder_id, idempotency_key),
     UNIQUE (realm_id)
@@ -4906,19 +4953,18 @@ CREATE TABLE sidecar_context_current_states (
 -- No exchange id or decrypted control member is stored outside the carrier.
 CREATE TABLE sidecar_exchange_controls_current_states (
  sidecar_id TEXT NOT NULL,
- context_ref_digest TEXT NOT NULL,
- context_ref JSONB NOT NULL,
+ strand_id TEXT NOT NULL,
+ control_event_id TEXT NOT NULL,
  current_commit_id TEXT NOT NULL,
  current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
  source_stream_ref JSONB NOT NULL,
  value JSONB NOT NULL,
  updated_at TIMESTAMPTZ NOT NULL,
- PRIMARY KEY(sidecar_id,context_ref_digest),
- CHECK(jsonb_typeof(context_ref)='object'),
+ PRIMARY KEY(sidecar_id,strand_id,control_event_id),
+ UNIQUE(control_event_id),
  CHECK(source_stream_ref->>'kind'='realm'),
  CHECK(sidecar_id LIKE 'ak:realm:%' AND source_stream_ref->>'realm_id'=sidecar_id),
- CHECK(jsonb_typeof(value)='object'),
- CHECK(jsonb_typeof(value->'assertions')='array')
+ CHECK(jsonb_typeof(value)='object')
 );
 
 
@@ -5081,6 +5127,15 @@ CREATE INDEX message_revision_current_states_realm ON message_revision_current_s
 -- `public_state` is the Station-private public RFC 9420 tracker the current
 -- transition was verified into; it holds no member secret and never leaves
 -- the Station.
+-- A full-body upload commits a receipt with its inventory. The digest binds
+-- the original subject, endpoint authorization instance, scope and operation.
+CREATE TABLE mls_upload_receipts (
+    publication_digest text PRIMARY KEY,
+    keypackage_refs jsonb NOT NULL CHECK (jsonb_typeof(keypackage_refs) = 'array'),
+    accepted_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX mls_upload_receipts_age ON mls_upload_receipts(accepted_at);
+
 CREATE TABLE mls_admission_clocks (
     realm_id text PRIMARY KEY REFERENCES public.realm_authorities(realm_id),
     governance_generation bigint NOT NULL CHECK (governance_generation>=0),
@@ -5238,6 +5293,10 @@ CREATE TABLE mls_roster_add_claims (
  FOREIGN KEY (scope_key, commit_event_ref, consumed_proposal_ordinal)
    REFERENCES mls_consumed_proposal_provenance(scope_key, commit_event_ref, consumed_proposal_ordinal)
 );
+-- Membership-bound Add claims compete for one physical single-use package.
+CREATE UNIQUE INDEX mls_roster_add_join_package ON mls_roster_add_claims
+ (scope_key, (claim_attestation->>'keypackage_ref'))
+ WHERE claim_attestation->>'target_membership_commit_id' IS NOT NULL;
 CREATE INDEX mls_consumed_proposal_provenance_cut
  ON mls_consumed_proposal_provenance(scope_key,commit_stream_position,consumed_proposal_ordinal);
 

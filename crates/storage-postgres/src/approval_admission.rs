@@ -516,7 +516,7 @@ async fn qualify_principal_or_actor(
         let actor: ActorId = serde_json::from_str(&member.member_id).map_err(|e| {
             PersistenceError::Database(format!("stored membership ActorId is invalid: {e}"))
         })?;
-        if actor.require_signing_principal_id()? != principal
+        if actor.signing_principal_id() != Some(principal)
             || exact_actor.is_some_and(|expected| expected != &actor)
         {
             continue;

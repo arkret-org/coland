@@ -119,11 +119,6 @@ impl GrantApprovalSource<'_> {
             Self::Event { at, .. } => *at,
         }
     }
-    fn initiator(&self) -> &arkret_wire::ActorId {
-        match self {
-            Self::Event { event, .. } => &event.actor_id,
-        }
-    }
     async fn qualify(
         &self,
         conn: &mut AsyncPgConnection,
@@ -204,9 +199,8 @@ async fn require_with_source(
             .collect::<std::collections::BTreeSet<_>>();
         let mut qualified = std::collections::BTreeMap::new();
         for principal in roster {
-            if &principal == source.initiator().require_signing_principal_id()? {
-                continue;
-            }
+            // The shared qualifier excludes the initiating principal when
+            // present. A managed Realm Actor has no independent DID to compare.
             if let Some(basis) =
                 crate::boxed_future(|| source.qualify(conn, &principal, action, target, facts))
                     .await?

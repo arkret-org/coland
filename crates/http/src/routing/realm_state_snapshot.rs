@@ -1,6 +1,6 @@
 use crate::state::AppState;
 
-fn snapshot_unavailable(message: &'static str) -> coland_http::error::AppError {
+pub(crate) fn snapshot_unavailable(message: &'static str) -> coland_http::error::AppError {
     crate::app_error!(TemporarilyUnavailable, message)
         .with_rejection_code("realm_state_snapshot_unavailable")
 }
@@ -380,6 +380,15 @@ mod issue_error_tests {
         ))
     }
 
+    fn assert_snapshot_unavailable(error: &coland_http::error::AppError) {
+        assert_eq!(error.wire_code(), "temporarily_unavailable");
+        assert_eq!(error.http_status().as_u16(), 503);
+        assert_eq!(
+            error.reason_code.as_deref(),
+            Some(arkret_wire::ReasonCode::REALM_STATE_SNAPSHOT_UNAVAILABLE)
+        );
+    }
+
     #[test]
     fn owner_original_keeps_native_authorization_and_storage_errors_distinct() {
         use coland_services::ServiceError;
@@ -390,13 +399,9 @@ mod issue_error_tests {
             .wire_code(),
             "capability_denied"
         );
-        assert_eq!(
-            owner_by_ref_error(ServiceError::SchemaViolation(
-                "archived row is no longer visible".into()
-            ))
-            .wire_code(),
-            "realm_state_snapshot_unavailable"
-        );
+        assert_snapshot_unavailable(&owner_by_ref_error(ServiceError::SchemaViolation(
+            "archived row is no longer visible".into(),
+        )));
         assert_eq!(
             owner_by_ref_error(ServiceError::Conflict(
                 "temporarily_unavailable: transaction".into()
@@ -416,8 +421,7 @@ mod issue_error_tests {
             TemporarilyUnavailable,
             "native authority cut is changing"
         ));
-        assert_eq!(busy.wire_code(), "realm_state_snapshot_unavailable");
-        assert_eq!(busy.http_status().as_u16(), 503);
+        assert_snapshot_unavailable(&busy);
         let denied = native_delivery_error(coland_http::error::AppError::not_found(
             "native content is unavailable",
         ));
@@ -434,8 +438,7 @@ mod issue_error_tests {
                 coland_storage::ConflictCode::TemporarilyUnavailable.as_str(),
             )),
         );
-        assert_eq!(raced.wire_code(), "realm_state_snapshot_unavailable");
-        assert_eq!(raced.http_status().as_u16(), 503);
+        assert_snapshot_unavailable(&raced);
 
         // An unclassified storage fault stays internal rather than being
         // guessed into a caller-facing reason.

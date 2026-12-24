@@ -526,7 +526,7 @@ async fn issued_snapshot_stream(
         .issued_snapshot_stream(actor, id)
         .await
         .map_err(|err| coland_http::error::AppError::internal(err.to_string()))?
-        .ok_or_else(|| crate::app_error!(TemporarilyUnavailable, "snapshot unavailable",))
+        .ok_or_else(|| crate::routing::realm_state_snapshot::snapshot_unavailable("snapshot unavailable"))
 }
 
 #[test]
@@ -619,20 +619,9 @@ pub(super) async fn realm_state_snapshot_head(
     {
         return Err(coland_http::error::AppError::not_found("not found"));
     }
-    let manifest = realm_state_snapshot_manifest_for_realm(state, &realm_id, account)
-        .await
-        .map_err(|error| {
-            if matches!(
-                error.code,
-                coland_http::error::ErrorCode::NotFound
-                    | coland_http::error::ErrorCode::PayloadTooLarge
-                    | coland_http::error::ErrorCode::InternalError
-            ) {
-                error
-            } else {
-                crate::app_error!(TemporarilyUnavailable, error.message,)
-            }
-        })?;
+    // The issuer maps storage errors at the snapshot cut. Preserve its
+    // registered reason and recovery class through the HTTP response.
+    let manifest = realm_state_snapshot_manifest_for_realm(state, &realm_id, account).await?;
     crate::routing::realm_state_snapshot::require_visible_stream(&manifest, &stream)?;
     let input = coland_storage::AccountContentDeliveryInput::snapshot(&manifest);
     let guard = super::content_delivery_guard(state, &session, &input).await?;

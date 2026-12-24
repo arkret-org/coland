@@ -358,12 +358,11 @@ impl crate::delivery::DeviceMessagePort for PersistenceDeviceMessages {
         &self,
         selector: &crate::delivery::RecipientQueueSelector,
         positions: &[i64],
-        previous: Option<&str>,
     ) -> crate::ServiceResult<Option<String>> {
         Ok(self
             .0
             .device_messages()
-            .issue_recipient_ack_token(selector, positions, previous)
+            .issue_recipient_ack_token(selector, positions)
             .await?)
     }
 
@@ -371,11 +370,12 @@ impl crate::delivery::DeviceMessagePort for PersistenceDeviceMessages {
         &self,
         selector: &crate::delivery::RecipientQueueSelector,
         acknowledgement_token: &str,
+        acknowledged_indices: &[u8],
     ) -> crate::ServiceResult<Option<usize>> {
         Ok(self
             .0
             .device_messages()
-            .ack_recipient_with_token(selector, acknowledgement_token)
+            .ack_recipient_with_token(selector, acknowledgement_token, acknowledged_indices)
             .await?)
     }
 }

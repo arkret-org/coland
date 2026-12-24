@@ -1273,17 +1273,53 @@ async fn mls_lifecycle_body() {
         .acknowledgement_token
         .clone()
         .expect("a non-empty page carries its ack token");
-    let acked = bob
+    let index = u8::try_from(
+        page.deliveries
+            .iter()
+            .position(|item| {
+                matches!(item,
+                    RecipientDelivery::MlsWelcome{mls_welcome} if mls_welcome == &welcome
+                )
+            })
+            .unwrap(),
+    )
+    .unwrap();
+    let endpoint = "/_arkret/self/device-messages/ack";
+    let operation = arkret_wire::ServiceOperationId::SELF_DEVICE_MESSAGES_COMMAND_ACK_V1;
+    let malformed = bob
         .post(
             &state,
-            "/_arkret/self/device-messages/ack",
-            arkret_wire::ServiceOperationId::SELF_DEVICE_MESSAGES_COMMAND_ACK_V1,
+            endpoint,
+            operation,
             &DeviceMessagesAcknowledgementRequestBody {
-                acknowledgement_token,
+                acknowledged_indices: vec![1, 0],
+                acknowledgement_token: "not-issued".into(),
             },
         )
         .await;
-    assert_eq!(acked.status, StatusCode::OK);
+    assert_eq!(malformed.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(malformed.problem(), "schema_violation");
+    assert!(page.deliveries.len() < 100);
+    let outside = bob
+        .post(
+            &state,
+            endpoint,
+            operation,
+            &DeviceMessagesAcknowledgementRequestBody {
+                acknowledgement_token,
+                acknowledged_indices: vec![index, 99],
+            },
+        )
+        .await;
+    assert_eq!(outside.status, StatusCode::BAD_REQUEST);
+    assert_eq!(outside.problem(), "invalid_request");
+    assert_eq!(outside.json()["reason_code"], "invalid_ack_token");
+    let selection = page.acknowledgement(vec![index]).unwrap();
+    for expected in [1, 0] {
+        let acked = bob.post(&state, endpoint, operation, &selection).await;
+        assert_eq!(acked.status, StatusCode::OK);
+        assert_eq!(acked.json()["pruned_count"], expected);
+    }
 
     // Consume after the durable group state: a receipt naming another digest
     // or epoch than the bound Welcome is `conflict` and the claim stays live;

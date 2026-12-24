@@ -3447,13 +3447,11 @@ impl PgAuthorityCommitStore {
         &self,
         handoff: &arkret_wire::RealmAuthorityHandoff,
         final_stream_heads: &[arkret_wire::CommitStreamHead],
-        snapshot: &arkret_wire::RealmStateSnapshot,
+        snapshot: &arkret_wire::SnapshotManifest,
         management: &arkret_models_kernel::authority_commit::PrivateHandoffManifest,
     ) -> PersistenceResult<()> {
-        snapshot.validate_coverage().map_err(invalid)?;
         management.validate_handoff(handoff).map_err(invalid)?;
         handoff.validate_shape().map_err(invalid)?;
-        verify_snapshot_content_id(snapshot)?;
         if final_stream_heads.is_empty()
             || !final_stream_heads
                 .windows(2)
@@ -3576,7 +3574,9 @@ impl PgAuthorityCommitStore {
                     watch_cells.insert((full.commit.stream_ref.clone(), payload.strand_id, full.event.actor_id.clone()));
                 }
             }
-            for row in &snapshot.current_state_entries {
+            let material = handoff_current::frozen_material(conn, handoff, &originals).await?
+                .ok_or_else(|| invalid("handoff typed current is not imported"))?;
+            for row in &material.current_state_entries {
                 let arkret_wire::CurrentState::Value { selector, .. } = row;
                 if let arkret_wire::CurrentSelector::StrandWatch { strand_id, watcher_actor_id } = selector
                     && let Some(head) = final_stream_heads.iter().find(|head| {
@@ -3595,9 +3595,20 @@ impl PgAuthorityCommitStore {
             }
             let inventory = handoff_inventory_in_connection(conn, &originals).await?;
             arkret_models_kernel::authority_commit::validate_historical_signer_fact_inventory(&inventory, &originals).map_err(invalid)?;
-            let material = handoff_current::frozen_material(conn, handoff, &originals).await?
-                .ok_or_else(|| invalid("handoff typed current is not imported"))?;
-            if !coland_storage::signed_snapshot_matches_material(snapshot, &material) {
+            let assembled = arkret_wire::RealmStateSnapshot {
+                snapshot_id: snapshot.snapshot_id.clone(),
+                realm_id: snapshot.realm_id.clone(),
+                governance_generation: snapshot.governance_generation,
+                visible_stream_heads: snapshot.visible_stream_heads.clone(),
+                current_state_entries: material.current_state_entries.clone(),
+                retention_and_history_floor: snapshot.retention_and_history_floor.clone(),
+                created_at: snapshot.created_at,
+                signature: snapshot.signature.clone(),
+            };
+            assembled.validate_coverage().map_err(invalid)?;
+            verify_snapshot_content_id(&assembled)?;
+            if assembled.manifest().map_err(invalid)? != *snapshot
+                || !coland_storage::signed_snapshot_matches_material(&assembled, &material) {
                 return Err(invalid("handoff Snapshot differs from the complete imported current and floors").into());
             }
 
@@ -3613,7 +3624,7 @@ impl PgAuthorityCommitStore {
             .bind::<Timestamptz, _>(snapshot.created_at)
             .execute(&mut *conn)
             .await?;
-            crate::issued_realm_snapshots::store_pages(conn,snapshot).await?;
+            crate::issued_realm_snapshots::store_pages(conn,&assembled).await?;
             sql_query(
                 "INSERT INTO realm_authority_handoffs \
                  (handoff_id, realm_id, from_generation, to_generation, from_service_id, to_service_id, handoff_json) \
@@ -3628,7 +3639,7 @@ impl PgAuthorityCommitStore {
             .bind::<Jsonb, _>(&handoff_json)
             .execute(&mut *conn)
             .await?;
-            handoff_replica::retain_outgoing_cut(conn, handoff, snapshot).await?;
+            handoff_replica::retain_outgoing_cut(conn, handoff, &assembled).await?;
             sql_query("INSERT INTO management_private_handoff_imports(handoff_id,realm_id,manifest) VALUES($1,$2,$3)")
                 .bind::<Text,_>(handoff.handoff_id.as_str()).bind::<Text,_>(handoff.realm_id.as_str())
                 .bind::<Jsonb,_>(serde_json::to_value(management).map_err(invalid)?).execute(&mut *conn).await?;

@@ -41,11 +41,11 @@ async fn exact_pages_do_not_merge_lost_responses_and_parallel_ack_is_idempotent(
     let pool = db.pool();
     seed(&pool).await;
     let selector = endpoint();
-    let first = issue_recipient_ack_token(&pool, &selector, &[1, 3], None)
+    let first = issue_recipient_ack_token(&pool, &selector, &[1, 3])
         .await
         .unwrap()
         .unwrap();
-    let lost = issue_recipient_ack_token(&pool, &selector, &[2], None)
+    let lost = issue_recipient_ack_token(&pool, &selector, &[2])
         .await
         .unwrap()
         .unwrap();
@@ -58,27 +58,31 @@ async fn exact_pages_do_not_merge_lost_responses_and_parallel_ack_is_idempotent(
     .await
     .unwrap();
     assert!(
-        issue_recipient_ack_token(&pool, &selector, &[4], Some(&first))
+        issue_recipient_ack_token(&pool, &selector, &[4])
             .await
             .unwrap()
             .is_none()
     );
-    let next = issue_recipient_ack_token(&pool, &selector, &[5, 10], Some(&first))
+    let next = issue_recipient_ack_token(&pool, &selector, &[5, 10])
         .await
         .unwrap()
         .unwrap();
     conn.batch_execute("UPDATE mls_welcome_deliveries SET visible_position=12 WHERE position=4")
         .await
         .unwrap();
-    // Fail the final receipt write after updating Welcome rows. The whole
+    assert_eq!(
+        ack_recipient_with_token(&pool, &selector, &next, &[0, 2])
+            .await
+            .unwrap(),
+        None
+    );
+    // Fail the terminal update. The whole
     // ACK, including delivered_at, must roll back before the same token retries.
-    conn.batch_execute("ALTER TABLE agent_recipient_delivery_ack_tokens ADD CONSTRAINT test_fail_ack CHECK(consumed_at IS NULL)").await.unwrap();
-    let failed = ack_recipient_with_token(&pool, &selector, &next).await;
-    conn.batch_execute(
-        "ALTER TABLE agent_recipient_delivery_ack_tokens DROP CONSTRAINT test_fail_ack",
-    )
-    .await
-    .unwrap();
+    conn.batch_execute("ALTER TABLE mls_welcome_deliveries ADD CONSTRAINT test_fail_ack CHECK(state <> 'delivered')").await.unwrap();
+    let failed = ack_recipient_with_token(&pool, &selector, &next, &[0]).await;
+    conn.batch_execute("ALTER TABLE mls_welcome_deliveries DROP CONSTRAINT test_fail_ack")
+        .await
+        .unwrap();
     drop(conn);
     assert!(failed.is_err());
     assert_eq!(
@@ -93,31 +97,49 @@ async fn exact_pages_do_not_merge_lost_responses_and_parallel_ack_is_idempotent(
         ])
     );
     let (a, b) = tokio::join!(
-        ack_recipient_with_token(&pool, &selector, &next),
-        ack_recipient_with_token(&pool, &selector, &next)
+        ack_recipient_with_token(&pool, &selector, &next, &[0]),
+        ack_recipient_with_token(&pool, &selector, &next, &[0])
     );
     let mut counts = [a.unwrap().unwrap(), b.unwrap().unwrap()];
     counts.sort();
-    assert_eq!(counts, [0, 3]);
+    assert_eq!(counts, [0, 1]);
     assert_eq!(
         states(&pool).await,
         serde_json::json!([
-            "delivered",
+            "deferred",
             "deferred",
             "invalidated",
-            "delivered",
+            "queued",
             "delivered",
             "queued"
         ])
     );
     assert_eq!(
-        ack_recipient_with_token(&pool, &selector, &first)
+        ack_recipient_with_token(&pool, &selector, &next, &[1])
+            .await
+            .unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        ack_recipient_with_token(&pool, &selector, &next, &[0, 1])
             .await
             .unwrap(),
         Some(0)
     );
     assert_eq!(
-        ack_recipient_with_token(&pool, &selector, &lost)
+        ack_recipient_with_token(&pool, &selector, &first, &[0])
+            .await
+            .unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        ack_recipient_with_token(&pool, &selector, &first, &[0, 1])
+            .await
+            .unwrap(),
+        Some(0)
+    );
+    assert_eq!(
+        ack_recipient_with_token(&pool, &selector, &lost, &[0])
             .await
             .unwrap(),
         Some(1)
@@ -130,7 +152,7 @@ async fn controller_departure_and_agent_rotation_are_atomic_pause_is_reversible(
     let pool = db.pool();
     seed(&pool).await;
     let selector = endpoint();
-    let token = issue_recipient_ack_token(&pool, &selector, &[1, 3], None)
+    let token = issue_recipient_ack_token(&pool, &selector, &[1, 3])
         .await
         .unwrap()
         .unwrap();
@@ -147,7 +169,7 @@ async fn controller_departure_and_agent_rotation_are_atomic_pause_is_reversible(
     .await
     .unwrap();
     assert!(
-        ack_recipient_with_token(&pool, &selector, &token)
+        ack_recipient_with_token(&pool, &selector, &token, &[0, 1])
             .await
             .unwrap()
             .is_none()
@@ -162,7 +184,7 @@ async fn controller_departure_and_agent_rotation_are_atomic_pause_is_reversible(
  INSERT INTO member_state_current_states(realm_id,member_id,membership,current_commit_id,current_stream_position,value,updated_at)
  VALUES('A','{"account_id":{"principal_id":"owner","station_id":"H"}}','leave','left',2,'{"membership":"leave"}',now());"#).await.unwrap();
     assert_eq!(
-        ack_recipient_with_token(&pool, &selector, &token)
+        ack_recipient_with_token(&pool, &selector, &token, &[0, 1])
             .await
             .unwrap(),
         Some(1)
@@ -171,7 +193,7 @@ async fn controller_departure_and_agent_rotation_are_atomic_pause_is_reversible(
         .await
         .unwrap();
     assert!(
-        ack_recipient_with_token(&pool, &selector, &token)
+        ack_recipient_with_token(&pool, &selector, &token, &[0, 1])
             .await
             .unwrap()
             .is_none()

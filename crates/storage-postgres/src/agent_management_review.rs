@@ -809,18 +809,7 @@ async fn qualify(
         if vote.input.action != required_action {
             return Err(refused("signature_invalid", "management action differs"));
         }
-        let initiating_actor = event.actual_signer();
         let principal = control.principal();
-        if principal == request.requester_actor_id.require_signing_principal_id()?
-            || principal == initiating_actor.require_signing_principal_id()?
-            || principal == beneficiary.require_signing_principal_id()?
-        {
-            return Err(refused(
-                "capability_denied",
-                "requester, producer and beneficiary cannot approve",
-            ));
-        }
-
         let policy_id = pinned_policy(&row.revisions, expected_commit_id)?;
         if !principals.insert((policy_id, principal.clone())) {
             return Err(refused(
@@ -847,6 +836,21 @@ async fn qualify(
             ));
         }
         let selected_actor = actors.into_iter().next().ok_or_else(hidden)?;
+        // A Realm Bot beneficiary has no independent DID. Check complete
+        // actor identity and exclude every account of a signing principal.
+        if [
+            &request.requester_actor_id,
+            event.actual_signer(),
+            &beneficiary,
+        ]
+        .into_iter()
+        .any(|actor| actor == &selected_actor || actor.signing_principal_id() == Some(principal))
+        {
+            return Err(refused(
+                "capability_denied",
+                "requester, producer and beneficiary cannot approve",
+            ));
+        }
         if designated
             .insert(principal.clone(), selected_actor.clone())
             .is_some_and(|prior| prior != selected_actor)
@@ -995,13 +999,10 @@ pub(crate) async fn require_approved_in_connection(
             .any(|(_, r)| window as u64 > r.max_age_ms)
         || *expires_at <= at
         || *issued_at > at
-        || crate::realm_actor_control::creation(event)?.map_or(
-            *issued_at != event.created_at,
-            |creation| {
-                creation.expires_at != *expires_at
-                    || event.created_at != *issued_at
-            },
-        )
+        || crate::realm_actor_control::creation(event)?
+            .map_or(*issued_at != event.created_at, |creation| {
+                creation.expires_at != *expires_at || event.created_at != *issued_at
+            })
     {
         return Err(refused(
             "signature_invalid",
@@ -1175,7 +1176,12 @@ pub(crate) async fn prepare_admission_in_connection(
             let (registration, _) =
                 crate::applet_device_admission::installation(conn, event, guard, at).await?;
             if event.actor_id.as_realm_actor_id().is_some()
-        && matches!(event.kind, arkret_wire::EventKind::ActorProfileCreate | arkret_wire::EventKind::ActorProfileUpdate) {
+                && matches!(
+                    event.kind,
+                    arkret_wire::EventKind::ActorProfileCreate
+                        | arkret_wire::EventKind::ActorProfileUpdate
+                )
+            {
                 return Ok(None);
             }
             let (_, decision, _) =

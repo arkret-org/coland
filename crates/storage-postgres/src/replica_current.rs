@@ -1466,10 +1466,10 @@ pub(crate) async fn advance_in_connection(
                 &event_realm_id,
             )
             .await?
-            .filter(|value| value.binding_event_ref == event.event_id) else {
+            .filter(|value| value.initial_exact_pair_group_state_ref == event.event_id) else {
                 return Ok(());
             };
-            let pair_key = value.binding.pair_key.clone();
+            let pair_key = value.pair_key.clone();
             crate::replica_authorization::save_row(
                 conn,
                 &event_realm_id,

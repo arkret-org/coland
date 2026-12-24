@@ -76,7 +76,7 @@ impl HandoffPort for PgAuthorityCommitStore {
         &self,
         handoff: &arkret_wire::RealmAuthorityHandoff,
         heads: &[arkret_wire::CommitStreamHead],
-        snapshot: &arkret_wire::RealmStateSnapshot,
+        snapshot: &arkret_wire::SnapshotManifest,
         management: &arkret_models_kernel::authority_commit::PrivateHandoffManifest,
     ) -> PersistenceResult<()> {
         self.install_handoff_inner(handoff, heads, snapshot, management)

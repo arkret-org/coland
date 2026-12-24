@@ -48,8 +48,6 @@ struct AgentAckTokenRow {
     delivered_positions: Vec<i64>,
     #[diesel(sql_type = Timestamptz)]
     expires_at: arkret_canonical::Timestamp,
-    #[diesel(sql_type = Nullable<Timestamptz>)]
-    consumed_at: Option<arkret_canonical::Timestamp>,
 }
 
 /// The sequence alone does not order commit visibility: a later sequence
@@ -72,12 +70,20 @@ async fn welcome_capacity_used(
     endpoint: &EndpointId,
     authorization: &str,
     excluding_claim: Option<&str>,
-) -> PersistenceResult<i64> {
-    let count = sql_query("SELECT (
-        (SELECT COUNT(*) FROM mls_welcome_deliveries w
+    target_realm: Option<&str>,
+) -> PersistenceResult<(i64, i64)> {
+    #[derive(QueryableByName)]
+    struct Usage {
+        #[diesel(sql_type=BigInt)]
+        total: i64,
+        #[diesel(sql_type=BigInt)]
+        scoped: i64,
+    }
+    let count = sql_query("WITH outstanding AS (
+        SELECT w.realm_id AS realm_id FROM mls_welcome_deliveries w
          WHERE w.delivery_json->'recipient_actor_id'=$1 AND w.delivery_json->'recipient_endpoint'=$2
-           AND w.recipient_authorization_event_ref=$3 AND w.state IN ('queued','deferred'))
-        + (SELECT COUNT(*) FROM peer_keypackage_claims l
+           AND w.recipient_authorization_event_ref=$3 AND w.state IN ('queued','deferred')
+        UNION ALL SELECT c->'claim_attestation'->'intended_scope'->>'realm_id' FROM peer_keypackage_claims l
            CROSS JOIN LATERAL jsonb_array_elements(l.outcome->'claims') c
            WHERE l.state IN ('claimed','last_resort_claimed')
              AND c->'claim_attestation'->'actor_id'=$1 AND c->'claim_attestation'->'endpoint'=$2
@@ -85,14 +91,15 @@ async fn welcome_capacity_used(
              AND ($4 IS NULL OR c->>'claim_id'<>$4)
              AND ((c->'claim_attestation'->>'expires_at')::timestamptz>$5
                OR EXISTS(SELECT 1 FROM mls_recipient_claim_winners r WHERE r.claim_id=c->>'claim_id'))
-             AND NOT EXISTS(SELECT 1 FROM mls_welcome_deliveries w WHERE w.keypackage_claim_ref=c->>'claim_id'))
-        )::bigint AS count")
+             AND NOT EXISTS(SELECT 1 FROM mls_welcome_deliveries w WHERE w.keypackage_claim_ref=c->>'claim_id')
+        ) SELECT count(*) AS total, count(*) FILTER (WHERE realm_id IS NOT DISTINCT FROM $6) AS scoped FROM outstanding")
         .bind::<Jsonb,_>(serde_json::to_value(actor).map_err(PersistenceError::database)?)
         .bind::<Jsonb,_>(serde_json::to_value(endpoint).map_err(PersistenceError::database)?)
         .bind::<Text,_>(authorization).bind::<Nullable<Text>,_>(excluding_claim)
         .bind::<Timestamptz,_>(arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()))
-        .get_result::<OutstandingCountRow>(conn).await.map_err(PersistenceError::database)?;
-    Ok(count.count)
+        .bind::<Nullable<Text>,_>(target_realm)
+        .get_result::<Usage>(conn).await.map_err(PersistenceError::database)?;
+    Ok((count.total, count.scoped))
 }
 
 pub(crate) async fn reserve_welcome_for_claim_in_connection(
@@ -119,15 +126,17 @@ pub(crate) async fn reserve_welcome_for_claim_in_connection(
     };
     lock_delivery_order_in_transaction(conn).await?;
     let proof = &claim.claim_attestation;
-    let used = welcome_capacity_used(
+    let (used, scoped) = welcome_capacity_used(
         conn,
         &proof.actor_id,
         &proof.endpoint,
         proof.authorization_event_ref.as_str(),
         None,
+        proof.intended_scope.realm_id().map(|id| id.as_str()),
     )
     .await?;
-    if used >= i64::try_from(capacity).unwrap_or(i64::MAX) {
+    let limit = i64::try_from(capacity).unwrap_or(i64::MAX);
+    if used >= limit || scoped >= limit - 1 {
         return Err(PersistenceError::Conflict(format!(
             "{}: Welcome queue and concurrent claims are at capacity",
             coland_storage::ConflictCode::RecipientQueueAtCapacity
@@ -358,15 +367,17 @@ pub(crate) async fn enqueue_mls_welcome_in_connection(
         )
         .into());
     }
-    let outstanding = welcome_capacity_used(
+    let (outstanding, scoped) = welcome_capacity_used(
         conn,
         &welcome.recipient_actor_id,
         &welcome.recipient_endpoint,
         &authorization_event_ref,
         Some(welcome.keypackage_claim_ref.as_str()),
+        welcome.effective_scope.realm_id().map(|id| id.as_str()),
     )
     .await?;
-    if outstanding >= i64::try_from(recipient_queue_capacity).unwrap_or(i64::MAX) {
+    let limit = i64::try_from(recipient_queue_capacity).unwrap_or(i64::MAX);
+    if outstanding >= limit || scoped >= limit - 1 {
         return Err(PersistenceError::Conflict(format!(
             "{}: recipient queue is at capacity",
             coland_storage::ConflictCode::RecipientQueueAtCapacity
@@ -502,15 +513,60 @@ pub(super) async fn visible_recipient(
 
 /// Both queue writers allocate immutable identities from the same sequence.
 /// A recovered Welcome can move, but its original position never changes.
-/// Intersect the predecessor with live identities to bound long-lived cursors.
 #[derive(QueryableByName)]
 struct FrozenPage {
     #[diesel(sql_type = sql_types::Array<BigInt>)]
     delivered_positions: Vec<i64>,
 }
 
+pub(super) fn selected_positions(page: &[i64], indices: &[u8]) -> Option<Vec<i64>> {
+    if indices.is_empty()
+        || indices.len() > 100
+        || indices.windows(2).any(|pair| pair[0] >= pair[1])
+        || page.len() > 100
+    {
+        return None;
+    }
+    indices
+        .iter()
+        .map(|i| page.get(usize::from(*i)).copied())
+        .collect()
+}
+
+pub(super) async fn require_terminal_positions(
+    conn: &mut AsyncPgConnection,
+    selected: &[i64],
+    endpoint: Value,
+    include_messages: bool,
+) -> PersistenceResult<()> {
+    #[derive(QueryableByName)]
+    struct Total {
+        #[diesel(sql_type=BigInt)]
+        n: i64,
+    }
+    // Positions are immutable within the endpoint. Another governor may have
+    // allocated the same number for a different endpoint before handover.
+    let total=sql_query("SELECT count(DISTINCT position) AS n FROM (
+        SELECT w.position FROM mls_welcome_deliveries w WHERE position=ANY($1)
+        AND state IN ('delivered','invalidated') AND to_jsonb(w) @> $2
+        UNION ALL SELECT position FROM device_message_delivery_terminals
+        WHERE $3 AND position=ANY($1) AND expires_at>NOW() AND recipient_device_authorization=$2->'recipient_device_authorization'
+    ) terminal")
+        .bind::<sql_types::Array<BigInt>,_>(selected).bind::<Jsonb,_>(endpoint).bind::<sql_types::Bool,_>(include_messages)
+        .get_result::<Total>(conn).await.map_err(PersistenceError::database)?;
+    if total.n != selected.len() as i64 {
+        return Err(PersistenceError::Internal(
+            "recipient delivery terminal proof unavailable".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn page_end(positions: &[i64]) -> Option<i64> {
-    if positions.first().is_none_or(|p| *p <= 0) || positions.windows(2).any(|p| p[0] >= p[1]) {
+    if positions.len() > 100
+        || positions.first().is_none_or(|p| *p <= 0)
+        || positions.windows(2).any(|p| p[0] >= p[1])
+    {
         return None;
     }
     positions.last().copied()
@@ -521,7 +577,6 @@ pub(super) async fn issue_ack_token(
     recipient: &str,
     device_id: &str,
     positions: &[i64],
-    previous: Option<&str>,
 ) -> PersistenceResult<Option<String>> {
     let Some(queue_position) = page_end(positions) else {
         return Ok(None);
@@ -529,27 +584,20 @@ pub(super) async fn issue_ack_token(
     let mut conn = pg_conn(pool).await.map_err(PersistenceError::database)?;
     conn.transaction::<_, PgTransactionError, _>(async move |conn| {
         let Some(binding) = current_binding(conn, recipient, device_id).await? else { return Ok(None); };
-        let page=sql_query("WITH prior AS (
-            SELECT delivered_positions FROM device_message_ack_tokens
-            WHERE acknowledgement_token=$5 AND recipient=$1 AND device_id=$2
-            AND recipient_device_authorization=$3 AND effective_scope IS NULL AND queue_position < ($4::bigint[])[1]
-        ), live AS (
+        let page=sql_query("WITH live AS (
             SELECT position AS id, position AS visible FROM device_messages
             WHERE recipient=$1 AND device_id=$2 AND recipient_device_authorization=$3
             UNION ALL
             SELECT position, CASE WHEN state='queued' THEN COALESCE(visible_position,position) END
             FROM mls_welcome_deliveries WHERE recipient=$1 AND recipient_endpoint_kind='device'
             AND recipient_device_id=$2 AND recipient_device_authorization=$3 AND state IN ('queued','deferred')
-        ) SELECT array_agg(DISTINCT id ORDER BY id) AS delivered_positions FROM live
-        WHERE visible=ANY($4) OR id IN (SELECT unnest(delivered_positions) FROM prior)
-        HAVING count(DISTINCT visible) FILTER (WHERE visible=ANY($4))=cardinality($4)
-        AND ($5 IS NULL OR EXISTS(SELECT 1 FROM prior))")
+        ) SELECT array_agg(id ORDER BY visible) AS delivered_positions FROM live WHERE visible=ANY($4) HAVING count(*)=cardinality($4) AND count(DISTINCT visible)=cardinality($4)")
             .bind::<Text,_>(recipient).bind::<Text,_>(device_id).bind::<Jsonb,_>(&binding)
-            .bind::<sql_types::Array<BigInt>,_>(positions).bind::<Nullable<Text>,_>(previous)
+            .bind::<sql_types::Array<BigInt>,_>(positions)
             .get_result::<FrozenPage>(conn).await.optional()?;
         let Some(page)=page else {return Ok(None);};
         let token = fresh_device_message_ack_token();
-        sql_query("INSERT INTO device_message_ack_tokens(acknowledgement_token,recipient,device_id,recipient_device_authorization,queue_position,issued_at,expires_at,consumed_at,delivered_positions) VALUES($1,$2,$3,$4,$5,NOW(),$6,NULL,$7)")
+        sql_query("INSERT INTO device_message_ack_tokens(acknowledgement_token,recipient,device_id,recipient_device_authorization,queue_position,issued_at,expires_at,delivered_positions) VALUES($1,$2,$3,$4,$5,$6::timestamptz-interval '24 hours',$6,$7)")
             .bind::<Text,_>(&token).bind::<Text,_>(recipient).bind::<Text,_>(device_id).bind::<Jsonb,_>(&binding)
             .bind::<BigInt,_>(queue_position).bind::<Timestamptz,_>(arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_hours(24)).bind::<sql_types::Array<BigInt>,_>(page.delivered_positions).execute(conn).await?;
         Ok(Some(token))
@@ -561,24 +609,25 @@ pub(super) async fn ack_with_token(
     recipient: &str,
     device_id: &str,
     acknowledgement_token: &str,
+    acknowledged_indices: &[u8],
 ) -> PersistenceResult<Option<usize>> {
     let mut conn = pg_conn(pool).await.map_err(PersistenceError::database)?;
     conn.transaction::<_, PgTransactionError, _>(async move |conn| {
         let Some(binding) = current_binding(conn, recipient, device_id).await? else { return Ok(None); };
-        let token = sql_query("SELECT recipient,device_id,recipient_device_authorization,delivered_positions,expires_at,consumed_at FROM device_message_ack_tokens WHERE acknowledgement_token=$1 AND effective_scope IS NULL FOR UPDATE")
+        let token = sql_query("SELECT recipient,device_id,recipient_device_authorization,delivered_positions,expires_at FROM device_message_ack_tokens WHERE acknowledgement_token=$1 AND effective_scope IS NULL FOR UPDATE")
             .bind::<Text,_>(acknowledgement_token).get_result::<DeviceMessageAckTokenRow>(conn).await.optional()?;
         let Some(token) = token else { return Ok(None); };
         if token.recipient != recipient || token.device_id != device_id || token.recipient_device_authorization != binding || token.expires_at <= arkret_canonical::Timestamp::now() { return Ok(None); }
-        if token.consumed_at.is_some() { return Ok(Some(0)); }
-        let count = sql_query("DELETE FROM device_messages WHERE recipient=$1 AND device_id=$2 AND position=ANY($3) AND recipient_device_authorization=$4")
-            .bind::<Text,_>(recipient).bind::<Text,_>(device_id).bind::<sql_types::Array<BigInt>,_>(&token.delivered_positions).bind::<Jsonb,_>(&binding).execute(conn).await?;
+        let Some(selected)=selected_positions(&token.delivered_positions, acknowledged_indices) else {return Ok(None);};
+        let count = sql_query("WITH removed AS (DELETE FROM device_messages WHERE recipient=$1 AND device_id=$2 AND position=ANY($3) AND recipient_device_authorization=$4 RETURNING position) INSERT INTO device_message_delivery_terminals(position,recipient_device_authorization,expires_at) SELECT position,$4,clock_timestamp()+interval '24 hours' FROM removed")
+            .bind::<Text,_>(recipient).bind::<Text,_>(device_id).bind::<sql_types::Array<BigInt>,_>(&selected).bind::<Jsonb,_>(&binding).execute(conn).await?;
         let welcome_count = sql_query("UPDATE mls_welcome_deliveries SET state='delivered', delivered_at=NOW() \
             WHERE recipient=$1 AND recipient_endpoint_kind='device' AND recipient_device_id=$2 \
               AND position=ANY($3) AND recipient_device_authorization=$4 AND state IN ('queued','deferred')")
-            .bind::<Text,_>(recipient).bind::<Text,_>(device_id).bind::<sql_types::Array<BigInt>,_>(&token.delivered_positions)
+            .bind::<Text,_>(recipient).bind::<Text,_>(device_id).bind::<sql_types::Array<BigInt>,_>(&selected)
             .bind::<Jsonb,_>(&binding)
             .execute(conn).await?;
-        sql_query("UPDATE device_message_ack_tokens SET consumed_at=NOW() WHERE acknowledgement_token=$1 AND consumed_at IS NULL").bind::<Text,_>(acknowledgement_token).execute(conn).await?;
+        require_terminal_positions(conn,&selected,serde_json::json!({"recipient":recipient,"recipient_device_id":device_id,"recipient_device_authorization":binding}),true).await?;
         Ok(Some(count + welcome_count))
     }).await.map_err(PgTransactionError::into_persistence)
 }
@@ -782,7 +831,6 @@ pub(super) async fn issue_recipient_ack_token(
     pool: &PgPool,
     selector: &RecipientQueueSelector,
     positions: &[i64],
-    previous: Option<&str>,
 ) -> PersistenceResult<Option<String>> {
     let Some(queue_position) = page_end(positions) else {
         return Ok(None);
@@ -791,7 +839,7 @@ pub(super) async fn issue_recipient_ack_token(
         RecipientQueueSelector::HumanDevice {
             recipient,
             device_id,
-        } => issue_ack_token(pool, recipient, device_id, positions, previous).await,
+        } => issue_ack_token(pool, recipient, device_id, positions).await,
         RecipientQueueSelector::AgentRuntime {
             agent_id,
             verification_method,
@@ -805,29 +853,22 @@ pub(super) async fn issue_recipient_ack_token(
                 {
                     return Ok(None);
                 }
-                let page = sql_query("WITH prior AS (
-                    SELECT delivered_positions FROM agent_recipient_delivery_ack_tokens
-                    WHERE acknowledgement_token=$5 AND agent_id=$1 AND verification_method=$2
-                    AND authorization_event_ref=$3 AND queue_position < ($4::bigint[])[1]
-                ), live AS (
+                let page = sql_query("WITH live AS (
                     SELECT position AS id, CASE WHEN state='queued' THEN COALESCE(visible_position,position) END AS visible
                     FROM mls_welcome_deliveries WHERE recipient=$1 AND recipient_endpoint_kind='agent_runtime'
                     AND recipient_verification_method=$2 AND recipient_authorization_event_ref=$3
                     AND state IN ('queued','deferred')
-                ) SELECT array_agg(DISTINCT id ORDER BY id) AS delivered_positions FROM live
-                WHERE visible=ANY($4) OR id IN (SELECT unnest(delivered_positions) FROM prior)
-                HAVING count(DISTINCT visible) FILTER (WHERE visible=ANY($4))=cardinality($4)
-                AND ($5 IS NULL OR EXISTS(SELECT 1 FROM prior))")
+                ) SELECT array_agg(id ORDER BY visible) AS delivered_positions FROM live WHERE visible=ANY($4) HAVING count(*)=cardinality($4) AND count(DISTINCT visible)=cardinality($4)")
                 .bind::<Text,_>(agent_id).bind::<Text,_>(verification_method).bind::<Text,_>(authorization_event_ref)
-                .bind::<sql_types::Array<BigInt>,_>(positions).bind::<Nullable<Text>,_>(previous)
+                .bind::<sql_types::Array<BigInt>,_>(positions)
                 .get_result::<FrozenPage>(conn).await.optional()?;
                 let Some(page)=page else {return Ok(None);};
                 let token = fresh_device_message_ack_token();
                 sql_query(
                     "INSERT INTO agent_recipient_delivery_ack_tokens \
                      (acknowledgement_token, agent_id, verification_method, authorization_event_ref, \
-                      queue_position, issued_at, expires_at, consumed_at, delivered_positions) \
-                     VALUES ($1,$2,$3,$4,$5,NOW(),$6,NULL,$7)",
+                      queue_position, issued_at, expires_at, delivered_positions) \
+                     VALUES ($1,$2,$3,$4,$5,$6::timestamptz-interval '24 hours',$6,$7)",
                 )
                 .bind::<Text, _>(&token)
                 .bind::<Text, _>(agent_id)
@@ -850,12 +891,22 @@ pub(super) async fn ack_recipient_with_token(
     pool: &PgPool,
     selector: &RecipientQueueSelector,
     acknowledgement_token: &str,
+    acknowledged_indices: &[u8],
 ) -> PersistenceResult<Option<usize>> {
     match selector {
         RecipientQueueSelector::HumanDevice {
             recipient,
             device_id,
-        } => ack_with_token(pool, recipient, device_id, acknowledgement_token).await,
+        } => {
+            ack_with_token(
+                pool,
+                recipient,
+                device_id,
+                acknowledgement_token,
+                acknowledged_indices,
+            )
+            .await
+        }
         RecipientQueueSelector::AgentRuntime {
             agent_id,
             verification_method,
@@ -871,7 +922,7 @@ pub(super) async fn ack_recipient_with_token(
                 }
                 let token = sql_query(
                     "SELECT agent_id, verification_method, authorization_event_ref, \
-                            delivered_positions, expires_at, consumed_at \
+                            delivered_positions, expires_at \
                      FROM agent_recipient_delivery_ack_tokens WHERE acknowledgement_token=$1 FOR UPDATE",
                 )
                 .bind::<Text, _>(acknowledgement_token)
@@ -888,9 +939,7 @@ pub(super) async fn ack_recipient_with_token(
                 {
                     return Ok(None);
                 }
-                if token.consumed_at.is_some() {
-                    return Ok(Some(0));
-                }
+                let Some(selected)=selected_positions(&token.delivered_positions, acknowledged_indices) else {return Ok(None);};
                 let count = sql_query(
                     "UPDATE mls_welcome_deliveries SET state='delivered', delivered_at=NOW() \
                      WHERE recipient=$1 AND recipient_endpoint_kind='agent_runtime' \
@@ -900,16 +949,10 @@ pub(super) async fn ack_recipient_with_token(
                 .bind::<Text, _>(agent_id)
                 .bind::<Text, _>(verification_method)
                 .bind::<Text, _>(authorization_event_ref)
-                .bind::<sql_types::Array<BigInt>, _>(&token.delivered_positions)
+                .bind::<sql_types::Array<BigInt>, _>(&selected)
                 .execute(conn)
                 .await?;
-                sql_query(
-                    "UPDATE agent_recipient_delivery_ack_tokens SET consumed_at=NOW() \
-                     WHERE acknowledgement_token=$1 AND consumed_at IS NULL",
-                )
-                .bind::<Text, _>(acknowledgement_token)
-                .execute(conn)
-                .await?;
+                require_terminal_positions(conn,&selected,serde_json::json!({"recipient":agent_id,"recipient_verification_method":verification_method,"recipient_authorization_event_ref":authorization_event_ref}),false).await?;
                 Ok(Some(count))
             })
             .await

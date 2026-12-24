@@ -41,10 +41,9 @@ pub(super) async fn submit_actor_private_event(
         &session,
         arkret_wire::ServiceOperationId::SELF_ACTOR_PRIVATE_EVENTS_COMMAND_SUBMIT_V1,
     )?;
-    let body = req
-        .payload()
-        .await
-        .map_err(|error| crate::app_error!(InvalidRequest, "unable to read request body: {error}"))?;
+    let body = req.payload().await.map_err(|error| {
+        crate::app_error!(InvalidRequest, "unable to read request body: {error}")
+    })?;
     let request: ActorPrivateEventSubmitRequestBody =
         serde_json::from_slice(body).map_err(|error| {
             if error.is_data() {
@@ -191,7 +190,17 @@ async fn admit_effect(
                     "the action request expires_at must follow created_at",
                 ));
             }
-            Ok(ActorPrivateEventEffect::AgentActionRequest(payload))
+            let attestation =
+                crate::routing::identity::agents::action_requests::attest_home_request(
+                    state,
+                    owner,
+                    &event.event_id,
+                    &payload,
+                )?;
+            Ok(ActorPrivateEventEffect::AgentActionRequest(
+                payload,
+                Box::new(attestation),
+            ))
         }
         DecodedEffect::ActionReject(payload) => {
             let request_id = payload.request_id.clone();

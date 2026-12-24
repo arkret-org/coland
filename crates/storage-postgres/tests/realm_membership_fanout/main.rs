@@ -5324,7 +5324,6 @@ fn recipient_claim_source(
     .unwrap();
     let outcome = KeyPackagesClaimResponseBody {
         endpoint_auth_bundles: Vec::new(),
-        claim_request_token: receipt.claim_request_token.clone(),
         claims: vec![record],
         claim_receipt: receipt,
     };

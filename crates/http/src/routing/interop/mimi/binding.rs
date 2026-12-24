@@ -225,7 +225,7 @@ pub(super) async fn admit_mimi_room_binding_event(
         .and_then(|value| serde_json::from_value::<arkret_wire::ActorId>(value).ok())
         .ok_or_else(|| {
             AppError::param_invalid("room binding update requires sender_actor_id")
-                .with_wire_code("mimi_room_binding_event_invalid")
+                .with_rejection_code("mimi_room_binding_event_invalid")
         })?;
     let binding_group_id = binding.get("mls_group_id").and_then(Value::as_str);
     let update_group_id = update_body.get("mls_group_id").and_then(Value::as_str);
@@ -244,7 +244,7 @@ pub(super) async fn admit_mimi_room_binding_event(
         return Err(AppError::param_invalid(
             "room_binding_event does not match the authenticated MIMI room update",
         )
-        .with_wire_code("mimi_room_binding_event_invalid"));
+        .with_rejection_code("mimi_room_binding_event_invalid"));
     }
     // Reject all cross-bound request/Event identities before domain-state validation.
     validate_mimi_room_binding_payload(binding)?;

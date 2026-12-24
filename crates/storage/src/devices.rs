@@ -114,6 +114,7 @@ pub trait DeviceMessageStore: Send + Sync {
         recipient: &str,
         device_id: &str,
         acknowledgement_token: &str,
+        acknowledged_indices: &[u8],
     ) -> PersistenceResult<Option<usize>>;
     /// List queued messages for a device strictly after `queue_position`.
     async fn list_after(
@@ -135,22 +136,13 @@ pub trait DeviceMessageStore: Send + Sync {
         &self,
         selector: &RecipientQueueSelector,
         positions: &[i64],
-        previous: Option<&str>,
     ) -> PersistenceResult<Option<String>>;
     async fn ack_recipient_with_token(
         &self,
         selector: &RecipientQueueSelector,
         acknowledgement_token: &str,
+        acknowledged_indices: &[u8],
     ) -> PersistenceResult<Option<usize>>;
-}
-#[derive(Clone)]
-#[doc(hidden)]
-pub struct DeviceMessageAckTokenRecord {
-    pub recipient: String,
-    pub device_id: String,
-    pub queue_position: i64,
-    pub expires_at: arkret_canonical::Timestamp,
-    pub consumed_at: Option<arkret_canonical::Timestamp>,
 }
 #[doc(hidden)]
 pub fn fresh_device_message_ack_token() -> String {

@@ -23,7 +23,7 @@ use arkret_identifiers::{BlobRef, DidCoreId, EventId, RealmId};
 use arkret_models_collaboration::agent_operations::{
     AgentControllerProjectionKind, AgentControllerView, AgentGetResponseBody,
     AgentIssuerProjectionKind, AgentIssuerView, AgentLifecycleState, AgentPage, AgentPresence,
-    AgentPresenceState, AgentProjection, AgentProvisionCompleteStatus, AgentProvisionRequestBody,
+    AgentPresenceState, AgentProjection, AgentProvisionRequestBody,
     AgentProvisionResponseBody, AgentReadiness, AgentReadinessBlocker, AgentReadinessState,
     AgentRuntimeSelfProjectionKind, AgentRuntimeSelfView, AgentRuntimeState, AgentVerifiedBirth,
     KeyState,

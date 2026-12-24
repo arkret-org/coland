@@ -92,7 +92,7 @@ pub(super) fn validate_admin_install_events(
         return Err(AppError::conflict(
             "registration_event payload does not match the Applet package",
         )
-        .with_wire_code("applet_install_plan_mismatch"));
+        .with_rejection_code("applet_install_plan_mismatch"));
     }
     if basis.capability_grant_events.is_empty() {
         return Err(crate::app_error!(
@@ -308,7 +308,7 @@ pub(super) async fn register_package_install(
     let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let e2ee_authorization_refs = commit.e2ee_join_authorization_refs().map_err(|error| {
         AppError::capability_denied(error.to_string())
-            .with_wire_code("applet_e2ee_join_unauthorized")
+            .with_rejection_code("applet_e2ee_join_unauthorized")
     })?;
     debug_assert!(!approved_actions.is_empty());
     let effective_status = if approved_actions.len() < package.requested_scopes.len() {
@@ -864,7 +864,7 @@ pub(super) async fn build_install_plan(
         namespace_conflicts_for(state, package.applet_id.as_str(), &package.namespaces).await?;
     if !namespace_conflicts.is_empty() {
         return Err(AppError::conflict("applet namespace is already claimed")
-            .with_wire_code("applet_namespace_conflict"));
+            .with_rejection_code("applet_namespace_conflict"));
     }
     let approved_actions = actions_from_approved_scopes(&approved_scopes);
     let denied_scopes = denied_scope_values(package, &approved_actions);
@@ -872,10 +872,8 @@ pub(super) async fn build_install_plan(
         .package_digest
         .clone()
         .ok_or_else(|| AppError::param_missing("applet_package.package_digest is required"))?;
-    let mut plan = AppletInstallPlan {
+    let plan = AppletInstallPlan {
         schema: arkret_wire::SchemaId::APPLET_INSTALL_PLAN_V1.to_owned(),
-        plan_id: arkret_wire::PlanId::new(UNASSIGNED_PLAN_ID)
-            .map_err(|error| AppError::internal(error.to_string()))?,
         applet_id: package.applet_id.clone(),
         service_id: package.service_id.clone(),
         package_digest: package_digest.clone(),
@@ -889,11 +887,7 @@ pub(super) async fn build_install_plan(
         e2ee_effect: e2ee_effect_for_package(package),
         widget_effect: widget_effect_for_package(package),
         warnings: Vec::new(),
-        plan_digest: package_digest.clone(),
     };
-    plan.plan_id = deterministic_plan_id(&plan)?;
-    plan.stamp_plan_digest()
-        .map_err(|error| AppError::internal(format!("install plan digest failed: {error}")))?;
     Ok(plan)
 }
 
@@ -932,27 +926,6 @@ pub(super) fn widget_effect_for_package(package: &AppletPackage) -> WidgetEffect
         widget_allowed: package.widget.is_some(),
         policy_event_ref: None,
     }
-}
-
-/// Placeholder identity carried only until [`deterministic_plan_id`] replaces
-/// it; both derived identifiers are excluded from the digest seed.
-const UNASSIGNED_PLAN_ID: &str = "ak:plan:dW5hc3NpZ25lZA";
-
-/// The plan id is the canonical digest of the plan content with its two
-/// derived identifiers (`plan_id` and `plan_digest`) omitted.
-pub(super) fn deterministic_plan_id(
-    plan: &AppletInstallPlan,
-) -> Result<arkret_wire::PlanId, AppError> {
-    let mut seed = serde_json::to_value(plan)
-        .map_err(|error| AppError::internal(format!("install plan encoding failed: {error}")))?;
-    let object = seed
-        .as_object_mut()
-        .ok_or_else(|| AppError::internal("install plan must encode as an object"))?;
-    object.remove("plan_id");
-    object.remove("plan_digest");
-    let digest = crate::util::canonical_digest(&seed)?;
-    arkret_wire::PlanId::new(format!("ak:plan:{}", digest.trim_start_matches("sha256:")))
-        .map_err(|error| AppError::internal(error.to_string()))
 }
 
 pub(super) fn actions_from_approved_scopes(scopes: &[ScopeGrant]) -> Vec<String> {
@@ -1042,7 +1015,7 @@ pub(super) async fn require_realm_admin(
     }
     Err(
         AppError::capability_denied("actor lacks ak.realm.admin over the applet install realm")
-            .with_wire_code("applet_registration_unauthorized"),
+            .with_rejection_code("applet_registration_unauthorized"),
     )
 }
 

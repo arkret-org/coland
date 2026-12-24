@@ -1,7 +1,8 @@
 use crate::state::AppState;
 
 fn snapshot_unavailable(message: &'static str) -> coland_http::error::AppError {
-    crate::app_error!(TemporarilyUnavailable, message,)
+    crate::app_error!(TemporarilyUnavailable, message)
+        .with_rejection_code("realm_state_snapshot_unavailable")
 }
 
 pub(crate) fn owner_by_ref_error(

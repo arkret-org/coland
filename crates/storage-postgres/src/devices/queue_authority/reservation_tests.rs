@@ -17,7 +17,7 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
     let scope = ScopeRef::Realm {
         realm_id: RealmId::from_event_id(&EventId::from_digest(
             arkret_canonical::DigestSuite::Sha256,
-            [43; 32],
+            [if index == 13 { 45 } else { 43 }; 32],
         )),
     };
     let method = DidUrl::new("did:web:queue-agent.example#runtime").unwrap();
@@ -100,7 +100,6 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
     .unwrap();
     let outcome = KeyPackagesClaimResponseBody {
         endpoint_auth_bundles: Vec::new(),
-        claim_request_token: request_id.clone(),
         claims: vec![record],
         claim_receipt: receipt,
     };
@@ -154,7 +153,10 @@ async fn concurrent_claim_reservations_do_not_overfill_one_recipient() {
         }
     });
     let outcomes = futures_util::future::join_all(attempts).await;
-    assert_eq!(outcomes.iter().filter(|result| result.is_ok()).count(), 3);
+    assert_eq!(outcomes.iter().filter(|result| result.is_ok()).count(), 2);
+    reserve_and_retain(&pool, ledger(13))
+        .await
+        .expect("one independent Realm retains capacity");
     for error in outcomes.into_iter().filter_map(Result::err) {
         assert_eq!(
             error.conflict_code(),

@@ -11,21 +11,6 @@ struct HandoffMaterialRole {
     local_station: Option<String>,
 }
 
-fn canonical_rows(
-    rows: Vec<arkret_wire::CurrentState>,
-) -> PersistenceResult<Vec<arkret_wire::CurrentState>> {
-    let mut keyed = rows
-        .into_iter()
-        .map(|row| {
-            arkret_canonical::canonical_json_bytes(&row)
-                .map(|key| (key, row))
-                .map_err(PersistenceError::database)
-        })
-        .collect::<PersistenceResult<Vec<_>>>()?;
-    keyed.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(keyed.into_iter().map(|(_, row)| row).collect())
-}
-
 /// Called only inside install_handoff_inner after its complete archive,
 /// authority/CAS, final-head, private-state and historical signer checks.
 /// Nothing here mutates a projection, a replica cut or the local Station.
@@ -52,7 +37,7 @@ pub(super) async fn frozen_material(
             "frozen handoff material has no exact participating Station role",
         ));
     }
-    let Some(mut material) =
+    let Some(material) =
         realm_state_snapshot_material_in_connection(conn, &handoff.realm_id).await?
     else {
         return Ok(None);
@@ -63,6 +48,7 @@ pub(super) async fn frozen_material(
     }) {
         return Err(invalid("frozen handoff original belongs to another Realm"));
     }
-    material.current_state_entries = canonical_rows(material.current_state_entries)?;
+    // Preserve the issuer’s stream, kind and compact selector order. Sorting
+    // whole rows here would change page boundaries and invalidate the manifest.
     Ok(Some(material))
 }

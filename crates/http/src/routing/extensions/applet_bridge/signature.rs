@@ -481,7 +481,7 @@ async fn verify_inbound_applet_service_signature(
         .await
         .map_err(|error| {
             AppError::capability_denied(error.to_string())
-                .with_wire_code("applet_registration_unauthorized")
+                .with_rejection_code("applet_registration_unauthorized")
         })?;
     if registration.service_id != service || registration.applet_id != applet {
         return Err(applet_signature_error_invalid(
@@ -693,23 +693,21 @@ fn applet_verification_error(error: HttpMessageVerificationError) -> AppError {
 
 /// 401 `http_signature_required` — no per-delivery RFC 9421 signature present.
 ///
-/// `applet-integration.md` §7.3.1 pins the RFC 9457 Problem `type` as the only
-/// machine discriminator, so each signature failure carries its own registered
-/// top-level code rather than a generic code plus a `reason` extension.
+/// The registry binds each signature diagnostic to its Problem type.
 pub(super) fn applet_signature_error_required(message: impl Into<String>) -> AppError {
-    crate::app_error!(Unauthenticated, message)
+    crate::app_error!(Unauthenticated, message).with_rejection_code("http_signature_required")
 }
 
 /// 401 `http_signature_invalid` — signature present but verification, digest,
 /// or source binding failed.
 pub(super) fn applet_signature_error_invalid(message: impl Into<String>) -> AppError {
-    crate::app_error!(SignatureInvalid, message)
+    crate::app_error!(SignatureInvalid, message).with_rejection_code("http_signature_invalid")
 }
 
 /// 401 `signature_window_invalid` — `created` / `expires` outside the freshness
 /// window.
 pub(super) fn applet_signature_error_window(message: impl Into<String>) -> AppError {
-    crate::app_error!(AuthExpired, message)
+    crate::app_error!(AuthExpired, message).with_rejection_code("signature_window_invalid")
 }
 
 #[cfg(test)]
@@ -726,7 +724,8 @@ mod tests {
         )
         .await
         .expect_err("current-pair identity mismatch cannot derive any development fallback key");
-        assert_eq!(error.wire_code(), "http_signature_invalid");
+        assert_eq!(error.wire_code(), "signature_invalid");
+        assert_eq!(error.reason_code.as_deref(), Some("http_signature_invalid"));
     }
 }
 

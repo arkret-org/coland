@@ -2570,7 +2570,6 @@ async fn prepare_peer_claim_outcome(
     };
     Ok(KeyPackagesClaimResponseBody {
         endpoint_auth_bundles,
-        claim_request_token: body.claim_request_token.clone(),
         claims,
         claim_receipt: receipt,
     })
@@ -2733,13 +2732,7 @@ fn peer_claim_duplicate_conflict() -> AppError {
 }
 
 fn peer_claim_failed() -> AppError {
-    // `claim_failed` is a registered endpoint code with its own status:
-    // `error-code-registry.json` binds it to HTTP 400, not to the 409 of the
-    // `failed_precondition` base code. Building it as `FailedPrecondition`
-    // plus a wire-code override rendered `type: .../claim_failed` under a 409,
-    // because `AppError::http_status()` resolves the status from the canonical
-    // `ErrorCode` and the override only rewrites the rendered string.
-    crate::app_error!(InvalidRequest, "KeyPackage claim failed")
+    crate::app_error!(InvalidRequest, "KeyPackage claim failed").with_rejection_code("claim_failed")
 }
 
 #[cfg_attr(
@@ -2809,7 +2802,6 @@ async fn claim_keypackage(
     };
     let peer_outcome = KeyPackagesClaimResponseBody {
         endpoint_auth_bundles: outcome.endpoint_auth_bundles.clone(),
-        claim_request_token: outcome.claim_request_token.clone(),
         claims: outcome.claims.clone(),
         claim_receipt: outcome.claim_receipt.clone(),
     };
@@ -3191,7 +3183,7 @@ async fn query_own_keypackage_claim(
             .mls_key_packages()
             .realm_claim_issuer_resolution(
                 outcome.claim_receipt.source_id.as_str(),
-                outcome.claim_request_token.as_str(),
+                outcome.claim_receipt.claim_request_token.as_str(),
             )
             .await
             .map_err(|_| keypackage_claim_unknown())?
@@ -4142,7 +4134,7 @@ async fn receipt_matches_welcome_binding(
                     == Some(agent_key_authorize_event_id)
         }
     };
-    if receipt.claim_request_token != outcome.claim_request_token
+    if receipt.claim_request_token != outcome.claim_receipt.claim_request_token
         || receipt.keypackage_ref.as_str() != record.keypackage_ref
         || !endpoint_matches
         || receipt.effective_scope != request.intended_scope

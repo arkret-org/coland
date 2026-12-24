@@ -256,7 +256,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             RETURNING claim_issuer_resolution AS payload",
             )
             .bind::<Text, _>(receipt.source_id.as_str())
-            .bind::<Text, _>(outcome.claim_request_token.as_str())
+            .bind::<Text, _>(outcome.claim_receipt.claim_request_token.as_str())
             .bind::<Text, _>(receipt.request_digest.as_str())
             .bind::<Jsonb, _>(serde_json::to_value(history).map_err(PersistenceError::database)?)
             .get_result::<crate::JsonPayloadRow>(&mut *conn)

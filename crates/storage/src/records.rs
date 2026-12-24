@@ -469,7 +469,7 @@ impl DeviceMessageRecord {
 }
 
 /// The two closed recipient-delivery objects share one ordered cursor and
-/// cumulative ACK boundary. The endpoint selector is derived from the
+/// page-local acknowledgement protocol. The endpoint selector is derived from the
 /// authenticated session, never from a request query or payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecipientQueueSelector {
@@ -1132,7 +1132,7 @@ pub struct DirectConversationMemberCurrent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirectConversationDurableState {
     pub founding_slot: DirectConversationFoundingSlotRecord,
-    pub binding: Option<arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingCurrentValue>,
+    pub binding: Option<arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingFacts>,
     pub group_state_ref: Option<arkret_wire::EventId>,
     pub group_current_exact_pair: Option<bool>,
     pub initial_exact_pair_group_state_ref: Option<arkret_wire::EventId>,

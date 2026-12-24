@@ -33,6 +33,7 @@ fn coordinates<'a>(
         // This selector's only registered exception belongs to the original
         // owned Agent issuer, not an Applet Device or the owning Service.
         Entry::MlsGroup(_)
+        | Entry::AgentActionRequestDecision(_)
         | Entry::ActorProfileRealmOverride(_)
         | Entry::StrandWatch(_)
         | Entry::Sidecar(_)
@@ -177,7 +178,8 @@ pub(super) async fn prepare(
                     })
                 }
                 NeverWrittenExactCurrentSelector::AgentInteraction(_) => (),
-                NeverWrittenExactCurrentSelector::ActorProfileRealmOverride(_)
+                NeverWrittenExactCurrentSelector::AgentActionRequestDecision(_)
+                | NeverWrittenExactCurrentSelector::ActorProfileRealmOverride(_)
                 | NeverWrittenExactCurrentSelector::StrandWatch(_)
                 | NeverWrittenExactCurrentSelector::Sidecar(_) => {
                     return Err(refused("private current requires the owner endpoint"));

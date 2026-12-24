@@ -18,7 +18,7 @@ pub(super) async fn enforce_recovery_policy_ref_typed(
         .map_err(|error| AppError::internal(format!("recovery policy lookup failed: {error}")))?
         .ok_or_else(|| {
             AppError::conflict("no accepted recovery policy for exact backup account")
-                .with_wire_code("recovery_policy_mismatch")
+                .with_rejection_code("recovery_policy_mismatch")
         })?;
 
     if ref_policy_id != active.policy_id.as_str() || ref_version != active.version as u64 {
@@ -27,7 +27,7 @@ pub(super) async fn enforce_recovery_policy_ref_typed(
              `{}` v{}",
             active.policy_id, active.version
         ))
-        .with_wire_code("recovery_policy_mismatch"));
+        .with_rejection_code("recovery_policy_mismatch"));
     }
     Ok(())
 }

@@ -1003,7 +1003,7 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
         .unwrap();
     handoff.validate_shape().unwrap();
     let refused = store
-        .install_handoff_with_private_state(&handoff, &heads, &snapshot, &management)
+        .install_handoff_with_private_state(&handoff, &heads, &snapshot.manifest().unwrap(), &management)
         .await
         .unwrap_err();
     assert!(refused.to_string().contains("Human PCR"), "{refused}");

@@ -2065,6 +2065,8 @@ async fn revalidate_projection_inputs_in_connection(
             Entry::MemberJoinOrigin(row) => (&request.stream_ref, &row.revision),
             Entry::Sidecar(row) => (&request.stream_ref, &row.revision),
             Entry::ModerationState(row) => (&request.stream_ref, &row.revision),
+            // The controller and owner reads above were re-evaluated against the locked private ledger.
+            Entry::AgentActionRequestDecision(_) => continue,
             Entry::AgentInteraction(row) => (&request.stream_ref, &row.revision),
             Entry::CapabilityGrant(row) => (&request.stream_ref, &row.revision),
             Entry::Policy(row) => (&request.stream_ref, &row.revision),

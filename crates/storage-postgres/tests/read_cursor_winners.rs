@@ -716,7 +716,7 @@ async fn read_cursor_sibling_recovers_after_restart_and_never_replays_dispatch()
         .unwrap();
     assert_eq!(
         queue
-            .ack_with_token(recipient, &target, &token)
+            .ack_with_token(recipient, &target, &token, &[0])
             .await
             .unwrap(),
         Some(1)

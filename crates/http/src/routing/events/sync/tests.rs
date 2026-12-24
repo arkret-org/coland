@@ -1871,7 +1871,6 @@ async fn account_cursor_roundtrips_station_cas_replay_position() {
         false,
         None,
         &[],
-        Some("page-1"),
     )
     .await
     .expect("account cursor mints");
@@ -1886,7 +1885,6 @@ async fn account_cursor_roundtrips_station_cas_replay_position() {
     .await
     .expect("account cursor parses");
     assert_eq!(parsed.account_data_change_position, 41);
-    assert_eq!(parsed.to_device_ack.as_deref(), Some("page-1"));
 }
 
 /// 0441: an Account stream cursor, and so every window position it
@@ -1913,7 +1911,6 @@ async fn account_cursor_is_bound_to_its_account_and_filter() {
         false,
         None,
         &[],
-        None,
     )
     .await
     .expect("account cursor mints");
@@ -2524,9 +2521,7 @@ async fn account_and_device_queue_cursors_reject_cross_operation_resume() {
         7,
     )
     .await;
-    let queue = device_messages_cursor(&state, &session, 7, Some("prior"))
-        .await
-        .unwrap();
+    let queue = device_messages_cursor(&state, &session, 7).await.unwrap();
     assert_ne!(account, queue);
     assert!(
         parse_account_cursor(&queue, &state, Some(&session), None, now, false)
@@ -2547,7 +2542,7 @@ async fn account_and_device_queue_cursors_reject_cross_operation_resume() {
         parse_device_messages_cursor(&queue, &state, &session, now)
             .await
             .unwrap(),
-        (7, Some("prior".to_owned()))
+        7
     );
     parse_account_cursor(&account, &state, Some(&session), None, now, false)
         .await

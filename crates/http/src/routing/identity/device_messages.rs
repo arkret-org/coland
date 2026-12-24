@@ -255,7 +255,7 @@ async fn sending_endpoint(
     let sender_account_id =
         super::auth_grant_dpop::authenticated_session_account_id(state, session).await?;
     let device_unauthorized = |detail: &str| {
-        AppError::capability_denied(detail.to_owned()).with_wire_code("device_unauthorized")
+        AppError::capability_denied(detail.to_owned()).with_rejection_code("device_unauthorized")
     };
     let endpoint_device_id = session
         .human_device_id()
@@ -464,7 +464,7 @@ async fn send_device_messages(
         return Err(AppError::capability_denied(
             "to-device send requires an accepted current sender device",
         )
-        .with_wire_code("device_unauthorized"));
+        .with_rejection_code("device_unauthorized"));
     }
 
     let mut batch_items = Vec::with_capacity(prepared_targets.len());
@@ -485,7 +485,7 @@ async fn send_device_messages(
                 return Err(AppError::capability_denied(
                     "secret to-device messages require authorized sender and recipient devices",
                 )
-                .with_wire_code("device_unauthorized"));
+                .with_rejection_code("device_unauthorized"));
             }
             let deliverable = target_verified;
             if deliverable {
@@ -572,9 +572,8 @@ async fn send_device_messages(
             return Err(AppError::conflict("recipient device snapshot changed"));
         }
         DeviceMessageBatchCommitOutcome::DeviceRevoked => {
-            return Err(
-                AppError::conflict("device generation is revoked").with_wire_code("device_revoked")
-            );
+            return Err(AppError::conflict("device generation is revoked")
+                .with_rejection_code("device_revoked"));
         }
         DeviceMessageBatchCommitOutcome::SenderAgentUnauthorized => {
             return Err(AppError::capability_denied(
@@ -898,7 +897,7 @@ async fn get_device_messages(
     }
     let session = aa.authenticated_session(state, req).await?;
     let cursor = cursor.into_inner();
-    let (cursor_position, previous) = match cursor {
+    let cursor_position = match cursor {
         Some(cursor) => match parse_device_messages_cursor(
             &cursor,
             state,
@@ -912,7 +911,10 @@ async fn get_device_messages(
                 return Err(crate::app_error!(TemporarilyUnavailable, message));
             }
             Err(SyncCursorError::Expired) => {
-                return Err(crate::app_error!(StreamResyncRequired, "cursor has expired",));
+                return Err(crate::app_error!(
+                    StreamResyncRequired,
+                    "cursor has expired",
+                ));
             }
             Err(SyncCursorError::Invalid(message)) => {
                 return Err(crate::app_error!(InvalidRequest, message));
@@ -924,14 +926,17 @@ async fn get_device_messages(
                 return Err(crate::app_error!(StreamResyncRequired, message));
             }
             Err(SyncCursorError::Revoked) => {
-                return Err(crate::app_error!(StreamResyncRequired, "cursor has expired",));
+                return Err(crate::app_error!(
+                    StreamResyncRequired,
+                    "cursor has expired",
+                ));
             }
         },
-        None => (0, None),
+        None => 0,
     };
     let page_limit = delivery_page_limit(limit.into_inner())?;
     let selector = recipient_queue_selector(&session)?;
-    // Retention keeps both queue branches until explicit cumulative ACK.
+    // Retention keeps both queue branches until explicit per-item ACK.
     // There is no durable historical-loss producer in this implementation.
     let lost = false;
     let queued = state
@@ -982,7 +987,6 @@ async fn get_device_messages(
                 .issue_recipient_ack_token(
                     &selector,
                     &page.iter().map(|r| r.position).collect::<Vec<_>>(),
-                    previous.as_deref(),
                 )
                 .await
                 .map_err(|error| AppError::internal(error.to_string()))?
@@ -998,14 +1002,9 @@ async fn get_device_messages(
         None
     } else {
         Some(
-            device_messages_cursor(
-                state,
-                &session,
-                to_device_position,
-                acknowledgement_token.as_deref(),
-            )
-            .await
-            .map_err(|_| AppError::internal("cannot persist device queue cursor".to_owned()))?,
+            device_messages_cursor(state, &session, to_device_position)
+                .await
+                .map_err(|_| AppError::internal("cannot persist device queue cursor".to_owned()))?,
         )
     };
     coland_http::result::guarded_json_ok(
@@ -1033,23 +1032,32 @@ async fn ack_device_messages(
         .get_typed::<crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice>(
     ) {
         let body = body.into_inner();
+        body.validate()
+            .map_err(|_| crate::app_error!(SchemaViolation, "invalid page acknowledgement"))?;
         return crate::boxed_future(|| native::ack(state, native, &body)).await;
     }
     let session = aa.authenticated_session(state, req).await?;
     let body = body.into_inner();
     let selector = recipient_queue_selector(&session)?;
     let acknowledgement_token = body.acknowledgement_token.as_str();
-    if acknowledgement_token.is_empty() || acknowledgement_token.len() > 1024 {
-        return Err(AppError::param_invalid("invalid ack token")
-            .with_reason_code(arkret_wire::ReasonCode::INVALID_ACK_TOKEN));
-    }
+    body.validate()
+        .map_err(|_| crate::app_error!(SchemaViolation, "invalid page acknowledgement"))?;
     let Some(pruned_count) = state
         .deliveries()
-        .acknowledge_recipient_deliveries(&selector, acknowledgement_token)
+        .acknowledge_recipient_deliveries(
+            &selector,
+            acknowledgement_token,
+            &body.acknowledged_indices,
+        )
         .await
-        .map_err(|error| AppError::internal(error.to_string()))?
+        .map_err(|_| {
+            crate::app_error!(
+                TemporarilyUnavailable,
+                "cannot confirm delivery terminal state"
+            )
+        })?
     else {
-        return Err(AppError::param_invalid("invalid ack token")
+        return Err(crate::app_error!(InvalidRequest, "invalid ack token")
             .with_reason_code(arkret_wire::ReasonCode::INVALID_ACK_TOKEN));
     };
     json_ok(DeviceMessagesAcknowledgementResponseBody {

@@ -587,6 +587,10 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
         "mls_claim_maintenance",
         coland_http::state::spawn_mls_claim_maintenance(state.clone()),
     );
+    workers.register(
+        "content_recovery_inventory",
+        coland_http::state::spawn_content_recovery_worker(state.clone()),
+    );
     workers.register_opt(
         "replica_anchor_sweep",
         coland_http::state::spawn_pending_anchor_sweeper(state.clone()),

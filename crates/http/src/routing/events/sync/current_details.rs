@@ -668,7 +668,6 @@ pub(super) async fn frame(
                 false,
                 after.detail_next_realm.clone(),
                 &after.input_authorities,
-                after.to_device_ack.as_deref(),
             )
             .await
             .map_err(cursor::issuance_problem)?;
@@ -849,7 +848,6 @@ pub(super) async fn frame(
         false,
         last_realm,
         &after.input_authorities,
-        after.to_device_ack.as_deref(),
     )
     .await
     {

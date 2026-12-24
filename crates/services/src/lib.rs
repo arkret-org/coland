@@ -138,16 +138,16 @@ impl ServiceError {
         }
     }
 
-    /// Refusal of a current-device admission decision under the SDK's single
-    /// decision-to-code mapping; `None` when the device is admitted.
+    /// Keep the registered decision reason until the HTTP adapter projects
+    /// the shared Problem category and status. Allow has no refusal.
     #[must_use]
     pub fn device_admission_refusal(
         decision: arkret_wire::AccountDeviceRevocationAdmissionDecision,
         detail: impl std::fmt::Display,
     ) -> Option<Self> {
         decision
-            .error_code()
-            .map(|code| Self::protocol(code, detail))
+            .reason_code()
+            .map(|reason| Self::Conflict(format!("{reason}: {detail}")))
     }
 }
 

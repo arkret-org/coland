@@ -673,11 +673,8 @@ async fn owned_provenance(
             "active"
         }
         EventKind::AgentResume => {
-            let body: arkret_models_collaboration::events_payloads::agent::AgentResumePayload =
+            let _: arkret_models_collaboration::events_payloads::agent::AgentResumePayload =
                 serde_json::from_value(json!(status_event.payload)).map_err(invalid)?;
-            if body.transition != "resume" || body.expected_status != "paused" {
-                return Err(denied("owned status resume source differs"));
-            }
             "active"
         }
         EventKind::AgentPause => "paused",
@@ -1358,9 +1355,9 @@ pub(crate) async fn require_shared_producer_in_connection(
         let direct = sql_query("SELECT value FROM direct_conversation_binding_current_states WHERE realm_id=$1 FOR SHARE")
             .bind::<Text,_>(event_realm_id.as_str()).get_result::<ValueRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
         if let Some(direct) = direct {
-            let value: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingCurrentValue = serde_json::from_value(direct.value).map_err(invalid)?;
-            value.binding.validate_shape().map_err(invalid)?;
-            if value.binding.unordered_participant_ids.iter().any(|a| a.as_account_id() == Some(agent)) && value.binding.authorization_basis.kind == arkret_models_collaboration::objects::direct_conversation::DirectConversationAuthorizationKind::AgentController { continue; }
+            let value: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingFacts = serde_json::from_value(direct.value).map_err(invalid)?;
+            value.validate_shape().map_err(invalid)?;
+            if value.unordered_participant_ids.iter().any(|a| a.as_account_id() == Some(agent)) && value.authorization_basis.kind == arkret_models_collaboration::objects::direct_conversation::DirectConversationAuthorizationKind::AgentController { continue; }
         }
         let current = if let Some(home) = forwarded.filter(|home| {
             event.kind == EventKind::MessageCreate
@@ -1412,13 +1409,13 @@ pub(crate) async fn owner_direct_in_connection(
     let Some(row) = row else {
         return Ok(false);
     };
-    let value: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingCurrentValue = serde_json::from_value(row.value).map_err(invalid)?;
-    value.binding.validate_shape().map_err(invalid)?;
+    let value: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingFacts = serde_json::from_value(row.value).map_err(invalid)?;
+    value.validate_shape().map_err(invalid)?;
     Ok({
-        value.binding.authorization_basis.kind == arkret_models_collaboration::objects::direct_conversation::DirectConversationAuthorizationKind::AgentController
-        && value.binding.unordered_participant_ids.len() == 2
-        && value.binding.unordered_participant_ids.contains(&ActorId::account(agent.clone()))
-        && value.binding.unordered_participant_ids.contains(&ActorId::account(controller.clone()))
+        value.authorization_basis.kind == arkret_models_collaboration::objects::direct_conversation::DirectConversationAuthorizationKind::AgentController
+        && value.unordered_participant_ids.len() == 2
+        && value.unordered_participant_ids.contains(&ActorId::account(agent.clone()))
+        && value.unordered_participant_ids.contains(&ActorId::account(controller.clone()))
     })
 }
 

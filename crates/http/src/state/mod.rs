@@ -87,3 +87,29 @@ mod authority_mimi_unit;
 pub(crate) use authority_mimi_unit::commit_mimi_event;
 
 pub(crate) mod authority_locator;
+
+/// Reconcile frozen recovery cuts independently of HTTP polling. An incomplete
+/// census stays pending and competing workers skip an already locked episode.
+pub fn spawn_content_recovery_worker(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut drain = state.subscribe_connection_drain();
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        while !state.is_draining() {
+            tokio::select! {
+                changed = drain.changed() => {
+                    if changed.is_err() || drain.borrow().is_some() {
+                        break;
+                    }
+                }
+                _ = interval.tick() => {
+                    if let Err(error) = state.security_transactions()
+                        .prepare_content_recoveries(&state.service_core_id()).await
+                    {
+                        tracing::warn!(%error, "Content recovery inventory preparation remains pending");
+                    }
+                }
+            }
+        }
+    })
+}

@@ -106,7 +106,6 @@ pub(super) fn claim_outcome(
     .unwrap();
     let outcome = KeyPackagesClaimResponseBody {
         endpoint_auth_bundles: Vec::new(),
-        claim_request_token: request_id.clone(),
         claims: vec![record],
         claim_receipt: receipt,
     };

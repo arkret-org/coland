@@ -294,7 +294,7 @@ async fn verify_isolation(
         ensure!(peer.sync_cursors().get(&fixture.cursor).await?.is_none());
         ensure!(
             peer.device_messages()
-                .ack_with_token(principal, DEVICE, &fixture.ack)
+                .ack_with_token(principal, DEVICE, &fixture.ack, &[0])
                 .await?
                 .is_none()
         );
@@ -320,7 +320,7 @@ async fn verify_isolation(
     ensure!(
         right
             .device_messages()
-            .ack_with_token(principal, DEVICE, &b.ack)
+            .ack_with_token(principal, DEVICE, &b.ack, &[0])
             .await?
             == Some(1)
     );

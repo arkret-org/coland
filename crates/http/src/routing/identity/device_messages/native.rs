@@ -12,6 +12,12 @@ fn unavailable(error: coland_services::ServiceError) -> AppError {
     }
     match error {
         coland_services::ServiceError::Conflict(detail)
+            if detail.starts_with("invalid_ack_token:") =>
+        {
+            crate::app_error!(InvalidRequest, "invalid ack token")
+                .with_reason_code(arkret_wire::ReasonCode::INVALID_ACK_TOKEN)
+        }
+        coland_services::ServiceError::Conflict(detail)
             if detail.starts_with("cursor_expired:") =>
         {
             crate::app_error!(StreamResyncRequired, "native queue cursor expired")
@@ -86,7 +92,7 @@ pub(super) async fn ack(
         .await
         .map_err(unavailable)?
         .ok_or_else(|| {
-            AppError::param_invalid("invalid ack token")
+            crate::app_error!(InvalidRequest, "invalid ack token")
                 .with_reason_code(arkret_wire::ReasonCode::INVALID_ACK_TOKEN)
         })?;
     json_ok(DeviceMessagesAcknowledgementResponseBody {

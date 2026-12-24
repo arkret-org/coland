@@ -251,12 +251,12 @@ pub trait DeviceMessagePort: Send + Sync {
         &self,
         selector: &RecipientQueueSelector,
         positions: &[i64],
-        previous: Option<&str>,
     ) -> ServiceResult<Option<String>>;
     async fn acknowledge_recipient_deliveries(
         &self,
         selector: &RecipientQueueSelector,
         acknowledgement_token: &str,
+        acknowledged_indices: &[u8],
     ) -> ServiceResult<Option<usize>>;
 }
 
@@ -527,10 +527,9 @@ impl DeliveryService {
         &self,
         selector: &RecipientQueueSelector,
         positions: &[i64],
-        previous: Option<&str>,
     ) -> ServiceResult<Option<String>> {
         self.device_messages
-            .issue_recipient_ack_token(selector, positions, previous)
+            .issue_recipient_ack_token(selector, positions)
             .await
     }
 
@@ -538,9 +537,10 @@ impl DeliveryService {
         &self,
         selector: &RecipientQueueSelector,
         acknowledgement_token: &str,
+        acknowledged_indices: &[u8],
     ) -> ServiceResult<Option<usize>> {
         self.device_messages
-            .acknowledge_recipient_deliveries(selector, acknowledgement_token)
+            .acknowledge_recipient_deliveries(selector, acknowledgement_token, acknowledged_indices)
             .await
     }
 
@@ -923,7 +923,6 @@ mod tests {
             &self,
             _selector: &RecipientQueueSelector,
             _positions: &[i64],
-            _previous: Option<&str>,
         ) -> ServiceResult<Option<String>> {
             Ok(None)
         }
@@ -931,6 +930,7 @@ mod tests {
             &self,
             _selector: &RecipientQueueSelector,
             _ack_token: &str,
+            _acknowledged_indices: &[u8],
         ) -> ServiceResult<Option<usize>> {
             Ok(None)
         }

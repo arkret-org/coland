@@ -257,7 +257,6 @@ async fn terminal_agent_cannot_reuse_its_previously_accepted_bootstrap_join() {
         .lifecycle(
             &f.origin.genesis.commit,
             EventKind::AgentDeactivate,
-            "deactivate",
             "active",
         )
         .await;
@@ -289,11 +288,11 @@ async fn agent_slug_is_reserved_until_accepted_terminal_lifecycle() {
     assert!(store.admit_agent_provision(write.clone()).await.is_err());
     let key = f.authorize().await;
     let pause = f
-        .lifecycle(&key.commit, EventKind::AgentPause, "pause", "active")
+        .lifecycle(&key.commit, EventKind::AgentPause, "active")
         .await;
     assert!(store.admit_agent_provision(write.clone()).await.is_err());
     let resume = f
-        .lifecycle(&pause.commit, EventKind::AgentResume, "resume", "paused")
+        .lifecycle(&pause.commit, EventKind::AgentResume, "paused")
         .await;
     assert!(store.admit_agent_provision(write.clone()).await.is_err());
     let terminal = f
@@ -574,7 +573,7 @@ async fn agent_origin_current_pause_rejects_prepared_gate_intent_without_retaini
         &f.genesis.event.require_realm_id().expect("Realm fixture"),
         &format!("{}#managed-controller", f.agent_did),
         EventKind::AgentPause,
-        serde_json::json!({"transition":"pause","expected_status":"active","status_changed_at":arkret_canonical::format_timestamp_canonical(key.commit.committed_at)}),
+        serde_json::json!({"status_changed_at":arkret_canonical::format_timestamp_canonical(key.commit.committed_at)}),
         key.commit.committed_at,
     );
     let mut commit = station_successor(&key.commit, &paused, &f.station_did, 1);

@@ -361,7 +361,11 @@ async fn enforce_recovery_session_grant_operation(
             "capability_denied",
             "recovery proof has not been verified",
         ))?;
-    if recovery.state != coland_storage::RecoverySessionLifecycle::Verified
+    // A lost create response can be read back only through the original
+    // grant. submit_recovery_unit checks exact canonical bytes before replay.
+    let completed_replay = recovery.state == coland_storage::RecoverySessionLifecycle::Completed
+        && operation == arkret_wire::ServiceOperationId::SELF_SECURITY_TRANSACTION_COMMAND_CREATE_V1;
+    if (!completed_replay && recovery.state != coland_storage::RecoverySessionLifecycle::Verified)
         || recovery.expires_at <= now()
         || recovery.principal_id.as_str() != session.actor
         || recovery.station_id.as_str() != session.audience

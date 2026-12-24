@@ -398,11 +398,11 @@ pub(crate) async fn consume(
 
         let claim=outcome.claims.iter().find(|claim|claim.claim_id==body.claim_id.as_str()).ok_or_else(||conflict("claim id is not in its original outcome"))?;
         if ledger.keypackage_id.as_deref()!=Some(package.id.as_str())
-            || outcome.claim_request_token.as_str()!=ledger.claim_request_token
+            || outcome.claim_receipt.claim_request_token.as_str()!=ledger.claim_request_token
             || outcome.claim_receipt.source_id.as_str()!=ledger.source_id
             || outcome.claim_receipt.request_digest.as_str()!=ledger.request_digest
             || outcome.claim_receipt.destination_id!=receipt.recipient_id
-            || receipt.claim_request_token!=outcome.claim_request_token
+            || receipt.claim_request_token!=outcome.claim_receipt.claim_request_token
             || claim.actor_id!=authority.actor_id
             || claim.device_id.as_ref()!=Some(&authority.device_id)
             || claim.device_authorize_event_id.as_ref()!=Some(&authority.authorization_ref.event_id)

@@ -215,7 +215,8 @@ pub(super) async fn fence_applet_record(
 
 pub(super) fn ensure_not_revoked(record: &AppletRecord) -> Result<(), AppError> {
     if record.revoked_at.is_some() || record.status == "revoked" {
-        return Err(crate::app_error!(CapabilityDenied, "applet has been revoked"));
+        return Err(crate::app_error!(CapabilityDenied, "applet has been revoked")
+            .with_rejection_code("applet_revoked"));
     }
     Ok(())
 }

@@ -15,6 +15,7 @@ use crate::{PgAuthorityCommitStore, PgTransactionError, pg_conn};
 
 mod owner_transfer;
 mod recovery_scope;
+mod recipient_pages;
 
 // Personal Sidecars stay at their controller. Their embedded Realm id alone
 // never makes their private admission records eligible for a project handoff.
@@ -87,6 +88,8 @@ const TABLES: &[(&str, &str)] = &[
     ("realm_ghost_current_states", "t.realm_id=$1"),
     ("realm_ghost_private_signer_facts", "t.realm_id=$1"),
     ("management_private_handoff_imports", "t.realm_id=$1"),
+    ("agent_action_request_terminals", "t.realm_id=$1"),
+    ("agent_action_approval_current_states", "t.realm_id=$1"),
     ("realm_actor_operation_outcomes", "t.realm_id=$1"),
     (
         "realm_actor_blob_uploads",
@@ -369,6 +372,9 @@ async fn state(conn: &mut AsyncPgConnection, realm: &RealmId) -> PersistenceResu
         let mut normalized = Vec::with_capacity(rows.len());
         for row in rows {
             let mut value = row.value;
+            if *table == "agent_action_request_terminals" {
+                crate::agent_confirmation_admission::validate_archived_decision(realm,&value)?;
+            }
             if *table == "key_backups" {
                 // These SQL generated projections are recomputed from the
                 // complete original payload on import, never portable inputs.
@@ -430,6 +436,7 @@ async fn state(conn: &mut AsyncPgConnection, realm: &RealmId) -> PersistenceResu
             Value::Array(normalized.into_iter().map(|(_, value)| value).collect()),
         );
     }
+    recipient_pages::validate(realm, &tables)?;
     let owner_transfer_acceptances = owner_transfer::export(conn, realm).await?;
     let mut archive = json!({"format":"realm-management-postgres-v1","realm_id":realm,
         "tables":tables,"owner_transfer_acceptances":owner_transfer_acceptances});
@@ -653,6 +660,7 @@ impl PgAuthorityCommitStore {
         {
             return Err(invalid("unknown or missing private domain"));
         }
+        recipient_pages::validate(&manifest.realm_id, tables)?;
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
             sql_query("SELECT generation FROM realm_authorities WHERE realm_id=$1 FOR UPDATE")

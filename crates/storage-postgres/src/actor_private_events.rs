@@ -55,8 +55,6 @@ struct RevisionRow {
 struct RequestStateRow {
     #[diesel(sql_type = Text)]
     workflow_state: String,
-    #[diesel(sql_type = Timestamptz)]
-    expires_at: arkret_canonical::Timestamp,
 }
 
 #[derive(QueryableByName)]
@@ -87,9 +85,20 @@ fn bind_effect(submission: &ActorPrivateEventSubmission) -> PersistenceResult<()
             submission.event.kind == EventKind::DevicePushRoute
                 && &payload.scope().account_id == owner
         }
-        ActorPrivateEventEffect::AgentActionRequest(payload) => {
+        ActorPrivateEventEffect::AgentActionRequest(payload, attestation) => {
+            let target_descriptor = serde_json::from_value(serde_json::to_value(&payload.target).map_err(internal)?)
+                .map_err(internal)?;
+            let descriptor = arkret_wire::HomeRequestDescriptor {
+                request_id:payload.request_id.clone(), proposed_action:payload.proposed_action.clone(),
+                request_canonical_digest:payload.request_canonical_digest.clone(),target_descriptor,
+            };
             submission.event.kind == EventKind::AgentActionRequest
                 && &payload.controller_account_id == owner
+                && &attestation.controller_account_id == owner
+                && attestation.request_event_id == submission.event.event_id
+                && attestation.agent_id == payload.agent_id
+                && attestation.request_expires_at == payload.expires_at
+                && attestation.verify_descriptor(&descriptor).is_ok()
         }
         ActorPrivateEventEffect::AgentActionReject {
             payload,
@@ -178,7 +187,7 @@ async fn apply_private_event(
         ActorPrivateEventEffect::DevicePushRoute(payload) => {
             push_route(conn, submission, &owner_key, payload).await?
         }
-        ActorPrivateEventEffect::AgentActionRequest(payload) => {
+        ActorPrivateEventEffect::AgentActionRequest(payload, attestation) => {
             let key = format!(
                 "agent-action-request:{owner_key}:{}:{}",
                 payload.agent_id, payload.request_id
@@ -208,8 +217,8 @@ async fn apply_private_event(
                 sql_query(
                     "INSERT INTO agent_action_requests \
                      (controller_account_key, agent_id, request_id, request, workflow_state, \
-                      accepted_event_id, accepted_at, expires_at, rejection_id) \
-                     VALUES ($1,$2,$3,$4,'requested',$5,$6,$7,NULL)",
+                      accepted_event_id, accepted_at, expires_at, rejection_id, attestation) \
+                     VALUES ($1,$2,$3,$4,'requested',$5,$6,$7,NULL,$8)",
                 )
                 .bind::<Text, _>(&owner_key)
                 .bind::<Text, _>(payload.agent_id.as_str())
@@ -218,6 +227,7 @@ async fn apply_private_event(
                 .bind::<Text, _>(event.event_id.as_str())
                 .bind::<Timestamptz, _>(submission.accepted_at)
                 .bind::<Timestamptz, _>(payload.expires_at)
+                .bind::<Jsonb, _>(serde_json::to_value(attestation).map_err(internal)?)
                 .execute(&mut *conn)
                 .await?;
                 Ok(ActorPrivateEventSubmitResponseBody::AgentActionRequest {
@@ -479,7 +489,7 @@ async fn reject(
         )));
     }
     let Some(target) = sql_query(
-        "SELECT workflow_state, expires_at FROM agent_action_requests \
+        "SELECT workflow_state FROM agent_action_requests \
          WHERE controller_account_key=$1 AND agent_id=$2 AND request_id=$3 FOR UPDATE",
     )
     .bind::<Text, _>(owner_key)
@@ -498,11 +508,8 @@ async fn reject(
             "the rejection target is already terminal",
         )));
     }
-    if submission.accepted_at >= target.expires_at {
-        return Ok(Err(ActorPrivateEventRefusal::FailedPrecondition(
-            "the rejection target is expired",
-        )));
-    }
+    // Local rejection remains available for a pending workflow even after
+    // expiry or loss of Realm read access. It never edits the governor slot.
     sql_query(
         "INSERT INTO agent_action_rejections \
          (controller_account_key, agent_id, rejection_id, rejection, request_id, accepted_event_id) \
@@ -517,7 +524,7 @@ async fn reject(
     .execute(&mut *conn)
     .await?;
     let transitioned = sql_query(
-        "UPDATE agent_action_requests SET workflow_state='rejected', rejection_id=$4 \
+        "UPDATE agent_action_requests SET workflow_state='rejected', workflow_revision=workflow_revision+1, rejection_id=$4 \
          WHERE controller_account_key=$1 AND agent_id=$2 AND request_id=$3 \
            AND workflow_state='requested'",
     )
@@ -549,6 +556,8 @@ struct HomeActionRequestRow {
     request: serde_json::Value,
     #[diesel(sql_type = Text)]
     workflow_state: String,
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    workflow_revision: i64,
     #[diesel(sql_type = Nullable<Jsonb>)]
     attestation: Option<serde_json::Value>,
     #[diesel(sql_type = Nullable<Jsonb>)]
@@ -586,7 +595,9 @@ fn decode_home_request_row(
         accepted_at: row.accepted_at,
         request,
         workflow_state: row.workflow_state,
-        attestation,
+        attestation: attestation
+            .ok_or_else(|| PersistenceError::NotFound("missing Home attestation".into()))?,
+        workflow_revision: row.workflow_revision,
         terminal_decision,
     })
 }
@@ -599,11 +610,13 @@ async fn execute_control_in_connection(
     let response = match &operation.command {
         AgentActionRequestControlCommand::StageVerifiedRequestAttestation {
             approve_event_id,
+            descriptor,
             attestation,
         } => {
             crate::agent_confirmation_admission::stage_verified_request_attestation(
                 conn,
                 approve_event_id,
+                descriptor,
                 attestation,
             )
             .await?;
@@ -620,7 +633,7 @@ async fn execute_control_in_connection(
             let rows = if let Some((after_at, after_event_id)) = after {
                 sql_query(
                     "SELECT agent_id, request_id, accepted_event_id, accepted_at, request, \
-                            workflow_state, attestation, terminal_decision \
+                            workflow_state, workflow_revision, attestation, terminal_decision \
                      FROM agent_action_requests \
                      WHERE controller_account_key = $1 \
                        AND workflow_state <> 'rejected' \
@@ -641,7 +654,7 @@ async fn execute_control_in_connection(
             } else {
                 sql_query(
                     "SELECT agent_id, request_id, accepted_event_id, accepted_at, request, \
-                            workflow_state, attestation, terminal_decision \
+                            workflow_state, workflow_revision, attestation, terminal_decision \
                      FROM agent_action_requests \
                      WHERE controller_account_key = $1 \
                        AND workflow_state <> 'rejected' \
@@ -663,16 +676,20 @@ async fn execute_control_in_connection(
             }
             AgentActionRequestControlResponse::Listed(records)
         }
-        AgentActionRequestControlCommand::GetHomeAgentActionRequest { request_event_id } => {
+        AgentActionRequestControlCommand::GetHomeAgentActionRequest {
+            agent_id,
+            request_id,
+        } => {
             crate::pcr_private_authority::require_active_account_owner(conn, owner).await?;
             let row = sql_query(
                 "SELECT agent_id, request_id, accepted_event_id, accepted_at, request, \
-                        workflow_state, attestation, terminal_decision \
+                        workflow_state, workflow_revision, attestation, terminal_decision \
                  FROM agent_action_requests \
-                 WHERE controller_account_key = $1 AND accepted_event_id = $2",
+                 WHERE controller_account_key = $1 AND agent_id = $2 AND request_id = $3",
             )
             .bind::<Text, _>(owner.to_string())
-            .bind::<Text, _>(request_event_id.as_str())
+            .bind::<Text, _>(agent_id.as_str())
+            .bind::<Text, _>(request_id)
             .get_result::<HomeActionRequestRow>(&mut *conn)
             .await
             .optional()
@@ -682,49 +699,8 @@ async fn execute_control_in_connection(
                 .transpose()?;
             AgentActionRequestControlResponse::Found(record)
         }
-        AgentActionRequestControlCommand::CacheHomeRequestAttestation {
-            request_event_id,
-            attestation,
-        } => {
-            #[derive(QueryableByName)]
-            struct AttRow {
-                #[diesel(sql_type = Nullable<Jsonb>)]
-                attestation: Option<serde_json::Value>,
-            }
-            let row = sql_query(
-                "SELECT attestation FROM agent_action_requests \
-                 WHERE controller_account_key = $1 AND accepted_event_id = $2 FOR UPDATE",
-            )
-            .bind::<Text, _>(owner.to_string())
-            .bind::<Text, _>(request_event_id.as_str())
-            .get_result::<AttRow>(&mut *conn)
-            .await
-            .optional()
-            .map_err(PersistenceError::database)?
-            .ok_or_else(|| {
-                PersistenceError::NotFound("Agent action request is unavailable".into())
-            })?;
-            let final_att = if let Some(existing_json) = row.attestation {
-                serde_json::from_value(existing_json).map_err(PersistenceError::database)?
-            } else {
-                let att_json = serde_json::to_value(attestation.as_ref())
-                    .map_err(PersistenceError::database)?;
-                sql_query(
-                    "UPDATE agent_action_requests SET attestation = $3 \
-                     WHERE controller_account_key = $1 AND accepted_event_id = $2 \
-                       AND attestation IS NULL",
-                )
-                .bind::<Text, _>(owner.to_string())
-                .bind::<Text, _>(request_event_id.as_str())
-                .bind::<Jsonb, _>(att_json)
-                .execute(&mut *conn)
-                .await
-                .map_err(PersistenceError::database)?;
-                (**attestation).clone()
-            };
-            AgentActionRequestControlResponse::Attestation(Box::new(final_att))
-        }
         AgentActionRequestControlCommand::RecordHomeRequestTerminalDecision {
+            workflow_revision,
             request_event_id,
             decision,
         } => {
@@ -732,6 +708,7 @@ async fn execute_control_in_connection(
                 conn,
                 owner,
                 request_event_id,
+                *workflow_revision,
                 decision,
             )
             .await?;
@@ -740,16 +717,12 @@ async fn execute_control_in_connection(
         AgentActionRequestControlCommand::SettleGovernedAgentActionRequest {
             governor_service_id,
             attestation,
-            now,
-            require_member_relation,
         } => {
             let decision =
                 crate::agent_confirmation_admission::settle_governed_agent_action_request(
                     conn,
                     governor_service_id,
                     attestation,
-                    *now,
-                    *require_member_relation,
                 )
                 .await?;
             AgentActionRequestControlResponse::Settled(decision)

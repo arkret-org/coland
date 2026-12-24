@@ -67,7 +67,7 @@ async fn peer_agent_action_requests_settle(
         .map_err(|e| AppError::json_invalid(format!("unable to read peer settle body: {e}")))?;
     let parsed_value = arkret_canonical::parse_json_rejecting_duplicate_keys(raw_body)
         .map_err(|_| AppError::json_invalid("invalid peer settle JSON"))?;
-    let body: arkret_wire::AgentActionRequestSettleRequestBody =
+    let body: arkret_wire::PeerAgentActionRequestSettleRequestBody =
         serde_json::from_value(parsed_value)
             .map_err(|e| schema_violation(format!("invalid peer settle request body: {e}")))?;
     let attestation = &body.attestation;
@@ -77,9 +77,7 @@ async fn peer_agent_action_requests_settle(
     if peer.source_service_id != attestation.home_station_id
         || attestation.controller_account_id.station_id != peer.source_service_id
     {
-        return Err(AppError::capability_denied(
-            "peer settle caller is not the controller's home Station",
-        ));
+        return Err(AppError::not_found("Agent action request not found"));
     }
     crate::routing::identity::agents::action_requests::verify_home_request_attestation_at_station(
         state,
@@ -89,7 +87,6 @@ async fn peer_agent_action_requests_settle(
     let decision = crate::routing::identity::agents::action_requests::execute_governed_settle(
         state,
         attestation,
-        true,
     )
     .await?;
     json_ok(decision)
@@ -155,7 +152,8 @@ pub(super) async fn admit_private_principal_genesis(
         .await
         .map_err(|error| {
             error.rejection().cloned().unwrap_or_else(|| {
-                crate::app_error!(FailedPrecondition, error.message()).with_internal_reason(error.code())
+                crate::app_error!(FailedPrecondition, error.message())
+                    .with_internal_reason(error.code())
             })
         })
         .and_then(json_ok)

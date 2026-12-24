@@ -1360,7 +1360,7 @@ pub(crate) fn require_outcome(
     .map_err(denied)?;
     outcome_matches_row(&outcome, row)?;
     if outcome.claim_receipt.request_digest.as_str() != attempt.ledger.request_digest
-        || outcome.claim_request_token != admission.request.claim_request_token
+        || outcome.claim_receipt.claim_request_token != admission.request.claim_request_token
         || outcome.claim_receipt.source_id != admission.request.service_binding.source_id
         || outcome.claim_receipt.destination_id != admission.request.service_binding.destination_id
         || outcome.validate_for_request(&admission.request).is_err()
@@ -1414,13 +1414,13 @@ pub(crate) async fn require_stored_outcome(
         use arkret_models_crypto::PeerKeyPackagesClaimQueryState;
         let locked = sql_query("SELECT request_body AS payload FROM realm_keypackage_claim_sources WHERE source_id=$1 AND claim_request_token=$2 AND request_digest=$3 FOR SHARE NOWAIT")
             .bind::<Text,_>(outcome.claim_receipt.source_id.as_str())
-            .bind::<Text,_>(outcome.claim_request_token.as_str())
+            .bind::<Text,_>(outcome.claim_receipt.claim_request_token.as_str())
             .bind::<Text,_>(outcome.claim_receipt.request_digest.as_str())
             .get_result::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
         let stored = crate::realm_claim_source::read(
             conn,
             outcome.claim_receipt.source_id.as_str(),
-            outcome.claim_request_token.as_str(),
+            outcome.claim_receipt.claim_request_token.as_str(),
         )
         .await?
         .ok_or_else(|| denied("Realm source ledger absent"))?;
@@ -1454,7 +1454,7 @@ pub(crate) async fn require_stored_outcome(
     } else {
         sql_query("SELECT outcome AS payload,state,expires_at,claim_expires_at_unix_ms FROM peer_keypackage_claims WHERE source_id=$1 AND claim_request_token=$2 AND request_digest=$3 FOR SHARE NOWAIT")
         .bind::<Text,_>(outcome.claim_receipt.source_id.as_str())
-        .bind::<Text,_>(outcome.claim_request_token.as_str())
+        .bind::<Text,_>(outcome.claim_receipt.claim_request_token.as_str())
         .bind::<Text,_>(outcome.claim_receipt.request_digest.as_str())
         .get_result::<DeliveryLedger>(&mut *conn).await.map_err(PersistenceError::database)?
     };

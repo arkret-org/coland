@@ -91,7 +91,7 @@ pub(super) async fn mimi_room_update(
         .and_then(Value::as_str)
         .ok_or_else(|| {
             AppError::param_invalid("MIMI room update requires update.kind")
-                .with_wire_code("mimi_room_binding_event_invalid")
+                .with_rejection_code("mimi_room_binding_event_invalid")
         })?;
     let decoded_update_kind = update_payload
         .as_ref()
@@ -101,7 +101,7 @@ pub(super) async fn mimi_room_update(
         return Err(AppError::param_invalid(
             "declared MIMI update kind does not match the decoded payload",
         )
-        .with_wire_code("mimi_room_binding_event_invalid"));
+        .with_rejection_code("mimi_room_binding_event_invalid"));
     }
     let binding_event_id = match declared_update_kind {
         arkret_wire::event_kind_str::MIMI_ROOM_BINDING => {
@@ -113,13 +113,13 @@ pub(super) async fn mimi_room_update(
                     AppError::param_invalid(
                         "room binding branch requires a decoded room binding payload",
                     )
-                    .with_wire_code("mimi_room_binding_event_invalid")
+                    .with_rejection_code("mimi_room_binding_event_invalid")
                 })?;
             let submission = body.get("room_binding_event").cloned().ok_or_else(|| {
                 AppError::param_invalid(
                     "room_binding update requires a caller-authored room_binding_event",
                 )
-                .with_wire_code("mimi_room_binding_event_invalid")
+                .with_rejection_code("mimi_room_binding_event_invalid")
             })?;
             Some(admit_mimi_room_binding_event(state, &room_id, &body, binding, submission).await?)
         }
@@ -128,7 +128,7 @@ pub(super) async fn mimi_room_update(
                 return Err(AppError::param_invalid(
                     "room_binding_event is only valid for a room binding update",
                 )
-                .with_wire_code("mimi_room_binding_event_invalid"));
+                .with_rejection_code("mimi_room_binding_event_invalid"));
             }
             None
         }

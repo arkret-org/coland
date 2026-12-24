@@ -26,7 +26,7 @@ pub trait HandoffPort: Send + Sync {
         &self,
         handoff: &RealmAuthorityHandoff,
         final_stream_heads: &[CommitStreamHead],
-        snapshot: &RealmStateSnapshot,
+        snapshot: &arkret_wire::SnapshotManifest,
         management: &arkret_models_kernel::authority_commit::PrivateHandoffManifest,
     ) -> PersistenceResult<()>;
 

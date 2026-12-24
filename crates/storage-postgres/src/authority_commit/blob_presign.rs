@@ -137,9 +137,14 @@ async fn realm_denial(
     match crate::realm_bootstrap_current_states::asset_privacy_policy_at_snapshot(conn, realm)
         .await?
     {
-        Some(CurrentState::Value { value, .. }) => {
+        Some(CurrentState::Value {
+            selector: arkret_wire::CurrentSelector::RealmSettings,
+            value,
+            ..
+        }) => {
             let policy: RealmAssetPrivacyPolicyValue =
-                serde_json::from_value(value).map_err(PersistenceError::database)?;
+                serde_json::from_value(value["asset_privacy_policy"].clone())
+                    .map_err(PersistenceError::database)?;
             if policy.routing_unlinkability_required == Some(true) {
                 Ok(Some(Denial::RoutingUnlinkability))
             } else if policy.permits_direct_download() {

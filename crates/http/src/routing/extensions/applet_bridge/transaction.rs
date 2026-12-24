@@ -184,7 +184,7 @@ pub(super) async fn require_signal_installation(
         .await?
         .ok_or_else(|| {
             AppError::capability_denied("Applet is not installed on this exact scope")
-                .with_wire_code("applet_registration_unauthorized")
+                .with_rejection_code("applet_registration_unauthorized")
         })?;
     super::record::ensure_not_revoked(&record)?;
     // The internal, same-cut reader proves current instance/epoch, issuer and
@@ -215,7 +215,7 @@ pub(super) async fn require_signal_installation(
     ) {
         return Err(
             AppError::capability_denied("Applet installation is not currently effective")
-                .with_wire_code("applet_revoked"),
+                .with_rejection_code("applet_revoked"),
         );
     }
     Ok(())

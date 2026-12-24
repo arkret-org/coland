@@ -434,7 +434,7 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
     f.accept(authorize).await;
     let revoke=f.control(EventKind::AgentKeyRevoke,serde_json::json!({"agent_id":f.agent.principal_id,"key_id":method,"revoked_by":f.pcr.history.account.principal_id,"revoked_at":arkret_canonical::format_timestamp_canonical(at)}));
     f.accept(revoke).await;
-    let pause=f.control(EventKind::AgentPause,serde_json::json!({"transition":"pause","expected_status":"active","status_changed_at":arkret_canonical::format_timestamp_canonical(at)}));
+    let pause=f.control(EventKind::AgentPause,serde_json::json!({"status_changed_at":arkret_canonical::format_timestamp_canonical(at)}));
     f.accept(pause).await;
     assert!(
         f.state
@@ -504,7 +504,6 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
     let fresh = f.control(
         EventKind::AgentResume,
         serde_json::json!({
-            "transition": "resume", "expected_status": "paused",
             "status_changed_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())
         }),
     );
@@ -789,7 +788,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         .unwrap();
     handoff.validate_shape().unwrap();
     let error = store
-        .install_handoff_with_private_state(&handoff, &heads, &snapshot, &management)
+        .install_handoff_with_private_state(&handoff, &heads, &snapshot.manifest().unwrap(), &management)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("Agent PCR"), "{error}");
@@ -807,7 +806,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
     let at = arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now());
     let pause = f.control(
         EventKind::AgentPause,
-        serde_json::json!({"transition":"pause","expected_status":"active","status_changed_at":at}),
+        serde_json::json!({"status_changed_at":at}),
     );
     let pause_transaction = f
         .state

@@ -2464,13 +2464,13 @@ fn disclose_proved_rows(
                 )?;
             }
             CurrentSelector::DirectConversationBinding { pair_key } => {
-                let binding: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingCurrentValue =
+                let binding: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingFacts =
                     serde_json::from_value(value.clone()).map_err(|_| {
                         rejected("Direct Conversation binding current value is not closed")
                     })?;
-                if binding.binding.validate_shape().is_err()
-                    || binding.binding.pair_key != *pair_key
-                    || !binding.binding.unordered_participant_ids.contains(&caller)
+                if binding.validate_shape().is_err()
+                    || binding.pair_key != *pair_key
+                    || !binding.unordered_participant_ids.contains(&caller)
                 {
                     return Err(rejected(
                         "Direct Conversation binding is not disclosed to this exact participant",
@@ -4063,7 +4063,7 @@ mod tests {
     #[test]
     fn direct_conversation_binding_requires_exact_participant_and_selector() {
         use arkret_models_collaboration::events_payloads::direct_conversation::{
-            DirectConversationBindingCurrentValue, DirectConversationBindingFacts,
+            DirectConversationBindingFacts,
         };
 
         let (alice, mut material, facts) = fixture();
@@ -4082,10 +4082,7 @@ mod tests {
             ),
             initial_exact_pair_group_state_ref: event_id(0x76),
         };
-        let value = serde_json::to_value(DirectConversationBindingCurrentValue {
-            binding_event_ref: event_id(0x76),
-            binding: payload,
-        })
+        let value = serde_json::to_value(payload)
         .unwrap();
         material.current_state_entries.push(row(
             CurrentSelector::DirectConversationBinding {

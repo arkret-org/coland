@@ -776,7 +776,7 @@ fn advance_contact_operation_cursor(
         .map_err(|e| AppError::param_invalid(e.to_string()))?;
     if expected != (version, predecessor) {
         return Err(AppError::conflict("Contact operation cursor changed")
-            .with_wire_code("contact_lineage_conflict"));
+            .with_rejection_code("contact_lineage_conflict"));
     }
     let index = record
         .request_slot_states
@@ -1868,7 +1868,7 @@ async fn validate_lineage_head(
         || holder_head(record, holder) != Some(predecessor)
     {
         return Err(AppError::conflict("Contact lineage CAS mismatch")
-            .with_wire_code("contact_lineage_conflict"));
+            .with_rejection_code("contact_lineage_conflict"));
     }
     if record.status != "accepted"
         || record.current_state.initial_identity.is_none()
@@ -1880,7 +1880,7 @@ async fn validate_lineage_head(
             != Some(contact_round_id)
     {
         return Err(AppError::conflict("Contact round not established")
-            .with_wire_code("contact_scope_stale"));
+            .with_rejection_code("contact_scope_stale"));
     }
     Ok(())
 }
@@ -1923,7 +1923,7 @@ async fn require_widening_current(
             .await?;
             return Err(
                 AppError::conflict("Contact widening requires current remote evidence")
-                    .with_wire_code("contact_scope_stale"),
+                    .with_rejection_code("contact_scope_stale"),
             );
         }
     }
@@ -1958,7 +1958,7 @@ async fn require_request_current(
     .await?;
     Err(
         AppError::conflict("Contact acceptance requires current exact request")
-            .with_wire_code("contact_scope_stale"),
+            .with_rejection_code("contact_scope_stale"),
     )
 }
 
@@ -2905,7 +2905,7 @@ async fn validate_command(
         .map(|i| i.round.contact_round_id.clone());
     let stale = || {
         AppError::conflict("Contact prestate differs from the signed command")
-            .with_wire_code("contact_lineage_conflict")
+            .with_rejection_code("contact_lineage_conflict")
     };
     let binding = |trust: &arkret_wire::TrustDomainId, v: u64, head: Option<&EventId>| {
         if trust != &state.config().trust_domain || v != version || head != predecessor.as_ref() {

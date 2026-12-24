@@ -81,8 +81,6 @@ struct DeviceMessageAckTokenRow {
     recipient_device_authorization: Value,
     #[diesel(sql_type = Timestamptz)]
     expires_at: arkret_canonical::Timestamp,
-    #[diesel(sql_type = Nullable<Timestamptz>)]
-    consumed_at: Option<arkret_canonical::Timestamp>,
 }
 #[derive(QueryableByName)]
 struct DeviceMessageTxnRow {
@@ -323,6 +321,16 @@ impl DeviceMessageStore for PgDeviceMessageStore {
                 .execute(&mut *conn)
                 .await
                 .map_err(PersistenceError::database)?;
+            for statement in [
+                "DELETE FROM device_message_delivery_terminals WHERE expires_at <= NOW()",
+                "DELETE FROM device_message_ack_tokens WHERE expires_at <= NOW()",
+                "DELETE FROM agent_recipient_delivery_ack_tokens WHERE expires_at <= NOW()",
+            ] {
+                sql_query(statement)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(PersistenceError::database)?;
+            }
             sql_query("DELETE FROM device_message_idempotency WHERE expires_at <= NOW()")
                 .execute(&mut *conn)
                 .await
@@ -527,17 +535,23 @@ impl DeviceMessageStore for PgDeviceMessageStore {
         device_id: &str,
         queue_position: i64,
     ) -> PersistenceResult<Option<String>> {
-        queue_authority::issue_ack_token(&self.pool, recipient, device_id, &[queue_position], None)
-            .await
+        queue_authority::issue_ack_token(&self.pool, recipient, device_id, &[queue_position]).await
     }
     async fn ack_with_token(
         &self,
         recipient: &str,
         device_id: &str,
         acknowledgement_token: &str,
+        acknowledged_indices: &[u8],
     ) -> PersistenceResult<Option<usize>> {
-        queue_authority::ack_with_token(&self.pool, recipient, device_id, acknowledgement_token)
-            .await
+        queue_authority::ack_with_token(
+            &self.pool,
+            recipient,
+            device_id,
+            acknowledgement_token,
+            acknowledged_indices,
+        )
+        .await
     }
     async fn list_after(
         &self,
@@ -563,17 +577,23 @@ impl DeviceMessageStore for PgDeviceMessageStore {
         &self,
         selector: &RecipientQueueSelector,
         positions: &[i64],
-        previous: Option<&str>,
     ) -> PersistenceResult<Option<String>> {
-        queue_authority::issue_recipient_ack_token(&self.pool, selector, positions, previous).await
+        queue_authority::issue_recipient_ack_token(&self.pool, selector, positions).await
     }
 
     async fn ack_recipient_with_token(
         &self,
         selector: &RecipientQueueSelector,
         acknowledgement_token: &str,
+        acknowledged_indices: &[u8],
     ) -> PersistenceResult<Option<usize>> {
-        queue_authority::ack_recipient_with_token(&self.pool, selector, acknowledgement_token).await
+        queue_authority::ack_recipient_with_token(
+            &self.pool,
+            selector,
+            acknowledgement_token,
+            acknowledged_indices,
+        )
+        .await
     }
 }
 // â”€â”€ G3.S1: in-memory MLS lifecycle stores

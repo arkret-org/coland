@@ -543,7 +543,6 @@ async fn prepare(pool: &PgPool, fixture: &RootFixture, scope: &ScopeRef) -> Prep
     );
     let outcome = KeyPackagesClaimResponseBody {
         endpoint_auth_bundles: vec![bundle],
-        claim_request_token: request.claim_request_token.clone(),
         claims,
         claim_receipt: receipt,
     };

@@ -29,7 +29,7 @@
 use std::collections::BTreeSet;
 
 use arkret_models_collaboration::events_payloads::direct_conversation::{
-    DirectConversationBindingCurrentValue, DirectConversationBindingFacts,
+    DirectConversationBindingFacts,
 };
 use arkret_models_collaboration::objects::direct_conversation::DirectConversationAuthorizationBasis;
 use arkret_wire::{ActorId, AuthoritySourceId, EventId, EventKind, RealmId, ScopeRef};
@@ -489,7 +489,7 @@ async fn group_state(
 pub(crate) async fn binding_current_in_connection(
     conn: &mut AsyncPgConnection,
     realm_id: &RealmId,
-) -> PersistenceResult<Option<DirectConversationBindingCurrentValue>> {
+) -> PersistenceResult<Option<DirectConversationBindingFacts>> {
     read_binding_current_in_connection(conn, realm_id, true).await
 }
 
@@ -499,7 +499,7 @@ pub(crate) async fn binding_current_in_connection(
 pub(crate) async fn binding_current_snapshot_in_connection(
     conn: &mut AsyncPgConnection,
     realm_id: &RealmId,
-) -> PersistenceResult<Option<DirectConversationBindingCurrentValue>> {
+) -> PersistenceResult<Option<DirectConversationBindingFacts>> {
     read_binding_current_in_connection(conn, realm_id, false).await
 }
 
@@ -507,7 +507,7 @@ async fn read_binding_current_in_connection(
     conn: &mut AsyncPgConnection,
     realm_id: &RealmId,
     lock: bool,
-) -> PersistenceResult<Option<DirectConversationBindingCurrentValue>> {
+) -> PersistenceResult<Option<DirectConversationBindingFacts>> {
     let query = if lock {
         "SELECT value FROM direct_conversation_binding_current_states WHERE realm_id=$1 FOR SHARE"
     } else {
@@ -654,7 +654,7 @@ struct EvaluatorInputs<'a> {
     founding: &'a FoundingFacts,
     members: &'a [(ActorId, String)],
     group: Option<&'a GroupState>,
-    binding: Option<&'a DirectConversationBindingCurrentValue>,
+    binding: Option<&'a DirectConversationBindingFacts>,
 }
 
 /// Stage 7 at the cut: whether the Event's registered authority source admits
@@ -691,7 +691,7 @@ async fn participant_authority_admits(
             };
             let covered = critical_ref(event, BINDING_REF_ROLE)
                 .and_then(|reference| EventId::new(reference).ok())
-                .is_some_and(|reference| binding.binding_event_ref == reference);
+                .is_some_and(|reference| binding.initial_exact_pair_group_state_ref == reference);
             participant_action(event)
                 && actor_membership == Some("join")
                 && covered
@@ -707,7 +707,7 @@ async fn participant_authority_admits(
             };
             let covered = critical_ref(event, BINDING_REF_ROLE)
                 .and_then(|reference| EventId::new(reference).ok())
-                .is_some_and(|reference| binding.binding_event_ref == reference);
+                .is_some_and(|reference| binding.initial_exact_pair_group_state_ref == reference);
             repair_action(event) && actor_membership == Some("leave") && covered
         }
         Some(AuthoritySourceId::DirectConversationBootstrapParticipantV1) => {
@@ -1104,10 +1104,7 @@ pub(crate) async fn commit_binding_current_state_in_connection(
             "binding differs from accepted Event/Realm stream".into(),
         ));
     }
-    let value = DirectConversationBindingCurrentValue {
-        binding_event_ref: event.event_id.clone(),
-        binding: payload.clone(),
-    };
+    let value = &payload;
     let position = i64::try_from(commit.stream_position).map_err(PersistenceError::database)?;
     let changed = sql_query("INSERT INTO direct_conversation_binding_current_states (realm_id,pair_key,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(realm_id) DO NOTHING")
         .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(payload.pair_key.as_str())
@@ -1138,12 +1135,12 @@ pub(crate) async fn guard_binding_snapshot_in_connection(
             "invalid binding selector".into(),
         ));
     };
-    let incoming: DirectConversationBindingCurrentValue =
+    let incoming: DirectConversationBindingFacts =
         serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
     incoming
         .validate()
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
-    if incoming.binding.pair_key != *pair_key {
+    if incoming.pair_key != *pair_key {
         return Err(PersistenceError::SchemaViolation(
             "binding Realm, pair or stream differs".into(),
         ));

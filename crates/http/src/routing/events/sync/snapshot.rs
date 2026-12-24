@@ -82,7 +82,6 @@ pub(crate) async fn build_publishable_sync_snapshot(
             false,
             after_cursor.detail_next_realm.clone(),
             &after_cursor.input_authorities,
-            None,
         )
         .await
         .map_err(cursor::issuance_problem)?;
@@ -243,7 +242,6 @@ async fn build_global_sync_snapshot(
                 .issue_recipient_ack_token(
                     &selector,
                     &page.iter().map(|r| r.position).collect::<Vec<_>>(),
-                    after_cursor.to_device_ack.as_deref(),
                 )
                 .await
             {
@@ -262,7 +260,6 @@ async fn build_global_sync_snapshot(
                     state,
                     session,
                     to_device_position,
-                    to_device_ack_token.as_deref(),
                 )
                 .await
                 {
@@ -279,7 +276,6 @@ async fn build_global_sync_snapshot(
                 state,
                 session,
                 to_device_position,
-                to_device_ack_token.as_deref(),
             )
             .await
             {
@@ -317,9 +313,6 @@ async fn build_global_sync_snapshot(
         true,
         after_cursor.detail_next_realm.clone(),
         &after_cursor.input_authorities,
-        to_device_ack_token
-            .as_deref()
-            .or(after_cursor.to_device_ack.as_deref()),
     )
     .await;
     let cursor = match cursor {

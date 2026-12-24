@@ -236,6 +236,7 @@ pub(super) async fn purge(
     }
     check_queue_ownership(conn, account).await?;
     for statement in [
+        "DELETE FROM device_message_delivery_terminals WHERE recipient_device_authorization->>'principal_id'=$1 AND recipient_device_authorization->>'station_id'=$2",
         "DELETE FROM device_message_ack_tokens WHERE recipient=$1 AND recipient_device_authorization->>'principal_id'=$1 AND recipient_device_authorization->>'station_id'=$2 AND effective_scope IS NULL",
         "DELETE FROM device_messages WHERE recipient=$1 AND recipient_device_authorization->>'principal_id'=$1 AND recipient_device_authorization->>'station_id'=$2",
         "DELETE FROM mls_welcome_deliveries WHERE recipient=$1 AND recipient_endpoint_kind='device' AND recipient_device_authorization->>'principal_id'=$1 AND recipient_device_authorization->>'station_id'=$2 AND state IN ('queued','deferred')",

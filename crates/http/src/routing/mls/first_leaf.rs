@@ -11,7 +11,7 @@ async fn private_result<T>(
 ) -> Result<T, AppError> {
     if result
         .as_ref()
-        .is_err_and(|e| e.wire_code() == "claim_failed")
+        .is_err_and(|e| e.reason_code.as_deref() == Some("claim_failed"))
     {
         let bucket = (started.elapsed().as_millis() / 100 + 1) as u64;
         tokio::time::sleep_until(started + std::time::Duration::from_millis(bucket * 100)).await;

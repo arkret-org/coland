@@ -116,6 +116,7 @@ async fn commit_inner(
         arkret_wire::EventAdmissionSubmission {
             device_revoke_approval: None,
             request_attestation: None,
+            request_descriptor: None,
             recovery_policy_approval: None,
             mls_group_state_material: None,
             mls_join_keypackage_grant: None,

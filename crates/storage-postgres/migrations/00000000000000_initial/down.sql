@@ -238,6 +238,7 @@ DROP TABLE IF EXISTS device_revocation_cleanup_intents CASCADE;
 DROP TABLE IF EXISTS device_revocation_gate_receipts CASCADE;
 DROP TABLE IF EXISTS device_revocation_targets CASCADE;
 DROP TABLE IF EXISTS device_revocation_linearization_heads CASCADE;
+DROP TABLE IF EXISTS device_message_delivery_terminals CASCADE;
 DROP TABLE IF EXISTS device_message_ack_tokens CASCADE;
 DROP TABLE IF EXISTS agent_recipient_delivery_ack_tokens CASCADE;
 DROP TABLE IF EXISTS device_message_idempotency CASCADE;

@@ -4847,22 +4847,26 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     );
 
     // The lifecycle follows the registered FSM from its accepted status.
-    let status = |kind: EventKind, transition: &str, previous: &str| {
+    let status = |kind: EventKind, previous: Option<&str>| {
         control(
             &controller,
             &method,
             seed,
             kind,
-            serde_json::json!({
-                "transition": transition,
-                "expected_status": previous,
-                "status_changed_at": arkret_canonical::format_timestamp_canonical(t0)
-            }),
+            {
+                let mut value = serde_json::json!({
+                    "status_changed_at": arkret_canonical::format_timestamp_canonical(t0)
+                });
+                if let Some(previous) = previous {
+                    value["expected_status"] = serde_json::json!(previous);
+                }
+                value
+            },
         )
     };
     let paused_commit = committed(
         admit(
-            &status(EventKind::AgentPause, "pause", "active"),
+            &status(EventKind::AgentPause, None),
             &revoked_commit,
             None,
         )
@@ -4874,7 +4878,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     );
     assert_eq!(
         admit(
-            &status(EventKind::AgentResume, "resume", "active"),
+            &status(EventKind::AgentDeactivate, Some("active")),
             &paused_commit,
             None,
         )
@@ -4885,7 +4889,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     );
     let deactivated_commit = committed(
         admit(
-            &status(EventKind::AgentDeactivate, "deactivate", "paused"),
+            &status(EventKind::AgentDeactivate, Some("paused")),
             &paused_commit,
             None,
         )

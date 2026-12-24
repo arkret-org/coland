@@ -346,11 +346,8 @@ fn action_request(
         payload.clone(),
         offset_ms,
     );
-    submission(
-        event,
-        holder(),
-        ActorPrivateEventEffect::AgentActionRequest(serde_json::from_value(payload).unwrap()),
-    )
+    let effect = coland_storage_postgres::test_fixtures::signed_action_request(&event);
+    submission(event, holder(), effect)
 }
 
 fn reject(rejection_id: &str, request_id: &str, offset_ms: i64) -> ActorPrivateEventSubmission {

@@ -243,7 +243,11 @@ pub(crate) fn current_in_connection<'a>(
             public_key,
             scopes,
             not_before: commit.committed_at,
-            expires_at: arkret_canonical::Timestamp::MAX,
+            // A Realm Device has no scheduled expiry. The internal upper bound
+            // also participates in canonical management review evidence.
+            expires_at: arkret_canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::MAX,
+            ),
             governance_service_id: decode(current.value["service_id"].clone())?,
             governance_generation: decode(current.value["generation"].clone())?,
         }))

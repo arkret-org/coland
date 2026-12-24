@@ -13,7 +13,7 @@ use arkret_models_collaboration::events_payloads::agent::{
 use arkret_models_identity::device_push_route::DevicePushRoutePayload;
 use arkret_wire::{
     AccountId, ActorId, ActorPrivateEventSubmitResponseBody, AgentActionRequestDecision, DidCoreId,
-    Event, EventId, EventKind, HomeRequestDescriptorAttestation, ScopeRef,
+    Event, EventId, EventKind, HomeRequestAttestation, ScopeRef,
 };
 use async_trait::async_trait;
 
@@ -31,7 +31,8 @@ pub struct HomeAgentActionRequestRecord {
     pub accepted_at: Timestamp,
     pub request: AgentActionRequestPayload,
     pub workflow_state: String,
-    pub attestation: Option<HomeRequestDescriptorAttestation>,
+    pub attestation: HomeRequestAttestation,
+    pub workflow_revision: i64,
     pub terminal_decision: Option<AgentActionRequestDecision>,
 }
 
@@ -42,7 +43,8 @@ pub struct HomeAgentActionRequestRecord {
 pub enum AgentActionRequestControlCommand {
     StageVerifiedRequestAttestation {
         approve_event_id: EventId,
-        attestation: Box<HomeRequestDescriptorAttestation>,
+        descriptor: Box<arkret_wire::HomeRequestDescriptor>,
+        attestation: Box<HomeRequestAttestation>,
     },
     ListHomeAgentActionRequests {
         through_accepted_at: Timestamp,
@@ -50,21 +52,17 @@ pub enum AgentActionRequestControlCommand {
         limit: usize,
     },
     GetHomeAgentActionRequest {
-        request_event_id: EventId,
-    },
-    CacheHomeRequestAttestation {
-        request_event_id: EventId,
-        attestation: Box<HomeRequestDescriptorAttestation>,
+        agent_id: DidCoreId,
+        request_id: String,
     },
     RecordHomeRequestTerminalDecision {
+        workflow_revision: i64,
         request_event_id: EventId,
         decision: AgentActionRequestDecision,
     },
     SettleGovernedAgentActionRequest {
         governor_service_id: DidCoreId,
-        attestation: Box<HomeRequestDescriptorAttestation>,
-        now: Timestamp,
-        require_member_relation: bool,
+        attestation: Box<HomeRequestAttestation>,
     },
 }
 
@@ -73,7 +71,6 @@ pub enum AgentActionRequestControlResponse {
     Unit,
     Listed(Vec<HomeAgentActionRequestRecord>),
     Found(Option<Box<HomeAgentActionRequestRecord>>),
-    Attestation(Box<HomeRequestDescriptorAttestation>),
     Settled(AgentActionRequestDecision),
 }
 
@@ -123,7 +120,7 @@ pub enum ActorPrivateEventEffect {
     /// `ak.private.device.push_route.v1`: `server_revision_cas` whole value.
     DevicePushRoute(DevicePushRoutePayload),
     /// `ak.private.agent.action_request.v1`: create-once pending request.
-    AgentActionRequest(AgentActionRequestPayload),
+    AgentActionRequest(AgentActionRequestPayload, Box<HomeRequestAttestation>),
     /// `ak.private.agent.rejection.v1`: create-once rejection that terminates
     /// the one named action request of the same controller and Agent.
     AgentActionReject {

@@ -551,7 +551,7 @@ impl AppError {
         Self::new(ErrorCode::InvalidRequest, message)
     }
     pub fn param_invalid(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::InvalidRequest, message)
+        Self::new(ErrorCode::InvalidRequest, message).with_rejection_code("param_invalid")
     }
     /// Parsed input outside the declared schema contract: `schema_violation`
     /// at its registry status (422), never a `param_invalid` 400 renamed.

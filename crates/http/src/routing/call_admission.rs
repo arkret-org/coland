@@ -209,7 +209,6 @@ fn human_current_from_cut(
     let outcome = HumanSelfConsentCurrentReadResponseBody {
         request_digest: canonical_request_digest(request).map_err(invalid)?,
         realm_id: cut.realm_id,
-        governance_generation: cut.generation,
         effective_stream_head: cut.head,
         current: current_value(cut.records)?,
         evaluated_at: cut.evaluated_at,

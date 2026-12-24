@@ -2902,7 +2902,7 @@ async fn assert_direct_handoff_refused(
     assert_eq!(
         refusal_code(
             store
-                .install_handoff_with_private_state(&handoff, &heads, &snapshot, &management)
+                .install_handoff_with_private_state(&handoff, &heads, &snapshot.manifest().unwrap(), &management)
                 .await
         ),
         ConflictCode::FailedPrecondition
@@ -3874,7 +3874,7 @@ async fn assert_direct_governance_fixed(
         .unwrap();
         manifest.validate_handoff(&handoff).unwrap();
         let error = store
-            .install_handoff_with_private_state(&handoff, &heads, &snapshot, &manifest)
+            .install_handoff_with_private_state(&handoff, &heads, &snapshot.manifest().unwrap(), &manifest)
             .await
             .unwrap_err();
         direct_transfer_refused(&error);
@@ -4177,8 +4177,8 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
     } = &original_binding;
     assert_eq!(revision.commit_id, head.commit.commit_id);
     assert_eq!(revision.stream_position, head.commit.stream_position);
-    let original_value: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingCurrentValue = serde_json::from_value(value.clone()).unwrap();
-    assert_eq!(original_value.binding_event_ref, binding_ref);
+    let original_value: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingFacts = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(original_value.initial_exact_pair_group_state_ref, binding_ref);
     boxed_source(|| async {
     for participant in [&pair.founder, &pair.peer] {
         let snapshot =
@@ -4199,9 +4199,9 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
             })
             .expect("participant Snapshot retains the exact binding current");
         let _ = &realm_id;
-        let value: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingCurrentValue =
+        let value: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingFacts =
             serde_json::from_value(binding.1.clone()).unwrap();
-        assert_eq!(value.binding_event_ref,binding_ref);
+        assert_eq!(value.initial_exact_pair_group_state_ref,binding_ref);
     }
     let stranger = AccountId::new(
         DidCoreId::new("ak:did_core:web:outsider.example".to_owned()).unwrap(),
@@ -4261,7 +4261,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
             .expect("accepted direct Realm resolves to its durable cut"),
         durable
     );
-    assert_eq!(durable.binding.unwrap().binding_event_ref,binding_ref);
+    assert_eq!(durable.binding.unwrap().initial_exact_pair_group_state_ref,binding_ref);
     assert_eq!(
         refused(
             &boxed_source(|| sourced_cited(
@@ -5867,7 +5867,6 @@ async fn claim_peer_package(
     .unwrap();
     let outcome = KeyPackagesClaimResponseBody {
         endpoint_auth_bundles: Vec::new(),
-        claim_request_token: request_id.clone(),
         claims: vec![record],
         claim_receipt: receipt,
     };

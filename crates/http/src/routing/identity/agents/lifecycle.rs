@@ -212,7 +212,6 @@ pub(super) async fn provision_agent(
         "did_binding_accepted": true,
     }));
     let outcome = AgentProvisionResponseBody {
-        status: AgentProvisionCompleteStatus::Complete,
         agent_id: agent_id.clone(),
         did: body.did.clone(),
         initial_resolution: initial_resolution.clone(),

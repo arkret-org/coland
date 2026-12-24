@@ -66,8 +66,6 @@ struct AckRow {
     delivered_positions: Vec<i64>,
     #[diesel(sql_type=Timestamptz)]
     expires_at: arkret_canonical::Timestamp,
-    #[diesel(sql_type=Nullable<Timestamptz>)]
-    consumed_at: Option<arkret_canonical::Timestamp>,
 }
 struct PendingPage {
     held: Box<crate::account_content_delivery::DeliveryGuard>,
@@ -328,7 +326,7 @@ async fn material_deadline(
     .await?;
     let request = crate::realm_claim_history::verified_command(conn, &outcome).await?;
     if row.source_id != outcome.claim_receipt.source_id.as_str()
-        || row.claim_request_token != outcome.claim_request_token.as_str()
+        || row.claim_request_token != outcome.claim_receipt.claim_request_token.as_str()
         || row.request_digest != outcome.claim_receipt.request_digest.as_str()
         || row.welcome_id != welcome.welcome_id.as_str()
         || row.welcome_digest
@@ -503,7 +501,7 @@ pub(super) async fn read(
     let binding = super::queue_authority::realm_device_binding(authority)?;
     let scope =
         serde_json::to_value(&endpoint.effective_scope).map_err(PersistenceError::database)?;
-    let rows=sql_query("SELECT position,delivery_json FROM mls_welcome_deliveries WHERE recipient=$1 AND recipient_endpoint_kind='device' AND recipient_device_id=$2 AND recipient_device_authorization=$3 AND recipient_authorization_event_ref=$4 AND delivery_json->'effective_scope'=$5 AND state='queued' AND position>$6 ORDER BY position LIMIT $7 FOR SHARE")
+    let rows=sql_query("SELECT position,delivery_json FROM mls_welcome_deliveries WHERE recipient=$1 AND recipient_endpoint_kind='device' AND recipient_device_id=$2 AND recipient_device_authorization=$3 AND recipient_authorization_event_ref=$4 AND delivery_json->'effective_scope'=$5 AND state IN ('queued','deferred') AND position>$6 ORDER BY position LIMIT $7 FOR SHARE")
         .bind::<Text,_>(subject(authority)?).bind::<Text,_>(authority.device_id.as_str()).bind::<Jsonb,_>(&binding)
         .bind::<Text,_>(authority.authorization_ref.event_id.as_str()).bind::<Jsonb,_>(&scope).bind::<BigInt,_>(after).bind::<BigInt,_>((input.limit+1) as i64)
         .load::<QueueRow>(held.connection()).await.map_err(PersistenceError::database)?;
@@ -527,56 +525,9 @@ pub(super) async fn read(
     } else {
         let token = fresh_device_message_ack_token();
         let position = *positions.last().expect("non-empty queue page");
-        // A continuation carries only positions already disclosed by this
-        // exact endpoint/scope. Cumulative ACK must not cover unread objects
-        // from other scopes interleaved in the durable recipient queue.
-        let mut cumulative: Vec<i64> = if let Some(previous) = inputs.as_slice().first() {
-            let prior: Vec<i64> = serde_json::from_value(
-                previous
-                    .target
-                    .as_ref()
-                    .and_then(|value| value.get("delivered_positions"))
-                    .cloned()
-                    .ok_or_else(|| {
-                        cursor_error(
-                            "cursor_integrity_invalid",
-                            "native cursor has no delivered positions",
-                        )
-                    })?,
-            )
-            .map_err(|_| {
-                cursor_error(
-                    "cursor_integrity_invalid",
-                    "native cursor delivered positions are invalid",
-                )
-            })?;
-            if prior.is_empty()
-                || prior[0] <= 0
-                || !prior.windows(2).all(|pair| pair[0] < pair[1])
-                || *prior.last().unwrap() > after
-            {
-                return Err(cursor_error(
-                    "cursor_integrity_invalid",
-                    "native cursor delivered positions exceed its cut",
-                ));
-            }
-            // Retain only outstanding prior deliveries, so a long-running
-            // poller does not accumulate its acknowledged queue history.
-            #[derive(QueryableByName)]
-            struct Position {
-                #[diesel(sql_type=BigInt)]
-                position: i64,
-            }
-            sql_query("SELECT position FROM mls_welcome_deliveries WHERE recipient=$1 AND recipient_endpoint_kind='device' AND recipient_device_id=$2 AND recipient_device_authorization=$3 AND delivery_json->'effective_scope'=$4 AND position=ANY($5) AND state='queued' ORDER BY position FOR SHARE NOWAIT")
-                .bind::<Text,_>(subject(authority)?).bind::<Text,_>(authority.device_id.as_str()).bind::<Jsonb,_>(&binding).bind::<Jsonb,_>(&scope).bind::<Array<BigInt>,_>(&prior)
-                .load::<Position>(held.connection()).await.map_err(PersistenceError::database)?.into_iter().map(|row|row.position).collect()
-        } else {
-            Vec::new()
-        };
-        cumulative.extend_from_slice(&positions);
-        sql_query("INSERT INTO device_message_ack_tokens(acknowledgement_token,recipient,device_id,recipient_device_authorization,effective_scope,delivered_positions,queue_position,issued_at,expires_at,consumed_at) VALUES($1,$2,$3,$4,$5,$6,$7,NOW(),$8,NULL)")
+        sql_query("INSERT INTO device_message_ack_tokens(acknowledgement_token,recipient,device_id,recipient_device_authorization,effective_scope,delivered_positions,queue_position,issued_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8::timestamptz-interval '24 hours',$8)")
             .bind::<Text,_>(&token).bind::<Text,_>(subject(authority)?).bind::<Text,_>(authority.device_id.as_str()).bind::<Jsonb,_>(&binding)
-            .bind::<Jsonb,_>(&scope).bind::<Array<BigInt>,_>(&cumulative).bind::<BigInt,_>(position).bind::<Timestamptz,_>(arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_hours(24))
+            .bind::<Jsonb,_>(&scope).bind::<Array<BigInt>,_>(&positions).bind::<BigInt,_>(position).bind::<Timestamptz,_>(arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_hours(24))
             .execute(held.connection()).await.map_err(PersistenceError::database)?;
         let next = if has_more {
             let cursor = arkret_server::cursor::Cursor::new_at(
@@ -595,7 +546,7 @@ pub(super) async fn read(
                     .to_owned(),
                 positions: None,
                 target: Some(
-                    json!({"queue_position":position,"endpoint":endpoint_binding(endpoint)?,"delivered_positions":cumulative}),
+                    json!({"queue_position":position,"endpoint":endpoint_binding(endpoint)?}),
                 ),
                 issued_at_ms: cursor.issued_at.as_millisecond(),
                 expires_at_ms: cursor.expires_at.as_millisecond(),
@@ -640,7 +591,7 @@ pub(super) async fn ack(
     let authority = input.authority;
     let scope = input.effective_scope;
     let token = input.body.acknowledgement_token.as_str();
-    if token.is_empty() || token.len() > 1024 {
+    if input.body.validate().is_err() {
         return Ok(None);
     }
     let mut conn = pg_conn(pool).await?;
@@ -648,7 +599,7 @@ pub(super) async fn ack(
         crate::realm_authorization_cut::lock_realm_authorization_cut(conn,&authority.realm_id).await?;
         require_device(conn,authority,scope,input.transport_expires_at).await?;
         let binding=super::queue_authority::realm_device_binding(authority)?;
-        let stored=sql_query("SELECT recipient,device_id,recipient_device_authorization,effective_scope,delivered_positions,expires_at,consumed_at FROM device_message_ack_tokens WHERE acknowledgement_token=$1 AND effective_scope IS NOT NULL FOR UPDATE")
+        let stored=sql_query("SELECT recipient,device_id,recipient_device_authorization,effective_scope,delivered_positions,expires_at FROM device_message_ack_tokens WHERE acknowledgement_token=$1 AND effective_scope IS NOT NULL FOR UPDATE")
             .bind::<Text,_>(token).get_result::<AckRow>(&mut *conn).await.optional()?;
         let Some(stored)=stored else{return Ok(None)};
         let scope=serde_json::to_value(scope).map_err(PersistenceError::database)?;
@@ -656,13 +607,13 @@ pub(super) async fn ack(
             || stored.recipient_device_authorization!=binding || stored.effective_scope!=scope || arkret_canonical::Timestamp::now()>=stored.expires_at
             || stored.delivered_positions.is_empty() || stored.delivered_positions[0]<=0 || !stored.delivered_positions.windows(2).all(|pair|pair[0]<pair[1]) {return Ok(None);}
         require_device(conn,authority,input.effective_scope,input.transport_expires_at).await?;
-        if stored.consumed_at.is_some(){return Ok(Some(0));}
-        let count=sql_query("UPDATE mls_welcome_deliveries SET state='delivered',delivered_at=NOW() WHERE recipient=$1 AND recipient_endpoint_kind='device' AND recipient_device_id=$2 AND recipient_device_authorization=$3 AND position=ANY($4) AND delivery_json->'effective_scope'=$5 AND state='queued'")
-            .bind::<Text,_>(subject(authority)?).bind::<Text,_>(authority.device_id.as_str()).bind::<Jsonb,_>(binding).bind::<Array<BigInt>,_>(&stored.delivered_positions).bind::<Jsonb,_>(scope)
+        let Some(selected)=super::queue_authority::selected_positions(&stored.delivered_positions, &input.body.acknowledged_indices) else {return Ok(None);};
+        let count=sql_query("UPDATE mls_welcome_deliveries SET state='delivered',delivered_at=NOW() WHERE recipient=$1 AND recipient_endpoint_kind='device' AND recipient_device_id=$2 AND recipient_device_authorization=$3 AND position=ANY($4) AND delivery_json->'effective_scope'=$5 AND state IN ('queued','deferred')")
+            .bind::<Text,_>(subject(authority)?).bind::<Text,_>(authority.device_id.as_str()).bind::<Jsonb,_>(&binding).bind::<Array<BigInt>,_>(&selected).bind::<Jsonb,_>(&scope)
             .execute(&mut *conn).await?;
-        sql_query("UPDATE device_message_ack_tokens SET consumed_at=NOW() WHERE acknowledgement_token=$1 AND consumed_at IS NULL").bind::<Text,_>(token).execute(&mut *conn).await?;
+        super::queue_authority::require_terminal_positions(conn,&selected,json!({"recipient":subject(authority)?,"recipient_device_id":authority.device_id,"recipient_device_authorization":binding,"delivery_json":{"effective_scope":scope}}),false).await?;
         require_device(conn,authority,input.effective_scope,input.transport_expires_at).await?;
-        if arkret_canonical::Timestamp::now()>=stored.expires_at {return Err(denied("native ACK token expired before completion").into());}
+        if arkret_canonical::Timestamp::now()>=stored.expires_at {return Err(PersistenceError::Conflict("invalid_ack_token: expired before completion".into()).into());}
         Ok(Some(count))
     }).await.map_err(PgTransactionError::into_persistence)
 }

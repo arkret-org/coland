@@ -483,6 +483,14 @@ diesel::table! {
 }
 
 diesel::table! {
+    device_message_delivery_terminals (position) {
+        position -> Int8,
+        recipient_device_authorization -> Jsonb,
+        expires_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     device_message_ack_tokens (acknowledgement_token) {
         acknowledgement_token -> Text,
         recipient -> Text,
@@ -493,7 +501,6 @@ diesel::table! {
         queue_position -> Int8,
         issued_at -> Timestamptz,
         expires_at -> Timestamptz,
-        consumed_at -> Nullable<Timestamptz>,
     }
 }
 
@@ -507,7 +514,6 @@ diesel::table! {
         queue_position -> Int8,
         issued_at -> Timestamptz,
         expires_at -> Timestamptz,
-        consumed_at -> Nullable<Timestamptz>,
     }
 }
 
@@ -1334,6 +1340,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     contacts,
     contact_verified_mirrors,
     device_message_ack_tokens,
+    device_message_delivery_terminals,
     device_message_idempotency,
     device_message_txns,
     device_messages,

@@ -942,7 +942,7 @@ pub(super) async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_
                 .expect("Realm fixture"),
         },
         ActorId::account(agent.clone()),
-        serde_json::json!({"transition":"pause","expected_status":"active","status_changed_at":arkret_canonical::format_timestamp_canonical(now)}),
+        serde_json::json!({"status_changed_at":arkret_canonical::format_timestamp_canonical(now)}),
         now,
     );
     pause.executed_by = key_event.executed_by.clone();

@@ -1114,6 +1114,93 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         ExactCurrentStateSelector::CapabilityGrant(_) => {
             unreachable!("handled before membership gate")
         }
+        ExactCurrentStateSelector::AgentActionRequestDecision(selector) => {
+            use arkret_models_applet::exact_current_state::{
+                CurrentAgentActionRequestDecision, NeverWrittenExactCurrentSelector,
+            };
+            if &selector.controller_actor_id != actor || selector.realm_id != request_realm_id {
+                return Ok(SelfExactCurrentRead::NotFound);
+            }
+            // An activated tenure without a verified complete private ledger cannot prove absence.
+            if crate::realm_management_archive::is_frozen(conn, &request_realm_id).await? {
+                return Ok(SelfExactCurrentRead::Unresolved(
+                    "Agent ledger is frozen for handoff",
+                ));
+            }
+            if generation != 0 {
+                // Installation verifies the complete private snapshot digest in the same
+                // transaction as activation. Match its marker to the active tenure.
+                let imported = sql_query("SELECT EXISTS(
+                    SELECT 1 FROM realm_authorities a
+                    JOIN management_private_handoff_imports m ON m.handoff_id=a.last_handoff_ref AND m.realm_id=a.realm_id
+                    JOIN realm_authority_handoffs h ON h.handoff_id=a.last_handoff_ref AND h.realm_id=a.realm_id
+                    WHERE a.realm_id=$1 AND a.generation=$2 AND h.to_generation=a.generation AND h.to_service_id=a.service_id
+                ) AS present").bind::<Text,_>(request_realm_id.as_str())
+                    .bind::<BigInt,_>(generation as i64).get_result::<ExistsRow>(&mut *conn).await?.present;
+                if !imported {
+                    return Ok(SelfExactCurrentRead::Unresolved(
+                        "Agent private ledger import unavailable",
+                    ));
+                }
+            }
+            #[derive(QueryableByName)]
+            struct DecisionRow {
+                #[diesel(sql_type = Jsonb)]
+                decision: serde_json::Value,
+                #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
+                commit_id: Option<String>,
+                #[diesel(sql_type = diesel::sql_types::Nullable<BigInt>)]
+                stream_position: Option<i64>,
+            }
+            let row = sql_query(
+                "SELECT decision, commit_id, stream_position FROM agent_action_request_terminals
+                WHERE realm_id=$1 AND controller_actor_key=$2 AND request_event_id=$3",
+            )
+            .bind::<Text, _>(request_realm_id.as_str())
+            .bind::<Text, _>(actor.to_string())
+            .bind::<Text, _>(selector.request_event_id.as_str())
+            .get_result::<DecisionRow>(&mut *conn)
+            .await
+            .optional()?;
+            let outcome = match row {
+                Some(row) => {
+                    let revision = match (row.commit_id, row.stream_position) {
+                        (Some(commit_id), Some(pos)) => Some(CurrentRevision {
+                            commit_id: arkret_wire::StreamCommitId::new(commit_id)
+                                .map_err(|e| corrupt(e.to_string()))?,
+                            stream_position: to_u64(pos, "approval stream position")?,
+                        }),
+                        (None, None) => None,
+                        _ => return Err(corrupt("invalid request revision".to_string()).into()),
+                    };
+                    ExactCurrentStateReadResponseBody::Present {
+                        carrier_event_ref: None,
+                        attribution: None,
+                        governance_generation: generation,
+                        effective_stream_head: head,
+                        current_state: ExactCurrentState::AgentActionRequestDecision(
+                            CurrentAgentActionRequestDecision {
+                                selector: selector.clone(),
+                                revision,
+                                value: serde_json::from_value(row.decision)
+                                    .map_err(|e| corrupt(e.to_string()))?,
+                            },
+                        ),
+                    }
+                }
+                None => ExactCurrentStateReadResponseBody::NeverWritten {
+                    governance_generation: generation,
+                    effective_stream_head: head,
+                    selector: NeverWrittenExactCurrentSelector::AgentActionRequestDecision(
+                        selector.clone(),
+                    ),
+                },
+            };
+            outcome
+                .validate_for_request(request, generation)
+                .map_err(|e| corrupt(e.to_string()))?;
+            return Ok(SelfExactCurrentRead::Answer(outcome));
+        }
         ExactCurrentStateSelector::AgentInteraction(selector) => {
             use arkret_models_applet::exact_current_state::NeverWrittenExactCurrentSelector;
             use arkret_models_collaboration::agent_interaction::CurrentAgentInteraction;

@@ -147,8 +147,7 @@ pub(crate) fn validate_input(
             .recomputed_install_plan
             .as_ref()
             .ok_or_else(|| rejected("fresh install plan absent"))?;
-        if body.plan_digest != plan.plan_digest
-            || plan.compute_plan_digest().map_err(rejected)? != plan.plan_digest
+        if body.plan_digest != plan.compute_plan_digest().map_err(rejected)?
             || plan.applet_id != basis.applet_id
             || plan.package_digest != basis.package_digest
             || plan.effective_scope != basis.effective_scope

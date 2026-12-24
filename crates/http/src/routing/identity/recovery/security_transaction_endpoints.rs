@@ -231,10 +231,11 @@ pub(super) async fn security_transaction_get(
 }
 fn recovery_receipt_validation_error(error: arkret_wire::WireError) -> AppError {
     match error {
-        arkret_wire::WireError::ProtocolCode {
+        arkret_wire::WireError::ProtocolReason {
             code: code @ arkret_wire::ErrorCode::FailedPrecondition,
+            reason: reason @ arkret_wire::ReasonCode::DeviceReanchorAuthorityMismatch,
             message,
-        } => AppError::from_rejection(code, message),
+        } => AppError::from_rejection(code, message).with_reason_code(reason.as_str()),
         error => AppError::schema_violation(error.to_string()),
     }
 }
@@ -315,6 +316,10 @@ async fn submit_recovery_unit(
         .await
         .map_err(recovery_service_error)?
         .ok_or_else(|| AppError::not_found("recovery session not found"))?;
+    // A completed session can only recover an existing immutable outcome.
+    if recovery_session.state != coland_storage::RecoverySessionLifecycle::Verified {
+        return Err(AppError::capability_denied("Recovery session has no fresh admission authority"));
+    }
     let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     receipt
         .validate_for_session(

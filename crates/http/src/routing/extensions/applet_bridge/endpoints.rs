@@ -303,10 +303,10 @@ async fn install_endpoint(
         .map_err(|e| AppError::schema_violation(e.to_string()))?;
     let recomputed_plan =
         build_install_plan(state, &commit.applet_package, &intent, Some(basis)).await?;
-    if commit.plan_digest != recomputed_plan.plan_digest {
+    if commit.plan_digest != recomputed_plan.compute_plan_digest().map_err(|error| AppError::internal(error.to_string()))? {
         return Err(
             AppError::conflict("install plan digest does not match recomputed plan")
-                .with_wire_code("applet_install_plan_mismatch"),
+                .with_rejection_code("applet_install_plan_mismatch"),
         );
     }
 

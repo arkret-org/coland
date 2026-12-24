@@ -2,9 +2,7 @@
 //! Ownership uses the existing native PostgreSQL Origin fixture: a real
 //! controller PCR, accepted provision/Agent genesis, binding and accountability.
 //! Imported target history isolates consumption; HTTP producer tests are separate.
-use coland_storage::{
-    ActorPrivateEventEffect, ActorPrivateEventStore, ActorPrivateEventSubmission,
-};
+use coland_storage::{ActorPrivateEventStore, ActorPrivateEventSubmission};
 use coland_test_support::agent_origin as origin_fixture;
 use diesel::sql_types::Binary;
 use serde_json::json;
@@ -202,12 +200,10 @@ async fn request(f: &Fixture, pool: &PgPool, target: &Event) {
         )
         .to_vec(),
         accepted_at: source.created_at,
-        event: source,
+        event: source.clone(),
         owner: owner(f),
         producer_guard: None,
-        effect: ActorPrivateEventEffect::AgentActionRequest(
-            serde_json::from_value(payload).unwrap(),
-        ),
+        effect: crate::test_fixtures::signed_action_request(&source),
     };
     assert!(matches!(
         PgActorPrivateEventStore::new(pool.clone())
@@ -234,6 +230,27 @@ fn approval(f: &Fixture, target: &Event, id: &str, nonce: &str) -> Event {
     )
 }
 async fn install(f: &Fixture, conn: &mut AsyncPgConnection, confirmation: &Event, position: u64) {
+    if confirmation.payload.contains_key("request_id") {
+        let stored = sql_query(
+            "SELECT attestation,jsonb_build_object('request_id', request->'request_id', 'proposed_action', request->'proposed_action', 'target_descriptor', request->'target', 'request_canonical_digest', request->'request_canonical_digest') AS descriptor FROM agent_action_requests WHERE request_id='request-1'",
+        );
+        #[derive(QueryableByName)]
+        struct HomeRow {
+            #[diesel(sql_type=Jsonb)]
+            attestation: serde_json::Value,
+            #[diesel(sql_type=Jsonb)]
+            descriptor: serde_json::Value,
+        }
+        let row = stored.get_result::<HomeRow>(&mut *conn).await.unwrap();
+        stage_verified_request_attestation(
+            conn,
+            &confirmation.event_id,
+            &serde_json::from_value(row.descriptor).unwrap(),
+            &serde_json::from_value(row.attestation).unwrap(),
+        )
+        .await
+        .unwrap();
+    }
     let source = commit(f, confirmation, position);
     history(conn, confirmation, &source).await;
     commit_confirmation(conn, confirmation, &source)
@@ -287,7 +304,11 @@ async fn private_request_selects_agent_actor_and_confirmation_uses_covering_comm
         &owner(&f),
         at(&f) + jiff::SignedDuration::from_secs(2),
     );
-    install(&f, &mut conn, &wrong, 1).await;
+    assert!(
+        commit_confirmation(&mut conn, &wrong, &commit(&f, &wrong, 1))
+            .await
+            .is_err()
+    );
     assert_required(require_publication(&mut conn, &target, &covering).await);
     let confirmed = approval(&f, &target, "approval-1", "AAAAAAAAAAAAAAAAAAAAAA");
     install(&f, &mut conn, &confirmed, 2).await;
@@ -355,7 +376,8 @@ async fn private_request_selects_agent_actor_and_confirmation_uses_covering_comm
             .contains("covering committed_at is after expires_at")
     );
     sql_query("UPDATE agent_action_requests SET workflow_state='rejected',rejection_id='rejection-1' WHERE request_id='request-1'").execute(&mut conn).await.unwrap();
-    assert_required(require_publication(&mut conn, &target, &covering).await);
+    // A local rejection cannot undo a durable governor approval.
+    require_publication(&mut conn,&target,&covering).await.unwrap();
 }
 
 #[tokio::test]
@@ -455,7 +477,7 @@ async fn private_request_selection_holds_its_workflow_lock_until_transaction_end
             .unwrap(),
         1
     );
-    assert_required(require_publication(&mut conn, &target, &commit(&f, &target, 2)).await);
+    require_publication(&mut conn,&target,&commit(&f,&target,2)).await.unwrap();
 }
 
 // This test exercises audit transaction semantics using imported accepted

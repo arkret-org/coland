@@ -80,6 +80,7 @@ fn operations(
             realm.clone(),
             selector.strand_id.clone(),
         )],
+        Selector::AgentActionRequestDecision(_) => vec![WireResourceSelector::realm(realm.clone())],
         Selector::AgentInteraction(selector) => {
             let mut target = WireResourceSelector::realm(realm.clone());
             target.kind = Kind::Actor;

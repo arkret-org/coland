@@ -1330,7 +1330,7 @@ fn direct_current_membership_blocker(
     peer: &ActorId,
 ) -> Option<DirectConversationSendBlocker> {
     let facts = facts?;
-    let Some(binding) = facts.binding.as_ref().map(|binding| &binding.binding) else {
+    let Some(binding) = facts.binding.as_ref() else {
         return Some(DirectConversationSendBlocker::MemberCountInvalid);
     };
     let participants = binding
@@ -1907,12 +1907,12 @@ fn direct_coordinates(
 
 pub(crate) fn durable_binding_record(
     slot: &coland_storage::DirectConversationFoundingSlotRecord,
-    current: &arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingCurrentValue,
+    current: &arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingFacts,
 ) -> Result<DirectConversationBindingRecord, AppError> {
     current
         .validate_shape()
         .map_err(|error| AppError::internal(error.to_string()))?;
-    let binding = &current.binding;
+    let binding = current;
     if binding.pair_key.as_str() != slot.pair_key
         || binding.main_strand_id.as_str() != slot.main_strand_id
         || binding.founding_unit_digest.as_str() != slot.founding_unit_digest
@@ -1931,7 +1931,7 @@ pub(crate) fn durable_binding_record(
         realm_id: slot.realm_id.clone(),
         main_strand_id: binding.main_strand_id.to_string(),
         created_at: slot.accepted_at,
-        binding_event_ref: current.binding_event_ref.to_string(),
+        binding_event_ref: current.initial_exact_pair_group_state_ref.to_string(),
     })
 }
 

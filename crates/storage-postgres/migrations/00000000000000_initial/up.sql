@@ -258,7 +258,8 @@ CREATE TABLE public.agent_action_requests (
     accepted_at timestamp with time zone NOT NULL DEFAULT clock_timestamp(),
     expires_at timestamp with time zone NOT NULL,
     rejection_id text,
-    attestation jsonb,
+    attestation jsonb NOT NULL,
+    workflow_revision BIGINT NOT NULL DEFAULT 1 CHECK (workflow_revision > 0),
     terminal_decision jsonb,
     CONSTRAINT agent_action_requests_pk PRIMARY KEY (controller_account_key, agent_id, request_id),
     CONSTRAINT agent_action_requests_event_key UNIQUE (accepted_event_id),
@@ -267,7 +268,7 @@ CREATE TABLE public.agent_action_requests (
         (workflow_state = 'rejected') = (rejection_id IS NOT NULL)
     ),
     CONSTRAINT agent_action_requests_attestation_check CHECK (
-        attestation IS NULL OR jsonb_typeof(attestation) = 'object'
+        jsonb_typeof(attestation) = 'object'
     ),
     CONSTRAINT agent_action_requests_terminal_decision_check CHECK (
         terminal_decision IS NULL OR jsonb_typeof(terminal_decision) = 'object'
@@ -2110,6 +2111,12 @@ CREATE TABLE public.device_message_idempotency (
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
+CREATE TABLE public.device_message_delivery_terminals (
+    position bigint PRIMARY KEY,
+    recipient_device_authorization jsonb NOT NULL,
+    expires_at timestamptz NOT NULL
+);
+
 CREATE TABLE public.device_message_ack_tokens (
     acknowledgement_token text PRIMARY KEY,
     recipient text NOT NULL,
@@ -2120,9 +2127,9 @@ CREATE TABLE public.device_message_ack_tokens (
     queue_position bigint NOT NULL,
     issued_at timestamp with time zone DEFAULT now() NOT NULL,
     expires_at timestamp with time zone NOT NULL,
-    consumed_at timestamp with time zone,
+    CHECK (expires_at=issued_at+interval '24 hours'),
     CONSTRAINT device_message_ack_tokens_exact_page_check CHECK (
-        (array_ndims(delivered_positions)=1 AND cardinality(delivered_positions)>0
+        (array_ndims(delivered_positions)=1 AND cardinality(delivered_positions) BETWEEN 1 AND 100
             AND array_position(delivered_positions,NULL) IS NULL)
     )
 );
@@ -2134,11 +2141,10 @@ CREATE TABLE public.agent_recipient_delivery_ack_tokens (
     agent_id text NOT NULL,
     verification_method text NOT NULL,
     authorization_event_ref text NOT NULL,
-    delivered_positions bigint[] NOT NULL CHECK (cardinality(delivered_positions)>0 AND array_position(delivered_positions,NULL) IS NULL),
+    delivered_positions bigint[] NOT NULL CHECK (cardinality(delivered_positions) BETWEEN 1 AND 100 AND array_position(delivered_positions,NULL) IS NULL),
     queue_position bigint NOT NULL,
     issued_at timestamptz DEFAULT now() NOT NULL,
-    expires_at timestamptz NOT NULL,
-    consumed_at timestamptz
+    expires_at timestamptz NOT NULL CHECK (expires_at=issued_at+interval '24 hours')
 );
 
 CREATE INDEX agent_recipient_delivery_ack_tokens_endpoint_idx
@@ -6054,16 +6060,19 @@ CREATE TABLE public.agent_action_request_terminals (
     controller_actor_key TEXT NOT NULL,
     request_event_id TEXT NOT NULL,
     agent_id TEXT NOT NULL,
-    request_id TEXT NOT NULL,
+    request_id TEXT,
     attestation JSONB CHECK (attestation IS NULL OR jsonb_typeof(attestation) = 'object'),
     decision_kind TEXT NOT NULL CHECK (decision_kind IN ('approved', 'closed_expired')),
     approve_event_id TEXT,
-    commit_id TEXT NOT NULL,
+    commit_id TEXT,
     stream_position BIGINT,
     committed_at TIMESTAMPTZ NOT NULL,
     decision JSONB NOT NULL CHECK (jsonb_typeof(decision) = 'object'),
     PRIMARY KEY (realm_id, controller_actor_key, request_event_id),
-    CHECK ((decision_kind = 'approved') = (approve_event_id IS NOT NULL))
+    CHECK ((decision_kind = 'approved' AND approve_event_id IS NOT NULL AND commit_id IS NOT NULL
+             AND stream_position IS NOT NULL AND request_id IS NOT NULL) OR
+           (decision_kind = 'closed_expired' AND approve_event_id IS NULL AND commit_id IS NULL
+             AND stream_position IS NULL AND request_id IS NULL))
 );
 
 -- Every Pin home keeps its exact accepting stream and effective roster, including an empty roster after removal.

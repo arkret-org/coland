@@ -4,7 +4,7 @@ use arkret_models_collaboration::events_payloads::agent::{
 };
 use arkret_wire::{
     AccountId, ActorId, AgentActionRequestDecision, DidCoreId, Event, EventId, EventKind,
-    HomeRequestDescriptorAttestation, RealmId, StreamCommit, StreamCommitId,
+    HomeRequestAttestation, RealmId, StreamCommit,
 };
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Bool, Jsonb, Nullable, Text, Timestamptz};
@@ -42,6 +42,13 @@ struct RequestSource {
     source: Option<serde_json::Value>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovalProof {
+    attestation: HomeRequestAttestation,
+    descriptor: arkret_wire::HomeRequestDescriptor,
+}
+
 #[derive(QueryableByName)]
 struct StagedAttestationRow {
     #[diesel(sql_type = Jsonb)]
@@ -56,8 +63,8 @@ struct TerminalRow {
     approve_event_id: Option<String>,
     #[diesel(sql_type = Text)]
     agent_id: String,
-    #[diesel(sql_type = Text)]
-    request_id: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    request_id: Option<String>,
     #[diesel(sql_type = Nullable<Jsonb>)]
     attestation: Option<serde_json::Value>,
     #[diesel(sql_type = Jsonb)]
@@ -68,16 +75,6 @@ struct TerminalRow {
 struct BoolRow {
     #[diesel(sql_type = Bool)]
     present: bool,
-}
-
-#[derive(QueryableByName)]
-struct StreamHeadRow {
-    #[diesel(sql_type = Text)]
-    commit_id: String,
-    #[diesel(sql_type = BigInt)]
-    stream_position: i64,
-    #[diesel(sql_type = Timestamptz)]
-    committed_at: arkret_canonical::Timestamp,
 }
 
 fn invalid(detail: &str) -> PersistenceError {
@@ -126,16 +123,23 @@ async fn lock_request_terminal(
 pub(crate) async fn stage_verified_request_attestation(
     conn: &mut AsyncPgConnection,
     approve_event_id: &EventId,
-    attestation: &HomeRequestDescriptorAttestation,
+    descriptor: &arkret_wire::HomeRequestDescriptor,
+    attestation: &HomeRequestAttestation,
 ) -> PersistenceResult<()> {
-    let att_json = serde_json::to_value(attestation).map_err(PersistenceError::database)?;
-    sql_query(
+    attestation
+        .verify_descriptor(descriptor)
+        .map_err(PersistenceError::wire_validation)?;
+    let att_json = serde_json::to_value(ApprovalProof {
+        attestation: attestation.clone(),
+        descriptor: descriptor.clone(),
+    })
+    .map_err(PersistenceError::database)?;
+    let written=sql_query(
         "INSERT INTO verified_agent_request_attestations \
          (approve_event_id, request_event_id, attestation) \
          VALUES ($1, $2, $3) \
          ON CONFLICT (approve_event_id) DO UPDATE SET \
-         request_event_id = EXCLUDED.request_event_id, \
-         attestation = EXCLUDED.attestation",
+         attestation = EXCLUDED.attestation WHERE verified_agent_request_attestations.attestation = EXCLUDED.attestation",
     )
     .bind::<Text, _>(approve_event_id.as_str())
     .bind::<Text, _>(attestation.request_event_id.as_str())
@@ -143,13 +147,16 @@ pub(crate) async fn stage_verified_request_attestation(
     .execute(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
+    if written != 1 {
+        return Err(invalid("approval proof changed"));
+    }
     Ok(())
 }
 
 async fn load_staged_attestation(
     conn: &mut AsyncPgConnection,
     approve_event_id: &EventId,
-) -> PersistenceResult<Option<HomeRequestDescriptorAttestation>> {
+) -> PersistenceResult<Option<(HomeRequestAttestation, arkret_wire::HomeRequestDescriptor)>> {
     let row = sql_query(
         "SELECT attestation FROM verified_agent_request_attestations WHERE approve_event_id = $1",
     )
@@ -159,7 +166,8 @@ async fn load_staged_attestation(
     .optional()
     .map_err(PersistenceError::database)?;
     row.map(|r| {
-        serde_json::from_value(r.attestation)
+        serde_json::from_value::<ApprovalProof>(r.attestation)
+            .map(|p| (p.attestation, p.descriptor))
             .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))
     })
     .transpose()
@@ -323,7 +331,7 @@ pub(crate) async fn admit_confirmation(
 
 /// Verify request-bound or direct confirmation preconditions (`0804` §2.2 & §5).
 /// When `request_id` is present, `G` locks `(realm_id, controller_actor_key, request_event_id)`
-/// from the verified `H` attestation (or local `H == G` row in storage unit tests) and
+/// from the verified `H` attestation and
 /// enforces the 4-intent terminal dispatch without ever downgrading to direct confirmation.
 async fn require_confirmation_source(
     conn: &mut AsyncPgConnection,
@@ -333,10 +341,6 @@ async fn require_confirmation_source(
     owner: &AccountId,
     committed_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
-    let agent_actor = ActorId::account(AccountId::new(
-        payload.agent_id.clone(),
-        owner.station_id.clone(),
-    ));
     if payload.target.realm_id.as_ref() != Some(realm_id) {
         return Err(invalid("Agent confirmation target Realm differs"));
     }
@@ -355,8 +359,8 @@ async fn require_confirmation_source(
         .ok_or_else(|| invalid("missing request_id"))?;
     let controller_actor_key = event.actor_id.to_string();
 
-    if let Some(att) = staged {
-        att.matches_approval(event)
+    if let Some((att, descriptor)) = staged {
+        att.matches_approval(&descriptor, event)
             .map_err(|e| invalid(&e.to_string()))?;
         if &att.target_realm_id != realm_id || &att.controller_account_id != owner {
             return Err(invalid(
@@ -417,10 +421,9 @@ async fn require_confirmation_source(
             if local.workflow_state == "closed_expired" {
                 return Err(terminal_closed());
             }
-            if local.workflow_state != "requested" {
-                return Err(invalid(
-                    "Agent confirmation request is already rejected locally",
-                ));
+            // A local refusal closes reminders, not an in-flight governor approval.
+            if local.attestation != Some(serde_json::to_value(&att).map_err(PersistenceError::database)?) {
+                return Err(invalid("home request authority changed"));
             }
         }
         if committed_at > att.request_expires_at {
@@ -431,83 +434,7 @@ async fn require_confirmation_source(
         return Ok(());
     }
 
-    // Fallback only for direct PostgreSQL unit tests on G == H where HTTP attestation
-    // staging did not run: never falls back to direct confirmation if the request is absent.
-    let source = sql_query(
-        "SELECT r.controller_account_key,r.accepted_event_id,r.request,r.workflow_state,\
-                r.attestation,e.envelope AS source \
-         FROM agent_action_requests r \
-         LEFT JOIN actor_private_events e ON e.event_id=r.accepted_event_id AND e.kind='ak.agent.action_request' \
-         WHERE r.controller_account_key=$1 AND r.agent_id=$2 AND r.request_id=$3 FOR UPDATE OF r",
-    )
-    .bind::<Text, _>(owner.to_string())
-    .bind::<Text, _>(payload.agent_id.as_str())
-    .bind::<Text, _>(request_id)
-    .get_result::<RequestSource>(&mut *conn)
-    .await
-    .optional()
-    .map_err(PersistenceError::database)?
-    .ok_or_else(|| invalid("Agent confirmation request source is unavailable"))?;
-
-    lock_request_terminal(
-        conn,
-        realm_id,
-        &controller_actor_key,
-        &source.accepted_event_id,
-    )
-    .await?;
-    if let Some(existing) = load_terminal_for_update(
-        conn,
-        realm_id,
-        &controller_actor_key,
-        &source.accepted_event_id,
-    )
-    .await?
-    {
-        return match existing.decision_kind.as_str() {
-            "approved" => {
-                if existing.approve_event_id.as_deref() == Some(event.event_id.as_str()) {
-                    Ok(())
-                } else {
-                    Err(already_approved())
-                }
-            }
-            "closed_expired" => Err(terminal_closed()),
-            _ => Err(invalid("unknown Agent action request terminal state")),
-        };
-    }
-
-    let accepted: Event = serde_json::from_value(
-        source
-            .source
-            .ok_or_else(|| invalid("Agent confirmation accepted request is unavailable"))?,
-    )
-    .map_err(PersistenceError::database)?;
-    let request: AgentActionRequestPayload =
-        serde_json::from_value(source.request.clone()).map_err(PersistenceError::database)?;
-    if source.workflow_state == "approved" {
-        return Err(already_approved());
-    }
-    if source.workflow_state == "closed_expired" {
-        return Err(terminal_closed());
-    }
-    if accepted.kind != EventKind::AgentActionRequest
-        || accepted.actor_id != agent_actor
-        || accepted.executed_by.is_some()
-        || serde_json::json!(accepted.payload) != source.request
-        || source.workflow_state != "requested"
-        || committed_at > request.expires_at
-        || request.request_id != request_id
-        || request.agent_id != payload.agent_id
-        || request.controller_account_id != *owner
-        || request.proposed_action != payload.proposed_action
-        || serde_json::json!(request.target) != serde_json::json!(payload.target)
-    {
-        return Err(invalid(
-            "Agent confirmation differs from its immutable request",
-        ));
-    }
-    Ok(())
+    Err(invalid("missing verified Home attestation and descriptor"))
 }
 
 async fn load_terminal_for_update(
@@ -578,9 +505,9 @@ pub(crate) async fn commit_confirmation(
     let mut resolved_request_event_id: Option<EventId> = None;
     let mut resolved_attestation_json: Option<serde_json::Value> = None;
 
-    if let Some(request_id) = payload.request_id.as_deref() {
-        if let Some(att) = load_staged_attestation(conn, &event.event_id).await? {
-            att.matches_approval(event)
+    if payload.request_id.is_some() {
+        if let Some((att, descriptor)) = load_staged_attestation(conn, &event.event_id).await? {
+            att.matches_approval(&descriptor, event)
                 .map_err(|e| invalid(&e.to_string()))?;
             if commit.committed_at > att.request_expires_at {
                 return Err(invalid(
@@ -588,37 +515,15 @@ pub(crate) async fn commit_confirmation(
                 ));
             }
             resolved_request_event_id = Some(att.request_event_id.clone());
-            resolved_attestation_json =
-                Some(serde_json::to_value(&att).map_err(PersistenceError::database)?);
-        } else if let Some(local) = sql_query(
-            "SELECT controller_account_key, accepted_event_id, request, workflow_state, \
-                    attestation, NULL::jsonb AS source \
-             FROM agent_action_requests \
-             WHERE controller_account_key=$1 AND agent_id=$2 AND request_id=$3 FOR UPDATE",
-        )
-        .bind::<Text, _>(owner.to_string())
-        .bind::<Text, _>(payload.agent_id.as_str())
-        .bind::<Text, _>(request_id)
-        .get_result::<RequestSource>(&mut *conn)
-        .await
-        .optional()
-        .map_err(PersistenceError::database)?
-        {
-            if local.workflow_state == "approved" {
-                return Err(already_approved());
-            }
-            if local.workflow_state == "closed_expired" {
-                return Err(terminal_closed());
-            }
-            let req: AgentActionRequestPayload =
-                serde_json::from_value(local.request).map_err(PersistenceError::database)?;
-            if local.workflow_state != "requested" || commit.committed_at > req.expires_at {
-                return Err(invalid("Agent request is expired or already decided"));
-            }
-            let parsed_event_id = EventId::new(local.accepted_event_id)
-                .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
-            resolved_request_event_id = Some(parsed_event_id);
-            resolved_attestation_json = local.attestation;
+            resolved_attestation_json = Some(
+                serde_json::to_value(ApprovalProof {
+                    attestation: att,
+                    descriptor,
+                })
+                .map_err(PersistenceError::database)?,
+            );
+        } else {
+            return Err(invalid("missing verified Home attestation and descriptor"));
         }
     }
 
@@ -712,7 +617,7 @@ pub(crate) async fn commit_confirmation(
         // When G == H also stores the private request row, update it atomically.
         sql_query(
             "UPDATE agent_action_requests \
-             SET workflow_state = 'approved', terminal_decision = $5 \
+             SET workflow_state = 'approved', workflow_revision=workflow_revision+1, terminal_decision = $5 \
              WHERE controller_account_key = $1 AND agent_id = $2 AND request_id = $3 \
                AND accepted_event_id = $4 AND workflow_state = 'requested'",
         )
@@ -728,39 +633,55 @@ pub(crate) async fn commit_confirmation(
     Ok(())
 }
 
+/// Re-run when constructing the export and when comparing a restored private
+/// ledger to its signed handoff manifest. No local request row is required.
+pub(crate) fn validate_archived_decision(realm:&RealmId, row:&serde_json::Value) -> PersistenceResult<()> {
+    let malformed=|| invalid("inconsistent archived Agent action request");
+    let decision:AgentActionRequestDecision=serde_json::from_value(row["decision"].clone()).map_err(|_|malformed())?;
+    let (proof,event_id,at) = match decision {
+        AgentActionRequestDecision::Approved {request_event_id,approve_event_id,commit_id,committed_at}=>{
+            let ApprovalProof{attestation,descriptor}=serde_json::from_value(row["attestation"].clone()).map_err(|_|malformed())?;
+            attestation.verify_descriptor(&descriptor).map_err(|_|malformed())?;
+            if row["decision_kind"]!="approved" || row["request_id"]!=descriptor.request_id ||
+                row["approve_event_id"]!=approve_event_id.as_str() || row["commit_id"]!=commit_id.as_str() ||
+                row["stream_position"].as_u64().is_none() || committed_at > attestation.request_expires_at {
+                return Err(malformed());
+            }
+            (attestation,request_event_id,committed_at)
+        }
+        AgentActionRequestDecision::ClosedExpired {request_event_id,committed_at}=>{
+            let attestation:HomeRequestAttestation=serde_json::from_value(row["attestation"].clone()).map_err(|_|malformed())?;
+            if row["decision_kind"]!="closed_expired" || committed_at <= attestation.request_expires_at ||
+                ["request_id","approve_event_id","commit_id","stream_position"].iter().any(|k| !row[*k].is_null()) {
+                return Err(malformed());
+            }
+            (attestation,request_event_id,committed_at)
+        }
+    };
+    proof.signing_bytes().map_err(|_|malformed())?;
+    if &proof.target_realm_id!=realm || row["realm_id"]!=realm.as_str() || proof.request_event_id!=event_id ||
+        row["request_event_id"]!=event_id.as_str() || row["agent_id"]!=proof.agent_id.as_str() ||
+        row["controller_actor_key"]!=ActorId::account(proof.controller_account_id).to_string() ||
+        row["committed_at"].as_str().and_then(|t| t.parse::<arkret_canonical::Timestamp>().ok())!=Some(at) {
+        return Err(malformed());
+    }
+    Ok(())
+}
+
 /// Settle an expired request on `G` (`ak.{self,peer}.agent.action_request.command.settle.v1`),
 /// or return the already-committed authoritative terminal decision (`Approved` or `ClosedExpired`)
 /// idempotently (`0804` §2.2).
 pub(crate) async fn settle_governed_agent_action_request(
     conn: &mut AsyncPgConnection,
     governor_service_id: &DidCoreId,
-    attestation: &HomeRequestDescriptorAttestation,
-    now: arkret_canonical::Timestamp,
-    require_member_relation: bool,
+    attestation: &HomeRequestAttestation,
 ) -> PersistenceResult<AgentActionRequestDecision> {
+    use arkret_models_applet::exact_current_state::*;
+    use coland_storage::SelfExactCurrentRead;
     let realm_id = &attestation.target_realm_id;
+    let actor = ActorId::account(attestation.controller_account_id.clone());
+    let controller_actor_key = actor.to_string();
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm_id).await?;
-
-    let governed_here = sql_query(
-        "SELECT EXISTS(\
-            SELECT 1 FROM realm_authorities \
-            WHERE realm_id = $1 AND service_id = $2\
-         ) AS present",
-    )
-    .bind::<Text, _>(realm_id.as_str())
-    .bind::<Text, _>(governor_service_id.as_str())
-    .get_result::<BoolRow>(&mut *conn)
-    .await
-    .map_err(PersistenceError::database)?
-    .present;
-    if !governed_here {
-        return Err(PersistenceError::NotFound(
-            "target Realm is not governed by this Station".into(),
-        ));
-    }
-
-    let controller_actor_key =
-        ActorId::account(attestation.controller_account_id.clone()).to_string();
     lock_request_terminal(
         conn,
         realm_id,
@@ -768,82 +689,67 @@ pub(crate) async fn settle_governed_agent_action_request(
         attestation.request_event_id.as_str(),
     )
     .await?;
-
-    if let Some(existing) = load_terminal_for_update(
+    let request = ExactCurrentStateReadRequestBody {
+        stream_ref: arkret_wire::StreamRef::Realm {
+            realm_id: realm_id.clone(),
+        },
+        selector: ExactCurrentStateSelector::AgentActionRequestDecision(AgentRequestSelector {
+            kind: AgentRequestSelectorKind::AgentActionRequestDecision,
+            realm_id: realm_id.clone(),
+            controller_actor_id: actor,
+            request_event_id: attestation.request_event_id.clone(),
+        }),
+    };
+    let result = crate::self_current_reads::exact_current_state_in_connection(
         conn,
-        realm_id,
-        &controller_actor_key,
-        attestation.request_event_id.as_str(),
+        &request,
+        &attestation.controller_account_id,
+        governor_service_id,
     )
-    .await?
-    {
-        let decision: AgentActionRequestDecision =
-            serde_json::from_value(existing.decision).map_err(PersistenceError::database)?;
-        sync_local_request_terminal(
-            conn,
-            &attestation.controller_account_id,
-            &attestation.request_event_id,
-            &decision,
-        )
-        .await?;
-        return Ok(decision);
-    }
-
-    if require_member_relation {
-        let agent_actor_key = ActorId::account(AccountId::new(
-            attestation.agent_id.clone(),
-            attestation.controller_account_id.station_id.clone(),
-        ))
-        .to_string();
-        let has_relation = sql_query(
-            "SELECT EXISTS(\
-                SELECT 1 FROM member_state_current_states \
-                WHERE realm_id = $1 AND (member_id = $2 OR member_id = $3)\
-             ) AS present",
-        )
-        .bind::<Text, _>(realm_id.as_str())
-        .bind::<Text, _>(&controller_actor_key)
-        .bind::<Text, _>(&agent_actor_key)
-        .get_result::<BoolRow>(&mut *conn)
-        .await
-        .map_err(PersistenceError::database)?
-        .present;
-        if !has_relation {
+    .await
+    .map_err(crate::PgTransactionError::into_persistence)?;
+    match result {
+        SelfExactCurrentRead::Answer(ExactCurrentStateReadResponseBody::Present {
+            current_state: ExactCurrentState::AgentActionRequestDecision(row),
+            ..
+        }) => {
+            let prior = load_terminal_for_update(
+                conn,
+                realm_id,
+                &controller_actor_key,
+                attestation.request_event_id.as_str(),
+            )
+            .await?
+            .and_then(|entry| entry.attestation)
+            .ok_or_else(|| invalid("missing Home proof"))?;
+            let original = prior.get("attestation").unwrap_or(&prior);
+            if original != &serde_json::to_value(attestation).map_err(PersistenceError::database)? {
+                return Err(PersistenceError::NotFound(
+                    "Agent action request not found".into(),
+                ));
+            }
+            return Ok(row.value);
+        }
+        SelfExactCurrentRead::Answer(ExactCurrentStateReadResponseBody::NeverWritten {
+            ..
+        }) => (),
+        SelfExactCurrentRead::NotFound => {
             return Err(PersistenceError::NotFound(
-                "controller has no membership relation with target Realm".into(),
+                "Agent action request not found".into(),
+            ));
+        }
+        _ => {
+            return Err(PersistenceError::Conflict(
+                "revision_unavailable: incomplete request coverage".into(),
             ));
         }
     }
-
-    let realm_stream_json = serde_json::to_value(arkret_wire::StreamRef::Realm {
-        realm_id: realm_id.clone(),
-    })
-    .map_err(PersistenceError::database)?;
-    let head = sql_query(
-        "SELECT commit_id, stream_position, committed_at \
-         FROM stream_commits \
-         WHERE realm_id = $1 AND stream_ref = $2 \
-         ORDER BY stream_position DESC LIMIT 1",
-    )
-    .bind::<Text, _>(realm_id.as_str())
-    .bind::<Jsonb, _>(realm_stream_json)
-    .get_result::<StreamHeadRow>(&mut *conn)
-    .await
-    .optional()
-    .map_err(PersistenceError::database)?
-    .ok_or_else(|| PersistenceError::NotFound("Realm stream head is unavailable".into()))?;
-
-    let settle_committed_at =
-        coland_storage::clamp_monotonic_committed_at(now, Some(head.committed_at))?;
+    let settle_committed_at = arkret_canonical::Timestamp::now();
     if settle_committed_at <= attestation.request_expires_at {
-        return Err(invalid("Agent action request has not expired yet"));
+        return Err(invalid("agent_request_not_expired: request is still open"));
     }
-
-    let head_commit_id = StreamCommitId::new(head.commit_id)
-        .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
     let decision = AgentActionRequestDecision::ClosedExpired {
         request_event_id: attestation.request_event_id.clone(),
-        commit_id: head_commit_id.clone(),
         committed_at: settle_committed_at,
     };
     let decision_json = serde_json::to_value(&decision).map_err(PersistenceError::database)?;
@@ -854,29 +760,19 @@ pub(crate) async fn settle_governed_agent_action_request(
             realm_id,controller_actor_key,request_event_id,agent_id,request_id,\
             attestation,decision_kind,approve_event_id,commit_id,stream_position,\
             committed_at,decision\
-         ) VALUES($1,$2,$3,$4,$5,$6,'closed_expired',NULL,$7,$8,$9,$10)",
+         ) VALUES($1,$2,$3,$4,NULL,$5,'closed_expired',NULL,NULL,NULL,$6,$7)",
     )
     .bind::<Text, _>(realm_id.as_str())
     .bind::<Text, _>(&controller_actor_key)
     .bind::<Text, _>(attestation.request_event_id.as_str())
     .bind::<Text, _>(attestation.agent_id.as_str())
-    .bind::<Text, _>(&attestation.request_id)
     .bind::<Jsonb, _>(att_json)
-    .bind::<Text, _>(head_commit_id.as_str())
-    .bind::<BigInt, _>(head.stream_position)
     .bind::<Timestamptz, _>(settle_committed_at)
     .bind::<Jsonb, _>(&decision_json)
     .execute(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
 
-    sync_local_request_terminal(
-        conn,
-        &attestation.controller_account_id,
-        &attestation.request_event_id,
-        &decision,
-    )
-    .await?;
     Ok(decision)
 }
 
@@ -884,6 +780,7 @@ pub(crate) async fn sync_local_request_terminal(
     conn: &mut AsyncPgConnection,
     controller: &AccountId,
     request_event_id: &EventId,
+    workflow_revision: i64,
     decision: &AgentActionRequestDecision,
 ) -> PersistenceResult<()> {
     let next_state = match decision {
@@ -891,19 +788,29 @@ pub(crate) async fn sync_local_request_terminal(
         AgentActionRequestDecision::ClosedExpired { .. } => "closed_expired",
     };
     let decision_json = serde_json::to_value(decision).map_err(PersistenceError::database)?;
-    sql_query(
+    let written = sql_query(
         "UPDATE agent_action_requests \
-         SET workflow_state = $3, terminal_decision = $4 \
+         SET workflow_state = $3, workflow_revision=workflow_revision+1, terminal_decision = $4 \
          WHERE controller_account_key = $1 AND accepted_event_id = $2 \
-           AND workflow_state IN ('requested', $3)",
+           AND workflow_state='requested' AND workflow_revision=$5",
     )
     .bind::<Text, _>(controller.to_string())
     .bind::<Text, _>(request_event_id.as_str())
     .bind::<Text, _>(next_state)
     .bind::<Jsonb, _>(decision_json)
+    .bind::<BigInt, _>(workflow_revision)
     .execute(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
+    if written == 0 {
+        let matched=sql_query("SELECT EXISTS(SELECT 1 FROM agent_action_requests WHERE controller_account_key=$1 AND accepted_event_id=$2 AND terminal_decision=$3) AS present")
+            .bind::<Text,_>(controller.to_string()).bind::<Text,_>(request_event_id.as_str())
+            .bind::<Jsonb,_>(serde_json::to_value(decision).map_err(PersistenceError::database)?)
+            .get_result::<BoolRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
+        if !matched {
+            return Err(invalid("local workflow changed during settlement"));
+        }
+    }
     Ok(())
 }
 
@@ -981,7 +888,7 @@ pub(crate) async fn require_publication(
         let Some(agent) = accepted.actor_id.as_account_id() else {
             continue;
         };
-        if !matches!(source.workflow_state.as_str(), "requested" | "approved")
+        if !matches!(source.workflow_state.as_str(), "requested" | "approved" | "rejected")
             || request.agent_id != agent.principal_id
             || request.request_canonical_digest.as_str() != digest
             || accepted.kind != EventKind::AgentActionRequest
@@ -1043,17 +950,16 @@ pub(crate) async fn require_publication(
                 || payload.approved_event_id != event.event_id
                 || !payload.admits_commit_at(commit.committed_at)
                 || !payload.admits_commit_at(row.committed_at)
-                || match payload.request_id.as_deref() {
-                    Some(id) => id != request.request_id,
-                    None => false,
-                }
+                || payload.request_id.as_deref() != Some(request.request_id.as_str())
+                || row.request_event_id.as_deref() != Some(source.accepted_event_id.as_str())
                 || payload.proposed_action != request.proposed_action
                 || serde_json::to_value(&payload.target).map_err(PersistenceError::database)?
                     != serde_json::to_value(&request.target).map_err(PersistenceError::database)?
             {
                 continue;
             }
-            if confirmation_target_matches(&payload, event) {
+            if confirmation_target_matches(&payload, event)
+                && require_selected_confirmation(conn, &event_realm_id, event, commit, &digest).await? {
                 return Ok(());
             }
         }
@@ -1137,20 +1043,29 @@ async fn require_selected_confirmation(
             };
             if terminal.decision_kind != "approved"
                 || terminal.approve_event_id.as_deref() != Some(row.current_event_id.as_str())
-                || terminal.request_id != request_id
+                || terminal.request_id.as_deref() != Some(request_id)
                 || terminal.agent_id != payload.agent_id.as_str()
             {
                 continue;
             }
             if let Some(att_val) = terminal.attestation {
-                let Ok(att) = serde_json::from_value::<HomeRequestDescriptorAttestation>(att_val)
+                let Ok(ApprovalProof {
+                    attestation: att,
+                    descriptor,
+                }) = serde_json::from_value::<ApprovalProof>(att_val)
                 else {
                     continue;
                 };
-                if att.request_canonical_digest.as_str() != event_canonical_digest
+                if att.verify_descriptor(&descriptor).is_err()
+                    || att.request_event_id.as_str() != req_event_id
+                    || &att.controller_account_id != owner
+                    || att.agent_id != payload.agent_id
+                    || &att.target_realm_id != event_realm_id
+                    || descriptor.request_id != request_id
+                    || descriptor.request_canonical_digest.as_str() != event_canonical_digest
                     || row.committed_at > att.request_expires_at
-                    || att.proposed_action != payload.proposed_action
-                    || serde_json::to_value(&att.target_descriptor)
+                    || descriptor.proposed_action != payload.proposed_action
+                    || serde_json::to_value(&descriptor.target_descriptor)
                         .map_err(PersistenceError::database)?
                         != serde_json::to_value(&payload.target)
                             .map_err(PersistenceError::database)?

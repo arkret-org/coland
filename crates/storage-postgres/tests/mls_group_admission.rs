@@ -1711,20 +1711,19 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
             .issue_recipient_ack_token(
                 &endpoint(&second_device.authorization),
                 &[listed[0].position],
-                None
             )
             .await
             .unwrap()
             .is_none()
     );
     let token = queue
-        .issue_recipient_ack_token(&endpoint(&recipient), &[listed[0].position], None)
+        .issue_recipient_ack_token(&endpoint(&recipient), &[listed[0].position])
         .await
         .unwrap()
         .expect("the exact endpoint ACKs its own Welcome");
     assert!(
         queue
-            .ack_recipient_with_token(&endpoint(&second_device.authorization), &token)
+            .ack_recipient_with_token(&endpoint(&second_device.authorization), &token, &[0])
             .await
             .unwrap()
             .is_none_or(|count| count == 0)
@@ -1787,13 +1786,13 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
     assert!(healthy[0].position > before);
     let before = healthy[0].position;
     let receipt = queue
-        .issue_recipient_ack_token(&selector, &[before], None)
+        .issue_recipient_ack_token(&selector, &[before])
         .await
         .unwrap()
         .unwrap();
     assert_eq!(
         queue
-            .ack_recipient_with_token(&selector, &receipt)
+            .ack_recipient_with_token(&selector, &receipt, &[0])
             .await
             .unwrap(),
         Some(1)
@@ -1873,7 +1872,7 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
     );
     assert!(
         queue
-            .ack_recipient_with_token(&endpoint(&recipient), &token)
+            .ack_recipient_with_token(&endpoint(&recipient), &token, &[0])
             .await
             .unwrap()
             .is_none()
@@ -2488,7 +2487,6 @@ fn signed_claim_batch(
             .unwrap();
             KeyPackagesClaimResponseBody {
                 endpoint_auth_bundles: Vec::new(),
-                claim_request_token: receipt.claim_request_token.clone(),
                 claims: vec![record.clone()],
                 claim_receipt: receipt,
             }

@@ -444,6 +444,7 @@ async fn admit_mls_event_inner(
         &EventAdmissionSubmission {
             device_revoke_approval: None,
             request_attestation: None,
+            request_descriptor: None,
             recovery_policy_approval: None,
             mls_group_state_material: None,
             mls_join_keypackage_grant: None,
@@ -1494,7 +1495,11 @@ pub(super) async fn native_welcome_target(
         )
         .await?
     else {
-        return Ok(None);
+        // A Realm Welcome must keep its original, current managed endpoint.
+        // Only Account recipients may proceed without a native scope guard.
+        return Err(ServiceError::Conflict(
+            "device_unauthorized: Realm recipient has no current Device authority".into(),
+        ));
     };
     crate::routing::identity::applet_managed_device::scope_guard_for_authority(
         state,

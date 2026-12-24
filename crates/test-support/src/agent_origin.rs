@@ -345,7 +345,6 @@ impl OriginFixture {
         &self,
         parent: &arkret_wire::StreamCommit,
         kind: EventKind,
-        transition: &str,
         previous: &str,
     ) -> AuthorityCommitTransaction {
         let at = parent.committed_at + SignedDuration::from_secs(1);
@@ -358,9 +357,17 @@ impl OriginFixture {
                 .require_realm_id()
                 .expect("Realm fixture"),
             self.genesis.event.event_id.as_str(),
-            kind,
-            serde_json::json!({"transition":transition,"expected_status":previous,
-                "status_changed_at":arkret_canonical::format_timestamp_canonical(at)}),
+            kind.clone(),
+            {
+                let mut payload = serde_json::json!({"status_changed_at":arkret_canonical::format_timestamp_canonical(at)});
+                match kind {
+                    EventKind::AgentDeactivate => payload["expected_status"] = serde_json::json!(previous),
+                    EventKind::AgentPause => assert_eq!(previous, "active"),
+                    EventKind::AgentResume => assert_eq!(previous, "paused"),
+                    _ => panic!("unsupported lifecycle event"),
+                }
+                payload
+            },
             at,
         );
         let mut commit = station_successor(parent, &event, &self.station_did, 1);

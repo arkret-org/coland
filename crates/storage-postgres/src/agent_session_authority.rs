@@ -163,8 +163,8 @@ async fn read_source(
             )
             .await?
         {
-            binding.binding.validate_shape().map_err(unavailable)?;
-            if !binding.binding.unordered_participant_ids.contains(&actor) {
+            binding.validate_shape().map_err(unavailable)?;
+            if !binding.unordered_participant_ids.contains(&actor) {
                 return Ok(false);
             }
         }

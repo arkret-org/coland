@@ -36,10 +36,13 @@ pub(super) fn service_error(error: coland_services::ServiceError) -> AppError {
         ServiceError::SchemaViolation(_) => ErrorCode::SchemaViolation,
         ServiceError::MlsApprovalShortfall(_) => ErrorCode::ClaimRequired,
         ServiceError::UnsupportedEventKind(_) => ErrorCode::Unsupported,
-        ServiceError::Conflict(_) => error
-            .conflict_code()
-            .and_then(|code| ErrorCode::from_wire(code.as_str()))
-            .unwrap_or(ErrorCode::FailedPrecondition),
+        ServiceError::Conflict(_) => {
+            let failure = AppError::conflict(error.to_string());
+            return match error.conflict_code() {
+                Some(code) => failure.with_rejection_code(code.as_str()),
+                None => failure,
+            };
+        }
         ServiceError::Database(_) | ServiceError::Internal(_) => ErrorCode::InternalError,
     };
     AppError::from_rejection(code, error.to_string())

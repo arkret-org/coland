@@ -1,6 +1,6 @@
 //! Pairing cache atomicity uses an actually admitted controller and Agent source.
 use arkret_models_collaboration::agent_operations::{
-    AgentLifecycleState, AgentProvisionCompleteStatus, AgentProvisionResponseBody,
+    AgentLifecycleState, AgentProvisionResponseBody,
 };
 use arkret_wire::ActorId;
 use coland_storage::{
@@ -53,7 +53,6 @@ fn candidate(fixture: &OriginFixture, label: &str) -> (AgentPrincipalRecord, Ide
         now,
     );
     let outcome = AgentProvisionResponseBody {
-        status: AgentProvisionCompleteStatus::Complete,
         agent_id: fixture.agent.principal_id.clone(),
         did: arkret_wire::DidKey::new(fixture.agent_did.as_str().to_owned()).unwrap(),
         initial_resolution: serde_json::from_value(

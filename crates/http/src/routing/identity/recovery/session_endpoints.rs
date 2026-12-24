@@ -846,7 +846,7 @@ pub(crate) async fn validate_frozen_session_policy(
         })?;
         if submitted_proof.is_some() && policy.revokes_recovery() {
             return Err(AppError::conflict("recovery policy was explicitly revoked")
-                .with_wire_code("recovery_policy_revoked"));
+                .with_rejection_code("recovery_policy_revoked"));
         }
         if policy.revokes_recovery()
             || policy.not_before.is_some_and(|not_before| now < not_before)
@@ -1079,7 +1079,7 @@ pub(super) async fn recovery_session_create(
             AppError::conflict(format!(
                 "no accepted recovery policy for principal `{principal}`"
             ))
-            .with_wire_code("recovery_policy_mismatch")
+            .with_rejection_code("recovery_policy_mismatch")
         })?;
     if active.trust_domain != trust_domain {
         return Err(AppError::conflict(format!(
@@ -1127,7 +1127,7 @@ pub(super) async fn recovery_session_create(
             "expected_recovery_policy_ref does not match active policy `{}` v{}",
             active.policy_id, active.version
         ))
-        .with_wire_code("recovery_policy_mismatch"));
+        .with_rejection_code("recovery_policy_mismatch"));
     }
 
     let device_generation =
@@ -1345,7 +1345,7 @@ pub(super) async fn recovery_session_proof_submit(
             "recovery session is `{}`, proofs accepted only while `pending`",
             session_state_label(record.state)
         ))
-        .with_wire_code("recovery_session_not_pending"));
+        .with_rejection_code("recovery_session_not_pending"));
     }
 
     let proof = &payload.proof;
@@ -1357,7 +1357,7 @@ pub(super) async fn recovery_session_proof_submit(
             "proof.kind `{}` is not permitted by the bound recovery policy",
             recovery_kind_label(proof_kind)
         ))
-        .with_wire_code("recovery_proof_kind_not_allowed"));
+        .with_rejection_code("recovery_proof_kind_not_allowed"));
     }
     if bound_policy.cooldown_ms.is_some_and(|ms| {
         arkret_canonical::Timestamp::now()
@@ -1490,7 +1490,7 @@ async fn verify_device_quorum_recovery_proof(
             return Err(AppError::conflict(
                 "quorum signer is not authorized by the recovery policy",
             )
-            .with_wire_code("recovery_policy_device_unauthorized"));
+            .with_rejection_code("recovery_policy_device_unauthorized"));
         }
         let key = crate::jws_verify::resolve_principal_authorized_device_key_with_account_authority_async(
             signature.verification_method.as_str(), &account, &signature.device_id, state,
